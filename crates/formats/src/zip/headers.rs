@@ -57,10 +57,18 @@ pub struct DeclaredSizes {
     pub real: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    Masked,
+    SizesNowhereGiven,
+    CutShort,
+}
+
 pub enum LocalParse {
     Unreadable,
     Rejected {
         entry: ContainerEntry,
+        because: Rejection,
     },
     Accepted {
         entry: ContainerEntry,
@@ -100,25 +108,25 @@ pub fn local_record_at(
         encrypted: flags & ENCRYPTED != 0,
         position,
     };
-    let rejected = |entry| Ok(LocalParse::Rejected { entry });
+    let rejected = |entry, because| Ok(LocalParse::Rejected { entry, because });
     if flags & MASKED_HEADER != 0 {
-        return rejected(entry);
+        return rejected(entry, Rejection::Masked);
     }
     let sizes = if flags & SIZES_IN_A_DATA_DESCRIPTOR == 0 {
         local_sizes
     } else {
         match central_sizes {
             Some(sizes) => sizes,
-            None => return rejected(entry),
+            None => return rejected(entry, Rejection::SizesNowhereGiven),
         }
     };
     remaining = remaining.saturating_sub(name_length);
     if remaining <= extra_length {
-        return rejected(entry);
+        return rejected(entry, Rejection::CutShort);
     }
     remaining = remaining.saturating_sub(extra_length);
     if remaining < sizes.compressed {
-        return rejected(entry);
+        return rejected(entry, Rejection::CutShort);
     }
     let record = Record {
         offset,
@@ -135,7 +143,7 @@ pub fn local_record_at(
         && (remaining.saturating_sub(sizes.compressed) < DATA_DESCRIPTOR_LENGTH
             || read_within(object, record.end(), DATA_DESCRIPTOR_MAGIC_LENGTH)?.is_none())
     {
-        return rejected(entry);
+        return rejected(entry, Rejection::CutShort);
     }
     Ok(LocalParse::Accepted { entry, record })
 }

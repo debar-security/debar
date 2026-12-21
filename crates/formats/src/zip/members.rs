@@ -6,7 +6,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::charged_list::ChargedItems;
 use crate::context::ModuleContext;
-use crate::facts::{EncryptedContent, Fact, Unsupported};
+use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
@@ -14,6 +14,7 @@ use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, Method, decode};
 use crate::zip::headers::{LocalParse, Record, local_record_at};
 use crate::zip::imploded::ImplodedShape;
+use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
 
 const STORED: u16 = 0;
 const IMPLODED: u16 = 6;
@@ -83,8 +84,11 @@ impl<'o> PartSource<'o> for Members<'o> {
                     self.phase = Phase::Finished;
                     match local_record_at(&self.object, 0, None, POSITION_INSIDE_ANOTHER)? {
                         LocalParse::Unreadable => {}
-                        LocalParse::Rejected { entry } => {
+                        LocalParse::Rejected { entry, because } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
+                            self.pending.extend(
+                                named_as_left_out(because, context).map(ModuleOutput::Fact),
+                            );
                         }
                         LocalParse::Accepted { entry, record } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
@@ -124,10 +128,7 @@ impl<'o> Members<'o> {
     fn extract(&mut self, record: Record, context: &mut ModuleContext) -> Result<u64, ModuleError> {
         let records_wanted = context.records_wanted() || context.facts_wanted();
         if record.encrypted && records_wanted {
-            self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
-                content: EncryptedContent::Archive,
-                decryptable: false,
-            }));
+            self.pending.push_back(ModuleOutput::Fact(ENCRYPTED_MEMBER));
         }
         if record.compressed_size == 0 || record.end() > self.object.length() {
             return Ok(0);
@@ -144,7 +145,7 @@ impl<'o> Members<'o> {
                 return Ok(1);
             }
             STORED => {
-                if self.decoded(Method::Deflate, &data, context)? {
+                if self.decoded(Method::Deflate, &record, &data, context)? {
                     self.stored(&record);
                 }
                 return Ok(2);
@@ -165,7 +166,7 @@ impl<'o> Members<'o> {
                 return Ok(0);
             }
         };
-        Ok(u64::from(self.decoded(method, &data, context)?))
+        Ok(u64::from(self.decoded(method, &record, &data, context)?))
     }
 
     fn stored(&mut self, record: &Record) {
@@ -178,6 +179,7 @@ impl<'o> Members<'o> {
     fn decoded(
         &mut self,
         method: Method,
+        record: &Record,
         data: &Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
@@ -194,13 +196,19 @@ impl<'o> Members<'o> {
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
-        match decoded {
-            Decoded::Failed => return Ok(false),
-            Decoded::Kept { length } => {
-                if context.admit_a_part(length).is_ok() {
-                    self.member(PartBytes::Kept(production.finished()));
-                }
+        let length = match decoded {
+            Decoded::Failed => {
+                name_the_damage_of(record, context);
+                return Ok(false);
             }
+            Decoded::CutShort { length } => {
+                name_the_damage_of(record, context);
+                length
+            }
+            Decoded::Whole { length } => length,
+        };
+        if context.admit_a_part(length).is_ok() {
+            self.member(PartBytes::Kept(production.finished()));
         }
         Ok(true)
     }
@@ -213,5 +221,11 @@ impl<'o> Members<'o> {
                 found_by: FoundBy::TheReference,
             },
         }));
+    }
+}
+
+fn name_the_damage_of(record: &Record, context: &mut ModuleContext) {
+    if !record.encrypted {
+        context.reached_silently(Limit::DamagedStructure);
     }
 }

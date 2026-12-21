@@ -20,8 +20,9 @@ use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::vba_project::{Module, compressed, dir_stream};
 use acceptance::xz_files::{Check, crc32, xz_file};
-use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
@@ -1169,6 +1170,62 @@ const CONTAINER_TYPES: &str = "\
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoundInside {
+    Text,
+    AnExecutable,
+}
+
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+    ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
+    ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
+    ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
+    (
+        "CL_TYPE_XML_WORD",
+        "word-2003-xml-document",
+        FoundInside::Text,
+    ),
+    (
+        "CL_TYPE_XML_XL",
+        "excel-2003-xml-document",
+        FoundInside::Text,
+    ),
+    ("CL_TYPE_XML_HWP", "hwp-xml-document", FoundInside::Text),
+    (
+        "CL_TYPE_NULSFT",
+        "nsis-installer",
+        FoundInside::AnExecutable,
+    ),
+    ("CL_TYPE_AUTOIT", "autoit-script", FoundInside::AnExecutable),
+    ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
+];
+
+fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
+    format!("FOUNDINSIDE{index:02}").into_bytes()
+}
+
+fn content_found_at_an_offset() -> Vec<LeftUnopened> {
+    TYPES_FOUND_AT_AN_OFFSET
+        .iter()
+        .enumerate()
+        .map(|(index, (type_name, what, inside))| {
+            let mark = mark_found_at_an_offset(index);
+            let contents = match inside {
+                FoundInside::Text => {
+                    [b"plain text before ".as_slice(), &mark, b" and after"].concat()
+                }
+                FoundInside::AnExecutable => executable_carrying(&mark),
+            };
+            left(
+                &format!("{type_name}-found-at-an-offset"),
+                contents,
+                what,
+                "not-built",
+            )
+        })
+        .collect()
+}
+
 fn tag_of(index: usize) -> Vec<u8> {
     format!("UNOPENED{index:02}").into_bytes()
 }
@@ -1186,6 +1243,13 @@ fn unopened_type_rules() -> Checked<String> {
             rules,
             "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
             lowercase_hex(&tag_of(index))
+        )?;
+    }
+    for (index, (type_name, _, _)) in TYPES_FOUND_AT_AN_OFFSET.iter().enumerate() {
+        writeln!(
+            rules,
+            "1:*:{}:Found inside:CL_TYPE_ANY:{type_name}",
+            lowercase_hex(&mark_found_at_an_offset(index))
         )?;
     }
     Ok(rules)
@@ -1393,6 +1457,16 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.push(left(
         "encrypted-deflated-zip-member",
         zip_archive(&[Member::deflated("secret", &clean_contents()).flagged_encrypted()]),
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    let mut masked = Member::stored("masked", &clean_contents()).local_record();
+    if let Some(flags) = masked.get_mut(ZIP_FLAGS_AT + 1) {
+        *flags |= ZIP_MASKED_HEADER;
+    }
+    files.push(left(
+        "zip-member-whose-header-is-masked",
+        masked,
         "encrypted-archive-member",
         "encrypted",
     ));
@@ -1920,7 +1994,8 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     let compiled = compile(&databases, &directory, "loose")?;
     let files = directory.join("files");
     std::fs::create_dir(&files)?;
-    let left_unopened = content_left_unopened()?;
+    let mut left_unopened = content_left_unopened()?;
+    left_unopened.extend(content_found_at_an_offset());
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
         let path = files.join(&unopened.name);
@@ -1944,6 +2019,11 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             [((*what).to_owned(), (*cause).to_owned())],
             "{REQUIREMENT}: {name}"
         );
+        assert_eq!(
+            findings(record)?,
+            [],
+            "{REQUIREMENT}: {name}: one cause gives one finding"
+        );
         let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
         assert_eq!(
             reference["verdict"], "nothing_found",
@@ -1957,6 +2037,69 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
+    a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
+    Ok(())
+}
+
+const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
+const PAGE_WITHOUT_COMMENTS: &[u8] = b"<html><body>alpha <b>beta</b>gamma</body></html>";
+
+fn a_page_whose_view_alone_is_trusted_names_the_views_after_it(requirement: &str) -> Checked<()> {
+    let trusting = |directory: &str, trusted: &[u8]| -> Checked<(PathBuf, CompiledImage)> {
+        let directory = scratch_directory(directory)?;
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases)?;
+        write_file(
+            &databases.join("types.ftm"),
+            b"0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n",
+        )?;
+        write_file(
+            &databases.join("local.ndb"),
+            b"Test.WithoutComments:3:*:616c706861203c623e62657461\n",
+        )?;
+        write_file(
+            &databases.join("local.fp"),
+            format!(
+                "{}:{}:Test.Listed\n",
+                lowercase_hex(&Md5::digest(trusted)),
+                trusted.len()
+            )
+            .as_bytes(),
+        )?;
+        let compiled = compile(&databases, &directory, "loose")?;
+        Ok((directory, compiled))
+    };
+
+    let (directory, compiled) = trusting("scan-results-trusted-view", PAGE_WITHOUT_COMMENTS)?;
+    let page = directory.join("page");
+    write_file(&page, PAGE)?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&page))?;
+    let record = record_for(&records, &page)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [(
+            "web-page-views-after-a-trusted-view".to_owned(),
+            "not-built".to_owned()
+        )],
+        "{requirement}: {record}"
+    );
+    let reference = acceptance::comparison_report(&compiled.image, &page, &directory)?;
+    assert_eq!(
+        reference.get("verdict").and_then(Value::as_str),
+        Some("nothing_found"),
+        "{requirement}: {reference}"
+    );
+
+    let (directory, compiled) = trusting("scan-results-trusted-page", PAGE)?;
+    let archive = directory.join("archive");
+    write_file(&archive, &zip_archive(&[Member::stored("page", PAGE)]))?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&archive))?;
+    let record = record_for(&records, &archive)?;
+    assert_eq!(
+        record["verdict"], "clean",
+        "{requirement}: a page trusted with its view: {record}"
+    );
     Ok(())
 }
 
@@ -2097,6 +2240,135 @@ fn zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
+const ZIP_DEFLATED: u16 = 8;
+const ZIP_DEFLATED_64: u16 = 9;
+const ZIP_BZIP2: u16 = 12;
+const ZIP_IMPLODED: u16 = 6;
+const ZIP_FLAGS_AT: usize = 6;
+const ZIP_SIZES_IN_A_DATA_DESCRIPTOR: u8 = 0x08;
+const ZIP_MASKED_HEADER: u8 = 0x20;
+const DEFLATE_BLOCK_OF_NO_KIND: u8 = 0x07;
+const DEFLATE_64_STORED_BLOCK_CUT_SHORT: &[u8] = b"\x01\x0a\x00\xf5\xffcut";
+const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
+
+fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
+    let contents = clean_contents();
+    let members = [
+        Member::stored("first.txt", &contents),
+        Member::stored("second.txt", &contents),
+    ];
+    let whole = zip_archive(&members);
+    let local_records: Vec<u8> = members.iter().flat_map(Member::local_record).collect();
+    let mut sizes_after_the_data = Member::stored("a.txt", &contents).local_record();
+    if let Some(flags) = sizes_after_the_data.get_mut(ZIP_FLAGS_AT) {
+        *flags |= ZIP_SIZES_IN_A_DATA_DESCRIPTOR;
+    }
+    let deflated = deflate(&contents);
+    let mut corrupt = deflated.clone();
+    if let Some(block) = corrupt.first_mut() {
+        *block = DEFLATE_BLOCK_OF_NO_KIND;
+    }
+    let holding =
+        |code: u16, data: &[u8]| zip_archive(&[Member::coded("member", code, 0, data, &contents)]);
+    let half = |data: Vec<u8>| cut_short_by(data.clone(), data.len() / 2);
+    [
+        (
+            "zip-archive-cut-short-inside-a-member",
+            cut_short_by(local_records, 10),
+        ),
+        (
+            "zip-archive-listing-a-member-twice",
+            zip_archive_listing(&members, &[0, 0, 1]),
+        ),
+        (
+            "zip-member-of-sizes-no-directory-gives",
+            sizes_after_the_data,
+        ),
+        (
+            "zip-member-that-does-not-inflate",
+            holding(ZIP_DEFLATED, &corrupt),
+        ),
+        (
+            "zip-member-whose-deflate-data-is-cut-short",
+            holding(ZIP_DEFLATED, &half(deflated)),
+        ),
+        (
+            "zip-member-whose-deflate64-data-is-cut-short",
+            holding(ZIP_DEFLATED_64, DEFLATE_64_STORED_BLOCK_CUT_SHORT),
+        ),
+        (
+            "zip-member-whose-bzip2-data-is-cut-short",
+            holding(ZIP_BZIP2, &half(bzip2_file(&contents))),
+        ),
+        (
+            "zip-member-whose-implode-data-is-cut-short",
+            holding(ZIP_IMPLODED, IMPLODE_TREES_CUT_SHORT),
+        ),
+    ]
+    .map(|(name, damaged)| DamagedAndWhole {
+        name,
+        damaged,
+        whole: whole.clone(),
+    })
+    .into()
+}
+
+fn ole2_document_holding_compressed(zlib: &[u8]) -> Checked<Vec<u8>> {
+    let mut stream = u32::try_from(clean_contents().len())?
+        .to_le_bytes()
+        .to_vec();
+    stream.extend_from_slice(zlib);
+    Ok(ole2_document(&[Node::stream("Compressed", &stream)]))
+}
+
+fn ole2_document_holding_a_project(dir: &[u8]) -> Vec<u8> {
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &clean_contents()),
+            Node::stream("dir", dir),
+            Node::stream("ThisModule", &compressed(b"rem no macro\r\n")),
+        ],
+    )])
+}
+
+fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), GzipCompression::default());
+    encoder.write_all(&clean_contents())?;
+    let zlib = encoder.finish()?;
+    let whole = ole2_document_holding_compressed(&zlib)?;
+    let dir = dir_stream(
+        "Project",
+        &[Module {
+            name: "ThisModule".to_owned(),
+            source: b"rem no macro\r\n".to_vec(),
+        }],
+    );
+    let whole_project = ole2_document_holding_a_project(&compressed(&dir));
+    Ok(vec![
+        DamagedAndWhole {
+            name: "ole2-compressed-stream-that-does-not-inflate",
+            damaged: ole2_document_holding_compressed(b"\x78\x9cnot zlib data")?,
+            whole: whole.clone(),
+        },
+        DamagedAndWhole {
+            name: "ole2-compressed-stream-cut-short",
+            damaged: ole2_document_holding_compressed(&cut_short_by(zlib.clone(), zlib.len() / 2))?,
+            whole,
+        },
+        DamagedAndWhole {
+            name: "ole2-vba-project-whose-dir-records-are-cut-short",
+            damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir, 3))),
+            whole: whole_project.clone(),
+        },
+        DamagedAndWhole {
+            name: "ole2-vba-project-whose-dir-stream-does-not-decompress",
+            damaged: ole2_document_holding_a_project(b"\x01\x00\xb0\xff"),
+            whole: whole_project,
+        },
+    ])
+}
+
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     let seven_zip = seven_zip_archive(&Archive::new(
@@ -2232,7 +2504,11 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let files = scratch_directory("scan-results-damaged-structure")?;
     let mut damaged = Vec::new();
     let mut whole = Vec::new();
-    for file in damaged_and_whole_files()? {
+    for file in damaged_and_whole_files()?
+        .into_iter()
+        .chain(damaged_and_whole_zip_archives())
+        .chain(damaged_and_whole_ole2_documents()?)
+    {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
             &format!("{}-undamaged", file.name),

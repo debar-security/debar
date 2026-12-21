@@ -121,7 +121,7 @@ impl<'o> Imploded<'o> {
             State::Ended(decoding) => Step::Next(State::Ended(decoding)),
             State::Trees => Step::Next(match self.trees()? {
                 Tree::Read(codes) => State::Coded(Box::new(codes)),
-                Tree::InputEnded => State::Ended(Decoding::Ended),
+                Tree::InputEnded => State::Ended(Decoding::CutShort),
                 Tree::Invalid => State::Ended(Decoding::Failed),
             }),
             State::Copying {
@@ -214,18 +214,18 @@ impl<'o> Imploded<'o> {
 
     fn coded(&mut self, codes: Box<Codes>) -> Result<Step, InputError> {
         let Some(literal) = self.bits.bit()? else {
-            return Ok(Step::Next(State::Ended(Decoding::Ended)));
+            return Ok(Step::Next(State::Ended(Decoding::CutShort)));
         };
         if literal {
             let byte = match &codes.literal {
                 Some(code) => match Self::symbol(code, &mut self.bits)? {
                     Decoded::Symbol(symbol) => u8::try_from(symbol).unwrap_or(0),
-                    Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+                    Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
                     Decoded::NoSuchCode => return Ok(Step::Next(State::Ended(Decoding::Failed))),
                 },
                 None => match self.bits.bits(8)? {
                     Some(byte) => u8::try_from(byte).unwrap_or(0),
-                    None => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+                    None => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
                 },
             };
             self.state = State::Coded(codes);
@@ -237,23 +237,23 @@ impl<'o> Imploded<'o> {
             SMALL_WINDOW_LOW_DISTANCE_BITS
         };
         let Some(low) = self.bits.bits(low_bits)? else {
-            return Ok(Step::Next(State::Ended(Decoding::Ended)));
+            return Ok(Step::Next(State::Ended(Decoding::CutShort)));
         };
         let high = match Self::symbol(&codes.distance, &mut self.bits)? {
             Decoded::Symbol(symbol) => u32::from(symbol),
-            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
             Decoded::NoSuchCode => return Ok(Step::Next(State::Ended(Decoding::Failed))),
         };
         let distance = (high << low_bits | low).saturating_add(1);
         let length = match Self::symbol(&codes.length, &mut self.bits)? {
             Decoded::Symbol(symbol) => symbol,
-            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
             Decoded::NoSuchCode => return Ok(Step::Next(State::Ended(Decoding::Failed))),
         };
         let mut length_value = u32::from(length);
         if length == LONGEST_LENGTH_SYMBOL {
             let Some(more) = self.bits.bits(8)? else {
-                return Ok(Step::Next(State::Ended(Decoding::Ended)));
+                return Ok(Step::Next(State::Ended(Decoding::CutShort)));
             };
             length_value = length_value.saturating_add(more);
         }

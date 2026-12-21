@@ -4,6 +4,7 @@ mod deflate64;
 mod headers;
 mod imploded;
 mod members;
+mod members_left_out;
 mod office_open;
 mod shannon_fano;
 
@@ -55,7 +56,7 @@ impl FormatModule for ZipArchives {
     ) -> Result<HeaderCheck, ModuleError> {
         let record = match local_record_at(from, 0, None, POSITION_OF_A_CHECKED_HEADER)? {
             LocalParse::Unreadable => return Ok(HeaderCheck::Fails),
-            LocalParse::Rejected { entry } => {
+            LocalParse::Rejected { entry, .. } => {
                 entries(entry);
                 return Ok(HeaderCheck::Fails);
             }

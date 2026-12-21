@@ -78,7 +78,7 @@ pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    PartOutcome, Residence, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
     ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;

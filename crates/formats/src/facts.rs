@@ -69,4 +69,5 @@ pub enum Unsupported {
     MachOUniversalBinary,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,
+    WebPageViewsAfterATrustedView,
 }

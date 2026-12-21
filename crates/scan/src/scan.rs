@@ -453,10 +453,11 @@ enum TableExamination {
 }
 
 impl Child {
-    const fn of_part(self) -> Option<PartOutcome> {
+    const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
             Self::Scanned => Some(PartOutcome::Scanned),
-            Self::Trusted => Some(PartOutcome::Trusted),
+            Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
+            Self::Trusted => Some(PartOutcome::TrustedAlone),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
@@ -1319,7 +1320,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 } else {
                     self.part_scanned_or_contained(part)?
                 };
-                run.last_part = child.of_part();
+                run.last_part = child.of_part_in(self.current());
                 if child == Child::Aborted {
                     Flow::Abort
                 } else {

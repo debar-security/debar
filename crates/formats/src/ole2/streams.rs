@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
-use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
@@ -418,13 +417,12 @@ impl<'o> FolderPass<'o> {
         folder: FolderId,
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        let room = context.room_to_produce();
         let work = context.work();
-        let located = match self.located_project(dir, folder, room, &work)? {
+        let located = match self.located_project(dir, folder, context)? {
             ProjectLocation::Located(located) => located,
-            ProjectLocation::NotFound => return Ok(None),
-            ProjectLocation::BeyondTheHeldBytes => {
-                context.reached_silently(Limit::MostProducedBytesHeld);
+            ProjectLocation::LeftOutAndNamed => return Ok(None),
+            ProjectLocation::Damaged => {
+                context.reached_silently(Limit::DamagedStructure);
                 return Ok(None);
             }
         };
@@ -449,23 +447,29 @@ impl<'o> FolderPass<'o> {
         &self,
         dir: StreamChain,
         folder: FolderId,
-        room: u64,
-        work: &WorkMeter,
+        context: &mut ModuleContext,
     ) -> Result<ProjectLocation, InputError> {
-        let held_room = usize::try_from(room).unwrap_or(usize::MAX);
         let Some(dir_stream) = ChainedStream::measured(Rc::clone(&self.sectors), dir)? else {
-            return Ok(ProjectLocation::NotFound);
+            return Ok(ProjectLocation::LeftOutAndNamed);
         };
-        let Some(compressed) = whole_stream(&dir_stream, held_room)? else {
-            return Ok(ProjectLocation::BeyondTheHeldBytes);
+        let Ok(_room_for_the_compressed) = context.charge_or_name_the_limit(dir_stream.length())
+        else {
+            return Ok(ProjectLocation::LeftOutAndNamed);
         };
-        let records = match decompressed(&compressed, held_room, work.clone())? {
+        let compressed = whole_stream(&dir_stream)?;
+        let work = context.work();
+        let mut room_for_the_records = Vec::new();
+        let records = match decompressed(&compressed, work, &mut |bytes| {
+            context
+                .charge_or_name_the_limit(bytes)
+                .map(|charged| room_for_the_records.push(charged))
+        })? {
             Records::Written(records) => records,
-            Records::Unreadable => return Ok(ProjectLocation::NotFound),
-            Records::BeyondTheMostWritten => return Ok(ProjectLocation::BeyondTheHeldBytes),
+            Records::Unreadable => return Ok(ProjectLocation::Damaged),
+            Records::LeftOutUnder(_) => return Ok(ProjectLocation::LeftOutAndNamed),
         };
         let Some(segments) = project_text(&records) else {
-            return Ok(ProjectLocation::NotFound);
+            return Ok(ProjectLocation::Damaged);
         };
         let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
         Ok(ProjectLocation::Located(
@@ -496,20 +500,14 @@ impl<'o> FolderPass<'o> {
 
 enum ProjectLocation {
     Located(Vec<LocatedSegment>),
-    NotFound,
-    BeyondTheHeldBytes,
+    Damaged,
+    LeftOutAndNamed,
 }
 
-fn whole_stream(stream: &ChainedStream<'_>, room: usize) -> Result<Option<Vec<u8>>, InputError> {
-    let Ok(length) = usize::try_from(stream.length()) else {
-        return Ok(None);
-    };
-    if length > room {
-        return Ok(None);
-    }
-    let mut bytes = vec![0u8; length];
+fn whole_stream(stream: &ChainedStream<'_>) -> Result<Vec<u8>, InputError> {
+    let mut bytes = vec![0u8; usize::try_from(stream.length()).unwrap_or(usize::MAX)];
     stream.read_at(0, &mut bytes)?;
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 fn most_storage_levels(context: &ModuleContext) -> u32 {
@@ -559,9 +557,14 @@ fn inflated_stream<'o>(
         });
     }
     match inflation {
-        Inflation::Failed => return Ok(()),
-        Inflation::Kept => pending.push_back(child(PartBytes::Kept(production.finished()))),
+        Inflation::Failed => {
+            context.reached_silently(Limit::DamagedStructure);
+            return Ok(());
+        }
+        Inflation::InPart => context.reached_silently(Limit::DamagedStructure),
+        Inflation::Whole => {}
     }
+    pending.push_back(child(PartBytes::Kept(production.finished())));
     Ok(())
 }
 

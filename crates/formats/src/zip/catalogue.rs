@@ -13,6 +13,7 @@ use crate::zip::headers::{
     CentralParse, DeclaredSizes, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record,
     central_record_at, local_record_at,
 };
+use crate::zip::members_left_out::named_as_left_out;
 
 const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
 const END_RECORD_LENGTH: u64 = 22;
@@ -104,7 +105,7 @@ impl Catalogue {
                 }
                 Phase::OrderingTheCentralRecords => self.order_the_central_records(),
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
-                Phase::MergingFoundRecords => self.merge_found_records(),
+                Phase::MergingFoundRecords => self.merge_found_records(context),
                 Phase::Finished => {
                     let records =
                         std::mem::replace(&mut self.records, ChargedList::within(&self.memory));
@@ -142,8 +143,10 @@ impl Catalogue {
         self.pending.push_back(Indexed::Entry(entry));
         let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
             LocalParse::Unreadable => Record::UNREAD,
-            LocalParse::Rejected { entry } => {
+            LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
+                self.pending
+                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
                 Record::UNREAD
             }
             LocalParse::Accepted { entry, record } => {
@@ -247,7 +250,7 @@ impl Catalogue {
                 return Ok(());
             }
             if start > end {
-                self.records.clear();
+                self.leave_every_member_out(context);
                 self.phase = Phase::Finished;
                 return Ok(());
             }
@@ -262,8 +265,10 @@ impl Catalogue {
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
         let resume_at = match local_record_at(object, candidate, lent, position)? {
             LocalParse::Unreadable => candidate.saturating_add(1),
-            LocalParse::Rejected { entry } => {
+            LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
+                self.pending
+                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
                 candidate.saturating_add(1)
             }
             LocalParse::Accepted { entry, record } => {
@@ -293,7 +298,12 @@ impl Catalogue {
         Ok(())
     }
 
-    fn merge_found_records(&mut self) {
+    fn leave_every_member_out(&mut self, context: &mut ModuleContext) {
+        context.reached_silently(Limit::DamagedStructure);
+        self.records.clear();
+    }
+
+    fn merge_found_records(&mut self, context: &mut ModuleContext) {
         if let Some(retained) = self.retained.take() {
             self.records.remove_range(retained.confirmed, retained.end);
         }
@@ -306,7 +316,7 @@ impl Catalogue {
         ) {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
-            self.records.clear();
+            self.leave_every_member_out(context);
         }
         self.phase = Phase::Finished;
     }

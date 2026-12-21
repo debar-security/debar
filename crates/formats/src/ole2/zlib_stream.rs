@@ -14,7 +14,8 @@ const OUTPUT_BUFFER_BYTES: u64 = 8192;
 
 pub enum Inflation {
     Failed,
-    Kept,
+    InPart,
+    Whole,
 }
 
 pub fn inflate(
@@ -62,7 +63,12 @@ pub fn inflate(
             Extent::Whole
         }
     };
-    Ok((Inflation::Kept, extent))
+    let inflation = if stream.failed || stream.cut_short {
+        Inflation::InPart
+    } else {
+        Inflation::Whole
+    };
+    Ok((inflation, extent))
 }
 
 struct Stream<'o> {
@@ -74,6 +80,7 @@ struct Stream<'o> {
     produced: u64,
     most_produced: u64,
     ended: bool,
+    cut_short: bool,
     failed: bool,
 }
 
@@ -88,6 +95,7 @@ impl<'o> Stream<'o> {
             produced: 0,
             most_produced,
             ended: false,
+            cut_short: false,
             failed: false,
         }
     }
@@ -106,6 +114,7 @@ impl<'o> Stream<'o> {
                 && !self.decoder.holds_output()
             {
                 self.ended = true;
+                self.cut_short = true;
                 break;
             }
             let (Some(input), Some(output)) =
@@ -127,7 +136,11 @@ impl<'o> Stream<'o> {
                 .charge_decoded(usize::try_from(made).unwrap_or(usize::MAX))?;
             match outcome {
                 Inflated::Progressed => {}
-                Inflated::Ended | Inflated::Stalled => self.ended = true,
+                Inflated::Ended => self.ended = true,
+                Inflated::Stalled => {
+                    self.ended = true;
+                    self.cut_short = true;
+                }
                 Inflated::WorkSpent => return Err(InputError::WorkSpent),
                 Inflated::Corrupt => {
                     self.ended = true;
