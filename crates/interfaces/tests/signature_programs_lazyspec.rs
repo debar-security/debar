@@ -23,14 +23,15 @@ use debar_image::{
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
-    Limit, Limits, Matching, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanReport, ScanSettings,
-    ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
+    Limit, Limits, Matching, ObjectSteps, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanReport,
+    ScanSettings, ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
 };
 use serde_json::{Value, json};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const RETYPING_MARK: &[u8] = b"<html>";
+const PDF_RETYPING_MARK: &[u8] = b"PDF-RETYPING-MARK";
 const INERT_TRIGGERED_PROGRAM: &str = "inert-triggered.cbc";
 const INERT_TRIGGER_MARK: &[u8] = b"INERT-RUN-MARK";
 const TRIGGERED_PROGRAM: &str = "3986187.cbc";
@@ -217,18 +218,35 @@ fn builder_with_kinds() -> ImageBuilder {
             }),
         })
         .unwrap();
-    for (kind, recognising_types, retypes) in [
-        (ObjectKind::Pdf, true, Vec::new()),
-        (ObjectKind::Html, false, vec![ObjectKind::Pdf]),
-        (ObjectKind::Text, false, Vec::new()),
-        (ObjectKind::BinaryData, false, Vec::new()),
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(PDF_RETYPING_MARK),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Pdf,
+                required: None,
+            }),
+        })
+        .unwrap();
+    for (kind, priority, recognising_types, retypes) in [
+        (ObjectKind::Pdf, 1, true, vec![ObjectKind::Text]),
+        (ObjectKind::Html, 2, false, vec![ObjectKind::Pdf]),
+        (ObjectKind::Text, 0, true, Vec::new()),
+        (ObjectKind::BinaryData, 0, false, Vec::new()),
+        (ObjectKind::Untyped, 0, false, Vec::new()),
     ] {
         builder.describe_object_kind(
             kind,
             KindDescription {
                 format_name: format!("{kind:?}"),
                 groups: vec![GENERIC],
-                recognition: RecognitionRank::default(),
+                recognition: RecognitionRank {
+                    priority,
+                    ..RecognitionRank::default()
+                },
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
                     recognising_types,
@@ -437,9 +455,9 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
 }
 
 #[test]
-fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomplete_naming_the_program_unless_it_is_inert()
+fn a_hook_program_with_no_trigger_leaves_every_object_whose_scan_reaches_its_hook_incomplete_naming_the_program_unless_it_is_inert()
  {
-    let requirement = "A Hook Program With No Trigger Leaves Every Object Of Its Hook's Kind Incomplete, Naming The Program, Unless It Is Inert";
+    let requirement = "A Hook Program With No Trigger Leaves Every Object Whose Scan Reaches Its Hook Incomplete, Naming The Program, Unless It Is Inert";
     let image = image_with(&[
         triggerless(TRIGGERLESS_HOOK_PROGRAM, false),
         triggerless(INERT_HOOK_PROGRAM, true),
@@ -488,6 +506,21 @@ fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomple
         "{requirement}: a PDF its full scan retypes is still an object of the hook's kind: {line}"
     );
 
+    let mut retyped_to_a_pdf = file_holding(&[]);
+    retyped_to_a_pdf.resize(2048, b' ');
+    retyped_to_a_pdf.extend_from_slice(PDF_RETYPING_MARK);
+    retyped_to_a_pdf.extend_from_slice(UNRELATED_TEXT);
+    let scanned = Scanned::of(&image, &retyped_to_a_pdf);
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: text its full scan retypes to a PDF does not reach the PDF hook: {line}"
+    );
+    assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+
+    a_raw_only_scan_reaches_no_hook(requirement);
+
     let scanned = Scanned::of(&image, &file_holding(&[]));
     let line = scanned.native_line();
     assert_eq!(
@@ -506,6 +539,35 @@ fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomple
         "{requirement}: an inert program is never named: {}",
         scanned.native_line()
     );
+}
+
+fn a_raw_only_scan_reaches_no_hook(requirement: &str) {
+    let raw_only = ScanSettings {
+        object_steps: ObjectSteps::RawOnly,
+        ..ScanSettings::default()
+    };
+    let every_hook = image_with(&[triggerless(TRIGGERLESS_HOOK_PROGRAM, false)]);
+    let every_hook = Image::open(&every_hook).unwrap();
+    for (case, file) in [
+        ("a PDF", pdf_holding(&[])),
+        (
+            "a PDF holding a hook program's trigger",
+            pdf_holding(&[HOOK_MARK]),
+        ),
+        (
+            "a file holding the trigger of a hook on every object",
+            file_holding(&[EVERY_OBJECT_HOOK_MARK]),
+        ),
+    ] {
+        let scanned = Scanned::under(&every_hook, &file, &raw_only);
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NothingFound,
+            "{requirement}: a raw-only scan of {case} reaches no hook: {line}"
+        );
+        assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
+    }
 }
 
 const STRONG_MARK: &[u8] = b"STRONG-PROGRAM-MARK";
