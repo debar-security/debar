@@ -184,6 +184,7 @@ pub struct ObjectTable {
     refused_for_memory: bool,
 }
 
+#[cfg(test)]
 impl Default for ObjectTable {
     fn default() -> Self {
         Self::within(&BoundedMemory::bounded_by(None))

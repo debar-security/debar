@@ -10,12 +10,16 @@ use crate::pulled::{Pull, Reading};
 
 const READINGS: usize = 2;
 const HISTORY_KEPT_BYTES: usize = 64 * 1024;
+const READ_IN_PIECES_OF: usize = 64 * 1024;
+const LARGEST_PULL_BYTES: usize = 2 * MOST_OUTPUT_PER_STEP;
+const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
 pub const LARGEST_READING_HELD_BYTES: usize = held_by_a_reading_through(MOST_FILTERS);
 
 const fn held_by_a_reading_through(filters: usize) -> usize {
     held_by_a_chain_of(filters)
         .saturating_add(HISTORY_KEPT_BYTES)
-        .saturating_add(MOST_OUTPUT_PER_STEP)
+        .saturating_add(READ_IN_PIECES_OF)
+        .saturating_add(2 * LARGEST_PULL_BYTES)
 }
 
 pub struct DecodedAgain<'o> {
@@ -49,6 +53,20 @@ impl<'o> DecodedAgain<'o> {
             decodings_started: Cell::new(0),
             reading_memory: reading_memory.clone(),
         }
+    }
+
+    pub fn held_by_its_entry(&self) -> usize {
+        RC_COUNTS_BYTES
+            .saturating_add(size_of::<Self>())
+            .saturating_add(self.filters.capacity().saturating_mul(size_of::<Filter>()))
+            .saturating_add(READINGS.saturating_mul(size_of::<Forward<'_>>()))
+            .saturating_add(RC_COUNTS_BYTES)
+            .saturating_add(
+                self.window
+                    .retry_points
+                    .len()
+                    .saturating_mul(size_of::<Option<u64>>()),
+            )
     }
 
     pub fn release_reading(&self) {
@@ -112,7 +130,15 @@ impl ObjectBytes for DecodedAgain<'_> {
         let mut readings = self.readings.borrow_mut();
         let chosen = self.reading_for(&mut readings, offset);
         let mut reading = readings.remove(chosen);
-        let read = reading.read(offset, into, self.length);
+        let mut read = Ok(());
+        let mut at = offset;
+        for piece in into.chunks_mut(READ_IN_PIECES_OF) {
+            read = reading.read(at, piece, self.length);
+            if read.is_err() {
+                break;
+            }
+            at = at.saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+        }
         if reading.kept_within.is_some() {
             readings.push(reading);
         }
@@ -129,8 +155,10 @@ impl Forward<'_> {
     fn read(&mut self, offset: u64, into: &mut [u8], measured: u64) -> Result<(), InputError> {
         let end = offset.saturating_add(u64::try_from(into.len()).unwrap_or(u64::MAX));
         self.forget_before(offset);
+        let mut pulled = Vec::new();
         while self.end() < end {
-            if !self.decoding.pull(&mut self.decoded)? {
+            pulled.clear();
+            if !self.decoding.pull(&mut pulled)? {
                 return Err(InputError::ChangedWhileScanned(
                     FileChange::ProducedAgainAtAnotherLength {
                         measured,
@@ -138,6 +166,8 @@ impl Forward<'_> {
                     },
                 ));
             }
+            self.decoded.reserve_exact(pulled.len());
+            self.decoded.extend_from_slice(&pulled);
             self.forget_before(offset);
         }
         let from = usize::try_from(offset.saturating_sub(self.start)).unwrap_or(usize::MAX);
