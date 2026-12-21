@@ -14,6 +14,7 @@ use debar_platform::filesystem::{
 use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
+use debar_platform::walk::WalkRules;
 use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ReadAhead, ScanSettings,
     ScanTime, SignaturePrograms, UnsignedPrograms,
@@ -35,9 +36,9 @@ use crate::settings_table::{
     DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
     DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS, DEFAULT_LARGEST_IMAGE_COPIED,
     DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
-    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
-    settings_table,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, DEFAULT_WALK_ENTRIES, ENVIRONMENT_PREFIX,
+    LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR,
+    Setting, SettingId, settings_table,
 };
 
 #[doc(hidden)]
@@ -45,7 +46,7 @@ use crate::settings_table::{
 pub struct CommandSettings {
     pub output_format: OutputFormat,
     pub scans_at_once: Threads,
-    pub deepest_level: u64,
+    pub walk_rules: WalkRules,
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
@@ -88,7 +89,21 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::MemoryBudget, Value::Amount(amount)) => command.memory_budget = amount.limit(),
-        (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
+        (SettingId::WalkDepth, Value::Count(levels)) => command.walk_rules.deepest_level = levels,
+        (SettingId::WalkEntries, Value::Amount(amount)) => {
+            command.walk_rules.most_entries = amount.limit();
+        }
+        (SettingId::WalkOneFilesystem, Value::Switch(on)) => command.walk_rules.one_filesystem = on,
+        (SettingId::WalkFollowFileLinks, Value::Switch(on)) => {
+            command.walk_rules.follow_file_links = on;
+        }
+        (SettingId::WalkFollowDirectoryLinks, Value::Switch(on)) => {
+            command.walk_rules.follow_directory_links = on;
+        }
+        (SettingId::WalkExclude, Value::ExcludedPaths(excluded)) => {
+            command.walk_rules.excluded = Some(excluded);
+        }
+        (SettingId::WalkExclude, Value::Absent) => command.walk_rules.excluded = None,
         (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
         (SettingId::ImageCopyDirectory, Value::Path(path)) => {
             command.image_copy_directory = path;
@@ -114,6 +129,11 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
@@ -138,7 +158,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::ExcludedPaths(_),
         )
         | (
             SettingId::FileSize
@@ -302,6 +323,11 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillMode
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
@@ -464,6 +490,11 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
@@ -1140,7 +1171,14 @@ impl EffectiveSettings {
         let mut command = CommandSettings {
             output_format: OutputFormat::Auto,
             scans_at_once: Threads::Auto,
-            deepest_level: DEFAULT_WALK_DEPTH,
+            walk_rules: WalkRules {
+                deepest_level: DEFAULT_WALK_DEPTH,
+                most_entries: Some(DEFAULT_WALK_ENTRIES),
+                one_filesystem: false,
+                follow_file_links: false,
+                follow_directory_links: false,
+                excluded: None,
+            },
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
@@ -1266,7 +1304,8 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::Path(_)
         | Value::Absent
         | Value::Versions(_)
-        | Value::Moment(_) => None,
+        | Value::Moment(_)
+        | Value::ExcludedPaths(_) => None,
     }
 }
 
@@ -1525,13 +1564,19 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::ExcludedPaths(_),
         )
         | (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::MemoryBudget
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
@@ -1622,7 +1667,8 @@ mod tests {
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::WebAddresses(_)
-                | Value::WebAddress(_) => continue,
+                | Value::WebAddress(_)
+                | Value::ExcludedPaths(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

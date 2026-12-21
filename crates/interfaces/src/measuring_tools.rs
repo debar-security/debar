@@ -368,7 +368,8 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::SpillMode(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
-                | Value::DiskSpace(_) => None,
+                | Value::DiskSpace(_)
+                | Value::ExcludedPaths(_) => None,
             }
         }
         _ => Some((ValidityMoment::ScanTime, options)),

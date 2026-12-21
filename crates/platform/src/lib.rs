@@ -5,6 +5,7 @@ pub mod command_line;
 mod descriptor_passing;
 pub mod directory;
 mod directory_descriptor;
+mod directory_listing;
 mod directory_trust;
 mod effective_user;
 pub mod filesystem;

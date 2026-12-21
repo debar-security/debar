@@ -169,6 +169,11 @@ pub enum SettingId {
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
+    WalkEntries,
+    WalkOneFilesystem,
+    WalkFollowFileLinks,
+    WalkFollowDirectoryLinks,
+    WalkExclude,
     SpillDirectory,
     SpillSpace,
     SpillMode,
@@ -285,6 +290,8 @@ fn environment_word(word: &str) -> String {
 
 pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
+pub const DEFAULT_WALK_ENTRIES: u64 = 10_000_000;
+
 const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
@@ -301,7 +308,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 83] {
+pub fn settings_table() -> [Setting; 88] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1069,6 +1076,65 @@ pub fn settings_table() -> [Setting; 83] {
             bound: Bound::Ceiling {
                 bounds: "the directories a walk holds open at once, one for each level",
                 sizing: "each level holds two open file descriptors and a directory buffer of a few KiB",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkEntries,
+            scope: Scope::Walk,
+            setting: "entries",
+            kind: Kind::Count {
+                unit: "entries",
+                default: Amount::Bounded(DEFAULT_WALK_ENTRIES),
+            },
+            does: "The most directory entries one walk lists, counting every entry of every directory it reads; once it has, each directory it is inside and each path named and not yet walked gets an error record naming this setting, and the walk ends.",
+            bound: Bound::Ceiling {
+                bounds: "the entries one walk lists, so no directory holding millions of entries, and no tree of them, keeps a walk going without end",
+                sizing: "each entry costs a few system calls, and a record when it is skipped; memory does not grow with it, as a walk holds one entry of each open directory at a time",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkOneFilesystem,
+            scope: Scope::Walk,
+            setting: "one-filesystem",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk stays on the filesystem of the path named; when true, a file or directory on another filesystem, such as one mounted inside the tree, is neither opened nor entered, and gets a skipped record with the reason `other-filesystem`.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowFileLinks,
+            scope: Scope::Walk,
+            setting: "follow-file-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a file, and scans that file under the link's path; when false, the link gets a skipped record with the reason `link`. A link named on the command line is always followed. Leave it false for a tree others can write in: a link there can point the walk at any file this user may read.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowDirectoryLinks,
+            scope: Scope::Walk,
+            setting: "follow-directory-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a directory, and walks it under the link's path; when false, the link gets a skipped record with the reason `link`. A directory the walk is already inside, reached through a link or a bind mount, is never entered again, and gets a skipped record with the reason `loop`. A link named on the command line is always followed. Leave it false for a tree others can write in: a link there can point the walk at any directory this user may read.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkExclude,
+            scope: Scope::Walk,
+            setting: "exclude",
+            kind: Kind::ExcludedPaths,
+            does: "A regular expression; a file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            bound: Bound::Ceiling {
+                bounds: "the paths a walk reaches",
+                sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
