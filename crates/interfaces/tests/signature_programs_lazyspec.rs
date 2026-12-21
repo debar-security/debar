@@ -18,8 +18,8 @@ use debar_image::{
     OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
-    SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules, Width,
-    build_program_section,
+    SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding, TypingRules,
+    Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -40,6 +40,18 @@ const TRIGGER_MARK: &[u8] = b"PROGRAM-TRIGGER-MARK";
 const HOOK_MARK: &[u8] = b"HOOK-PROGRAM-MARK";
 const EVERY_OBJECT_HOOK_PROGRAM: &str = "before-classification-hook.cbc";
 const EVERY_OBJECT_HOOK_MARK: &[u8] = b"EVERY-OBJECT-HOOK-MARK";
+const VIEW_HOOK_PROGRAM: &str = "view-hook.cbc";
+const VIEW_HOOK_MARK: &[u8] = b"needleinview";
+const PDF_VIEW_HOOK_PROGRAM: &str = "pdf-view-hook.cbc";
+const TEXT_ONLY_ITS_VIEW_HOLDS_THE_MARK_OF: &[u8] = b"some NeedleInView text\n";
+const MACH_O_HOOK_PROGRAM: &str = "mach-o-hook.cbc";
+const MACH_O_HOOK_MARK: &[u8] = b"UNIVERSAL-HEADER-MARK";
+const WINDOWS_EXECUTABLE_MAGIC: &[u8] = b"MZ";
+const ELF_MAGIC: &[u8] = b"\x7fELF";
+const MACH_O_MAGIC: &[u8] = b"\xce\xfa\xed\xfe";
+const MACH_O_UNIVERSAL_MAGIC: &[u8] = b"\xca\xfe\xba\xbe";
+const SLICE_AT: u32 = 4096;
+const TEXT_PIECE_LENGTH: u32 = 131_072;
 const UNRELATED_TEXT: &[u8] = b"text no signature looks for\n";
 const PDF_MAGIC: &[u8] = b"%PDF-";
 const TRIGGERLESS_HOOK_PROGRAM: &str = "3986206.cbc";
@@ -186,6 +198,24 @@ fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
         LogicalOutcome::RunProgram(inert_triggered),
         INERT_TRIGGER_MARK,
     );
+    for (identifier, kind, mark) in [
+        (
+            VIEW_HOOK_PROGRAM,
+            ProgramKind::BeforeClassification,
+            VIEW_HOOK_MARK,
+        ),
+        (PDF_VIEW_HOOK_PROGRAM, ProgramKind::Pdf, VIEW_HOOK_MARK),
+        (
+            MACH_O_HOOK_PROGRAM,
+            ProgramKind::MachOUnpacker,
+            MACH_O_HOOK_MARK,
+        ),
+    ] {
+        let hook = builder
+            .add_signature_program(program(identifier, kind))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::HookTriggered(hook), mark);
+    }
     for hook in triggerless_hooks {
         builder.add_signature_program(hook.clone()).unwrap();
     }
@@ -204,7 +234,18 @@ fn builder_with_kinds() -> ImageBuilder {
         entries_beyond_the_reference: 0,
         recognition_beyond_the_reference: None,
     });
-    builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: TEXT_PIECE_LENGTH,
+    });
+    for (magic, kind) in [
+        (PDF_MAGIC, ObjectKind::Pdf),
+        (WINDOWS_EXECUTABLE_MAGIC, ObjectKind::WindowsExecutable),
+        (ELF_MAGIC, ObjectKind::Elf),
+        (MACH_O_MAGIC, ObjectKind::MachO),
+        (MACH_O_UNIVERSAL_MAGIC, ObjectKind::MachOUniversal),
+    ] {
+        builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+    }
     builder
         .add_pattern_signature(&PatternSignature {
             group: RECOGNITION,
@@ -237,6 +278,10 @@ fn builder_with_kinds() -> ImageBuilder {
         (ObjectKind::Text, 0, true, Vec::new()),
         (ObjectKind::BinaryData, 0, false, Vec::new()),
         (ObjectKind::Untyped, 0, false, Vec::new()),
+        (ObjectKind::WindowsExecutable, 0, false, Vec::new()),
+        (ObjectKind::Elf, 0, false, Vec::new()),
+        (ObjectKind::MachO, 0, false, Vec::new()),
+        (ObjectKind::MachOUniversal, 0, false, Vec::new()),
     ] {
         builder.describe_object_kind(
             kind,
@@ -356,6 +401,108 @@ fn a_program_a_setting_switched_off_is_named_with_cause_setting(
     );
 }
 
+fn web_page_holding(text: &[u8]) -> Vec<u8> {
+    let mut page = b"<html><body>".to_vec();
+    page.extend_from_slice(text);
+    page.extend_from_slice(b"</body></html>\n");
+    page
+}
+
+fn thin_mach_o() -> Vec<u8> {
+    let mut file = MACH_O_MAGIC.to_vec();
+    for field in [7u32, 3, 2, 0, 0, 0] {
+        file.extend_from_slice(&field.to_le_bytes());
+    }
+    file.resize(128, 0);
+    file
+}
+
+fn universal_mach_o(slice_at: u32, after_the_header: &[u8]) -> Vec<u8> {
+    let slice = thin_mach_o();
+    let mut file = MACH_O_UNIVERSAL_MAGIC.to_vec();
+    let slice_length = u32::try_from(slice.len()).unwrap();
+    for field in [1u32, 7, 3, slice_at, slice_length, 0] {
+        file.extend_from_slice(&field.to_be_bytes());
+    }
+    file.extend_from_slice(after_the_header);
+    file.resize(usize::try_from(SLICE_AT).unwrap(), 0);
+    if slice_at == SLICE_AT {
+        file.extend_from_slice(&slice);
+    }
+    file
+}
+
+const PAST_THE_FILES_END: u32 = 0x10_0000;
+
+fn not_run(program: &str) -> Value {
+    json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": program,
+        "cause": "not-built",
+    })
+}
+
+fn programs_named(scanned: &Scanned) -> Vec<String> {
+    scanned.native_line()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["what"] == "signature-program")
+        .map(|finding| finding["program"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn a_hook_program_is_named_when_its_trigger_matches_only_in_a_view(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let text = file_holding(&[TEXT_ONLY_ITS_VIEW_HOLDS_THE_MARK_OF]);
+    let page = web_page_holding(TEXT_ONLY_ITS_VIEW_HOLDS_THE_MARK_OF);
+    for (case, file) in [("a text's", &text), ("a web page's", &page)] {
+        assert!(
+            !file
+                .windows(VIEW_HOOK_MARK.len())
+                .any(|window| window == VIEW_HOOK_MARK)
+        );
+        let scanned = Scanned::of(image, file);
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: the trigger of a hook the owner reaches matches only in {case} view: {line}"
+        );
+        assert_eq!(
+            line["findings"],
+            json!([not_run(VIEW_HOOK_PROGRAM)]),
+            "{requirement}: only the hook the view's owner reaches, in {case} view: {line}"
+        );
+    }
+}
+
+fn a_mach_o_hook_program_is_named_when_its_trigger_matches_in_a_universal_binary(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    for (case, slice_at) in [
+        ("no slice inside the file", PAST_THE_FILES_END),
+        ("a valid slice", SLICE_AT),
+    ] {
+        let scanned = Scanned::of(image, &universal_mach_o(slice_at, MACH_O_HOOK_MARK));
+        assert_eq!(
+            programs_named(&scanned),
+            [MACH_O_HOOK_PROGRAM],
+            "{requirement}: a trigger in the header of a universal binary with {case}: {}",
+            scanned.native_line()
+        );
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: {case}"
+        );
+    }
+}
+
 #[test]
 fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_naming_the_program() {
     let requirement = "A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program";
@@ -429,6 +576,11 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
     );
 
     a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(&image, requirement);
+    a_hook_program_is_named_when_its_trigger_matches_only_in_a_view(&image, requirement);
+    a_mach_o_hook_program_is_named_when_its_trigger_matches_in_a_universal_binary(
+        &image,
+        requirement,
+    );
     a_program_a_setting_switched_off_is_named_with_cause_setting(&image, requirement);
 
     for (case, marks) in [
@@ -520,6 +672,7 @@ fn a_hook_program_with_no_trigger_leaves_every_object_whose_scan_reaches_its_hoo
     assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
 
     a_raw_only_scan_reaches_no_hook(requirement);
+    each_kind_reaches_its_own_hooks_and_the_one_for_every_object(requirement);
 
     let scanned = Scanned::of(&image, &file_holding(&[]));
     let line = scanned.native_line();
@@ -558,6 +711,14 @@ fn a_raw_only_scan_reaches_no_hook(requirement: &str) {
             "a file holding the trigger of a hook on every object",
             file_holding(&[EVERY_OBJECT_HOOK_MARK]),
         ),
+        (
+            "a universal Mach-O binary",
+            universal_mach_o(SLICE_AT, MACH_O_HOOK_MARK),
+        ),
+        (
+            "a text whose view holds the trigger of a hook on every object",
+            file_holding(&[TEXT_ONLY_ITS_VIEW_HOLDS_THE_MARK_OF]),
+        ),
     ] {
         let scanned = Scanned::under(&every_hook, &file, &raw_only);
         let line = scanned.native_line();
@@ -567,6 +728,60 @@ fn a_raw_only_scan_reaches_no_hook(requirement: &str) {
             "{requirement}: a raw-only scan of {case} reaches no hook: {line}"
         );
         assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
+    }
+}
+
+fn each_kind_reaches_its_own_hooks_and_the_one_for_every_object(requirement: &str) {
+    let hooks = [
+        ("after-unpacking", ProgramKind::ExecutableUnpacker),
+        ("every-executable", ProgramKind::EveryExecutable),
+        ("pdf", ProgramKind::Pdf),
+        ("elf", ProgramKind::ElfUnpacker),
+        ("mach-o", ProgramKind::MachOUnpacker),
+        ("every-object", ProgramKind::BeforeClassification),
+    ]
+    .map(|(identifier, kind)| SignatureProgram {
+        triggered: false,
+        ..program(identifier, kind)
+    });
+    let image = image_with(&hooks);
+    let image = Image::open(&image).unwrap();
+    let starting_with = |magic: &[u8]| [magic, &[0; 256]].concat();
+    for (case, file, reached) in [
+        (
+            "a Windows executable",
+            starting_with(WINDOWS_EXECUTABLE_MAGIC),
+            vec!["after-unpacking", "every-executable"],
+        ),
+        ("a PDF", pdf_holding(&[]), vec!["pdf"]),
+        ("an ELF file", starting_with(ELF_MAGIC), vec!["elf"]),
+        ("a Mach-O file", thin_mach_o(), vec!["mach-o"]),
+        (
+            "a universal Mach-O binary with no slice inside the file",
+            universal_mach_o(PAST_THE_FILES_END, b""),
+            vec!["mach-o"],
+        ),
+        (
+            "a universal Mach-O binary with a valid slice",
+            universal_mach_o(SLICE_AT, b""),
+            vec!["mach-o"],
+        ),
+        ("a text", file_holding(&[]), vec![]),
+        ("a web page", web_page_holding(UNRELATED_TEXT), vec![]),
+        ("binary data", vec![0; 256], vec![]),
+    ] {
+        let scanned = Scanned::of(&image, &file);
+        let mut expected = reached;
+        expected.push("every-object");
+        let mut named = programs_named(&scanned);
+        named.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(named, expected, "{requirement}: the hooks {case} reaches");
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: {case}"
+        );
     }
 }
 

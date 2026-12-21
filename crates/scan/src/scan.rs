@@ -858,8 +858,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(refused);
         }
         let of = self.current().id;
+        let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes);
         self.current_mut().kind = Some(matched_as);
+        self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
         let flow = match self.pass(
             GroupSelection::ForKind(matched_as),
@@ -2690,7 +2692,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_reaches_the_hook_of(&self, program: &IndexedProgram<'_>) -> bool {
         self.current()
             .hooks_reached_as
-            .is_some_and(|kind| program.kind.hooks_into(Some(kind)))
+            .is_some_and(|kind| program.kind.hooks_into(kind))
     }
 
     fn record_triggerless_hooks_left_unrun(&mut self) {
