@@ -11,6 +11,8 @@ pub trait Searchable {
 
     fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>);
 
+    fn count_an_object_read(&self);
+
     fn byte_or_nul(&self, at: u64) -> u8 {
         self.byte(at).unwrap_or(0)
     }
@@ -28,6 +30,8 @@ pub trait Searchable {
 }
 
 impl Searchable for [u8] {
+    fn count_an_object_read(&self) {}
+
     fn length(&self) -> u64 {
         u64::try_from(self.len()).unwrap_or(u64::MAX)
     }
