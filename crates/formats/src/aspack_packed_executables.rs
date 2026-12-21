@@ -5,7 +5,7 @@ mod decompressor;
 mod entry;
 
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::aspack_packed_executables::blocks::{Walk, walked};
 use crate::aspack_packed_executables::codes::Undecoded;
@@ -19,7 +19,7 @@ use crate::packed_executables::rebuilt_executable::{
     RebuiltSection, SectionPlacement, rebuilt_headers,
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
-use crate::packed_executables::working_image::WorkingImage;
+use crate::packed_executables::working_image::{Loading, WorkingImage};
 
 const LARGEST_IMAGE: u64 = 1 << 30;
 const PACKER_SECTIONS: usize = 2;
@@ -74,7 +74,7 @@ pub fn aspack_attempt<'o>(
         return Ok(AspackAttempt::NotUnpacked);
     };
     let mut image = WorkingImage::zeroed(length, object);
-    if !loaded(object, &layout.sections, &mut image)? {
+    if !loaded(&layout.sections, &mut image)? {
         return Ok(AspackAttempt::NotUnpacked);
     }
     let unpacked = unpacked(&mut image, layout, version, context, &object.work());
@@ -123,23 +123,20 @@ fn image_length(sections: &[PackingSection]) -> u64 {
 }
 
 fn loaded(
-    object: &Object<'_>,
     sections: &[PackingSection],
     image: &mut WorkingImage<'_, '_>,
 ) -> Result<bool, InputError> {
     for section in sections.iter().filter(|section| section.length != 0) {
-        let place = usize::try_from(section.virtual_address)
-            .ok()
-            .zip(usize::try_from(section.length).ok())
-            .and_then(|(start, length)| {
-                image.bytes_mut().get_mut(start..start.checked_add(length)?)
-            });
-        let Some(place) = place else {
+        let (Ok(at), Ok(length)) = (
+            usize::try_from(section.virtual_address),
+            usize::try_from(section.length),
+        ) else {
             return Ok(false);
         };
-        object.read_at(u64::from(section.start), place)?;
-        if image.charge(u64::from(section.length)).is_none() {
-            break;
+        match image.loaded_from_the_object(u64::from(section.start), at, length)? {
+            Loading::Loaded => {}
+            Loading::OutsideTheImage => return Ok(false),
+            Loading::WorkRanOut => break,
         }
     }
     Ok(true)
@@ -214,11 +211,13 @@ fn child<'o>(
         &sections,
         SectionPlacement::AsGiven,
     ) else {
-        object.charge_decoded(image.len())?;
-        return Ok(Some(unpacked_child(&[Piece::Bytes(image)], context)?));
+        return Ok(Some(unpacked_child(
+            object,
+            &[Piece::Bytes(image)],
+            context,
+        )?));
     };
     let mut pieces = vec![Piece::Bytes(&headers.headers)];
-    let mut written = headers.headers.len();
     for (section, &padding) in sections.iter().zip(&headers.paddings) {
         let data = usize::try_from(section.address)
             .ok()
@@ -227,10 +226,8 @@ fn child<'o>(
         let Some(data) = data else {
             return Ok(None);
         };
-        written = written.saturating_add(data.len()).saturating_add(padding);
         pieces.push(Piece::Bytes(data));
         pieces.push(Piece::Zeros(padding));
     }
-    object.charge_decoded(written)?;
-    Ok(Some(unpacked_child(&pieces, context)?))
+    Ok(Some(unpacked_child(object, &pieces, context)?))
 }
