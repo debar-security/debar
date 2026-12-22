@@ -4,14 +4,12 @@ use debar_platform::input::InputError;
 use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
 use crate::pdf::ciphers::{DecipheredSource, Deciphering};
+use crate::pdf::script_walk::ScriptWalk;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::string_values::unescaped_into;
-use crate::pdf::tokens::{dictionary_value, hex_pair, next_object};
+use crate::pdf::tokens::hex_pair;
 use crate::pulled::Pull;
 
-const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
-const SCRIPT_KEY: &[u8] = b"/JS";
-const SHORTEST_HEX_STRING: i64 = 3;
 const SCRIPT_BYTES_PER_WRITE: u64 = 64 * 1024;
 const DECIPHERED_BYTES_BEYOND_WHAT_IS_WRITTEN: u64 = 32;
 
@@ -33,11 +31,11 @@ pub fn scripts_written<T: Searchable + ?Sized>(
         ScriptStrings::AsStored => None,
         ScriptStrings::Decrypted(deciphering, work) => Some((deciphering, work)),
     };
-    let mut walk = ScriptWalk::new(start, size, deciphering.is_some());
+    let mut walk = ScriptWalk::new(text, start, size, deciphering.is_some());
     let mut length = 0u64;
     let mut admitting = true;
     let mut piece_bytes = Vec::new();
-    while let Some(piece) = walk.next_piece(text) {
+    while let Some(piece) = walk.next_piece() {
         admitting = admitted(length) && admitting;
         if !admitting {
             continue;
@@ -181,195 +179,4 @@ impl<T: Searchable + ?Sized> Pull for StringBytes<'_, T> {
         }
         Ok(true)
     }
-}
-
-pub struct ScriptWalk {
-    at: u64,
-    left: i64,
-    trailing: Option<ScriptPiece>,
-    ended: bool,
-    escapes_processed: bool,
-}
-
-impl ScriptWalk {
-    pub fn new(start: u64, size: u64, escapes_processed: bool) -> Self {
-        Self {
-            at: start,
-            left: i64::try_from(size).unwrap_or(i64::MAX),
-            trailing: None,
-            ended: false,
-            escapes_processed,
-        }
-    }
-
-    pub fn next_piece<T: Searchable + ?Sized>(&mut self, text: &T) -> Option<ScriptPiece> {
-        if let Some(trailing) = self.trailing.take() {
-            return Some(trailing);
-        }
-        while !self.ended {
-            let name = text.find(
-                JAVASCRIPT_NAME,
-                self.at,
-                self.at.saturating_add(self.left.unsigned_abs()),
-            );
-            let Some(name) = name else {
-                self.ended = true;
-                break;
-            };
-            self.left = self
-                .left
-                .saturating_sub(distance(self.at, name).saturating_add(11));
-            self.at = name.saturating_add(11);
-            let (script, ended_at) =
-                script_string(text, self.at, self.left, self.escapes_processed);
-            self.left = self.left.saturating_sub(distance(self.at, ended_at));
-            self.at = ended_at;
-            if script.is_some() && self.left > 0 {
-                self.trailing = trailing(text, self.at, self.left);
-            }
-            if self.left <= 0 {
-                self.ended = true;
-            }
-            if script.is_some() {
-                return script;
-            }
-        }
-        None
-    }
-}
-
-fn trailing<T: Searchable + ?Sized>(text: &T, at: u64, left: i64) -> Option<ScriptPiece> {
-    let span = left.unsigned_abs();
-    let mut end =
-        next_object(text, at, span).unwrap_or_else(|| at.saturating_add(span).saturating_sub(1));
-    if let Some(close) = text.find_byte(b')', at, at.saturating_add(span))
-        && close < end
-    {
-        end = close;
-    }
-    while end > at && text.byte(end.saturating_sub(1)) == Some(b' ') {
-        end = end.saturating_sub(1);
-    }
-    (end > at).then(|| {
-        let from = at.saturating_sub(1);
-        copied(text, from, end)
-    })
-}
-
-fn copied<T: Searchable + ?Sized>(text: &T, from: u64, end: u64) -> ScriptPiece {
-    ScriptPiece::Copied {
-        from,
-        length: end.min(text.length()).saturating_sub(from),
-    }
-}
-
-fn distance(from: u64, to: u64) -> i64 {
-    i64::try_from(to.saturating_sub(from)).unwrap_or(i64::MAX)
-}
-
-fn script_string<T: Searchable + ?Sized>(
-    text: &T,
-    from: u64,
-    length: i64,
-    escapes_processed: bool,
-) -> (Option<ScriptPiece>, u64) {
-    let Some(value) = dictionary_value(text, from, length, SCRIPT_KEY) else {
-        return (None, from);
-    };
-    if value.left <= 0 {
-        return (None, from);
-    }
-    match text.byte(value.at) {
-        Some(b'(') => literal_string(text, value.at, value.left, escapes_processed)
-            .map_or((None, from), |(script, end)| (Some(script), end)),
-        Some(b'<') if value.left >= SHORTEST_HEX_STRING => {
-            match hex_string_close(text, value.at, value.left) {
-                Some((start, close)) => (hex_script(text, start, close), close),
-                None => (None, from),
-            }
-        }
-        _ => (None, from),
-    }
-}
-
-fn literal_string<T: Searchable + ?Sized>(
-    text: &T,
-    open: u64,
-    length: i64,
-    escapes_processed: bool,
-) -> Option<(ScriptPiece, u64)> {
-    let start = open.checked_add(1)?;
-    let mut at = start;
-    let mut left = length.checked_sub(1)?;
-    let mut depth = 1u64;
-    while depth > 0 && left > 0 {
-        match text.byte_or_nul(at) {
-            b'(' => depth = depth.saturating_add(1),
-            b')' => depth = depth.saturating_sub(1),
-            b'\\' => {
-                at = at.saturating_add(1);
-                left = left.saturating_sub(1);
-            }
-            _ => {}
-        }
-        at = at.saturating_add(1);
-        left = left.saturating_sub(1);
-    }
-    if left <= 0 {
-        return None;
-    }
-    let end = at;
-    let content_end = at.checked_sub(1)?;
-    if escapes_processed {
-        return Some((
-            ScriptPiece::Unescaped {
-                from: start,
-                end: content_end,
-            },
-            end,
-        ));
-    }
-    let before_a_nul = text
-        .find_byte(0, start, content_end)
-        .unwrap_or(content_end)
-        .max(start);
-    Some((copied(text, start, before_a_nul), end))
-}
-
-fn hex_string_close<T: Searchable + ?Sized>(
-    text: &T,
-    open: u64,
-    length: i64,
-) -> Option<(u64, u64)> {
-    let mut start = open.checked_add(1)?;
-    let mut left = length.checked_sub(1)?;
-    while left > 0 && text.byte(start) == Some(b'\n') {
-        start = start.checked_add(1)?;
-        left = left.checked_sub(1)?;
-    }
-    if left <= 0 {
-        return None;
-    }
-    let search_from = start.checked_add(1)?;
-    let search_length = u64::try_from(left.checked_sub(1)?).ok()?;
-    let close = text.find_byte(b'>', search_from, search_from.saturating_add(search_length))?;
-    Some((start, close))
-}
-
-fn hex_script<T: Searchable + ?Sized>(text: &T, start: u64, close: u64) -> Option<ScriptPiece> {
-    let mut pairs_before_a_nul = None;
-    let mut pairs = 0u64;
-    let mut at = start;
-    while at < close {
-        let value = hex_pair(text.byte_or_nul(at), text.byte_or_nul(at.saturating_add(1)))?;
-        if value == 0 && pairs_before_a_nul.is_none() {
-            pairs_before_a_nul = Some(pairs);
-        }
-        pairs = pairs.saturating_add(1);
-        at = at.saturating_add(2);
-    }
-    Some(ScriptPiece::HexDecoded {
-        from: start,
-        pairs: pairs_before_a_nul.unwrap_or(pairs),
-    })
 }
