@@ -65,21 +65,11 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     };
     let work_spent_within_a_wider_scan_time = |room: u64| {
         let longest_scan = settings.limits.longest_scan?;
-        WIDER_SCAN_TIMES_FOR_THE_TOTALS
-            .iter()
-            .find_map(|widening| {
-                let wider = ScanTime::from_milliseconds(
-                    longest_scan.milliseconds().saturating_mul(*widening),
-                );
-                let held = probed_within(None, wider);
-                if !finished_within_the_scan_time(&held) {
-                    return None;
-                }
-                work_compared_by_probes(&held, &probed_within(Some(room), wider))
-            })
-            .map(|(held_work_spent, fewer_held_work_spent)| {
-                (longest_scan, held_work_spent, fewer_held_work_spent)
-            })
+        let (held_work_spent, fewer_held_work_spent) =
+            work_compared_within_a_wider(longest_scan, |bounded, wider| {
+                probed_within(bounded.then_some(room), wider)
+            })?;
+        Some((longest_scan, held_work_spent, fewer_held_work_spent))
     };
     let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
         a_web_page_was_seen(stopped)
@@ -94,12 +84,23 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
             )
     };
     let the_stop_comes_sooner_from_the_spill = |room: u64, stopped: &MatchedContent| {
-        work_spent_within_a_wider_scan_time(room).is_some_and(
-            |(_, held_work_spent, fewer_held_work_spent)| {
-                fewer_held_work_spent > held_work_spent
-                    && first_difference(stopped, &scanned_holding(Some(room))).is_none()
-            },
-        )
+        let again = settings
+            .limits
+            .longest_scan
+            .map(|longest_scan| probed_within(Some(room), longest_scan));
+        let spent_more_in_all = || {
+            work_spent_within_a_wider_scan_time(room).is_some_and(
+                |(_, held_work_spent, fewer_held_work_spent)| {
+                    fewer_held_work_spent > held_work_spent
+                },
+            )
+        };
+        again.is_some_and(|again| {
+            first_difference(stopped, &again.seen).is_none()
+                && (spent_more_on_the_bytes_it_read(&again, |longest_scan| {
+                    probed_within(None, longest_scan)
+                }) || spent_more_in_all())
+        })
     };
     let unbounded = scanned_holding(None);
     let given = settings
@@ -132,6 +133,57 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
 struct Probe {
     seen: MatchedContent,
     work_spent: u64,
+}
+
+fn spent_more_on_the_bytes_it_read(
+    stopped: &Probe,
+    holding_every_byte_within: impl Fn(ScanTime) -> Probe,
+) -> bool {
+    let Some(allowing_less) = longest_scan_allowing_less_than(stopped.work_spent) else {
+        return false;
+    };
+    let held = holding_every_byte_within(allowing_less);
+    bytes_of_the_last_pass_read(&held.seen) > bytes_of_the_last_pass_read(&stopped.seen)
+        && both_stopped_by_the_scan_time_the_bounded_sooner(&held.seen, &stopped.seen)
+}
+
+fn longest_scan_allowing_less_than(work: u64) -> Option<ScanTime> {
+    let work_a_millisecond = ScanTime::from_milliseconds(1).work_allowed();
+    work.checked_sub(1)?
+        .checked_div(work_a_millisecond)
+        .filter(|milliseconds| *milliseconds > 0)
+        .map(ScanTime::from_milliseconds)
+}
+
+fn bytes_of_the_last_pass_read(scanned: &MatchedContent) -> u64 {
+    scanned
+        .seen
+        .iter()
+        .rev()
+        .find_map(|sighting| match &sighting.sight {
+            Sight::Matched { reads, .. } => Some(
+                reads
+                    .iter()
+                    .fold(0u64, |bytes, read| bytes.saturating_add(read.length)),
+            ),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+fn work_compared_within_a_wider(
+    longest_scan: ScanTime,
+    probed: impl Fn(bool, ScanTime) -> Probe,
+) -> Option<(u64, u64)> {
+    WIDER_SCAN_TIMES_FOR_THE_TOTALS.iter().find_map(|widening| {
+        let wider =
+            ScanTime::from_milliseconds(longest_scan.milliseconds().saturating_mul(*widening));
+        let held = probed(false, wider);
+        if !finished_within_the_scan_time(&held) {
+            return None;
+        }
+        work_compared_by_probes(&held, &probed(true, wider))
+    })
 }
 
 fn work_compared_by_probes(held: &Probe, fewer_held: &Probe) -> Option<(u64, u64)> {
@@ -3057,5 +3109,135 @@ mod probes_compare_work_only_when_both_scans_did_the_same_job {
         );
         fewer_held.seen.reported = vec!["Test.Body".to_owned()];
         assert_eq!(work_compared_by_probes(&held, &fewer_held), None);
+    }
+}
+
+#[cfg(test)]
+mod a_text_no_wider_scan_time_finishes {
+    use debar_formats::FormatModule;
+    use debar_image::Image;
+    use debar_scan::{
+        DeepestLevel, FormatModules, Limits, Matching, ObjectObserver, ScanReport, ScanSettings,
+        ScanTime, scan_with_modules,
+    };
+
+    use crate::seen_alike_however_many_produced_bytes_are_held;
+    use crate::test_container::{
+        MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
+        test_container_image_builder,
+    };
+
+    const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    const CONTAINER_BODY: [u8; 30] = [
+        0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x6a, 0x6a, 0x6a, 0x6a, 0x6a, 0x6a, 0x6a, 0x6a, 0x6a,
+        0x6a, 0x6a, 0x6a, 0x6a, 0x6a, 0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0xd0, 0x63, 0x55,
+    ];
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    const LONGEST_SCAN_MILLISECONDS: u64 = 42;
+    const LARGEST_FILE: u64 = 32 * 1024 * 252;
+    const LARGEST_SCAN: u64 = 128 * 1024 * 51;
+    const MOST_FILES: u64 = 43;
+    const DEEPEST_LEVEL: u32 = 11;
+    const MILLISECONDS_STOPPED_SOONER: u64 = 10;
+    const PAGES_CLAIMED_OPENED: u64 = 640;
+
+    fn compared_scanning_with(
+        scanning: impl Fn(
+            &dyn Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
+            &ScanSettings<'_>,
+            &mut dyn ObjectObserver,
+        ) -> ScanReport,
+    ) -> Outcome {
+        let mut builder = test_container_image_builder()?;
+        add_body(&mut builder, "Test.Body", b"BODY")?;
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG")?;
+        let image = builder.finish()?;
+        let image = Image::open(&image)?;
+        let mut container = MAGIC.to_vec();
+        container.extend_from_slice(&[0; 4]);
+        container.extend_from_slice(&CONTAINER_BODY);
+        let settings = ScanSettings {
+            matching: Matching::FirstMatch,
+            alert_on_limits: true,
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(LONGEST_SCAN_MILLISECONDS)),
+                largest_file: Some(LARGEST_FILE),
+                largest_scan: Some(LARGEST_SCAN),
+                most_files: Some(MOST_FILES),
+                deepest_level: DeepestLevel::new(DEEPEST_LEVEL).ok_or("no such deepest level")?,
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        };
+        let scan = |settings: &ScanSettings<'_>, observer: &mut dyn ObjectObserver| {
+            scan_with_modules(
+                &image,
+                &container.as_slice(),
+                settings,
+                FormatModules::new(MODULES),
+                observer,
+            )
+        };
+        seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+            scanning(&scan, settings, observer)
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn a_bounded_run_that_spent_more_on_the_bytes_it_read_is_seen_alike() -> Outcome {
+        compared_scanning_with(|scan, settings, observer| scan(settings, observer))
+    }
+
+    fn stopped_sooner_without_spending_more(
+        scan: &dyn Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
+        settings: &ScanSettings<'_>,
+        observer: &mut dyn ObjectObserver,
+        milliseconds_sooner: u64,
+    ) -> ScanReport {
+        if settings.limits.most_produced_bytes_held.is_none() {
+            return scan(settings, observer);
+        }
+        let longest_scan = settings.limits.longest_scan.map(|longest_scan| {
+            ScanTime::from_milliseconds(
+                longest_scan
+                    .milliseconds()
+                    .saturating_sub(milliseconds_sooner),
+            )
+        });
+        let sooner = ScanSettings {
+            limits: Limits {
+                most_produced_bytes_held: None,
+                longest_scan,
+                ..settings.limits
+            },
+            ..*settings
+        };
+        let mut report = scan(&sooner, observer);
+        report.pages_opened_from_the_spill = PAGES_CLAIMED_OPENED;
+        report
+    }
+
+    #[test]
+    fn a_bounded_run_that_stops_sooner_having_spent_no_more_is_refused() -> Outcome {
+        let refused = std::panic::catch_unwind(|| {
+            compared_scanning_with(|scan, settings, observer| {
+                stopped_sooner_without_spending_more(
+                    scan,
+                    settings,
+                    observer,
+                    MILLISECONDS_STOPPED_SOONER,
+                )
+            })
+            .is_ok()
+        });
+        let refusal = refused.err().ok_or("the run is seen alike")?;
+        let refusal = refusal.downcast_ref::<String>().ok_or("no message")?;
+        assert!(
+            refusal.contains("what a signature sees depends on how many produced bytes are held")
+        );
+        Ok(())
     }
 }
