@@ -193,6 +193,7 @@ pub enum SettingId {
     ProgramProofValues,
     ProgramProofSteps,
     ProgramProofDatabaseSteps,
+    SkipUnsupportedSignatures,
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
@@ -302,7 +303,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 84] {
+pub fn settings_table() -> [Setting; 85] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1436,6 +1437,16 @@ pub fn settings_table() -> [Setting; 84] {
                 bounds: "the processor time the proofs of one database file take, while the compile runs",
                 sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SkipUnsupportedSignatures,
+            scope: Scope::Update,
+            setting: "skip-unsupported-signatures",
+            kind: Kind::Switch { default: false },
+            does: "Whether `debar update` compiles an image without those signatures in `update.own-databases` that Debar does not support, such as YARA rules (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result names the files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, and every scan result names it.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

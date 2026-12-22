@@ -87,6 +87,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - The update says it replaced an image this scanner cannot read, and why.
 - An image this scanner reads, with nothing new to take, is left as it was, and the update says nothing is new.
 
+## An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On
+
+- An update whose `update.own-databases` holds a database Debar does not support is refused, naming it, and `image.path` keeps the image it had.
+- With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result names the files left out.
+
 ## A Change To update.own-databases Alone Publishes A New Generation
 
 - The operator's own signatures are detected through the new image.

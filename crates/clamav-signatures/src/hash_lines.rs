@@ -37,7 +37,6 @@ pub enum MalformedLine {
     HashNotHex,
     HashOfUnknownLength,
     EmptyName,
-    NameNotText,
 }
 
 impl fmt::Display for MalformedLine {
@@ -52,7 +51,6 @@ impl fmt::Display for MalformedLine {
             Self::HashNotHex => "the hash is not hexadecimal",
             Self::HashOfUnknownLength => "the hash is not 32, 40 or 64 hexadecimal digits",
             Self::EmptyName => "the signature name is empty",
-            Self::NameNotText => "the signature name is not UTF-8 text",
         })
     }
 }
@@ -62,6 +60,7 @@ pub enum ReadLine<'a> {
     Comment,
     OutsideFunctionalityLevel,
     Ignored,
+    NameNotText,
     Signature(LineSignature<'a>),
 }
 
@@ -116,8 +115,13 @@ pub fn read_line<'a>(
     if name_field.is_empty() {
         return Err(MalformedLine::EmptyName);
     }
-    let name =
-        std::str::from_utf8(without_trailer(name_field)).map_err(|_| MalformedLine::NameNotText)?;
+    let name = match (text_of_name(without_trailer(name_field)), file.purpose) {
+        (NameText::Whole(name), _) | (NameText::Until(name), HashPurpose::WholeObjectTrust) => name,
+        (
+            NameText::Until(_),
+            HashPurpose::WholeObjectDetection | HashPurpose::ExecutableSectionDetection,
+        ) => return Ok(ReadLine::NameNotText),
+    };
     Ok(ReadLine::Signature(LineSignature {
         purpose: file.purpose,
         category: file.category,
@@ -126,6 +130,22 @@ pub fn read_line<'a>(
         name,
         indicator: indicator_named(name),
     }))
+}
+
+enum NameText<'a> {
+    Whole(&'a str),
+    Until(&'a str),
+}
+
+fn text_of_name(name: &[u8]) -> NameText<'_> {
+    match std::str::from_utf8(name) {
+        Ok(name) => NameText::Whole(name),
+        Err(error) => NameText::Until(
+            name.get(..error.valid_up_to())
+                .and_then(|text| std::str::from_utf8(text).ok())
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 fn read_size(field: &[u8], lowest_level: Option<i64>) -> Result<HashedSize, MalformedLine> {

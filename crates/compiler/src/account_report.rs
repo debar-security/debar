@@ -345,6 +345,7 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::UrlRules => "URL rules",
         SectionKind::SignaturePrograms => "signature programs",
         SectionKind::EngineAlerts => "names of the alerts the engine raises",
+        SectionKind::SignaturesLeftOut => "files whose signatures are left out",
     }
 }
 

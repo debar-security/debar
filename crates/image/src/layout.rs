@@ -66,6 +66,7 @@ pub enum SectionKind {
     UrlRules,
     SignaturePrograms,
     EngineAlerts,
+    SignaturesLeftOut,
 }
 
 impl SectionKind {
@@ -91,6 +92,7 @@ impl SectionKind {
             Self::UrlRules => 17,
             Self::SignaturePrograms => 18,
             Self::EngineAlerts => 19,
+            Self::SignaturesLeftOut => 20,
         }
     }
 
@@ -116,6 +118,7 @@ impl SectionKind {
             17 => Some(Self::UrlRules),
             18 => Some(Self::SignaturePrograms),
             19 => Some(Self::EngineAlerts),
+            20 => Some(Self::SignaturesLeftOut),
             _ => None,
         }
     }

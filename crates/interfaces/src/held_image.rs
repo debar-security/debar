@@ -6,7 +6,7 @@ use debar_platform::mapped_file::{MappedFile, MappingRules, Placement};
 use self_cell::self_cell;
 
 use crate::comparison_report::{ReadyImageError, ready_image};
-use crate::file_results::image_digest;
+use crate::file_results::{SignaturesLeftOut, image_digest};
 
 enum ImageBytes {
     Mapped(MappedFile),
@@ -33,6 +33,7 @@ self_cell!(
 pub(crate) struct HeldImage {
     parsed: ParsedImage,
     digest: String,
+    signatures_left_out: Vec<SignaturesLeftOut>,
     source: FileIdentity,
     placement: Placement,
 }
@@ -45,9 +46,13 @@ impl HeldImage {
         let placement = mapped.placement();
         let parsed = ParsedImage::try_new(ImageBytes::Mapped(mapped), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
+        let signatures_left_out = parsed
+            .with_dependent(|_, image| SignaturesLeftOut::recorded_in(image))
+            .map_err(ReadyImageError::Image)?;
         Ok(Self {
             parsed,
             digest,
+            signatures_left_out,
             source,
             placement,
         })
@@ -82,9 +87,13 @@ impl HeldImage {
     ) -> Result<Self, ReadyImageError> {
         let parsed = ParsedImage::try_new(ImageBytes::Built(bytes), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
+        let signatures_left_out = parsed
+            .with_dependent(|_, image| SignaturesLeftOut::recorded_in(image))
+            .map_err(ReadyImageError::Image)?;
         Ok(Self {
             parsed,
             digest,
+            signatures_left_out,
             source,
             placement,
         })
@@ -99,6 +108,10 @@ impl HeldImage {
 
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
+        &self.signatures_left_out
     }
 
     pub(crate) fn with_image<R>(&self, using: impl FnOnce(&OpenedImage<'_>) -> R) -> R {

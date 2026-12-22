@@ -40,6 +40,30 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A file-type database that is empty, or holds only comments, entries outside the functionality level or entries of a kind the signature format does not use, fails the compile, naming the file.
 - No image is written.
 
+## Databases That Hold No Signature Fail The Compile
+
+- A folder that is empty, or holds only files that are no database, fails the compile.
+- So does a folder whose databases load nothing that detects: comments, signatures outside the functionality level, for an unknown target or dropped by an ignore list, and lists of false positives, ignored names, file types or engine switches.
+- The refusal names the folder and what was found in it.
+- No image is written.
+
+## An Image That Holds No Signature Is Refused
+
+- Debar refuses an image that holds no signature, naming the image, and scans nothing.
+
+## An Operator's Own Signature That Debar Does Not Support Fails The Compile
+
+- A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- The refusal names each such file, what it holds and how many lines are concerned.
+- No image is written.
+- With `--skip-unsupported-signatures` the image is compiled without them, and every scan result names the files in `signatures_left_out`, whatever its verdict.
+- With it, databases that hold no other signature still fail the compile.
+
+## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
+
+- A signature whose name is not UTF-8 text, one for an unknown target and one with an unknown attribute never detect, and the others in the file are compiled.
+- The account counts each.
+
 ## A Malformed Extended Signature Line Fails The Compile
 
 - A line with too few or too many fields, an empty name, a malformed level, target, offset or body fails the compile, naming the file and line.

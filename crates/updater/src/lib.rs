@@ -57,6 +57,7 @@ pub struct UpdateSettings {
     pub shared_image_folder: bool,
     pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
+    pub skip_unsupported_signatures: bool,
     pub program_proof_values: u64,
     pub program_proof_steps: u64,
     pub program_proof_database_steps: u64,
@@ -78,6 +79,7 @@ pub enum AfterPublishing {
     EarlierGenerationsNotRemoved(Box<UpdateError>),
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
+    PublishersSignaturesLeftOut(String),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -102,6 +104,10 @@ impl fmt::Display for AfterPublishing {
             Self::MirrorPassedOver(failure) => write!(
                 formatter,
                 "a mirror failed and was passed over for the next: {failure}"
+            ),
+            Self::PublishersSignaturesLeftOut(files) => write!(
+                formatter,
+                "the image was compiled without signatures its publisher signed that Debar does not support, which every scan result names: {files}"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -272,10 +278,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings: Vec<AfterPublishing> = passed_over
-        .into_iter()
-        .map(AfterPublishing::MirrorPassedOver)
-        .collect();
+    let mut warnings = warnings_known_before_publishing(passed_over, &finished);
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -333,6 +336,20 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn warnings_known_before_publishing(
+    passed_over: Vec<MirrorFailure>,
+    finished: &generations::FinishedGeneration,
+) -> Vec<AfterPublishing> {
+    let left_out = finished
+        .publishers_signatures_left_out()
+        .map(|files| AfterPublishing::PublishersSignaturesLeftOut(files.to_owned()));
+    passed_over
+        .into_iter()
+        .map(AfterPublishing::MirrorPassedOver)
+        .chain(left_out)
+        .collect()
 }
 
 fn take_from(

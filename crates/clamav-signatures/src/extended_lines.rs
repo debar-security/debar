@@ -39,7 +39,6 @@ pub enum MalformedExtendedLine {
     TooFewFields,
     TooManyFields,
     EmptyName,
-    NameNotText,
     LevelNotDigits,
     TargetNotANumber,
     OffsetTooLong,
@@ -55,7 +54,6 @@ impl fmt::Display for MalformedExtendedLine {
             Self::TooFewFields => write!(formatter, "fewer than four fields"),
             Self::TooManyFields => write!(formatter, "more than six fields"),
             Self::EmptyName => write!(formatter, "the signature name is empty"),
-            Self::NameNotText => write!(formatter, "the signature name is not UTF-8 text"),
             Self::LevelNotDigits => {
                 write!(formatter, "a functionality level is not a decimal number")
             }
@@ -152,10 +150,16 @@ pub fn read_line<'a>(
     if name_field.is_empty() {
         return Err(MalformedExtendedLine::EmptyName);
     }
-    let name = std::str::from_utf8(without_trailer(name_field))
-        .map_err(|_| MalformedExtendedLine::NameNotText)?;
+    let name = std::str::from_utf8(without_trailer(name_field)).ok();
     let offset = read_offset(offset_field, target)?;
     let body = read_body(body_field, target).map_err(MalformedExtendedLine::Body)?;
+    let loaded = |longest_part| LoadedBody {
+        target,
+        longest_part,
+    };
+    let Some(name) = name else {
+        return Ok(ReadExtendedLine::NeverReports(loaded(body.longest_part())));
+    };
     let (pattern, plain_bytes, longest_part) = match body {
         ReadBody::Pattern {
             pattern,
@@ -168,19 +172,13 @@ pub fn read_line<'a>(
         } => {
             return Ok(ReadExtendedLine::BodyNotYetCompiled {
                 reason,
-                loaded: LoadedBody {
-                    target,
-                    longest_part,
-                },
+                loaded: loaded(longest_part),
             });
         }
     };
     let placement = match offset {
         Offset::MacroGroup => {
-            return Ok(ReadExtendedLine::NeverReports(LoadedBody {
-                target,
-                longest_part,
-            }));
+            return Ok(ReadExtendedLine::NeverReports(loaded(longest_part)));
         }
         Offset::Placed(Placement::InExecutable {
             anchor:

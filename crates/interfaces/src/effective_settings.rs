@@ -125,6 +125,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder
+            | SettingId::SkipUnsupportedSignatures
             | SettingId::ConfinementRequired
             | SettingId::MemoryBudget,
             Value::Amount(_)
@@ -331,6 +332,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SkipUnsupportedSignatures
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
@@ -387,6 +389,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::DownloadTime, Value::Amount(amount)) => {
             update.download_time = as_duration(amount).unwrap_or(Duration::MAX);
         }
+        (SettingId::SkipUnsupportedSignatures, Value::Switch(skip)) => {
+            update.skip_unsupported_signatures = skip;
+        }
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             update.confinement_required = required;
         }
@@ -414,6 +419,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SkipUnsupportedSignatures
             | SettingId::ConfinementRequired
             | SettingId::FileSize
             | SettingId::ScanSize
@@ -1219,6 +1225,7 @@ impl EffectiveSettings {
                 DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
             )),
             confinement_required: true,
+            skip_unsupported_signatures: false,
             program_proof_values: DEFAULT_PROGRAM_PROOF_VALUES,
             program_proof_steps: DEFAULT_PROGRAM_PROOF_STEPS,
             program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
@@ -1572,6 +1579,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
+            | SettingId::SkipUnsupportedSignatures
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied

@@ -16,13 +16,20 @@ pub struct PartitionKey {
     pub algorithm: DigestAlgorithm,
 }
 
+const PURPOSE_SHIFT: u32 = 16;
+const TRUST_CODE: u32 = 3;
+
+pub fn qualifier_detects(qualifier: u32) -> bool {
+    qualifier >> PURPOSE_SHIFT != TRUST_CODE
+}
+
 impl PartitionKey {
     #[must_use]
     pub fn qualifier(self) -> u32 {
         let purpose: u32 = match self.purpose {
             HashPurpose::WholeObjectDetection => 1,
             HashPurpose::ExecutableSectionDetection => 2,
-            HashPurpose::WholeObjectTrust => 3,
+            HashPurpose::WholeObjectTrust => TRUST_CODE,
         };
         let category: u32 = match self.category {
             Category::Malware => 1,
@@ -33,7 +40,7 @@ impl PartitionKey {
             DigestAlgorithm::Sha1 => 2,
             DigestAlgorithm::Sha256 => 3,
         };
-        (purpose << 16) | (category << 8) | algorithm
+        (purpose << PURPOSE_SHIFT) | (category << 8) | algorithm
     }
 }
 

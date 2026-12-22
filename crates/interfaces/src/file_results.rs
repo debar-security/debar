@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use debar_image::Image;
+use debar_image::{Image, ImageError};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
@@ -746,12 +746,37 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignaturesLeftOut {
+    pub file: String,
+    pub holds: String,
+    pub lines: u64,
+}
+
+impl SignaturesLeftOut {
+    pub(crate) fn recorded_in(image: &Image<'_>) -> Result<Vec<Self>, ImageError> {
+        Ok(image
+            .signatures_left_out()?
+            .into_iter()
+            .map(|recorded| Self {
+                file: match recorded.member {
+                    Some(member) => format!("{}:{member}", recorded.file),
+                    None => recorded.file,
+                },
+                holds: recorded.holds,
+                lines: recorded.lines,
+            })
+            .collect())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub image: String,
     pub image_from_a_shared_folder: bool,
     pub settings: String,
     pub confinement: ConfinementInForce,
     pub newer_image_refused: Option<String>,
+    pub signatures_left_out: Vec<SignaturesLeftOut>,
 }
 
 const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
@@ -824,6 +849,24 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     );
     if let Some(refused) = &provenance.newer_image_refused {
         record.insert("newer_image_refused".to_owned(), json!(refused));
+    }
+    if !provenance.signatures_left_out.is_empty() {
+        record.insert(
+            "signatures_left_out".to_owned(),
+            Value::Array(
+                provenance
+                    .signatures_left_out
+                    .iter()
+                    .map(|left_out| {
+                        json!({
+                            "file": left_out.file,
+                            "holds": left_out.holds,
+                            "lines": left_out.lines,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
     }
     Value::Object(record)
         .to_string()
@@ -902,6 +945,20 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
             " [newer image refused: {}]",
             escaped_for_text(refused)
         );
+    }
+    if !provenance.signatures_left_out.is_empty() {
+        let files: Vec<String> = provenance
+            .signatures_left_out
+            .iter()
+            .map(|left_out| {
+                format!(
+                    "{} ({})",
+                    escaped_for_text(&left_out.file),
+                    escaped_for_text(&left_out.holds)
+                )
+            })
+            .collect();
+        let _ = write!(line, " [signatures left out: {}]", files.join(", "));
     }
     line
 }
@@ -1097,6 +1154,7 @@ mod tests {
             settings: String::new(),
             confinement: ConfinementInForce::Confined,
             newer_image_refused: None,
+            signatures_left_out: Vec::new(),
         }
     }
 

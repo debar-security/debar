@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, WhenUnfinished, compile_to_files};
+use debar_compiler::{
+    CONFINEMENT_LINE_PREFIX, CompileRules, Outputs, PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX,
+    UnsupportedSignatures, WhenUnfinished, compile_to_files, publishers_signatures_left_out,
+};
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
     DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds,
@@ -19,10 +22,14 @@ use debar_platform::process::{
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
                      [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
+                     [--skip-unsupported-signatures]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   Where no database lists a file magic, files are typed by the signature format's default types, and\n\
   it says so; a file-type database none of whose entries loads is refused.\n\
+  A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
+  that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
+  result names the files they were in.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
   refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
@@ -44,7 +51,7 @@ struct Request {
     account: PathBuf,
     most_memory: Option<u64>,
     most_file_bytes: Option<u64>,
-    proof_bounds: ProgramProofBounds,
+    rules: CompileRules,
     confinement: ConfinementAsked,
 }
 
@@ -125,7 +132,7 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
     let (image, account) = (&request.image, &request.account);
     match compile_to_files(
         &request.reading(),
-        request.proof_bounds,
+        request.rules,
         outputs,
         request.most_file_bytes,
         when_unfinished,
@@ -143,6 +150,9 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             );
+            if let Some(left_out) = publishers_signatures_left_out(&compilation.account) {
+                eprintln!("{PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX}{left_out}");
+            }
             if compilation.account.uses_the_default_file_types() {
                 eprintln!(
                     "debar-compiler: no database lists a file magic, so the signature format's default types are used"
@@ -255,6 +265,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut proof_steps = None;
     let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
+    let mut unsupported = UnsupportedSignatures::Refuse;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
         match flag.to_str()? {
@@ -264,6 +275,10 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             }
             "--confinement-required" if confinement == ConfinementAsked::WhereAvailable => {
                 confinement = ConfinementAsked::Required;
+                continue;
+            }
+            "--skip-unsupported-signatures" if unsupported == UnsupportedSignatures::Refuse => {
+                unsupported = UnsupportedSignatures::Skip;
                 continue;
             }
             _ => {}
@@ -300,11 +315,14 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         account: account?,
         most_memory,
         most_file_bytes,
-        proof_bounds: ProgramProofBounds {
-            known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
-            steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
-            steps_per_database: proof_database_steps
-                .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+        rules: CompileRules {
+            proof_bounds: ProgramProofBounds {
+                known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
+                steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
+                steps_per_database: proof_database_steps
+                    .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+            },
+            unsupported,
         },
         confinement,
     })

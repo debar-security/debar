@@ -157,8 +157,7 @@ impl PerScanSettings<'_> {
             },
             |result| {
                 let current = self.scanner.image.current();
-                let provenance =
-                    self.provenance_of(current.digest(), current.mapped_from_a_shared_folder());
+                let provenance = self.provenance_of(&current);
                 (result, provenance)
             },
             |(result, provenance)| finished(&result, &provenance),
@@ -211,7 +210,7 @@ impl PerScanSettings<'_> {
                 let current = self.scanner.image.current();
                 return (
                     stopped_before_its_scan(name, reason),
-                    self.provenance_of(current.digest(), current.mapped_from_a_shared_folder()),
+                    self.provenance_of(&current),
                 );
             }
         };
@@ -233,16 +232,14 @@ impl PerScanSettings<'_> {
     ) -> (FileResult, Provenance) {
         let result =
             image.with_image(|opened| scan_one(opened, file, name, settings, self.stop.as_ref()));
-        (
-            result,
-            self.provenance_of(image.digest(), image.mapped_from_a_shared_folder()),
-        )
+        (result, self.provenance_of(image))
     }
 
-    fn provenance_of(&self, image: &str, image_from_a_shared_folder: bool) -> Provenance {
+    fn provenance_of(&self, image: &HeldImage) -> Provenance {
         Provenance {
-            image: image.to_owned(),
-            image_from_a_shared_folder,
+            image: image.digest().to_owned(),
+            image_from_a_shared_folder: image.mapped_from_a_shared_folder(),
+            signatures_left_out: image.signatures_left_out().to_vec(),
             settings: self.settings_digest.clone(),
             confinement: ConfinementInForce::of_this_process(),
             newer_image_refused: self.scanner.image.refusal(),

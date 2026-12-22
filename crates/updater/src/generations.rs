@@ -10,7 +10,7 @@ use debar_platform::filesystem::{
     write_new_read_only_file,
 };
 
-use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
+use crate::compiler_child::{CompileConfinement, CompileFailure, Compiled, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
@@ -423,7 +423,7 @@ pub(crate) struct BuildingGeneration<'a> {
 
 pub(crate) struct FinishedGeneration {
     generation: Generation,
-    confinement: CompileConfinement,
+    compiled: Compiled,
 }
 
 impl FinishedGeneration {
@@ -436,7 +436,11 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn confinement(&self) -> &CompileConfinement {
-        &self.confinement
+        &self.compiled.confinement
+    }
+
+    pub(crate) fn publishers_signatures_left_out(&self) -> Option<&str> {
+        self.compiled.publishers_signatures_left_out.as_deref()
     }
 
     pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
@@ -471,8 +475,8 @@ impl<'a> BuildingGeneration<'a> {
             test_object,
             check_image_as_a_scanner_would,
         );
-        let (confinement, name) =
-            match filled.and_then(|confinement| Ok((confinement, self.generations.next_name()?))) {
+        let (compiled, name) =
+            match filled.and_then(|compiled| Ok((compiled, self.generations.next_name()?))) {
                 Ok(filled) => filled,
                 Err(error) => return Err(discarding(&self.folder, error)),
             };
@@ -488,7 +492,7 @@ impl<'a> BuildingGeneration<'a> {
                 folder: finished,
                 name,
             },
-            confinement,
+            compiled,
         })
     }
 
@@ -500,7 +504,7 @@ impl<'a> BuildingGeneration<'a> {
         settings: &UpdateSettings,
         test_object: &[u8],
         check_image_as_a_scanner_would: ImageCheck<'_>,
-    ) -> Result<CompileConfinement, UpdateError> {
+    ) -> Result<Compiled, UpdateError> {
         let databases = self.folder.join(DATABASES_FOLDER);
         let own = self.folder.join(OWN_DATABASES_FOLDER);
         let compiled = self.folder.join(COMPILED_FOLDER);
@@ -518,7 +522,7 @@ impl<'a> BuildingGeneration<'a> {
         )
         .map_err(UpdateError::Filesystem)?;
         let image = compiled.join(IMAGE_FILE);
-        let confinement = compile_in_a_child(
+        let compiled_image = compile_in_a_child(
             &[&databases, &own],
             &image,
             &compiled.join(ACCOUNT_FILE),
@@ -539,7 +543,7 @@ impl<'a> BuildingGeneration<'a> {
             seal(folder)?;
         }
         seal(&self.folder)?;
-        Ok(confinement)
+        Ok(compiled_image)
     }
 }
 
@@ -654,6 +658,7 @@ mod tests {
             shared_image_folder: true,
             keep_replaced_images_for: Some(keep_replaced_images_for),
             confinement_required: false,
+            skip_unsupported_signatures: false,
             program_proof_values: 1,
             program_proof_steps: 1,
             program_proof_database_steps: 1,

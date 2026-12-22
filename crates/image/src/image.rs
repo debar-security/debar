@@ -7,14 +7,14 @@ use sha2::{Digest as _, Sha256};
 use zerocopy::FromBytes;
 
 use crate::builder::provenance_code;
-use crate::certificate_rules::CertificateRules;
+use crate::certificate_rules::{CertificateRules, CertificateTrust};
 use crate::container_signatures::ContainerSignatures;
 use crate::engine_alerts::{EngineAlert, EngineAlerts};
 use crate::engine_features::EngineFeatures;
 use debar_platform::checked_automata::CheckedAutomata;
 
 use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
-use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed, qualifier_detects};
 use crate::icon_signatures::{self, IconGroups};
 use crate::layout::{
     BYTE_ORDER_MARK, CHECKSUM_LENGTH, DatabaseEntry, DirectoryEntry, Header, LAYOUT_VERSION, MAGIC,
@@ -34,6 +34,7 @@ use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
 use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
+use crate::signatures_left_out::{self, SignaturesLeftOut};
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -535,6 +536,79 @@ impl<'m> Image<'m> {
             .map(SignaturePrograms::read)
             .transpose()
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn signatures_left_out(&self) -> Result<Vec<SignaturesLeftOut>, ImageError> {
+        let kind = SectionKind::SignaturesLeftOut;
+        self.optional_section_bytes(kind, 0)
+            .map_or_else(|| Ok(Vec::new()), signatures_left_out::read)
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn holds_a_signature(&self) -> Result<bool, ImageError> {
+        let typing = self.object_kinds()?.map(|kinds| kinds.typing_rules());
+        let types_alone = |group: SignatureGroup| {
+            typing.is_some_and(|typing| typing.recognition_group == Some(group))
+        };
+        let marks_in = |group: SignatureGroup| match typing {
+            Some(typing) if typing.recognition_beyond_the_reference == Some(group) => {
+                u64::from(typing.entries_beyond_the_reference)
+            }
+            Some(_) | None => 0,
+        };
+        let listed = self.sections.iter().any(|section| match section.kind {
+            SectionKind::HashEntries => {
+                section.item_count > 0 && qualifier_detects(section.qualifier)
+            }
+            SectionKind::PatternGroup => {
+                let group = SignatureGroup(section.qualifier);
+                !types_alone(group) && section.item_count > marks_in(group)
+            }
+            SectionKind::LogicalGroup | SectionKind::ContainerSignatures => section.item_count > 0,
+            SectionKind::Databases
+            | SectionKind::HashSizes
+            | SectionKind::HashFilter
+            | SectionKind::Names
+            | SectionKind::ObjectKinds
+            | SectionKind::TypeMagic
+            | SectionKind::UnwantedCategories
+            | SectionKind::SelectionFilters
+            | SectionKind::PlugInSubsignatures
+            | SectionKind::EngineFeatures
+            | SectionKind::CertificateRules
+            | SectionKind::IconSignatures
+            | SectionKind::UrlRules
+            | SectionKind::SignaturePrograms
+            | SectionKind::EngineAlerts
+            | SectionKind::SignaturesLeftOut => false,
+        });
+        Ok(listed || self.blocks_a_certificate()? || self.runs_a_signature_program()?)
+    }
+
+    fn blocks_a_certificate(&self) -> Result<bool, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules);
+        let Some(rules) = self.certificate_rules()? else {
+            return Ok(false);
+        };
+        for rule in rules.rules() {
+            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn runs_a_signature_program(&self) -> Result<bool, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms);
+        let Some(programs) = self.signature_programs()? else {
+            return Ok(false);
+        };
+        for program in programs.programs() {
+            if program.map_err(malformed)?.body.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {

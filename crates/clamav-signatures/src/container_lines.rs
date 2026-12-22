@@ -21,7 +21,6 @@ pub enum MalformedContainerLine {
     FieldCount { found: usize },
     LevelNotDigits,
     EmptyName,
-    NameNotText,
     UnknownContainerType,
     EntryName(MalformedPosixExpression),
     Size,
@@ -39,7 +38,6 @@ impl fmt::Display for MalformedContainerLine {
                 formatter.write_str("a functionality level is not a decimal number")
             }
             Self::EmptyName => formatter.write_str("the signature name is empty"),
-            Self::NameNotText => formatter.write_str("the signature name is not UTF-8 text"),
             Self::UnknownContainerType => formatter.write_str("the container type is unknown"),
             Self::EntryName(reason) => write!(formatter, "the entry name expression: {reason}"),
             Self::Size => formatter.write_str("a size or position is malformed"),
@@ -66,6 +64,7 @@ pub enum ReadContainerLine<'a> {
     Comment,
     OutsideFunctionalityLevel,
     Ignored,
+    NameNotText,
     Signature(ContainerLine<'a>),
 }
 
@@ -100,7 +99,7 @@ pub fn read_line<'a>(
     if field(0).is_empty() {
         return Err(MalformedContainerLine::EmptyName);
     }
-    let name = std::str::from_utf8(field(0)).map_err(|_| MalformedContainerLine::NameNotText)?;
+    let name = std::str::from_utf8(field(0)).ok();
     let container = if field(1) == ANY {
         KindCondition::AnyKind
     } else {
@@ -122,16 +121,23 @@ pub fn read_line<'a>(
         b"1" => Some(true),
         _ => return Err(MalformedContainerLine::Encrypted),
     };
+    let container_size = size_condition(field(2))?;
+    let compressed_size = size_condition(field(4))?;
+    let real_size = size_condition(field(5))?;
+    let position = size_condition(field(7))?;
+    let Some(name) = name else {
+        return Ok(ReadContainerLine::NameNotText);
+    };
     Ok(ReadContainerLine::Signature(ContainerLine {
         name,
         indicator: indicator_named(name),
         container,
-        container_size: size_condition(field(2))?,
+        container_size,
         entry_name,
-        compressed_size: size_condition(field(4))?,
-        real_size: size_condition(field(5))?,
+        compressed_size,
+        real_size,
         encrypted,
-        position: size_condition(field(7))?,
+        position,
     }))
 }
 

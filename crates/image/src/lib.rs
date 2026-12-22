@@ -29,6 +29,7 @@ mod record_codec;
 mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
+mod signatures_left_out;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
@@ -116,6 +117,7 @@ pub use signature_programs::{
     ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift,
     SignatureProgram, SignaturePrograms, Width, build as build_program_section,
 };
+pub use signatures_left_out::SignaturesLeftOut;
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{

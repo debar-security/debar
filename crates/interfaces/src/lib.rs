@@ -42,7 +42,8 @@ pub use effective_settings::{
 };
 pub use file_results::{
     Content, FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan,
-    Outcome, PathsScanError, Provenance, WhatWasNotScanned, json_line, terminal_safe, text_line,
+    Outcome, PathsScanError, Provenance, SignaturesLeftOut, WhatWasNotScanned, json_line,
+    terminal_safe, text_line,
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use scan_stop::{ScanStop, StopReason};

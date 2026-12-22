@@ -27,6 +27,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
 | What Debar does not scan, and why | `docs/not-scanned.md` |
+| Which signature databases Debar supports, and what happens with the others | `docs/signature-databases.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
 | What an automated review checks, in priority order | `REVIEWING.md`; CodeRabbit's checks are `.coderabbit/pre-merge-checks/` |
 | Which checks block a merge, by the names GitHub reports, and which only advise | `.claude/skills/pr/SKILL.md`, "The checks a merge needs" |

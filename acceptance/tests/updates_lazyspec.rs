@@ -228,7 +228,7 @@ fn compiler_that_remembers(compiler: &Path, remembered: &Path) -> String {
          --account) account=$argument ;;\n\
          --most-memory|--most-file-bytes|--program-proof-*) settings=\"$settings $previous=$argument\" ;;\n\
          esac\n\
-         case \"$argument\" in --confinement-required) settings=\"$settings $argument\" ;; esac\n\
+         case \"$argument\" in --confinement-required|--skip-unsupported-signatures) settings=\"$settings $argument\" ;; esac\n\
          previous=$argument\n\
          done\n\
          key=$({{\n\
@@ -928,6 +928,61 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+}
+
+#[test]
+fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting_is_on() {
+    const REQUIREMENT: &str = "An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On";
+    let deployment = Deployment::new("unsupported-own-signature", &SMALLEST_SIGNED_SET);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let digest = acceptance::lowercase_hex(&Md5::digest(OWN_OBJECT));
+    fs::write(
+        own.join("own.hdb"),
+        format!("{digest}:{}:{OWN_SIGNATURE_NAME}\n", OWN_OBJECT.len()),
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    fs::write(
+        own.join("own.yara"),
+        "rule Own { strings: $a = \"OWN\" condition: $a }\n",
+    )
+    .unwrap();
+
+    let refused = deployment.update(&[&own_setting]);
+
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("own.yara (YARA rules, 1 line)")
+            && text(&refused.stderr).contains("update.skip-unsupported-signatures"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+
+    let accepted = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+    for (object, code) in [(OWN_OBJECT, DETECTED), (&b"nothing in it\n"[..], 0)] {
+        let scanned = deployment.scan(object);
+        assert_eq!(
+            scanned.status.code(),
+            Some(code),
+            "{REQUIREMENT}: {scanned:?}"
+        );
+        assert!(
+            text(&scanned.stdout).contains(
+                r#""signatures_left_out":[{"file":"own.yara","holds":"YARA rules","lines":1}]"#
+            ),
+            "{REQUIREMENT}: {scanned:?}"
+        );
+    }
 }
 
 #[test]

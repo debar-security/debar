@@ -39,6 +39,8 @@ const INNER: &str = "Test.Inner.UNOFFICIAL";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
+const UNRELATED_SIGNATURE: &[u8] = b"Test.Unrelated:0:*:554e52454c415445445f424f4459\n";
+
 fn databases(test: &str, member: &[u8], inner: &[u8]) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
@@ -156,6 +158,7 @@ fn a_trusted_file_with_more_extra_content_than_the_count_is_clean(requirement: &
         carrier.len()
     );
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("other.ndb"), UNRELATED_SIGNATURE).unwrap();
     let untrusted = compile(&databases, &directory, "untrusted").unwrap();
     write_file(&databases.join("local.fp"), listed.as_bytes()).unwrap();
     let trusted = compile(&databases, &directory, "trusted").unwrap();

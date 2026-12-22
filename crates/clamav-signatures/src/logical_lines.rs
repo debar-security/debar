@@ -191,6 +191,7 @@ pub enum ReadLogicalLine<'a> {
     OutsideFunctionalityLevel,
     TargetNotLoaded,
     NotLoaded,
+    NameNotText(LoadedContent),
     NotYetCompiled {
         reason: SubsignatureNotYetCompiled,
         loaded: LoadedContent,
@@ -295,11 +296,14 @@ fn read_logical_line<'a>(
     if name.is_empty() {
         return Err(MalformedLogicalLine::EmptyName);
     }
-    let name = std::str::from_utf8(name).map_err(|_| MalformedLogicalLine::NameNotText)?;
+    let name = std::str::from_utf8(name).ok();
     let read = read_subsignatures(subsignature_fields, target)?;
     let loaded = LoadedContent {
         target,
         longest_part: read.longest_part,
+    };
+    let Some(name) = name else {
+        return Ok(ReadLogicalLine::NameNotText(loaded));
     };
     if let Some(reason) = read.not_yet_compiled {
         return Ok(ReadLogicalLine::NotYetCompiled { reason, loaded });
