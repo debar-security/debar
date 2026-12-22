@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T04:46:26Z",
+ "generatedAt": "2026-12-22T04:58:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -817,11 +817,11 @@
       "title": "Give up waiting candidates at the same stream positions however an object is fed",
       "url": "https://github.com/debar-security/debar/pull/730",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "none"
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
       }
      }
     }
