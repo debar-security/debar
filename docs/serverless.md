@@ -59,9 +59,12 @@ To find what a set of settings needs, run `debar settings --describe` with them 
 
 ## The handler
 
-The function's handler, outside Debar, fetches the object with the platform's own client, runs `debar scan --settings-file /var/task/debar.toml` on it, and returns the result line it writes on standard output. Debar opens no network connection. The exit code says the outcome: 0 clean, 1 detected, 2 not wholly scanned, 3 could not be scanned, 4 refused at start, 5 the result could not be written.
+The function's handler, outside Debar, fetches the object with the platform's own client, runs `debar scan --settings-file /var/task/debar.toml` on it, as below, and returns the result line it writes on standard output. Debar opens no network connection. The exit code says the outcome: 0 clean, 1 detected, 2 not wholly scanned, 3 could not be scanned, 4 refused at start, 5 the result could not be written.
 
-Until `debar scan` reads a stream from standard input ([#692](https://github.com/debar-security/debar/issues/692)), the handler writes the object to `/tmp` and scans it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`.
+How the handler gives Debar the object depends on its size:
+
+- **Up to 16 MiB**: run `debar scan --settings-file /var/task/debar.toml --stdin-length "$LENGTH" -`, with `LENGTH` the object's size in bytes, write the object to its standard input and close it. Nothing of the object is written to `/tmp`. A stream that ends before that length or goes on past it gets an error record and exit code 3, never a verdict. Close standard input even when the object has been written whole: Debar reads one byte past the length to tell a stream that ends there, and waits for as long as the stream stays open.
+- **Larger**: write the object to `/tmp` and scan it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`. Given as a stream, it gets a `stream-too-large` error record and exit code 3, never a verdict; reading larger streams is open work ([#692](https://github.com/debar-security/debar/issues/692)).
 
 ## Isolation
 
