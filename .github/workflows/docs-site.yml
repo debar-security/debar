@@ -79,6 +79,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      pages: write # requests the Pages build that a push made with GITHUB_TOKEN does not trigger
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,3 +105,8 @@ jobs:
           else
             site/scripts/deploy-to-pages-branch.sh "$VERSION" site-build/versioned
           fi
+      - name: Build and check the Pages site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: .github/scripts/request-pages-build.sh
