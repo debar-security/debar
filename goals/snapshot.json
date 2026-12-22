@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T13:29:03Z",
+ "generatedAt": "2026-12-22T13:38:16Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -843,10 +843,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 28,
-    "closed14d": 2,
+    "open": 26,
+    "closed14d": 4,
     "active": 2,
-    "waiting": 12
+    "waiting": 10
    },
    "measurement": null,
    "issues": [
@@ -1002,48 +1002,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 768,
-     "title": "A folder with no signatures compiles, and every file then scans clean",
-     "url": "https://github.com/debar-security/debar/issues/768",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 779,
-      "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
-      "url": "https://github.com/debar-security/debar/pull/779",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
-     "number": 769,
-     "title": "Signatures an operator adds in a format Debar does not compile are dropped, and scans say clean",
-     "url": "https://github.com/debar-security/debar/issues/769",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 779,
-      "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
-      "url": "https://github.com/debar-security/debar/pull/779",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
     },
     {
      "number": 775,
@@ -1208,6 +1166,26 @@
      "url": "https://github.com/debar-security/debar/issues/762",
      "state": "closed",
      "closedAt": "2026-12-22T08:10:21Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 768,
+     "title": "A folder with no signatures compiles, and every file then scans clean",
+     "url": "https://github.com/debar-security/debar/issues/768",
+     "state": "closed",
+     "closedAt": "2026-12-22T13:37:59Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 769,
+     "title": "Signatures an operator adds in a format Debar does not compile are dropped, and scans say clean",
+     "url": "https://github.com/debar-security/debar/issues/769",
+     "state": "closed",
+     "closedAt": "2026-12-22T13:38:00Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1522,7 +1500,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1543,7 +1521,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1617,7 +1595,7 @@
       "gates": {
        "ci": "pass",
        "review": "pending",
-       "harness": "pending"
+       "harness": "pass"
       }
      }
     },
@@ -1638,7 +1616,7 @@
       "gates": {
        "ci": "pass",
        "review": "pending",
-       "harness": "pending"
+       "harness": "pass"
       }
      }
     },
@@ -2130,10 +2108,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "b15eafdc8969c72c3a9f871cd6493825fab96a2b",
-     "committedAt": "2026-12-22T08:10:19Z",
-     "commitsBehindMain": 0,
-     "mainHead": "b15eafdc8969c72c3a9f871cd6493825fab96a2b"
+     "sha": "5884c85f03d43dcff239465f04f7ab28710933cc",
+     "committedAt": "2026-12-22T12:55:48Z",
+     "commitsBehindMain": 1,
+     "mainHead": "2e0a0777e0d248a3d8b0b441d09342351f9e0bf9"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2201,7 +2179,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2242,7 +2220,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
