@@ -20,8 +20,8 @@ use debar_matching::{
     ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
     ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
     ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason, Trust,
-    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need,
+    TrustingRules, TypeFindsAcrossTheScan, TypeFindsCharged, TypeFindsHeld, TypeFound, WorkMeter,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -209,6 +209,8 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
     let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
+    let type_finds_across_the_scan =
+        TypeFindsAcrossTheScan::bounded_by(settings.most_type_finds_held_across_the_scan());
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
@@ -261,6 +263,7 @@ fn scan_stopped_by(
             settings.limits.most_regenerated_reading_memory,
         ),
         solid_blocks_kept: &solid_blocks_kept,
+        type_finds_held: &type_finds_across_the_scan,
         auxiliary_content_kept: &auxiliary_content_kept,
         kept: &kept,
         extra_kept: &extra_kept,
@@ -380,6 +383,7 @@ enum Flow {
 enum PassEnd {
     Finished {
         types_found: Vec<TypeFound>,
+        types_found_charged: TypeFindsCharged,
         matched_groups: MatchedGroups,
     },
     Aborted,
@@ -407,6 +411,7 @@ struct FindsWaitingForTheParts {
     passed_as: ObjectKind,
     sought: TypesSought,
     finds: Vec<TypeFound>,
+    _charged: TypeFindsCharged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -632,6 +637,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: &'b SolidBlocksKept,
+    type_finds_held: &'b TypeFindsAcrossTheScan,
     auxiliary_content_kept: &'b AuxiliaryContentKept,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
@@ -2784,6 +2790,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     passed_as: kind,
                     sought: TypesSought::NotAny,
                     finds: Vec::new(),
+                    _charged: TypeFindsCharged::default(),
                 },
             });
         };
@@ -2802,6 +2809,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current_mut().picture_fingerprint = None;
         let PassEnd::Finished {
             types_found,
+            mut types_found_charged,
             matched_groups,
         } = passed
         else {
@@ -2822,10 +2830,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.found_at_offsets(kind, sought, &acted_on_now)? == Flow::Abort {
             return Ok(OwnBytesPassed::Aborted);
         }
+        types_found_charged.keep_only(u64::try_from(waiting.len()).unwrap_or(u64::MAX));
         let waiting = FindsWaitingForTheParts {
             passed_as: kind,
             sought,
             finds: waiting,
+            _charged: types_found_charged,
         };
         if self.current().trusted_by_its_signature {
             return Ok(OwnBytesPassed::Finished {
@@ -3433,6 +3443,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &bytes,
             matched_groups,
             outcomes.types_found,
+            outcomes.types_found_charged,
         )
     }
 
@@ -3442,6 +3453,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         bytes: &Object<'o>,
         matched_groups: MatchedGroups,
         types_found: Vec<TypeFound>,
+        types_found_charged: TypeFindsCharged,
     ) -> Result<PassEnd, ScanFailure> {
         let mut icons = None;
         let mut a_rescan_was_refused = false;
@@ -3480,6 +3492,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             } else {
                 types_found
             },
+            types_found_charged,
             matched_groups,
         })
     }
@@ -3601,6 +3614,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> PatternRequest<'q>
     where
         's: 'q,
+        'b: 'q,
     {
         PatternRequest {
             selection,
@@ -3614,6 +3628,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .largest_object_for_regular_expressions,
                 most_files: self.settings.limits.most_files,
                 most_extra_files: Some(self.settings.limits.extra_content.most_files),
+                type_finds_across_the_scan: Some(self.type_finds_held),
             },
             object_length: length,
             context,

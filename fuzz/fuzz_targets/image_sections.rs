@@ -332,6 +332,7 @@ fn fuzzed(data: &[u8]) {
         let _ = magic.first_match(MagicTable::Files, OBJECT);
     }
     let settings = PatternSettings {
+        type_finds_across_the_scan: None,
         bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: true,
         unwanted_categories: UnwantedCategories::Every,

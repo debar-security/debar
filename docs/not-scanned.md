@@ -52,6 +52,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: No signature observes this data as an object (Constitution §2), but a stream can carry a payload, so it is named, never passed over silently. Scanning it would be content beyond the reference, which needs a person's decision.
 - **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
 
+## CAB catalogues and 7z folders that do not fit memory.regenerated-reading
+
+- **What**: The files of a CAB file past those whose catalogue entries fit what `memory.regenerated-reading` (40 MiB by default) leaves, beside its decoder's 64 KiB of working state; a whole CAB file when that working state does not fit; and a 7z folder when its 512 KiB of decoding state does not fit. The allowance is one for the whole scan, shared with what OLE2 documents, ZIP archives, mail messages and PDFs keep to find their parts and with every nested container, so it is reached only by many containers open inside one another; a CAB file of 65,535 files fits it alone.
+- **What Debar does instead**: The files that fit are scanned; the rest are not, the scan names `regenerated-reading` among the limits reached and is not wholly scanned (`specs/setting-bounds.lazyspec.md`, "memory.regenerated-reading Holds What A Container Keeps To Find Its Parts").
+- **Why**: What a container keeps while its parts are scanned is held once for the whole scan rather than once for each level it nests in, so one scan's peak memory does not grow with depth; raising `memory.regenerated-reading` admits more.
+- **Status**: Not planned, decided 2026-12-21.
+
+## Type finds of nested objects past memory.type-finds
+
+- **What**: The types found at offsets, such as a self-extracting archive's mark, by an object nested in others, once the finds the objects around it still hold and its own fill one allowance for the whole scan, `memory.type-finds` + `limits.files` + `limits.extra-files` (151,072 finds by default). One object alone never reaches it: its own bounds sum to the same count.
+- **What Debar does instead**: Further finds are not held, so a mark found past that point can go unacted on; the scan names `type-finds` among the limits reached and is not complete (`specs/setting-bounds.lazyspec.md`, "memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection"). Detections are kept.
+- **Why**: Finds held at every level once made one scan's peak grow by about 14 MiB a level; one allowance keeps it at about 14 MiB whatever the depth.
+- **Status**: Not planned, decided 2026-12-21.
+
 ## RAR 5 files whose window does not fit memory.decoder
 
 - **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and the solid files after it up to the next compressed file that is not solid. A stored file between them is scanned, and does not end that run: a stored file never reaches the decoder, so it cannot restore the state the solid files after it depend on. A compressed archive comment whose window, its declared size held to at least 256 KiB, does not fit is not scanned either; the entries after it are.

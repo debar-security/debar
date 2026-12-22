@@ -21,6 +21,7 @@ mod released_bytes;
 mod scan_stop;
 mod searched_work;
 mod second_pass_search;
+mod type_finds_across_the_scan;
 mod types_found;
 
 mod verification;
@@ -63,6 +64,7 @@ pub use pattern_scan::{
 pub use released_bytes::ObjectSource;
 pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
+pub use type_finds_across_the_scan::{TypeFindsAcrossTheScan, TypeFindsCharged};
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{

@@ -132,6 +132,7 @@ fn detected_with(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -310,6 +311,7 @@ fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> boo
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -521,6 +523,7 @@ fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &paged,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -769,6 +772,7 @@ fn outcomes_reusing(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -922,6 +926,7 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -1074,6 +1079,7 @@ fn detected_inside(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -1152,6 +1158,7 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
@@ -1203,6 +1210,7 @@ fn matched_in_memory_wanting(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -1359,6 +1367,7 @@ fn matched_whole_and_charged(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,

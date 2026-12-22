@@ -3709,6 +3709,7 @@ fn second_pass_route(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &settings.limits.matching,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -8913,6 +8914,7 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         mail_cut.limits,
         mail_cut.reported
     );
+    let (cabinet, seven_zip) = cabinet_and_seven_zip_cut_name_the_limit(&image, REQUIREMENT);
     let document_without_reading = scanned_reading_within(&image, &document, &no_reading);
     assert!(
         regenerated_reading_named(&document_without_reading)
@@ -8929,6 +8931,8 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
             ("OLE2", &document),
             ("mail", &mail),
             ("PDF", &pdf),
+            ("CAB", &cabinet),
+            ("7z", &seven_zip),
         ] {
             let report = scanned_reading_within(&image, file, given);
             assert!(
@@ -9385,4 +9389,40 @@ fn pdf_of_streams(objects: usize) -> Vec<u8> {
     }
     pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
     pdf
+}
+
+fn cabinet_and_seven_zip_cut_name_the_limit(
+    image: &Image,
+    requirement: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    const CABINET_FILES: usize = 2000;
+    let list_too_large = [("memory.regenerated-reading", "1KiB")];
+    let mut cabinet_files: Vec<Vec<u8>> = (0..CABINET_FILES)
+        .map(|index| format!("nothing to see in file {index}\n").into_bytes())
+        .collect();
+    cabinet_files[0] = generated_line(0).into_bytes();
+    cabinet_files[CABINET_FILES - 1] = b"the last file MEMBER-END-MARK".to_vec();
+    let cabinet = cabinet_of(CabinetCompression::Mszip, &cabinet_files);
+    let catalogue_too_large = [("memory.regenerated-reading", "80KiB")];
+    let cabinet_cut = scanned_reading_within(image, &cabinet, &catalogue_too_large);
+    let first_file_detected = cabinet_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&cabinet_cut)
+            && first_file_detected
+            && !detected_inside(&cabinet_cut),
+        "{requirement}: a CAB file whose catalogue does not fit scans the files that fit and not its later ones: {:?} {:?}",
+        cabinet_cut.limits,
+        cabinet_cut.reported
+    );
+    let seven_zip = seven_zip_with_one_file(b"the only file MEMBER-END-MARK", 4);
+    let seven_zip_cut = scanned_reading_within(image, &seven_zip, &list_too_large);
+    assert!(
+        regenerated_reading_named(&seven_zip_cut) && !detected_inside(&seven_zip_cut),
+        "{requirement}: a 7z folder whose decoding state does not fit is not decoded: {:?} {:?}",
+        seven_zip_cut.limits,
+        seven_zip_cut.reported
+    );
+    (cabinet, seven_zip)
 }

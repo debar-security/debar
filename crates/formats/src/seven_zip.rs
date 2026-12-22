@@ -42,6 +42,7 @@ impl FormatModule for SevenZipArchives {
 }
 
 const PIECES_HELD_PER_CODER: usize = 2;
+const STREAMS_A_FOLDER_DECODES_AT_ONCE: usize = 4;
 
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    archive_header::MOST_CODERS * PIECES_HELD_PER_CODER * coder_bytes::PIECE_BYTES;
+pub(crate) const FOLDER_DECODING_HELD_BYTES: usize =
+    STREAMS_A_FOLDER_DECODES_AT_ONCE * PIECES_HELD_PER_CODER * coder_bytes::PIECE_BYTES;

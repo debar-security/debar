@@ -302,6 +302,7 @@ fn image_of(signatures: &[Signature], category: Category) -> Vec<u8> {
 
 fn settings(potentially_unwanted: bool, categories: UnwantedCategories<'_>) -> PatternSettings<'_> {
     PatternSettings {
+        type_finds_across_the_scan: None,
         bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted,
         unwanted_categories: categories,

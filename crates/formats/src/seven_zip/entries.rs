@@ -10,6 +10,7 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::seven_zip::FOLDER_DECODING_HELD_BYTES;
 use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{FolderSource, packs_from};
@@ -390,6 +391,12 @@ impl<'o> Walking<'o> {
             Some(_) | None => (FolderSource::failing(length), true),
         };
         let members = self.members_of(object, index, length, first, context)?;
+        let mut decoding_state = context.regenerated_reading().growing_room();
+        let decoding_held = u64::try_from(FOLDER_DECODING_HELD_BYTES).unwrap_or(u64::MAX);
+        if !decoding_state.grown_by(decoding_held) {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+            return Ok(FolderContent::NotDecoded);
+        }
         let mut within_the_solid_blocks = context.keep_a_solid_block();
         if within_the_solid_blocks
             .reserve(end_of_the_last(&members))
@@ -407,6 +414,7 @@ impl<'o> Walking<'o> {
                 check: folder.check,
                 members,
                 starts_failed,
+                _decoding_state: decoding_state,
             },
             within_the_solid_blocks,
         )?)))

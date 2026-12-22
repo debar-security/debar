@@ -34,6 +34,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
+use crate::type_finds_across_the_scan::{TypeFindsAcrossTheScan, TypeFindsCharged};
 use crate::types_found::{AdmitsBeyondTheReference, MarkStarts, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
@@ -77,6 +78,7 @@ pub struct PatternSettings<'s> {
     pub most_files: Option<u64>,
     pub most_extra_files: Option<u64>,
     pub bounds: &'s MatchingBounds,
+    pub type_finds_across_the_scan: Option<&'s TypeFindsAcrossTheScan>,
 }
 
 impl Default for PatternSettings<'_> {
@@ -89,6 +91,7 @@ impl Default for PatternSettings<'_> {
             most_files: None,
             most_extra_files: None,
             bounds: &MatchingBounds::DEFAULT,
+            type_finds_across_the_scan: None,
         }
     }
 }
@@ -178,6 +181,7 @@ pub enum Recording {
 pub struct PatternOutcomes {
     pub detections: Vec<PatternDetection>,
     pub types_found: Vec<TypeFound>,
+    pub types_found_charged: TypeFindsCharged,
     pub logical: LogicalFindings,
     pub matched_groups: MatchedGroups,
     pub regular_expressions_skipped: bool,
@@ -1932,11 +1936,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             }
         }
         let types_found_ended = self.types_found.ended();
+        let types_found_charged = self.types_found.charge_of_the_finds_held();
         let types_found = self.types_found.in_offset_order();
         if self.stopped || self.stop_once_past.is_some() {
             return Ok(PatternOutcomes {
                 detections,
                 types_found,
+                types_found_charged,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
                 regular_expressions_skipped: self.regular_expressions.skipped_for_size,
@@ -1952,6 +1958,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Ok(PatternOutcomes {
             detections,
             types_found,
+            types_found_charged,
             logical,
             matched_groups,
             regular_expressions_skipped: self.regular_expressions.skipped_for_size,

@@ -1,4 +1,4 @@
-use debar_formats::{PDF_STREAM_DECODING_HELD_BYTES, WALK_STATE_HELD_PER_LEVEL_BYTES};
+use debar_formats::{CONTAINER_CHECKED_HELD_BYTES, PDF_STREAM_DECODING_HELD_BYTES};
 use debar_matching::{largest_armed_search_bytes, one_pass_hits_bytes};
 use debar_platform::spill::PAGE_BYTES;
 
@@ -47,7 +47,10 @@ impl ScanSettings<'_> {
                 .waiting_candidates
                 .and_then(|count| count.checked_mul(WAITING_CANDIDATE_BYTES)),
             self.held_by_the_levels(),
+            self.most_type_finds_held_across_the_scan()
+                .and_then(|finds| finds.checked_mul(TYPE_FIND_HELD_BYTES)),
             Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
+            Some(widened(CONTAINER_CHECKED_HELD_BYTES)),
             matching
                 .second_pass_programs
                 .map(largest_armed_search_bytes),
@@ -67,19 +70,18 @@ impl ScanSettings<'_> {
         .try_fold(0u64, |sum, term| sum.checked_add(term?))
     }
 
-    fn held_by_the_levels(&self) -> Option<u64> {
+    pub(crate) fn most_type_finds_held_across_the_scan(&self) -> Option<u64> {
         let limits = &self.limits;
-        let levels = u64::from(limits.deepest_level.level()).checked_add(1)?;
-        let type_finds = limits
+        limits
             .matching
             .held_type_finds?
             .checked_add(limits.most_files?)?
-            .checked_add(limits.extra_content.most_files)?;
-        let one_level = type_finds
-            .checked_mul(TYPE_FIND_HELD_BYTES)?
-            .checked_add(widened(WALK_STATE_HELD_PER_LEVEL_BYTES))?
-            .checked_add(LEVEL_BOOKKEEPING_BYTES)?;
-        one_level.checked_mul(levels)
+            .checked_add(limits.extra_content.most_files)
+    }
+
+    fn held_by_the_levels(&self) -> Option<u64> {
+        let levels = u64::from(self.limits.deepest_level.level()).checked_add(1)?;
+        LEVEL_BOOKKEEPING_BYTES.checked_mul(levels)
     }
 
     fn byte_store_working_bytes(&self) -> u64 {

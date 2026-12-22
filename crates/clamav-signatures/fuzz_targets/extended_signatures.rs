@@ -58,6 +58,7 @@ fn fuzzed(data: &[u8]) {
     };
     let image = opened_image(&bytes);
     let settings = PatternSettings {
+        type_finds_across_the_scan: None,
         bounds: &debar_matching::MatchingBounds::DEFAULT,
         potentially_unwanted: true,
         unwanted_categories: UnwantedCategories::Every,

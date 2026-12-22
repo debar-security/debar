@@ -379,6 +379,7 @@ fn detections_reading(
     bounds: &MatchingBounds,
 ) -> Vec<String> {
     let settings = PatternSettings {
+        type_finds_across_the_scan: None,
         bounds,
         potentially_unwanted: false,
         unwanted_categories: UnwantedCategories::Every,
@@ -674,6 +675,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -751,6 +753,7 @@ fn types_found_at_one_offset_keep_their_order_whether_or_not_one_waits_beside_th
             let request = PatternRequest {
                 selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
                 settings: PatternSettings {
+                    type_finds_across_the_scan: None,
                     bounds,
                     potentially_unwanted: false,
                     unwanted_categories: UnwantedCategories::Every,
@@ -1437,6 +1440,7 @@ fn types_found_in(image: &Image<'_>, object: &[u8]) -> Vec<(u64, ObjectKind)> {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,

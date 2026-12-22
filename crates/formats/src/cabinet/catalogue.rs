@@ -1,6 +1,8 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::lzx_window::LzxWindow;
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::Fields;
 use crate::object::Object;
 
@@ -10,8 +12,8 @@ const RESERVE_SIZES_BYTES: usize = 4;
 const FOLDER_BYTES: usize = 8;
 const FILE_BYTES: usize = 16;
 const RECORDS_A_COUNT_FIELD_HOLDS: usize = 1 << 16;
-pub const CATALOGUE_HELD_BYTES: usize = RECORDS_A_COUNT_FIELD_HOLDS
-    * (size_of::<Folder>() + size_of::<CabinetFile>() + size_of::<u64>());
+pub const CATALOGUE_HELD_BYTES: usize =
+    RECORDS_A_COUNT_FIELD_HOLDS * (size_of::<Folder>() + size_of::<CabinetFile>());
 const CABINET_LENGTH_AT: usize = 8;
 const FOLDER_COUNT_AT: usize = 26;
 const FILE_COUNT_AT: usize = 28;
@@ -48,13 +50,13 @@ pub enum Damage {
     Refused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalogue {
     pub declared_length: u32,
     pub data_reserve: u8,
-    pub folders: Vec<Folder>,
-    pub files: Vec<CabinetFile>,
+    pub folders: ChargedList<Folder>,
+    pub files: ChargedList<CabinetFile>,
     pub files_passed_over: bool,
+    pub refused_for_memory: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,7 @@ pub struct Folder {
     pub blocks: u16,
     pub compression: Compression,
     pub continued_from_before: bool,
+    pub read_before_up_to: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +99,11 @@ pub struct CabinetFile {
     pub name_length: u8,
 }
 
-pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogue>, InputError> {
+pub fn catalogue(
+    cabinet: &Object<'_>,
+    damage: Damage,
+    memory: &BoundedMemory,
+) -> Result<Option<Catalogue>, InputError> {
     let mut reader = HeaderReader::new(cabinet);
     let mut header = [0u8; HEADER_BYTES];
     if reader.read(&mut header)? != HEADER_BYTES {
@@ -137,26 +144,15 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
             }
         }
     }
-    let mut folders = Vec::new();
-    for _ in 0..folder_count {
-        let mut record = [0u8; FOLDER_BYTES];
-        if reader.read(&mut record)? != FOLDER_BYTES {
-            return Ok(None);
-        }
-        if folder_reserve != 0 && !reader.skip(u64::from(folder_reserve)) {
-            return Ok(None);
-        }
-        let record = Fields::of(&record);
-        folders.push(Folder {
-            data_at: u64::from(record.u32_at(FOLDER_DATA_AT)),
-            blocks: record.u16_at(FOLDER_BLOCK_COUNT_AT),
-            compression: Compression::of(record.u16_at(FOLDER_COMPRESSION_AT)),
-            continued_from_before: false,
-        });
-    }
-    let mut files = Vec::new();
+    let Some((mut folders, mut refused_for_memory)) =
+        folders_read(&mut reader, folder_count, folder_reserve, memory)?
+    else {
+        return Ok(None);
+    };
+    let mut files = ChargedList::within(memory);
     let mut files_passed_over = false;
-    for _ in 0..file_count {
+    let files_read = if refused_for_memory { 0 } else { file_count };
+    for _ in 0..files_read {
         let mut record = [0u8; FILE_BYTES];
         if reader.read(&mut record)? != FILE_BYTES {
             return Ok(None);
@@ -174,15 +170,19 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
                 Damage::Refused => return Ok(None),
             }
         };
-        files.push(CabinetFile {
+        let held = files.pushed(CabinetFile {
             length: record.u32_at(FILE_LENGTH_AT),
             offset: record.u32_at(FILE_OFFSET_AT),
             folder,
             name_at,
             name_length,
         });
+        if !held {
+            refused_for_memory = true;
+            break;
+        }
     }
-    if files.is_empty() {
+    if files.as_slice().is_empty() && !refused_for_memory {
         return Ok(None);
     }
     Ok(Some(Catalogue {
@@ -191,14 +191,45 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
         folders,
         files,
         files_passed_over,
+        refused_for_memory,
     }))
 }
 
-fn folder_of(index: u16, folders: &mut [Folder]) -> Option<u16> {
+fn folders_read(
+    reader: &mut HeaderReader<'_, '_>,
+    folder_count: u16,
+    folder_reserve: u8,
+    memory: &BoundedMemory,
+) -> Result<Option<(ChargedList<Folder>, bool)>, InputError> {
+    let mut folders = ChargedList::within(memory);
+    for _ in 0..folder_count {
+        let mut record = [0u8; FOLDER_BYTES];
+        if reader.read(&mut record)? != FOLDER_BYTES {
+            return Ok(None);
+        }
+        if folder_reserve != 0 && !reader.skip(u64::from(folder_reserve)) {
+            return Ok(None);
+        }
+        let record = Fields::of(&record);
+        let held = folders.pushed(Folder {
+            data_at: u64::from(record.u32_at(FOLDER_DATA_AT)),
+            blocks: record.u16_at(FOLDER_BLOCK_COUNT_AT),
+            compression: Compression::of(record.u16_at(FOLDER_COMPRESSION_AT)),
+            continued_from_before: false,
+            read_before_up_to: 0,
+        });
+        if !held {
+            return Ok(Some((folders, true)));
+        }
+    }
+    Ok(Some((folders, false)))
+}
+
+fn folder_of(index: u16, folders: &mut ChargedList<Folder>) -> Option<u16> {
     match index {
         CONTINUED_TO_NEXT => u16::try_from(folders.len().checked_sub(1)?).ok(),
         CONTINUED_FROM_PREVIOUS | CONTINUED_BOTH_WAYS => {
-            folders.first_mut()?.continued_from_before = true;
+            folders.get_mut(0)?.continued_from_before = true;
             Some(0)
         }
         index => usize::from(index).lt(&folders.len()).then_some(index),

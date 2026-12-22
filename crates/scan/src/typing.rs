@@ -200,6 +200,7 @@ impl Recognition<'_, '_, '_> {
         let request = PatternRequest {
             selection,
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: self.bounds,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,

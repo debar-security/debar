@@ -114,6 +114,7 @@ fn outcomes_described(
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
