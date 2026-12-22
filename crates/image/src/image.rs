@@ -695,8 +695,7 @@ impl<'m> Image<'m> {
             return Ok(ControlFlow::Continue(()));
         };
         for rule in rules.rules() {
-            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked
-                && visit(None).is_break()
+            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked && visit(None).is_break()
             {
                 return Ok(ControlFlow::Break(()));
             }
@@ -714,7 +713,8 @@ impl<'m> Image<'m> {
         };
         for program in programs.programs() {
             let program = program.map_err(malformed)?;
-            let needs = (!program.from_signed_container).then_some(DetectsOnlyWith::UnsignedPrograms);
+            let needs =
+                (!program.from_signed_container).then_some(DetectsOnlyWith::UnsignedPrograms);
             if program.body.is_some() && !program.proven_inert && visit(needs).is_break() {
                 return Ok(ControlFlow::Break(()));
             }

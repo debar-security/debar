@@ -198,7 +198,12 @@ pub fn compile_directories(
     }
     let image = builder.finish().map_err(CompileError::Build)?;
     let (detects, needed) = Image::open(&image)
-        .and_then(|image| Ok((image.holds_a_signature()?, image.needed_by_every_signature()?)))
+        .and_then(|image| {
+            Ok((
+                image.holds_a_signature()?,
+                image.needed_by_every_signature()?,
+            ))
+        })
         .map_err(CompileError::BuiltImageUnreadable)?;
     if !detects {
         return Err(CompileError::NoSignature {
