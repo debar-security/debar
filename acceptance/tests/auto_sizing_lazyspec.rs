@@ -322,7 +322,6 @@ fn a_setting_resolved_from_auto_is_listed_in_bytes_with_where_they_came_from_and
     let image_file = compiled_image(&directory);
     a_scanner_made_from_the_defaults_resolves_auto(REQUIREMENT, &image_file);
     debar_scans_digest_follows_the_resolved_spill_space(REQUIREMENT, &directory, &image_file);
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 fn compiled_image(directory: &Path) -> PathBuf {
@@ -521,5 +520,4 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
             && said.contains(unreadable_spill_directory.to_str().unwrap()),
         "{REQUIREMENT}: debar scan: {said}"
     );
-    let _ = std::fs::remove_dir_all(&directory);
 }
