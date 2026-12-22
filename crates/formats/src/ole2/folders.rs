@@ -33,10 +33,7 @@ pub struct Folders {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderOutput {
     Stream(StreamChain),
-    ProjectText {
-        dir: StreamChain,
-        folder: FolderId,
-    },
+    ProjectText { dir: StreamChain, folder: FolderId },
     Workbook(StreamChain),
     Presentation(StreamChain),
 }
@@ -172,10 +169,7 @@ impl Folders {
 enum Task {
     Process(FolderId),
     Projects(FolderId),
-    Project {
-        dir: StreamChain,
-        folder: FolderId,
-    },
+    Project { dir: StreamChain, folder: FolderId },
     Workbooks(FolderId),
     Workbook(StreamChain),
     Presentation(StreamChain),

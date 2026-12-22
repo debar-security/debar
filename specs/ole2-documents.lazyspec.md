@@ -104,7 +104,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - Native mode reads every entry of an OLE2 directory, whichever entries link to it, and scans each stream the links do not lead to as extra content (`extra-content`).
 - A stream whose name cannot be read is scanned; an entry marked unused is no stream, and is not named.
-- `damaged-structure` is named among the limits reached for a stream that holds fewer bytes than it declares or whose sectors go on past them, for an entry of an unknown kind or a second root that declares bytes, for a link past the directory's last entry, and for a directory cut short; what such a stream still holds is scanned.
+- `damaged-structure` is named among the limits reached for a stream that holds fewer bytes than it declares, for an entry of an unknown kind or a second root that declares bytes, for a link past the directory's last entry, and for a directory cut short; what such a stream still holds is scanned.
 - A sector two of those streams claim is read for the first of them, and the other is named as holding fewer bytes than it declares.
 - A comparison report names none of it, as the reference scanner does not.
 
@@ -134,4 +134,4 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says
 
-- In native mode a stream of fewer than 4,096 bytes is read from the mini stream and a longer one from the document's sectors, as the format fixes, also where the header gives another size; a comparison report follows the header, as the reference scanner does.
+- In native mode a stream of fewer than 4,096 bytes is read from the mini stream and a longer one from the document's sectors, as the format fixes, also where the header gives another size, unless the document has no mini stream; a comparison report follows the header, as the reference scanner does.

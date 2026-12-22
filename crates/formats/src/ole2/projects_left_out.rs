@@ -68,7 +68,7 @@ impl ProjectsLeftOut {
     pub fn found_in(
         sectors: &Sectors<'_>,
         directory: DirectoryInOrder,
-        look_in: StreamsToLookIn<'_>,
+        look_in: &StreamsToLookIn<'_>,
     ) -> Result<Self, InputError> {
         let mut names = sectors.memory().growing_room();
         let Some(mut entries) = kept_entries(sectors, directory, &mut names)? else {

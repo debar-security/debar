@@ -177,11 +177,7 @@ impl<'o> PowerPointStorages<'o> {
         Ok(())
     }
 
-    fn body_of(
-        &self,
-        record: &Record,
-        found_by: FoundBy,
-    ) -> Option<Object<'o>> {
+    fn body_of(&self, record: &Record, found_by: FoundBy) -> Option<Object<'o>> {
         let document = self.read_for(found_by)?;
         let present = record
             .length

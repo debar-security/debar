@@ -117,7 +117,11 @@ impl Geometry {
                 table_entries: entries_of(TABLE_ENTRY_BYTES),
                 directory_entries: entries_of(DIRECTORY_ENTRY_BYTES),
             },
-            mini_stream_cutoff: MINI_STREAM_CUTOFF,
+            mini_stream_cutoff: if self.first_mini_fat_sector.is_end() {
+                self.mini_stream_cutoff
+            } else {
+                MINI_STREAM_CUTOFF
+            },
             ..self.clone()
         }
     }

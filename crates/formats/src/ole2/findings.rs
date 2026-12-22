@@ -260,11 +260,13 @@ fn first_bytes(stream: &ChainedStream<'_>, wanted: u64) -> Result<Option<Vec<u8>
 }
 
 fn word_document_is_encrypted(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
-    Ok(first_bytes(stream, WORD_HEADER_BYTES)?.is_some_and(|header| {
-        let fields = Fields::of(&header);
-        fields.u16_at(0) == WORD_IDENTIFIER
-            && fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0
-    }))
+    Ok(
+        first_bytes(stream, WORD_HEADER_BYTES)?.is_some_and(|header| {
+            let fields = Fields::of(&header);
+            fields.u16_at(0) == WORD_IDENTIFIER
+                && fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0
+        }),
+    )
 }
 
 fn workbook_has_a_password(stream: &ChainedStream<'_>) -> Result<bool, InputError> {

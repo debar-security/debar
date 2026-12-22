@@ -58,12 +58,7 @@ pub fn inflated_stream<'o>(
         (largest, left) => largest.or(left),
     };
     let mut production = context.produce()?;
-    let (inflation, extent) = inflate(
-        &compressed,
-        cut,
-        held_at_the_damage,
-        production.as_mut(),
-    )?;
+    let (inflation, extent) = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -165,9 +160,7 @@ fn located_project(
                     let chains = Rc::clone(
                         streams_named
                             .entry(source.stream_name.clone())
-                            .or_insert_with(|| {
-                                streams_beside_it(&source.stream_name).into()
-                            }),
+                            .or_insert_with(|| streams_beside_it(&source.stream_name).into()),
                     );
                     LocatedSegment::Source {
                         stream_name: source.stream_name,

@@ -43,7 +43,7 @@ impl<'o> ChainedStream<'o> {
             length = length.saturating_add(unit.taken);
             whole &= unit.lies_whole_in_the_document();
         }
-        if !whole || length < u64::from(chain.declared_size) || measuring.goes_on_past_its_size {
+        if !whole || length < u64::from(chain.declared_size) {
             sectors.note_a_stream_not_read_whole();
         }
         drop(measuring);
@@ -161,10 +161,6 @@ impl<'o> ChainedStream<'o> {
                     .then_some((reading, along)),
                 None => None,
             };
-        }
-        if cursor.left == 0 {
-            cursor.next_unit(sectors)?;
-            whole &= !cursor.goes_on_past_its_size;
         }
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
             return Ok(None);
@@ -338,7 +334,6 @@ struct Cursor {
     next_stream_offset: u64,
     visited: Option<Visited>,
     current_unit: Option<Unit>,
-    goes_on_past_its_size: bool,
 }
 
 impl Cursor {
@@ -357,16 +352,11 @@ impl Cursor {
             next_stream_offset: 0,
             visited: None,
             current_unit: None,
-            goes_on_past_its_size: false,
         }
     }
 
     fn next_unit(&mut self, sectors: &Sectors<'_>) -> Result<Option<Unit>, InputError> {
-        if self.current < 0 || sectors.is_beyond_the_highest_unit(self.current) {
-            return Ok(self.ended());
-        }
-        if self.left == 0 {
-            self.goes_on_past_its_size = self.next_stream_offset > 0;
+        if self.current < 0 || self.left == 0 || sectors.is_beyond_the_highest_unit(self.current) {
             return Ok(self.ended());
         }
         if self
