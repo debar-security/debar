@@ -1,0 +1,112 @@
+name: Documentation site
+
+on:
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - .github/workflows/docs-site.yml
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the documentation site
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: site
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.node-version
+          package-manager-cache: false
+      - name: Install the pinned dependencies
+        run: npm ci
+      - name: Test the site's scripts
+        run: npm test
+      - name: Name the version this build is
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            version="$(node scripts/series.mjs "$REF_NAME")"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=main" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the version's own tree
+        env:
+          DOCS_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npx astro build --outDir ../site-build/versioned
+          node scripts/check-site.mjs ../site-build/versioned
+      - name: Build the tree that /latest/ would serve
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          DOCS_VERSION: ${{ steps.version.outputs.version }}
+          DOCS_TREE: latest
+        run: |
+          npx astro build --outDir ../site-build/latest
+          node scripts/check-site.mjs ../site-build/latest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ github.event_name == 'push' }}
+        with:
+          name: documentation-site
+          path: site-build
+          if-no-files-found: error
+
+  publish:
+    name: Add the version to the pages branch
+    needs: build
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write # requests the Pages build that a push made with GITHUB_TOKEN does not trigger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: documentation-site
+          path: site-build
+      - name: Publish
+        env:
+          DEPLOY_REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+          DEPLOY_TOKEN: ${{ github.token }}
+          DEPLOY_MESSAGE: Publish the ${{ needs.build.outputs.version }} documentation from ${{ github.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            site/scripts/deploy-to-pages-branch.sh "$VERSION" site-build/versioned site-build/latest
+          else
+            site/scripts/deploy-to-pages-branch.sh "$VERSION" site-build/versioned
+          fi
+      - name: Build and check the Pages site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: .github/scripts/request-pages-build.sh

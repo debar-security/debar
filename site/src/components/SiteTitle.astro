@@ -1,0 +1,66 @@
+---
+import Default from '@astrojs/starlight/components/SiteTitle.astro';
+import { docsVersion } from '../../version.mjs';
+
+const currentName = docsVersion.isLatestTree
+  ? `latest (${docsVersion.label})`
+  : docsVersion.isUnreleased
+    ? 'main (unreleased)'
+    : docsVersion.label;
+const currentTree = docsVersion.tree;
+---
+
+<Default {...Astro.props}><slot /></Default>
+<version-switcher
+  class="version-switcher"
+  data-tree={currentTree}
+  data-site-root={docsVersion.siteRoot}
+  data-versions-file={docsVersion.versionsFile}
+>
+  <select aria-label="Documentation version" disabled>
+    <option value={currentTree} selected>{currentName}</option>
+  </select>
+</version-switcher>
+
+<script>
+  type VersionsFile = { latest: string | null; versions: string[] };
+
+  class VersionSwitcher extends HTMLElement {
+    connectedCallback() {
+      const select = this.querySelector('select')!;
+      const tree = this.dataset.tree!;
+      const siteRoot = this.dataset.siteRoot!;
+      fetch(this.dataset.versionsFile!, { cache: 'no-cache' })
+        .then((response) => (response.ok ? (response.json() as Promise<VersionsFile>) : null))
+        .then((file) => {
+          if (!file) return;
+          const options: [string, string][] = [];
+          if (file.latest) options.push(['latest', `latest (${file.latest})`]);
+          for (const version of file.versions) {
+            options.push([version, version === 'main' ? 'main (unreleased)' : version]);
+          }
+          select.replaceChildren(
+            ...options.map(([value, name]) => {
+              const option = document.createElement('option');
+              option.value = value;
+              option.textContent = name;
+              option.selected = value === tree;
+              return option;
+            }),
+          );
+          select.disabled = false;
+        })
+        .catch(() => {});
+
+      select.addEventListener('change', async () => {
+        const target = select.value;
+        const here = `${siteRoot}/${tree}/`;
+        const insideTree = location.pathname.startsWith(here) ? location.pathname.slice(here.length) : '';
+        const samePage = `${siteRoot}/${target}/${insideTree}`;
+        const exists = await fetch(samePage, { method: 'HEAD' }).then((r) => r.ok, () => false);
+        location.href = (exists ? samePage : `${siteRoot}/${target}/`) + (exists ? location.hash : '');
+      });
+    }
+  }
+  customElements.define('version-switcher', VersionSwitcher);
+</script>
