@@ -71,21 +71,30 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
-const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 18;
-const INSTRUCTIONS_FOR_A_PAGE_BYTE_NORMALISED: u64 = 100;
-const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED: u64 = 60;
-const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED: u64 = 30;
-const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED: u64 = 25;
-const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 2;
-const INSTRUCTIONS_FOR_A_NAME_COMPARED: u64 = 30;
+const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
+const INSTRUCTIONS_FOR_A_PAGE_BYTE_READ: u64 = 45;
+const INSTRUCTIONS_FOR_A_PAGE_BYTE_STEPPED: u64 = 170;
+const INSTRUCTIONS_FOR_A_TAG_ACTED_ON: u64 = 400;
+const INSTRUCTIONS_FOR_AN_ARGUMENT_STORED: u64 = 700;
+const INSTRUCTIONS_FOR_A_REFERENCE_WRITTEN: u64 = 500;
+const INSTRUCTIONS_FOR_A_DATA_URI_OPENED: u64 = 6_000;
+const INSTRUCTIONS_FOR_A_SCRIPT_STARTED: u64 = 8_000;
+const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED: u64 = 110;
+const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED: u64 = 90;
+const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED: u64 = 45;
+const INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED: u64 = 60;
+const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 4;
+const INSTRUCTIONS_FOR_A_NAME_COMPARED: u64 = 250;
 const INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED: u64 = 1;
-const INSTRUCTIONS_FOR_A_SCOPE_CROSSED: u64 = 40;
-const INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED: u64 = 15;
-const INSTRUCTIONS_FOR_A_FLOAT_CONVERTED: u64 = 800;
+const INSTRUCTIONS_FOR_A_SCOPE_CROSSED: u64 = 140;
+const INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED: u64 = 45;
+const INSTRUCTIONS_FOR_A_FLOAT_CONVERTED: u64 = 2_800;
+const INSTRUCTIONS_FOR_AN_INTEGER_CONVERTED: u64 = 250;
+const INSTRUCTIONS_FOR_AN_OPERATOR_FOUND: u64 = 500;
 const INSTRUCTIONS_FOR_A_VIEW_BYTE_WRITTEN: u64 = 4;
-const INSTRUCTIONS_FOR_A_STYLE_SEARCH: u64 = 300;
-const INSTRUCTIONS_FOR_A_STYLE_BYTE_SEARCHED: u64 = 4;
-const INSTRUCTIONS_FOR_A_STYLE_CLUSTER_VISITED: u64 = 250;
+const INSTRUCTIONS_FOR_A_STYLE_SEARCH: u64 = 600;
+const INSTRUCTIONS_FOR_A_STYLE_BYTE_SEARCHED: u64 = 9;
+const INSTRUCTIONS_FOR_A_STYLE_CLUSTER_VISITED: u64 = 500;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -213,16 +222,25 @@ pub enum SetupWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageStep {
-    PageByteNormalised,
+    PageByteRead,
+    PageByteStepped,
+    TagActedOn,
+    ArgumentStored,
+    ReferenceWritten,
+    DataUriOpened,
+    ScriptStarted,
     ScriptByteTokenised,
     ScriptByteDecoded,
     ScriptTokenVisited,
+    ScriptBlockPassed,
     ScriptTextByteStored,
     NameCompared,
     NameByteCompared,
     ScopeCrossed,
     DeclarationExchanged,
     FloatConverted,
+    IntegerConverted,
+    OperatorFound,
     ViewByteWritten,
     StyleSearch,
     StyleByteSearched,
@@ -234,16 +252,25 @@ impl PageStep {
     #[must_use]
     pub fn instructions(self, count: usize) -> u64 {
         as_count(count).saturating_mul(match self {
-            Self::PageByteNormalised => INSTRUCTIONS_FOR_A_PAGE_BYTE_NORMALISED,
+            Self::PageByteRead => INSTRUCTIONS_FOR_A_PAGE_BYTE_READ,
+            Self::PageByteStepped => INSTRUCTIONS_FOR_A_PAGE_BYTE_STEPPED,
+            Self::TagActedOn => INSTRUCTIONS_FOR_A_TAG_ACTED_ON,
+            Self::ArgumentStored => INSTRUCTIONS_FOR_AN_ARGUMENT_STORED,
+            Self::ReferenceWritten => INSTRUCTIONS_FOR_A_REFERENCE_WRITTEN,
+            Self::DataUriOpened => INSTRUCTIONS_FOR_A_DATA_URI_OPENED,
+            Self::ScriptStarted => INSTRUCTIONS_FOR_A_SCRIPT_STARTED,
             Self::ScriptByteTokenised => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED,
             Self::ScriptByteDecoded => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED,
             Self::ScriptTokenVisited => INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED,
+            Self::ScriptBlockPassed => INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED,
             Self::ScriptTextByteStored => INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED,
             Self::NameCompared => INSTRUCTIONS_FOR_A_NAME_COMPARED,
             Self::NameByteCompared => INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED,
             Self::ScopeCrossed => INSTRUCTIONS_FOR_A_SCOPE_CROSSED,
             Self::DeclarationExchanged => INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED,
             Self::FloatConverted => INSTRUCTIONS_FOR_A_FLOAT_CONVERTED,
+            Self::IntegerConverted => INSTRUCTIONS_FOR_AN_INTEGER_CONVERTED,
+            Self::OperatorFound => INSTRUCTIONS_FOR_AN_OPERATOR_FOUND,
             Self::ViewByteWritten => INSTRUCTIONS_FOR_A_VIEW_BYTE_WRITTEN,
             Self::StyleSearch => INSTRUCTIONS_FOR_A_STYLE_SEARCH,
             Self::StyleByteSearched => INSTRUCTIONS_FOR_A_STYLE_BYTE_SEARCHED,

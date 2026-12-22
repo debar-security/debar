@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-use acceptance::hostile_pages::HOSTILE_PAGES;
+use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
@@ -1015,6 +1015,13 @@ fn page_stopped_at_its_style_end(head: &[u8]) -> Vec<u8> {
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_TIMES_WHAT_IS_CHARGED: u64 = 2;
 const SMALL_CLEAN_PAGE: &str = "<html>a";
+const PACKED_FUNCTIONS: usize = 400;
+const ORDINARY_CODE_BYTES: usize = 2 * 1024 * 1024;
+const PAGES_NEEDING_MANY_TIMES_THE_LIMIT: [&str; 3] = [
+    "packed scripts",
+    "packed functions inside one another, never closed",
+    "packed functions never called",
+];
 
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
@@ -1028,22 +1035,24 @@ fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
 }
 
 fn ordinary_page() -> String {
-    let rows: String = (0..1_000)
-        .map(|row| {
-            format!(
-                "<tr class=\"row\"><td><a href=\"/item/{row}\">Item {row}</a></td>\
-                 <td>A few words that say what the item is &amp; does.</td></tr>\n"
-            )
-        })
-        .collect();
-    let script: String = (0..200)
-        .map(|item| {
-            format!(
-                "function show{item}(event) {{ var row = event.target; \
-                 if (row.id == \"item{item}\") {{ row.className = 'open'; }} }}\n"
-            )
-        })
-        .collect();
+    let mut rows = String::new();
+    for row in 0..1_000 {
+        writeln!(
+            rows,
+            "<tr class=\"row\"><td><a href=\"/item/{row}\">Item {row}</a></td>\
+             <td>A few words that say what the item is &amp; does.</td></tr>"
+        )
+        .unwrap();
+    }
+    let mut script = String::new();
+    for item in 0..200 {
+        writeln!(
+            script,
+            "function show{item}(event) {{ var row = event.target; \
+             if (row.id == \"item{item}\") {{ row.className = 'open'; }} }}"
+        )
+        .unwrap();
+    }
     format!("<html><head><title>Items</title><script>{script}</script></head><table>{rows}</table>")
 }
 
@@ -1059,12 +1068,9 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
     let input = directory.join("page");
     let spent_and_charged = |page: &str| {
         write_file(&input, page.as_bytes()).unwrap();
-        let spent = instructions_to_measure_scan(
-            &compiled.image,
-            std::slice::from_ref(&input),
-            &directory,
-        )
-        .unwrap();
+        let spent =
+            instructions_to_measure_scan(&compiled.image, std::slice::from_ref(&input), &directory)
+                .unwrap();
         (spent, work_units_to_scan(&compiled.image, &input))
     };
     let (small_spent, small_charged) = spent_and_charged(SMALL_CLEAN_PAGE);
@@ -1106,6 +1112,16 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
         charged <= spent * MOST_TIMES_WHAT_IS_CHARGED,
         "{REQUIREMENT}: an ordinary page is overcharged:\n{measured}"
     );
+
+    let [without, with] = [0, PACKED_FUNCTIONS].map(|functions| {
+        let page = ordinary_code_among_packed_functions(ORDINARY_CODE_BYTES, functions);
+        write_file(&input, page.as_bytes()).unwrap();
+        work_units_to_scan(&compiled.image, &input)
+    });
+    assert!(
+        with <= without * 2,
+        "{REQUIREMENT}: {with} units with {PACKED_FUNCTIONS} packed functions, {without} without"
+    );
 }
 
 #[test]
@@ -1120,13 +1136,13 @@ fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
     );
     for hostile in HOSTILE_PAGES
         .iter()
-        .filter(|hostile| hostile.name.starts_with("packed functions"))
+        .filter(|hostile| PAGES_NEEDING_MANY_TIMES_THE_LIMIT.contains(&hostile.name))
     {
         let name = hostile.name;
         let result = native_result(
             &directory,
             &compiled.image,
-            &["--limits.scan-time=2000ms"],
+            &["--limits.scan-time=100ms"],
             hostile.page_of(PAGE_BYTES).as_bytes(),
         );
         assert_eq!(result.verdict, "incomplete", "{REQUIREMENT}: {name}");

@@ -14,6 +14,7 @@ mod script_normaliser;
 mod script_numbers;
 mod script_scopes;
 mod script_token_list;
+mod script_token_search;
 mod script_tokeniser;
 mod script_tokens;
 mod script_writer;
@@ -500,7 +501,15 @@ fn produce_a_view(
         Normalising::First { .. } => Reread::No,
         Normalising::Again => Reread::Yes,
     };
-    let mut chunks = PageInChunks::new(page.clone(), ScriptsOfThePage::Normalised(script_bounds));
+    let scripts_of_the_page = match (normalising, view) {
+        (Normalising::Again, View::WithoutComments | View::WithoutTags) => {
+            ScriptsOfThePage::PassedOver
+        }
+        (Normalising::First { .. }, _) | (Normalising::Again, View::Scripts) => {
+            ScriptsOfThePage::Normalised(script_bounds)
+        }
+    };
+    let mut chunks = PageInChunks::new(page.clone(), scripts_of_the_page);
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
@@ -881,23 +890,21 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
-    fn normalising_again_is_charged_as_the_first_pass_is() {
-        let work = WorkMeter::unlimited();
-        let page = Object::held(page(), work.clone());
+    fn normalising_again_is_charged_as_the_first_pass_is_but_for_scripts_it_passes_over() {
+        let charged_for = |view: View, normalising: Normalising| {
+            let work = WorkMeter::unlimited();
+            let page = Object::held(page(), work.clone());
+            produced(&page, view, normalising, u64::MAX, &no_room);
+            work.spent()
+        };
 
-        produced(&page, View::WithoutComments, FIRST, u64::MAX, &no_room);
-        let charged_for_the_first = work.spent();
-        produced(
-            &page,
-            View::WithoutTags,
-            Normalising::Again,
-            u64::MAX,
-            &no_room,
-        );
-        let charged_for_the_second = work.spent().saturating_sub(charged_for_the_first);
+        let the_first = charged_for(View::WithoutComments, FIRST);
+        let the_scripts_again = charged_for(View::Scripts, Normalising::Again);
+        let without_tags_again = charged_for(View::WithoutTags, Normalising::Again);
 
-        assert!(charged_for_the_first > 0);
-        assert_eq!(charged_for_the_second, charged_for_the_first);
+        assert_eq!(the_scripts_again, the_first);
+        assert!(without_tags_again > 0);
+        assert!(without_tags_again < the_first);
     }
 
     #[test]

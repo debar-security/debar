@@ -64,11 +64,11 @@ mod tests {
     fn steps_past_what_is_allowed_run_out_before_they_are_asked_to_pay() {
         const PAGE_BYTES: usize = 1024 * 1024;
         let work = ViewWork::charged_to(WorkMeter::allowing(100));
-        work.take(PageStep::PageByteNormalised, 1);
+        work.take(PageStep::PageByteRead, 1);
         assert!(!work.ran_out());
         assert!(work.paid().is_ok());
 
-        work.take(PageStep::PageByteNormalised, PAGE_BYTES);
+        work.take(PageStep::PageByteRead, PAGE_BYTES);
 
         assert!(work.ran_out());
         assert!(matches!(work.paid(), Err(InputError::WorkSpent)));

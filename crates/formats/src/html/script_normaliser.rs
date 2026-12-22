@@ -244,13 +244,19 @@ impl Recording<'_> {
                 }
                 Token::String(self.text.store(content))
             }
-            Lexeme::Integer(value) => Token::Integer(value),
+            Lexeme::Integer(value) => {
+                self.work.take(PageStep::IntegerConverted, 1);
+                Token::Integer(value)
+            }
             Lexeme::Float(value) => {
                 self.work.take(PageStep::FloatConverted, 1);
                 Token::Float(value)
             }
             Lexeme::Keyword(keyword) => Token::Keyword(keyword),
-            Lexeme::Operator(operator) => Token::Operator(operator),
+            Lexeme::Operator(operator) => {
+                self.work.take(PageStep::OperatorFound, 1);
+                Token::Operator(operator)
+            }
             Lexeme::Punctuation(b'}') => {
                 self.closing_brace();
                 return;

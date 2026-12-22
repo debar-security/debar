@@ -156,7 +156,10 @@ impl ScriptWriter {
                 WrittenAs::Numbered,
             ),
             Token::String(content) => WrittenAs::Quoted(self.text.text(content)),
-            Token::Integer(value) => WrittenAs::Number(integer_text(value)),
+            Token::Integer(value) => {
+                self.work.take(PageStep::IntegerConverted, 1);
+                WrittenAs::Number(integer_text(value))
+            }
             Token::Float(value) => {
                 self.work.take(PageStep::FloatConverted, 1);
                 WrittenAs::Number(float_text(value))

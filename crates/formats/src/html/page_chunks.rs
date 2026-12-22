@@ -139,6 +139,7 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
+        let mut stepped = 0usize;
         self.normaliser.start_a_chunk();
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
@@ -149,6 +150,7 @@ impl<'o> PageInChunks<'o> {
                 at = at.saturating_add(plain_text);
                 continue;
             }
+            stepped = stepped.saturating_add(1);
             if self.normaliser.reads_data_uri_bytes_as_they_are() {
                 self.normaliser.normalise_byte_at(byte, at);
             } else {
@@ -169,6 +171,7 @@ impl<'o> PageInChunks<'o> {
             }
             at = at.saturating_add(1);
         }
+        self.work.take(PageStep::PageByteStepped, stepped);
         self.normaliser.end_a_chunk(self.chunk.len());
         self.keep_the_style_text(leading_whitespace);
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
@@ -206,6 +209,7 @@ impl<'o> PageInChunks<'o> {
             && edges.opened
             && self.open_script.is_none()
         {
+            self.work.take(PageStep::ScriptStarted, 1);
             let bounds = self.within_what_the_waiting_scripts_leave(script_bounds);
             self.open_script = Some(OpenScript {
                 script: Script::new(bounds, self.work.clone()),
@@ -285,7 +289,7 @@ impl<'o> PageInChunks<'o> {
                 Reread::No => self.page.read_at(read_to, &mut self.raw)?,
                 Reread::Yes => self.page.read_again_at(read_to, &mut self.raw)?,
             }
-            self.work.take(PageStep::PageByteNormalised, take);
+            self.work.take(PageStep::PageByteRead, take);
             read_to = read_to.saturating_add(as_offset(take));
             self.chunk
                 .extend(self.raw.iter().copied().filter(|&byte| byte != 0));

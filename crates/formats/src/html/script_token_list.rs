@@ -6,6 +6,7 @@ use debar_matching::PageStep;
 
 use crate::html::growing::pushed;
 use crate::html::script_memory::{held_by, widened};
+use crate::html::script_token_search::{BlockHolds, TokenSearch};
 use crate::html::script_tokeniser::{KEYWORDS, Keyword, OPERATORS, Operator};
 use crate::html::script_tokens::{NameId, ScopeId, TextRef, Token};
 use crate::html::view_work::ViewWork;
@@ -36,6 +37,7 @@ const SEVEN_BITS: u64 = 0x7f;
 struct Block {
     count: u32,
     encoded: Box<[u8]>,
+    holds: BlockHolds,
 }
 
 struct Encoder {
@@ -185,6 +187,7 @@ impl Block {
         Self {
             count: u32::try_from(tokens.len()).unwrap_or(u32::MAX),
             encoded: encoder.encoded.into_boxed_slice(),
+            holds: BlockHolds::of(tokens),
         }
     }
 
@@ -294,9 +297,62 @@ impl TokenList {
         }
     }
 
-    pub fn open_if_behind(&mut self, index: usize) {
-        if index < self.tokens_before {
+    pub fn open_around(&mut self, index: usize) {
+        if index < self.tokens_before || index >= self.end_of_the_open() {
             self.open_at(index);
+        }
+    }
+
+    pub fn find(&self, from: usize, search: &mut impl TokenSearch) -> Option<usize> {
+        let mut first = self.tokens_before;
+        if let Some(found) = self.find_among(&self.open, first, from, search) {
+            return Some(found);
+        }
+        first = self.end_of_the_open();
+        for (index, block) in self.after.iter().enumerate() {
+            if self.work.ran_out() {
+                return None;
+            }
+            let end = first.saturating_add(block.len());
+            if from < end {
+                self.work.take(PageStep::ScriptBlockPassed, 1);
+                if from > first || !search.passes_over(&block.holds) {
+                    self.look_at(index, first, block);
+                    let looked_at = self.looked_at.borrow();
+                    if let Some(found) = self.find_among(&looked_at.tokens, first, from, search) {
+                        return Some(found);
+                    }
+                }
+            }
+            first = end;
+        }
+        self.find_among(&self.last, first, from, search)
+    }
+
+    fn find_among(
+        &self,
+        tokens: &[Token],
+        first: usize,
+        from: usize,
+        search: &mut impl TokenSearch,
+    ) -> Option<usize> {
+        let start = from.saturating_sub(first);
+        let searched = tokens.get(start..)?;
+        let found = searched.iter().position(|&token| search.ends_at(token));
+        let visited = found.map_or(searched.len(), |found| found.saturating_add(1));
+        self.work.take(PageStep::ScriptTokenVisited, visited);
+        found.map(|found| first.saturating_add(start).saturating_add(found))
+    }
+
+    fn look_at(&self, index: usize, first_token: usize, block: &Block) {
+        let first_token = first_token.saturating_sub(self.end_of_the_open());
+        let mut looked_at = self.looked_at.borrow_mut();
+        if looked_at.block != index || looked_at.tokens.is_empty() {
+            *looked_at = LookedAt {
+                block: index,
+                first_token,
+                tokens: block.decoded(&self.work),
+            };
         }
     }
 

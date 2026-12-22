@@ -355,13 +355,6 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/html/script_tokeniser.rs",
-        name: "LONGEST_OPERATOR",
-        basis: Basis::Observed {
-            note: "knowledge/normaliser-html.md",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/seven_zip/opening.rs",
         name: "LARGEST_ALLOCATION",
         basis: Basis::Observed {

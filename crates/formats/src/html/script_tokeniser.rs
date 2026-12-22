@@ -68,7 +68,6 @@ pub const OPERATORS: [&[u8]; 39] = [
 ];
 
 pub const PLUS: Operator = Operator(1);
-const LONGEST_OPERATOR: usize = 4;
 const CAPACITY_KEPT_BETWEEN_TOKENS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,18 +370,18 @@ impl Tokeniser {
 
 fn operator(piece: &[u8], at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
     let rest = piece.get(at..).unwrap_or_default();
-    for length in (1..=rest.len().min(LONGEST_OPERATOR)).rev() {
-        let candidate = rest.get(..length).unwrap_or_default();
-        if let Some(index) = OPERATORS
-            .iter()
-            .position(|text| *text == candidate)
-            .and_then(|index| u8::try_from(index).ok())
-        {
-            lexemes(Lexeme::Operator(Operator(index)));
-            return at.saturating_add(length);
-        }
+    let longest = OPERATORS
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.first() == rest.first() && rest.starts_with(text))
+        .max_by_key(|(_, text)| text.len());
+    let Some((index, text)) = longest else {
+        return at.saturating_add(1);
+    };
+    if let Ok(index) = u8::try_from(index) {
+        lexemes(Lexeme::Operator(Operator(index)));
     }
-    at.saturating_add(1)
+    at.saturating_add(text.len())
 }
 
 #[cfg(test)]

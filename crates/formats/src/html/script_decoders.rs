@@ -6,7 +6,8 @@ use crate::html::script_escapes::Unescaping;
 use crate::html::script_memory::{held_reading, most_held_to_read};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
-use crate::html::script_tokens::{ScriptText, Token};
+use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
+use crate::html::script_tokens::{NameId, ScriptText, Token};
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -38,6 +39,12 @@ impl Script {
         let mut at = 0usize;
         let mut most_decoded = self.most_decoded(&tokens);
         while at < tokens.len() && !self.work.ran_out() {
+            if matches!(
+                tokens.get(at),
+                Some(Token::Function(_) | Token::FunctionEnd)
+            ) {
+                tokens.open_around(at);
+            }
             let reading = Reading {
                 tokens: &tokens,
                 text: &self.text,
@@ -51,7 +58,7 @@ impl Script {
                     let name = match tokens.get(at) {
                         Some(Token::Name(name)) => {
                             at = at.saturating_add(1);
-                            Some(self.text.name_text(name))
+                            Some(name)
                         }
                         _ => None,
                     };
@@ -69,7 +76,7 @@ impl Script {
                 if self.left_out_for_its_memory {
                     return;
                 }
-                tokens.open_if_behind(at);
+                tokens.open_around(at);
                 most_decoded = self.most_decoded(&tokens);
             }
             match tokens.get(at) {
@@ -210,19 +217,17 @@ impl<'s> Reading<'s> {
         })
     }
 
-    fn packed_function_at(&self, at: usize, name: Option<&[u8]>) -> Option<Replacement> {
+    fn packed_function_at(&self, at: usize, name: Option<NameId>) -> Option<Replacement> {
         if !self.has_packed_parameters_at(at) {
             return None;
         }
-        let function_end = self.end_of_the_function_from(at)?;
+        let function_end = self.tokens.find(at, &mut EndOfTheFunction::entered())?;
         let mut unpacked = Unpacked::default();
         match name {
             None => {
-                let opening = (function_end..self.tokens.len()).find(|&index| {
-                    self.tokens
-                        .get(index)
-                        .is_some_and(|token| token.is_punctuation(b'('))
-                })?;
+                let opening = self
+                    .tokens
+                    .find(function_end, &mut Separator::OpeningParenthesis)?;
                 if let Some(call) = self.packed_arguments_from(opening.saturating_add(1)) {
                     self.unpack(&call, &mut unpacked);
                 }
@@ -259,37 +264,13 @@ impl<'s> Reading<'s> {
         })
     }
 
-    fn end_of_the_function_from(&self, at: usize) -> Option<usize> {
-        let mut open = 1usize;
-        for index in at..self.tokens.len() {
-            match self.tokens.get(index) {
-                Some(Token::Function(_)) => open = open.saturating_add(1),
-                Some(Token::FunctionEnd) => {
-                    open = open.saturating_sub(1);
-                    if open == 0 {
-                        return Some(index);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn unpack_the_calls_of(&self, name: &[u8], from: usize, unpacked: &mut Unpacked) {
+    fn unpack_the_calls_of(&self, name: NameId, from: usize, unpacked: &mut Unpacked) {
         let mut at = from;
-        while self.tokens.len().saturating_sub(at) >= 3 {
-            let is_a_call = matches!(self.tokens.get(at), Some(Token::Name(id)) if self.text.name_text(id) == name)
-                && self
-                    .tokens
-                    .get(at.saturating_add(1))
-                    .is_some_and(|token| token.is_punctuation(b'('));
-            if is_a_call && let Some(call) = self.packed_arguments_from(at.saturating_add(2)) {
-                at = call.closing.saturating_add(2);
-                self.unpack(&call, unpacked);
-                continue;
-            }
-            at = at.saturating_add(1);
+        while let Some(opening) = self.tokens.find(at, &mut OpeningOfACall::of(name))
+            && let Some(call) = self.packed_arguments_from(opening.saturating_add(1))
+        {
+            at = call.closing.saturating_add(2);
+            self.unpack(&call, unpacked);
         }
     }
 
@@ -309,16 +290,12 @@ impl<'s> Reading<'s> {
                 return None;
             }
             *argument = at;
-            let separator = if index.saturating_add(1) < PACKED_ARGUMENTS {
-                b','
+            let mut separator = if index.saturating_add(1) < PACKED_ARGUMENTS {
+                Separator::Comma
             } else {
-                b')'
+                Separator::ClosingParenthesis
             };
-            closing = (at..self.tokens.len()).find(|&index| {
-                self.tokens
-                    .get(index)
-                    .is_some_and(|token| token.is_punctuation(separator))
-            })?;
+            closing = self.tokens.find(at, &mut separator)?;
             at = closing.saturating_add(1);
         }
         let [first_argument, .., last_argument] = arguments;

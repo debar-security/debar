@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 const PAGE: usize = 96 * 1024;
 const PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN: usize = 24 * 1024;
 const PACKED_PARAMETERS: &str = "(p,a,c,k,e,d)";
@@ -57,6 +59,32 @@ fn unpacking_far_more_than_its_size() -> String {
         "0 ".repeat(UNPACKED_TIMES),
         "x;".repeat(UNPACKED_TIMES)
     ))
+}
+
+const ORDINARY_CODE: &str = "var a=b.c(d,\"e\");if(a!==null&&a.length>3){f(a,g[1])}\
+                             else{h=function(i,j){return i+j}};";
+
+#[must_use]
+pub fn ordinary_code_among_packed_functions(bytes: usize, functions: usize) -> String {
+    let between = bytes
+        .checked_div(functions.saturating_add(1))
+        .unwrap_or(bytes);
+    let mut code = filled(between, ORDINARY_CODE);
+    let mut calls = String::new();
+    for number in 0..functions {
+        write!(
+            code,
+            "function unpack{number}{PACKED_PARAMETERS}{{return p}};"
+        )
+        .ok();
+        code.push_str(&filled(between, ORDINARY_CODE));
+        write!(
+            calls,
+            "unpack{number}('0 1=2;',9,3,'var|total|7'.split('|'),0,{{}});"
+        )
+        .ok();
+    }
+    format!("<html>{}", script(&(code + &calls)))
 }
 
 pub const HOSTILE_PAGES: [HostilePage; 38] = [
@@ -126,9 +154,9 @@ pub const HOSTILE_PAGES: [HostilePage; 38] = [
         content: |bytes| filled(bytes, "<script language=jscript.encode a=b c=d e></script>"),
     },
     HostilePage {
-        name: "empty data URIs",
+        name: "data URIs that hold no data",
         bytes: PAGE,
-        content: |bytes| filled(bytes, "<a b=data:,>"),
+        content: |bytes| filled(bytes, "<a b=data:>"),
     },
     HostilePage {
         name: "one data URI of escapes",
@@ -232,13 +260,17 @@ pub const HOSTILE_PAGES: [HostilePage; 38] = [
     HostilePage {
         name: "packed functions never called",
         bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
-        content: |bytes| scripted(bytes, &format!("function x{PACKED_PARAMETERS}{{}}")),
+        content: |bytes| {
+            script(&numbered(bytes, |number| {
+                format!("function x{number:x}{PACKED_PARAMETERS}{{}};")
+            }))
+        },
     },
     HostilePage {
         name: "packed functions whose calls never end",
         bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
         content: |bytes| {
-            let functions = filled(bytes / 2, &format!("function{PACKED_PARAMETERS}{{}}"));
+            let functions = filled(bytes / 2, &format!("function{PACKED_PARAMETERS}{{}};"));
             script(&format!("{functions}{}", filled(bytes / 2, "a;")))
         },
     },
