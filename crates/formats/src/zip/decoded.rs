@@ -1,5 +1,5 @@
 use debar_matching::{ByteWork, WorkMeter};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
@@ -34,13 +34,19 @@ pub enum Decoded {
     Whole { length: u64 },
 }
 
+pub struct DecodedMember {
+    pub decoded: Decoded,
+    pub extent: Extent,
+    pub consumed: u64,
+}
+
 pub fn decode(
     method: Method,
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<(Decoded, Extent), ModuleError> {
+) -> Result<DecodedMember, ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -70,7 +76,11 @@ pub fn decode(
         window.grow_if_filled(produced);
     }
     if stream.failed {
-        return Ok((Decoded::Failed, Extent::Whole));
+        return Ok(DecodedMember {
+            decoded: Decoded::Failed,
+            extent: Extent::Whole,
+            consumed: compressed.length(),
+        });
     }
     let (length, extent) = match (largest_file, whole_buffers_allowed) {
         (Some(largest), Some(allowed)) if stream.produced > largest => (
@@ -89,7 +99,15 @@ pub fn decode(
     } else {
         Decoded::Whole { length }
     };
-    Ok((decoded, extent))
+    let consumed = match extent {
+        Extent::Whole => stream.bytes_consumed(),
+        Extent::Cut { .. } => compressed.length(),
+    };
+    Ok(DecodedMember {
+        decoded,
+        extent,
+        consumed,
+    })
 }
 
 struct Stream<'o> {
@@ -129,6 +147,15 @@ impl<'o> Stream<'o> {
             cut_short: false,
             failed: false,
             work,
+        }
+    }
+
+    fn bytes_consumed(&self) -> u64 {
+        match &self.decoder {
+            Decoder::Deflate(decoder) => decoder.decoder.total_in(),
+            Decoder::Deflate64(decoder) => decoder.bytes_consumed(),
+            Decoder::Bzip2(decoder) => decoder.bytes_consumed(),
+            Decoder::Implode(decoder) => decoder.bytes_consumed(),
         }
     }
 
@@ -281,8 +308,9 @@ mod tests {
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
         let mut production = ProducedInMemory::default();
 
-        let (decoded, extent) =
-            decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
+        let DecodedMember {
+            decoded, extent, ..
+        } = decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
 
         assert!(
             matches!(decoded, Decoded::Whole { length } if length == u64::try_from(DECODED_BYTES).unwrap())

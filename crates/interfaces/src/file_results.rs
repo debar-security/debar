@@ -50,6 +50,7 @@ pub enum NotScannedCause {
     ProgramFault,
     Damage,
     Unsupported,
+    NotAccountedFor,
     SwitchedOff(SettingId),
 }
 
@@ -62,6 +63,7 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
+            debar_scan::NotScannedCause::NotAccountedFor => Self::NotAccountedFor,
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
                 Self::SwitchedOff(setting_switching_off(switch))
             }
@@ -77,6 +79,7 @@ impl NotScannedCause {
             Self::ProgramFault => "program-fault",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
+            Self::NotAccountedFor => "not-accounted-for",
             Self::SwitchedOff(_) => "setting",
         }
     }
@@ -89,7 +92,8 @@ impl NotScannedCause {
             | Self::Limit
             | Self::ProgramFault
             | Self::Damage
-            | Self::Unsupported => None,
+            | Self::Unsupported
+            | Self::NotAccountedFor => None,
         }
     }
 }

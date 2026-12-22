@@ -47,6 +47,14 @@ impl Record {
         self.data_offset().saturating_add(self.compressed_size)
     }
 
+    pub const fn data_descriptor_at(&self) -> Option<u64> {
+        if self.flags & SIZES_IN_A_DATA_DESCRIPTOR == 0 {
+            None
+        } else {
+            Some(self.end())
+        }
+    }
+
     pub const fn same_member_as(&self, other: &Self) -> bool {
         self.offset == other.offset
             && self.header_length == other.header_length

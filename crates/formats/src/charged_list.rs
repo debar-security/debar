@@ -21,6 +21,12 @@ impl<T> ChargedList<T> {
         }
     }
 
+    pub fn of_one(item: T, memory: &BoundedMemory) -> Self {
+        let mut list = Self::within(memory);
+        list.items.push(item);
+        list
+    }
+
     #[must_use]
     pub fn pushed(&mut self, item: T) -> bool {
         if !self.room_for_one_more() {

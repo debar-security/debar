@@ -202,6 +202,36 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 - **Failures, one rule in both modes.** A scan that fails ends incomplete, naming its failure, and reports every detection it made before failing. A **load failure** (I3) of a stream whose answer early verdict already made final gives that answer; any other is a retryable result, its detections so far marked partial, with no verdict. A file is re-queued, a stream is answered with a retryable error ("The spill", by interface), and a compatibility package answers it with its interface's error reply, never a limit and never nothing found. A stream's whole-file trust check needs all its bytes, so an unannounced stream whose trust check could not run gets no final verdict. A file that changed while it was scanned with nothing detected, `changed-while-scanned`, is retryable in the same way: a change of its change time alone, as a link, rename, permission or extended attribute gives, or a file still growing, is worth scanning again. Every other failure is a **fault**, an error record reported at once and never retried, carrying every detection it made, detected winning, and with nothing detected not wholly scanned, never nothing found: `unopenable`, `unreadable`, `changed-while-scanned` after a detection, the bounds that fail a scan, `spill-write-failed` (any spill write error but a shortage), `spill-unreadable` (any spill read error, and a page that fails to open), `scan-wall-time` (the watchdog, which a file too heavy for it would fail again on every retry), and `store-bound-exceeded`, a defect in Debar, which the daemon answers with 500.
 - **In the result stream,** each file gives one result: its verdict, its detections and how it ended, with its failure's `type` when it ended incomplete. A fault's result is the file's **error record**, naming the file; a load failure's, unless its answer was already final, is a **retryable result**, its detections marked partial, with no verdict. A file that cannot be opened gives an error record of type `unopenable`, with no detection and the verdict not wholly scanned. A trusted file gives the verdict trusted and no detection. A `not-scanned` finding has `parent`, `what` (`parts`, `object`, `rest`, `view`, `step`, `fact`, or `signature-program` with the `program` it names), `count`, `first`, `last` and `cause` (`setting`, `not-built`, `unsupported`, `encrypted`, `damage`, `program-stop`, `program-fault`); `broken-structure` and `extra-not-scanned` are findings.
 
+### How a container accounts for what it holds
+
+A format module that leaves something out and says nothing would make a file read as clean, and no review of the module can promise it never does. So the scan core does not take a container module's word for it. It keeps **two books** of each container and compares them:
+
+- **What was done.** Every entry a module reads ends as handed on, named as left out, or holding nothing. Each covers a range of the container, and so does what was read as structure.
+- **What the container says is in use.** One function for each format reads this from the container's own statement, such as an OLE2 document's allocation tables or the span a ZIP archive's end record closes. It shares no code with the walk that reads the entries, so the two cannot repeat one mistake.
+
+Bytes in use that the first book does not cover, unless they are one byte repeated, give the record `bytes-in-use`, cause `not-accounted-for`. A part shorter than the container declares gives `part-shorter-than-declared`.
+
+**The rule is "in use", not "every byte".** Ordinary files hold old text in free sectors and behind the ends of streams, so counting every byte calls many of them incomplete, while content a container leads to lies in what it says is in use. Bytes outside that are still matched, as the container's own bytes. A statement that cannot be believed, such as a table that is not in the file, says nothing is free: all of the container is then in use.
+
+**The interface** (`crates/formats/src/accounting.rs`). A container module implements `Container`, and `Accounted` drives it:
+
+| The module gives | What it is |
+| --- | --- |
+| `next_entry` | the next entry, an output such as a header to test, a range read as structure, or the end |
+| `settled` | what became of one entry, as a `Settled`. It is made only by handing a part on, by naming what was left out, or by holding nothing for a stated reason. An entry given to `settled` and dropped does not compile |
+| `bytes_in_use` | the container's own statement, required of every container |
+
+- **What is still trusted.** That the ranges a module states are the ones it read, and that a refusal it passes on is one the context recorded. An entry skipped inside `next_entry` compiles; its bytes are then in use and uncovered, so the comparison finds it.
+- **What a decoder read, not what was declared.** An entry covers the bytes its decoder consumed, so data after a stream's end is left uncovered and shows.
+- **Once for one cause.** When the module has already named something it left out of this container, the comparison adds nothing.
+- **A fragment is not a loss.** An object found in a container's raw bytes that starts inside a part already handed on names no damage and is not compared.
+- **Memory.** Both books are lists of joined ranges, held within `memory.regenerated-reading`. When they do not fit, that limit is named: the comparison is never skipped in silence.
+- **Native mode only.** The comparison runs only when records are kept. The comparison report, and what a compatibility package gives, do not change.
+
+**What this cannot see**: content handed on in the wrong form, such as a stream passed on compressed, or a script cut at a zero byte. Its bytes are covered. The oracle finds those (`acceptance/tests/containers_accounted_for.rs`): it plants a marker in each part, one that shows only when the part is extracted, changes each byte of the container's structure in turn, and fails when a marker is lost and nothing is named.
+
+ZIP archives and OLE2 documents account for themselves this way. The other container modules do not yet.
+
 ### Compatibility mode
 
 - **A compatibility package cannot set `memory-only`,** and refuses caps that do not hold required content's worst case: start refuses `P` below `S_w + S_o` for the limits it maps, and so does each request whose limits it maps, with an error, never a verdict. So I1 holds for every compatibility scan, no limit of Debar's own room is ever reported to a compatibility client, and a shortage reaches it only by the failure rule.

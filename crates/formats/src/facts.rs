@@ -71,5 +71,6 @@ pub enum Unsupported {
     WebPageStyleAfterUndecodableData,
     WebPageViewsAfterATrustedView,
     Zip64MemberSizes,
+    PartShorterThanDeclared,
     VbaProjectWithoutUnicodeModuleNames,
 }

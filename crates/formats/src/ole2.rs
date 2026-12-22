@@ -1,3 +1,4 @@
+mod bytes_in_use;
 mod codepages;
 mod compressed_container;
 mod directory;
@@ -16,6 +17,7 @@ mod zlib_stream;
 
 use debar_image::ObjectKind;
 
+use crate::accounting::Accounted;
 use crate::context::ModuleContext;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -41,6 +43,9 @@ impl FormatModule for Ole2Documents {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(DocumentStreams::new(object, context)))
+        Ok(Box::new(Accounted::of(
+            DocumentStreams::new(object, context),
+            context,
+        )))
     }
 }

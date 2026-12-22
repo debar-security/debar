@@ -11,6 +11,7 @@ pub enum NotScannedCause {
     ProgramFault,
     Damage,
     Unsupported,
+    NotAccountedFor,
     SwitchedOff(SwitchedOff),
 }
 
@@ -60,6 +61,11 @@ pub(crate) enum Structure {
     ArjMainHeader,
     MbrPartitionTable,
 }
+
+pub(crate) const BYTES_IN_USE_NOT_ACCOUNTED_FOR: LeftUnscanned = LeftUnscanned {
+    what: "bytes-in-use",
+    cause: NotScannedCause::NotAccountedFor,
+};
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
     what: "object-found-past-the-recorded-count",
@@ -271,6 +277,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
             Some(not_built("web-page-views-after-a-trusted-view"))
         }
+        Fact::Unsupported(Unsupported::PartShorterThanDeclared) => Some(LeftUnscanned {
+            what: "part-shorter-than-declared",
+            cause: NotScannedCause::NotAccountedFor,
+        }),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))

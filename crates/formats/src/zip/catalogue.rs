@@ -8,7 +8,10 @@ use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
-use crate::module::ContainerEntry;
+use crate::module::{ContainerEntry, ObjectWindow};
+use crate::zip::archive_structure::{
+    end_record_length, signing_block_before, split_marker_at_the_start, zip64_records_from,
+};
 use crate::zip::headers::{
     CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
     local_record_at,
@@ -19,6 +22,7 @@ const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
 const END_RECORD_LENGTH: u64 = 22;
 const END_RECORD_READ: u64 = 20;
 const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
+const COMMENT_LENGTH_AT: u64 = 20;
 const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
@@ -27,6 +31,7 @@ const LARGEST_RECORD_END: u64 = 1 << 32;
 
 pub enum Indexed {
     Entry(ContainerEntry),
+    Structure(ObjectWindow),
     Fact(Fact),
     Records(ChargedItems<Record>),
 }
@@ -94,8 +99,19 @@ impl Catalogue {
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
-                    self.phase = match central_directory_offset(object)? {
-                        Some(at) => Phase::WalkingTheCentralDirectory { at },
+                    self.pending
+                        .extend(split_marker_at_the_start(object)?.map(Indexed::Structure));
+                    self.phase = match end_record_at(object)? {
+                        Some(end_record) => {
+                            let at = end_record.central_directory_at;
+                            self.pending.push_back(Indexed::Structure(ObjectWindow {
+                                offset: end_record.at,
+                                length: end_record.length,
+                            }));
+                            self.pending
+                                .extend(signing_block_before(object, at)?.map(Indexed::Structure));
+                            Phase::WalkingTheCentralDirectory { at }
+                        }
                         None => Phase::SearchingGaps(Gaps::FIRST),
                     };
                 }
@@ -125,6 +141,8 @@ impl Catalogue {
         let (entry, local_header_offset, sizes, length) =
             match central_record_at(object, at, position)? {
                 CentralParse::EndOfDirectory => {
+                    self.pending
+                        .extend(zip64_records_from(object, at)?.map(Indexed::Structure));
                     self.phase = Phase::OrderingTheCentralRecords;
                     return Ok(());
                 }
@@ -141,6 +159,8 @@ impl Catalogue {
                 } => (entry, local_header_offset, sizes, length),
             };
         self.pending.push_back(Indexed::Entry(entry));
+        self.pending
+            .push_back(Indexed::Structure(ObjectWindow { offset: at, length }));
         let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
             LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
             LocalParse::Rejected { entry, because } => {
@@ -365,7 +385,18 @@ fn ordering_of(records: &[Record]) -> Ordered {
     Ordered::Kept
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndRecord {
+    pub at: u64,
+    pub length: u64,
+    pub central_directory_at: u64,
+}
+
 pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
+    Ok(end_record_at(object)?.map(|end_record| end_record.central_directory_at))
+}
+
+pub fn end_record_at(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
     let length = object.length();
     let Some(last_start) = length.checked_sub(END_RECORD_LENGTH) else {
         return Ok(None);
@@ -391,7 +422,14 @@ pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>,
             };
             let offset = u64::from(Fields::of(&fixed).u32_at(CENTRAL_DIRECTORY_OFFSET_AT));
             if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
-                return Ok(Some(offset));
+                let comment_length =
+                    read_within(object, start.saturating_add(COMMENT_LENGTH_AT), 2)?
+                        .map_or(0, |bytes| u64::from(Fields::of(&bytes).u16_at(0)));
+                return Ok(Some(EndRecord {
+                    at: start,
+                    length: end_record_length(comment_length),
+                    central_directory_at: offset,
+                }));
             }
         }
         let overlap = u64::try_from(END_RECORD_MAGIC.len())

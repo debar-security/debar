@@ -25,7 +25,7 @@ use acceptance::seven_zip_archive::{
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream};
 use acceptance::xz_files::{Check, crc32, xz_file};
-use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
+use acceptance::zip_archive::{Member, deflate, end_record, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
@@ -1419,6 +1419,51 @@ fn rtf_object_data() -> String {
     )
 }
 
+fn content_in_use_and_not_accounted_for() -> Checked<Vec<LeftUnopened>> {
+    let text = text_that_compresses_to_several_sectors();
+    let in_no_directory_entry = {
+        let (mut document, layout) = ole2_document_with_layout(&[
+            Node::stream("Kept", &clean_contents()),
+            Node::stream("Lost", &text),
+        ]);
+        let type_of_the_second = directory_entry_offset(layout, 2).saturating_add(OLE2_TYPE_AT);
+        put(&mut document, type_of_the_second, &[0])?;
+        document
+    };
+    let kept = Member::stored("kept", &clean_contents());
+    let lost = Member::deflated("lost", &text);
+    let record = kept.local_record();
+    let between_a_member_and_the_directory = {
+        let central = kept.central_record(0);
+        let compressed = lost.stored_data();
+        let central_at = record.len().saturating_add(compressed.len());
+        let end = end_record(1, &central, u32::try_from(central_at)?);
+        [record, compressed, central, end].concat()
+    };
+    let beside_a_declared_end = {
+        let mut document = ole2_document(&[Node::stream("Short", &text)]);
+        let size_at = directory_entry_offset(ole2_document_with_layout(&[]).1, 1)
+            .saturating_add(OLE2_SIZE_AT);
+        put(&mut document, size_at, &4_200u32.to_le_bytes())?;
+        document
+    };
+    let mut unlisted = Vec::new();
+    for (name, contents) in [
+        (
+            "ole2-stream-no-directory-entry-names",
+            in_no_directory_entry,
+        ),
+        (
+            "zip-with-compressed-data-no-record-names",
+            between_a_member_and_the_directory,
+        ),
+        ("ole2-stream-longer-than-it-declares", beside_a_declared_end),
+    ] {
+        unlisted.push(left(name, contents, "bytes-in-use", "not-accounted-for"));
+    }
+    Ok(unlisted)
+}
+
 fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     let dir = dir_stream(
         "Project",
@@ -1492,6 +1537,7 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     if let Some(flags) = masked.get_mut(ZIP_FLAGS_AT + 1) {
         *flags |= ZIP_MASKED_HEADER;
     }
+    files.extend(content_in_use_and_not_accounted_for()?);
     files.push(left(
         "zip-member-whose-header-is-masked",
         masked,
@@ -2289,6 +2335,8 @@ const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
 
 const OLE2_SECTOR_BYTES: usize = 512;
 const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
+const OLE2_TYPE_AT: usize = 66;
+const OLE2_SIZE_AT: usize = 120;
 const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
 const VBA_MODULE_NAME_UNICODE: &[u8] = &[0x47, 0x00];
 

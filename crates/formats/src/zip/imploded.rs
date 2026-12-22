@@ -79,6 +79,10 @@ impl<'o> Imploded<'o> {
         }
     }
 
+    pub fn bytes_consumed(&self) -> u64 {
+        self.bits.bytes_consumed()
+    }
+
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let mut written = 0usize;
         while let Some(slot) = into.get_mut(written) {

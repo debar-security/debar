@@ -5,6 +5,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounting::AccountedAs;
 use crate::byte_store::{StoreError, StoreFault};
 use crate::charged_list::ChargedItems;
 use crate::context::ModuleContext;
@@ -129,7 +130,11 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
-    BytesAccountedFor(ChargedItems<ObjectWindow>),
+    BytesAccountedFor {
+        accounted_as: AccountedAs,
+        windows: ChargedItems<ObjectWindow>,
+    },
+    BytesInUse(ChargedItems<ObjectWindow>),
 }
 
 pub trait TrustJudgement<'o> {

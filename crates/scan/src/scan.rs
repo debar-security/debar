@@ -1,8 +1,8 @@
 use debar_formats::{
-    AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
+    AccountedAs, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
+    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
+    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
+    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged,
     Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage,
     StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
@@ -33,6 +33,7 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
+use crate::accounted_bytes::Found;
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, admitting_only_archives_ending, admitting_only_kinds_acting_in,
 };
@@ -47,14 +48,14 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, BytesItStartsIn, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree,
+    Arrival, BytesItStartsIn, FoundChild, Layer, Layers, Naming, OwnBytesPass, PlaceInTheTree,
     ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    kind_left_unopened, left_unscanned_by,
+    BYTES_IN_USE_NOT_ACCOUNTED_FOR, ContentNotScanned, FoundInside, LONGEST_START_TESTED,
+    LeftUnscanned, NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
+    WhatWasNotScanned, kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -1336,9 +1337,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_content_a_switch_leaves_unopened(unopened);
                 Flow::Continue
             }
-            Ok(Some(ModuleOutput::BytesAccountedFor(windows))) => {
-                self.account_for(windows);
+            Ok(Some(ModuleOutput::BytesAccountedFor {
+                accounted_as,
+                windows,
+            })) => {
+                self.account_for(accounted_as, windows);
                 Flow::Continue
+            }
+            Ok(Some(ModuleOutput::BytesInUse(in_use))) => {
+                self.name_what_is_in_use_and_not_accounted_for(in_use)?
             }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
@@ -1378,7 +1385,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::ExecutableSections(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
-            | ModuleOutput::BytesAccountedFor(_) => false,
+            | ModuleOutput::BytesAccountedFor { .. }
+            | ModuleOutput::BytesInUse(_) => false,
         }
     }
 
@@ -1460,7 +1468,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
-                    | ModuleOutput::BytesAccountedFor(_) => break,
+                    | ModuleOutput::BytesAccountedFor { .. }
+                    | ModuleOutput::BytesInUse(_) => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -1972,22 +1981,59 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(child)
     }
 
-    fn account_for(&mut self, windows: impl Iterator<Item = ObjectWindow>) {
-        let mut accounted = std::mem::take(&mut self.current_mut().bytes_accounted_for);
+    fn account_for(
+        &mut self,
+        accounted_as: AccountedAs,
+        windows: impl Iterator<Item = ObjectWindow>,
+    ) {
+        let memory = self.regenerated_reading.clone();
+        let account = &mut self.current_mut().account;
+        let kept = match accounted_as {
+            AccountedAs::HandedOnOrNamed => &mut account.handed_on_or_named,
+            AccountedAs::Structure => &mut account.structure,
+        };
         for window in windows {
-            accounted.add_where_there_is_room(window, |bytes| {
-                (bytes <= self.room_made_for(bytes))
-                    .then(|| ChargedRoom::charged_to(self.held(), bytes))
-            });
+            kept.add_within(&memory, window);
         }
-        self.current_mut().bytes_accounted_for = accounted;
+    }
+
+    fn name_what_is_in_use_and_not_accounted_for(
+        &mut self,
+        in_use: impl Iterator<Item = ObjectWindow>,
+    ) -> Result<Flow, ScanFailure> {
+        if !self.content_left_unscanned_matters()
+            || self.current().naming == Naming::SomethingLeftOut
+        {
+            return Ok(Flow::Continue);
+        }
+        if !self.current().account.is_kept_whole() {
+            return Ok(self.limit_reached_silently(Limit::RegeneratedReadingMemory));
+        }
+        let bytes = self.current().bytes.clone();
+        let work = self.ledger.shared_work();
+        let mut holds_content = Ok(false);
+        let mut account = std::mem::take(&mut self.current_mut().account);
+        account.not_accounted_for_in(in_use, |gap| {
+            work.charge(1);
+            holds_content = holds_more_than_padding(&bytes, gap);
+            match holds_content {
+                Ok(false) => Found::GoOn,
+                Ok(true) | Err(_) => Found::Enough,
+            }
+        });
+        self.current_mut().account = account;
+        match holds_content {
+            Ok(false) => {}
+            Ok(true) => self.record_left_unscanned(BYTES_IN_USE_NOT_ACCOUNTED_FOR),
+            Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
+            Err(failure) => return Err(failure.into()),
+        }
+        Ok(Flow::Continue)
     }
 
     fn bytes_an_object_starts_in(&self, starts_at: u64) -> BytesItStartsIn {
-        let accounted = &self.current().bytes_accounted_for;
-        self.ledger
-            .shared_work()
-            .charge(accounted.windows_looked_through());
+        let accounted = &self.current().account.handed_on_or_named;
+        self.ledger.shared_work().charge(accounted.len());
         if accounted.hold(starts_at) {
             BytesItStartsIn::AccountedForByTheModule
         } else {
@@ -2566,6 +2612,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
+        if left.cause == NotScannedCause::NotAccountedFor && self.damage_is_of_a_fragment() {
+            return;
+        }
         self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause);
     }
 
@@ -2777,6 +2826,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return;
         }
+        self.current_mut().naming = Naming::SomethingLeftOut;
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         if self
             .not_scanned
@@ -4001,6 +4051,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
             return;
         }
+        self.current_mut().naming = Naming::SomethingLeftOut;
         let limit = if declined_trust_only {
             self.as_declining_trust(limit)
         } else {
@@ -4659,6 +4710,26 @@ enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
     Aborted,
+}
+
+const PADDING_BYTES_READ_AT_ONCE: u64 = 64 * 1024;
+
+fn holds_more_than_padding(bytes: &Object<'_>, window: ObjectWindow) -> Result<bool, InputError> {
+    let end = window.offset.saturating_add(window.length);
+    let mut at = window.offset;
+    let mut padding = None;
+    let mut piece = Vec::new();
+    while at < end {
+        let taken = end.saturating_sub(at).min(PADDING_BYTES_READ_AT_ONCE);
+        piece.resize(usize::try_from(taken).unwrap_or(0), 0);
+        bytes.read_again_at(at, &mut piece)?;
+        let first = *padding.get_or_insert(piece.first().copied().unwrap_or(0));
+        if piece.iter().any(|byte| *byte != first) {
+            return Ok(true);
+        }
+        at = at.saturating_add(taken);
+    }
+    Ok(false)
 }
 
 fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {

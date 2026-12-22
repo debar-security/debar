@@ -1,3 +1,4 @@
+mod archive_structure;
 mod catalogue;
 mod decoded;
 mod deflate64;
@@ -10,6 +11,7 @@ mod shannon_fano;
 
 use debar_image::ObjectKind;
 
+use crate::accounting::Accounted;
 use crate::context::ModuleContext;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
@@ -46,7 +48,10 @@ impl FormatModule for ZipArchives {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(Members::new(object, context)))
+        Ok(Box::new(Accounted::of(
+            Members::new(object, context),
+            context,
+        )))
     }
 
     fn header_check(

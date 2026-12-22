@@ -25,6 +25,7 @@ pub struct ChainedStream<'o> {
     length: u64,
     cursor: RefCell<Cursor>,
     lies_in: ChargedList<ObjectWindow>,
+    after_its_end: Option<ObjectWindow>,
     _held: ChargedRoom,
 }
 
@@ -45,9 +46,11 @@ impl<'o> ChainedStream<'o> {
         let mut measuring = Cursor::measuring(&sectors, chain, &charge);
         let mut length = 0u64;
         let mut lies_in = sectors.list_within_its_memory();
+        let mut after_its_end = None;
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
             joined_where_there_is_room(&mut lies_in, unit);
+            after_its_end = unit.after_what_is_taken();
         }
         drop(measuring);
         drop(charge);
@@ -58,8 +61,13 @@ impl<'o> ChainedStream<'o> {
             length,
             cursor,
             lies_in,
+            after_its_end,
             _held: held,
         }))
+    }
+
+    pub const fn rest_of_its_last_unit(&self) -> Option<ObjectWindow> {
+        self.after_its_end
     }
 
     pub fn windows_it_lies_in(&mut self) -> ChargedItems<ObjectWindow> {
@@ -187,6 +195,16 @@ struct Unit {
     span: Span,
     taken: u64,
     stream_offset: u64,
+}
+
+impl Unit {
+    fn after_what_is_taken(self) -> Option<ObjectWindow> {
+        let length = self.span.present.checked_sub(self.taken)?;
+        (length > 0).then(|| ObjectWindow {
+            offset: self.span.offset.saturating_add(self.taken),
+            length,
+        })
+    }
 }
 
 struct Cursor {

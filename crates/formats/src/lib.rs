@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod accounting;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -12,6 +13,7 @@ mod bzip2;
 mod bzip2_stream;
 mod cabinet;
 mod charged_list;
+pub use accounting::AccountedAs;
 pub use charged_list::ChargedItems;
 mod compressed_bits;
 mod context;
@@ -93,7 +95,8 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
+    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{

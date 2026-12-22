@@ -8702,7 +8702,9 @@ const REGENERATED_STREAM_BYTES: usize = 5000;
 fn ole2_document_with_a_stream_ending(mark: &[u8]) -> Vec<u8> {
     let mut contents = vec![b' '; REGENERATED_STREAM_BYTES - mark.len()];
     contents.extend_from_slice(mark);
-    ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)])
+    let mut document = ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)]);
+    document[56..60].copy_from_slice(&4096u32.to_le_bytes());
+    document
 }
 
 fn scanned_reading_within(image: &Image, document: &[u8], given: &[(&str, &str)]) -> ScanReport {
