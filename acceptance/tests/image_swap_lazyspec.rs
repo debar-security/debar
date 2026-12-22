@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use acceptance::{Outcome, compile, scratch_directory, write_file};
+use debar::for_the_crates_own_tests::scan_stream_holding_its_image_while_the_stream_is_read;
 use debar::{
     Amount, EffectiveSettings, FileResult, GivenSettings, Image, ImageCheck, Kind, Provenance,
     Scanner, Scope, settings_table,
@@ -272,8 +273,13 @@ fn every_result_names_the_one_image_its_scan_used() -> Checked<()> {
     let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
         let (mut held, has_started, release) = held_open();
-        let started_on_alpha =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("started on alpha")));
+        let started_on_alpha = scope.spawn(move || {
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
+                &mut held,
+                PathBuf::from("started on alpha"),
+            )
+        });
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -351,8 +357,13 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
     let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
         let (mut held, has_started, release) = held_open();
-        let holding_alpha =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("holding alpha")));
+        let holding_alpha = scope.spawn(move || {
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
+                &mut held,
+                PathBuf::from("holding alpha"),
+            )
+        });
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -381,37 +392,57 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
 }
 
 #[test]
-fn in_a_declared_shared_folder_a_stream_scan_takes_its_image_once_the_stream_is_held() -> Checked<()>
-{
-    const DECLARED: [(&str, &str); 2] = [
+fn a_scan_takes_its_image_only_once_it_holds_the_file_it_scans() -> Checked<()> {
+    const REQUIREMENT: &str = "A Scan Takes Its Image Only Once It Holds The File It Scans";
+    const IN_ANY_FOLDER: [(&str, &str); 1] = [NEVER_DUE];
+    const IN_A_DECLARED_SHARED_FOLDER: [(&str, &str); 2] = [
         ("image.shared-folder-written-only-by-updater", "true"),
         ("image.check-interval", "30min"),
     ];
-    let images = images("image-swap-shared-stream")?;
-    let at = images.directory.join("served.image");
-    publish(&images.alpha, &at)?;
-    let beta = digest_of(&images.beta)?;
-    let image = Image::open(&at, &settings(&DECLARED)?)?;
-    let scanner = Scanner::new(&image, settings(&DECLARED)?)?;
+    for (folder, declared) in [
+        ("any", &IN_ANY_FOLDER[..]),
+        ("shared", &IN_A_DECLARED_SHARED_FOLDER[..]),
+    ] {
+        let images = images(&format!("image-swap-stream-in-{folder}-folder"))?;
+        let at = images.directory.join("served.image");
+        publish(&images.alpha, &at)?;
+        let gamma = digest_of(&images.gamma)?;
+        let image = Image::open(&at, &settings(declared)?)?;
+        let scanner = Scanner::new(&image, settings(declared)?)?;
 
-    let per_scan = scanner.per_scan_settings(&[])?;
-    let per_scan = &per_scan;
-    thread::scope(|scope| -> Checked<()> {
-        let (mut held, has_started, release) = held_open();
-        let streaming =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("still streaming")));
-        has_started.recv_timeout(LONGEST_WAIT)?;
-        publish(&images.beta, &at)?;
-        assert!(matches!(image.check_now(), ImageCheck::Switched));
-        release.release()?;
-        let (result, provenance) = streaming.join().map_err(|_| "the scan panicked")?;
-        assert_eq!(
-            (detections(&result), provenance.image),
-            (vec![BETA.to_owned()], beta),
-            "an image published while the stream was read is the one its scan takes"
+        let per_scan = scanner.per_scan_settings(&[])?;
+        let per_scan = &per_scan;
+        thread::scope(|scope| -> Checked<()> {
+            let (mut held, has_started, release) = held_open();
+            let streaming = scope
+                .spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("still streaming")));
+            has_started.recv_timeout(LONGEST_WAIT)?;
+            for newer in [&images.beta, &images.gamma] {
+                publish(newer, &at)?;
+                let check = image.check_now();
+                assert!(
+                    matches!(check, ImageCheck::Switched),
+                    "{REQUIREMENT}: in the {folder} folder, a stream still being sent holds no image: {check:?}"
+                );
+            }
+            release.release()?;
+            let (result, provenance) = streaming.join().map_err(|_| "the scan panicked")?;
+            assert_eq!(
+                (detections(&result), provenance.image),
+                (vec![GAMMA.to_owned()], gamma.clone()),
+                "{REQUIREMENT}: in the {folder} folder, the image current once the stream is held is the one its scan takes"
+            );
+            Ok(())
+        })?;
+
+        publish(&images.alpha, &at)?;
+        let check = image.check_now();
+        assert!(
+            matches!(check, ImageCheck::Switched),
+            "{REQUIREMENT}: in the {folder} folder, a scan that gave its result holds no image: {check:?}"
         );
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 #[test]

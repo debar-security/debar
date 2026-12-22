@@ -1497,7 +1497,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS),
             },
-            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
+            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. A scan takes its image only once it holds the file it scans, a stream once it has received all of it, and lets it go when it gives its result, so a client sending a stream slowly or not at all never keeps an older image in use. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
             bound: Bound::Ceiling {
                 bounds: "how long a running scanner goes on with an older image after a newer one is published",
                 sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",

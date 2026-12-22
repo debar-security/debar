@@ -175,32 +175,43 @@ impl PerScanSettings<'_> {
             let image = self.scanner.image_for_a_scan();
             return self.scanned_on(&image, file, name, &self.scan_settings());
         }
-        self.scanned_once_admitted(name, |_| file)
+        self.scanned_once_admitted(name, |_| (file, self.scanner.image_for_a_scan()))
     }
 
     #[must_use]
     pub fn scan_stream(&self, stream: &mut dyn Read, name: PathBuf) -> (FileResult, Provenance) {
         self.scanned_once_admitted(name, |settings| {
-            let passes_the_file_size_at = settings
-                .limits
-                .largest_file
-                .map(|largest| largest.saturating_add(1));
-            let allowance = settings.read_allowance();
-            match &self.stop {
-                Some(stop) => ScannedFile::from_stream(
-                    &mut stop.checked_between_reads(stream),
-                    allowance,
-                    passes_the_file_size_at,
-                ),
-                None => ScannedFile::from_stream(stream, allowance, passes_the_file_size_at),
-            }
+            let file = self.stream_held(stream, settings);
+            (file, self.scanner.image_for_a_scan())
         })
+    }
+
+    fn stream_held(
+        &self,
+        stream: &mut dyn Read,
+        settings: &ScanSettings<'_>,
+    ) -> Result<ScannedFile, InputError> {
+        let passes_the_file_size_at = settings
+            .limits
+            .largest_file
+            .map(|largest| largest.saturating_add(1));
+        let allowance = settings.read_allowance();
+        match &self.stop {
+            Some(stop) => ScannedFile::from_stream(
+                &mut stop.checked_between_reads(stream),
+                allowance,
+                passes_the_file_size_at,
+            ),
+            None => ScannedFile::from_stream(stream, allowance, passes_the_file_size_at),
+        }
     }
 
     fn scanned_once_admitted(
         &self,
         name: PathBuf,
-        file: impl FnOnce(&ScanSettings<'_>) -> Result<ScannedFile, InputError>,
+        file_and_image: impl FnOnce(
+            &ScanSettings<'_>,
+        ) -> (Result<ScannedFile, InputError>, Arc<HeldImage>),
     ) -> (FileResult, Provenance) {
         let _admitted = match self
             .scanner
@@ -216,12 +227,8 @@ impl PerScanSettings<'_> {
                 );
             }
         };
-        let taken_before_the_file_is_held = (!self.scanner.image.in_a_declared_shared_folder())
-            .then(|| self.scanner.image_for_a_scan());
         let settings = self.scan_settings();
-        let file = file(&settings);
-        let image =
-            taken_before_the_file_is_held.unwrap_or_else(|| self.scanner.image_for_a_scan());
+        let (file, image) = file_and_image(&settings);
         self.scanned_on(&image, file, name, &settings)
     }
 
@@ -280,4 +287,16 @@ impl std::error::Error for ScannerRefusal {
             Self::Settings(error) => Some(error),
         }
     }
+}
+
+#[must_use]
+pub fn scan_stream_holding_its_image_while_the_stream_is_read(
+    per_scan: &PerScanSettings<'_>,
+    stream: &mut dyn Read,
+    name: PathBuf,
+) -> (FileResult, Provenance) {
+    per_scan.scanned_once_admitted(name, |settings| {
+        let image = per_scan.scanner.image_for_a_scan();
+        (per_scan.stream_held(stream, settings), image)
+    })
 }
