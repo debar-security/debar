@@ -15,7 +15,7 @@ use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::findings::Findings;
-use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
+use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders, StreamsScanned};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::project_text::{ProjectSegment, project_text};
@@ -56,6 +56,7 @@ struct Pass<'o> {
 struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
+    streams_found_by: FoundBy,
     scan: FolderScan,
 }
 
@@ -283,14 +284,26 @@ impl<'o> Pass<'o> {
                 break;
             }
         }
+        let (streams_are_scanned, streams_found_by) =
+            if self.findings.the_reference_scans_the_streams() {
+                (
+                    StreamsScanned::OnceMoreForEachStorage,
+                    FoundBy::TheReference,
+                )
+            } else if context.content_the_reference_passes_over_is_scanned() {
+                (StreamsScanned::Once, FoundBy::DebarAlone)
+            } else {
+                (StreamsScanned::Never, FoundBy::DebarAlone)
+            };
         Ok(Phase::Folders(FolderPass {
             sectors: self.sectors,
             findings: self.findings,
+            streams_found_by,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.workbook.has_macro_sheets
                     || self.findings.workbook.has_drawing_group,
-                streams_are_scanned: self.findings.folder_is_scanned(),
+                streams_are_scanned,
             }),
         }))
     }
@@ -403,7 +416,10 @@ impl<'o> FolderPass<'o> {
                     else {
                         continue;
                     };
-                    pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+                    pending.push_back(child_found_by(
+                        self.streams_found_by,
+                        PartBytes::Regenerable(Box::new(stream)),
+                    ));
                     return Ok(true);
                 }
                 FolderOutput::Workbook(chain) => {
@@ -633,11 +649,15 @@ fn inflated_stream<'o>(
 }
 
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
+    child_found_by(FoundBy::TheReference, bytes)
+}
+
+const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
         role: PartRole::Child {
             kind: None,
-            found_by: FoundBy::TheReference,
+            found_by,
         },
     })
 }

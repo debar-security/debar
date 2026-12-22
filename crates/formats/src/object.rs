@@ -9,6 +9,10 @@ pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
 
     fn most_reading_state_bytes(&self) -> u64;
+
+    fn reads_straight_from_the_scanned_input(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -183,8 +187,15 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn lies_in_the_scanned_input(&self) -> bool {
-        self.source == Source::ScannedInput
+    pub fn reads_straight_from_the_scanned_input(&self) -> bool {
+        match self.source {
+            Source::ScannedInput => true,
+            Source::Regenerated => self
+                .its_own_producer
+                .as_ref()
+                .is_some_and(|producer| producer.reads_straight_from_the_scanned_input()),
+            Source::Positional | Source::Kept => false,
+        }
     }
 
     #[must_use]

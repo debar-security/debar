@@ -79,6 +79,12 @@ impl Regenerable for ChainedStream<'_> {
     fn most_reading_state_bytes(&self) -> u64 {
         0
     }
+
+    fn reads_straight_from_the_scanned_input(&self) -> bool {
+        self.sectors
+            .document()
+            .reads_straight_from_the_scanned_input()
+    }
 }
 
 impl ChainedStream<'_> {

@@ -84,3 +84,9 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - Each EMF, WMF, PICT, JPEG, PNG, DIB or TIFF picture in the drawing group of a listed `Workbook` stream is an object one level below the document, typed from its bytes.
 - A picture's bytes start after its record's header and fixed fields and run for the record's stated length counted from there, as far as the drawing group's bytes go.
+
+## Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds
+
+- Where the reference scanner leaves a workbook's streams unscanned, native mode scans each stream of more than five bytes as an object one level below the workbook, once, whatever storages hold it.
+- Those streams are extra content (`extra-content`): one the extra-content limits leave out names its limit, and the scan is not wholly scanned.
+- A comparison report neither scans nor names them, as the reference scanner does neither; `debar comparison-report --unproved-extra-content` scans them.

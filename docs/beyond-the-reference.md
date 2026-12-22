@@ -84,6 +84,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-verdicts.lazyspec.md`, "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once", which covers it only in general (see Gaps).
 - **Never a false positive because**: the detection is the one the reference scanner makes when it scans that file on its own, or with `--disable-cache`.
 
+## Every stream of an Excel workbook is scanned
+
+- **Debar reports**: in native mode, the detections in each stream of an Excel 97 to 2003 workbook the reference scanner opens without scanning its streams, and in what those streams hold. A stream the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
+- **The reference scanner reports**: for such a workbook, only what the file's own bytes, its record listing and its pictures match. It scans the streams of any other workbook, as Debar does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the streams are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".
+- **Never a false positive because**: each stream is read from the file by the same rules, and is the same object, as in a workbook whose streams the reference scanner does scan. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

@@ -1711,3 +1711,172 @@ fn the_pictures_of_a_drawing_group_larger_than_the_produced_bytes_held_are_scann
     assert_eq!(pages_opened_from_the_spill(&held), 0);
     assert!(pages_opened_from_the_spill(&spilled) > 0);
 }
+
+const LARGER_THAN_THE_EXTRA_BYTES_HELD: usize = 5 << 20;
+const ZIP_TYPE: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
+
+struct WorkbookBesideOtherStreams {
+    document: Vec<u8>,
+    workbook: Vec<u8>,
+    small: Vec<u8>,
+    nested: Vec<u8>,
+    large: Vec<u8>,
+}
+
+fn workbook_beside_other_streams() -> WorkbookBesideOtherStreams {
+    let small = text_holding(b"a small stream", "small", 700);
+    let nested = text_holding(b"a nested stream", "nested", 5000);
+    let large: Vec<u8> = (0..LARGER_THAN_THE_EXTRA_BYTES_HELD)
+        .map(|at| u8::try_from((at / 251 + at) % 256).unwrap())
+        .collect();
+    let workbook = workbook_with_pictures(&png_record());
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook),
+        Node::stream("Small", &small),
+        Node::storage(
+            "Outer",
+            vec![Node::storage(
+                "Inner",
+                vec![Node::stream("Nested", &nested)],
+            )],
+        ),
+        Node::stream("Large", &large),
+    ]);
+    WorkbookBesideOtherStreams {
+        document,
+        workbook,
+        small,
+        nested,
+        large,
+    }
+}
+
+fn native_scan(image: &Path, input: &Path, settings: &[&str]) -> Value {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()
+        .unwrap();
+    let results = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str(results.lines().next().unwrap()).unwrap()
+}
+
+fn sorted_native_detections(result: &Value) -> Vec<String> {
+    let mut names: Vec<String> = result["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn limits_leaving_content_out(result: &Value) -> Vec<(String, String)> {
+    result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["kind"].as_str().unwrap().to_owned(),
+                finding["limit"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_holds() {
+    const REQUIREMENT: &str =
+        "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds";
+    const EVERY_MATCH: &str = "--matching.every-match=true";
+    let workbook = workbook_beside_other_streams();
+    let hashes = [
+        md5_line(&workbook.small, "Test.Small"),
+        md5_line(&workbook.nested, "Test.Nested"),
+        md5_line(&workbook.large, "Test.Large"),
+    ]
+    .concat();
+    let (directory, compiled) = databases_with(
+        "ole2-workbook-streams",
+        &[("streams.hdb", hashes.as_str()), ("zip.ftm", ZIP_TYPE)],
+    );
+    let (clean_directory, clean) = databases("ole2-workbook-streams-clean");
+    let input = directory.join("workbook");
+    write_file(&input, &workbook.document).unwrap();
+
+    let detected = native_scan(&compiled.image, &input, &[EVERY_MATCH]);
+    assert_eq!(
+        sorted_native_detections(&detected),
+        [
+            "Test.Large.UNOFFICIAL",
+            "Test.Nested.UNOFFICIAL",
+            "Test.Small.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}: {detected}"
+    );
+    let unmatched = native_scan(&clean.image, &input, &[]);
+    assert_eq!(unmatched["verdict"], "clean", "{REQUIREMENT}: {unmatched}");
+
+    let left_out = native_scan(&clean.image, &input, &["--limits.extra-files=0"]);
+    assert_eq!(left_out["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(
+        limits_leaving_content_out(&left_out),
+        [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
+        "{REQUIREMENT}"
+    );
+
+    let archive = clean_directory.join("archive");
+    write_file(&archive, &zip_of_one_member(&workbook.document)).unwrap();
+    let inside = native_scan(&compiled.image, &archive, &[EVERY_MATCH]);
+    assert_eq!(
+        sorted_native_detections(&inside),
+        ["Test.Nested.UNOFFICIAL", "Test.Small.UNOFFICIAL"],
+        "{REQUIREMENT}: {inside}"
+    );
+    assert_eq!(
+        limits_leaving_content_out(&inside),
+        [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+        "{REQUIREMENT}: a stream not read from the scanned file is held to be scanned"
+    );
+
+    let reported = objects(&directory, &compiled.image, &workbook.document, &[]);
+    assert_eq!(
+        sorted_hashes(&children_of(&reported, &reported[0]["id"])),
+        sorted(&[PNG_PICTURE]),
+        "{REQUIREMENT}: a comparison report holds what the reference reaches"
+    );
+    assert_eq!(
+        reported[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &workbook.document,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&unproved, &unproved[0]["id"])),
+        sorted(&[
+            PNG_PICTURE,
+            &workbook.workbook,
+            &workbook.small,
+            &workbook.nested,
+            &workbook.large
+        ]),
+        "{REQUIREMENT}: once each, whatever storages hold it"
+    );
+}
+
+fn zip_of_one_member(contents: &[u8]) -> Vec<u8> {
+    acceptance::zip_archive::zip_archive(&[acceptance::zip_archive::Member::deflated(
+        "workbook.xls",
+        contents,
+    )])
+}

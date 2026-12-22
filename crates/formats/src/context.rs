@@ -53,7 +53,7 @@ pub struct ModuleContext<'s> {
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
     no_place_beyond_the_reference: Option<Limit>,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
@@ -140,6 +140,31 @@ pub enum UnprovedExtraContent {
     #[default]
     LeftOut,
     Scanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScannedFor {
+    #[default]
+    NativeMode,
+    AComparisonReport(UnprovedExtraContent),
+}
+
+impl ScannedFor {
+    #[must_use]
+    pub const fn unproved_extra_content(self) -> UnprovedExtraContent {
+        match self {
+            Self::NativeMode => UnprovedExtraContent::LeftOut,
+            Self::AComparisonReport(unproved) => unproved,
+        }
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(self) -> bool {
+        match self {
+            Self::NativeMode | Self::AComparisonReport(UnprovedExtraContent::Scanned) => true,
+            Self::AComparisonReport(UnprovedExtraContent::LeftOut) => false,
+        }
+    }
 }
 
 pub trait WorkBeyondTheReference {
@@ -246,7 +271,7 @@ impl<'s> ModuleContext<'s> {
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
-            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
@@ -291,17 +316,20 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn treating_unproved_extra_content(
-        mut self,
-        unproved_extra_content: UnprovedExtraContent,
-    ) -> Self {
-        self.unproved_extra_content = unproved_extra_content;
+    pub const fn scanned_for(mut self, scanned_for: ScannedFor) -> Self {
+        self.scanned_for = scanned_for;
         self
     }
 
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
-        self.unproved_extra_content
+        self.scanned_for.unproved_extra_content()
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
     }
 
     #[must_use]
