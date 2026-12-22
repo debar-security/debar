@@ -5,6 +5,7 @@ use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::accounted_bytes::BytesAccountedFor;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
@@ -12,12 +13,18 @@ use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BytesItStartsIn {
+    AccountedForByTheModule,
+    NotAccountedFor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
     TopLevel,
     Part,
     NormalisedPart,
     View,
-    Embedded,
+    Embedded(BytesItStartsIn),
     Retyped,
 }
 
@@ -25,7 +32,7 @@ impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
-            Self::TopLevel | Self::Embedded | Self::Retyped => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
 }
@@ -54,6 +61,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) picture_fingerprint: Option<u64>,
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
+    pub(crate) bytes_accounted_for: BytesAccountedFor,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
@@ -105,6 +113,7 @@ impl<'o> Layer<'o> {
             picture_fingerprint: None,
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
+            bytes_accounted_for: BytesAccountedFor::default(),
             objects_its_search_found: Vec::new(),
             place: None,
             program_executable: ProgramExecutable::NotRead,

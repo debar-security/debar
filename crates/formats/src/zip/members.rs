@@ -83,7 +83,10 @@ impl<'o> PartSource<'o> for Members<'o> {
                 Phase::TheOneRecordAtTheStart => {
                     self.phase = Phase::Finished;
                     match local_record_at(&self.object, 0, None, POSITION_INSIDE_ANOTHER)? {
-                        LocalParse::Unreadable => {}
+                        LocalParse::NoHeader => {}
+                        LocalParse::HeaderCutShort => {
+                            context.reached_silently(Limit::DamagedStructure);
+                        }
                         LocalParse::Rejected { entry, because } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
                             self.pending.extend(
@@ -153,10 +156,13 @@ impl<'o> Members<'o> {
             DEFLATED => Method::Deflate,
             DEFLATED_64 => Method::Deflate64,
             BZIP2 => Method::Bzip2,
-            IMPLODED => Method::Implode(ImplodedShape {
-                large_window: record.flags & LARGE_IMPLODE_WINDOW != 0,
-                literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
-            }),
+            IMPLODED => Method::Implode {
+                shape: ImplodedShape {
+                    large_window: record.flags & LARGE_IMPLODE_WINDOW != 0,
+                    literal_code: record.flags & IMPLODED_LITERAL_CODE != 0,
+                },
+                declared_size: record.real_size,
+            },
             _ => {
                 if records_wanted {
                     self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(

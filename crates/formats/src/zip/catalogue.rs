@@ -10,8 +10,8 @@ use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
 use crate::zip::headers::{
-    CentralParse, DeclaredSizes, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record,
-    central_record_at, local_record_at,
+    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
+    local_record_at,
 };
 use crate::zip::members_left_out::named_as_left_out;
 
@@ -142,7 +142,7 @@ impl Catalogue {
             };
         self.pending.push_back(Indexed::Entry(entry));
         let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
-            LocalParse::Unreadable => Record::UNREAD,
+            LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
             LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
                 self.pending
@@ -264,7 +264,11 @@ impl Catalogue {
         let position = self.counted.saturating_add(1);
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
         let resume_at = match local_record_at(object, candidate, lent, position)? {
-            LocalParse::Unreadable => candidate.saturating_add(1),
+            LocalParse::NoHeader => candidate.saturating_add(1),
+            LocalParse::HeaderCutShort => {
+                context.reached_silently(Limit::DamagedStructure);
+                candidate.saturating_add(1)
+            }
             LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
                 self.pending
@@ -406,11 +410,11 @@ fn next_local_magic(
     from: u64,
     gap_end: u64,
 ) -> Result<Option<u64>, InputError> {
-    let Some(last_start) = object.length().checked_sub(LOCAL_HEADER_LENGTH) else {
+    let magic_length = u64::try_from(LOCAL_HEADER_MAGIC.len()).unwrap_or(0);
+    let Some(last_start) = object.length().checked_sub(magic_length) else {
         return Ok(None);
     };
     let search_end = gap_end.min(last_start.saturating_add(1));
-    let magic_length = u64::try_from(LOCAL_HEADER_MAGIC.len()).unwrap_or(0);
     let mut at = from;
     while at < search_end {
         let chunk_end = at

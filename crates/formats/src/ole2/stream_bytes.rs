@@ -3,7 +3,9 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::ChargedRoom;
+use crate::module::ObjectWindow;
 use crate::object::Regenerable;
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
@@ -22,6 +24,7 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
+    lies_in: ChargedList<ObjectWindow>,
     _held: ChargedRoom,
 }
 
@@ -41,8 +44,10 @@ impl<'o> ChainedStream<'o> {
         };
         let mut measuring = Cursor::measuring(&sectors, chain, &charge);
         let mut length = 0u64;
+        let mut lies_in = sectors.list_within_its_memory();
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
+            joined_where_there_is_room(&mut lies_in, unit);
         }
         drop(measuring);
         drop(charge);
@@ -52,8 +57,29 @@ impl<'o> ChainedStream<'o> {
             chain,
             length,
             cursor,
+            lies_in,
             _held: held,
         }))
+    }
+
+    pub fn windows_it_lies_in(&mut self) -> ChargedItems<ObjectWindow> {
+        std::mem::replace(&mut self.lies_in, self.sectors.list_within_its_memory()).into_items()
+    }
+}
+
+fn joined_where_there_is_room(lies_in: &mut ChargedList<ObjectWindow>, unit: Unit) {
+    let window = ObjectWindow {
+        offset: unit.span.offset,
+        length: unit.span.present.min(unit.taken),
+    };
+    if let Some(last) = lies_in.last_mut()
+        && last.offset.saturating_add(last.length) == window.offset
+    {
+        last.length = last.length.saturating_add(window.length);
+        return;
+    }
+    match lies_in.pushed(window) {
+        true | false => {}
     }
 }
 

@@ -55,7 +55,7 @@ impl FormatModule for ZipArchives {
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         let record = match local_record_at(from, 0, None, POSITION_OF_A_CHECKED_HEADER)? {
-            LocalParse::Unreadable => return Ok(HeaderCheck::Fails),
+            LocalParse::NoHeader | LocalParse::HeaderCutShort => return Ok(HeaderCheck::Fails),
             LocalParse::Rejected { entry, .. } => {
                 entries(entry);
                 return Ok(HeaderCheck::Fails);

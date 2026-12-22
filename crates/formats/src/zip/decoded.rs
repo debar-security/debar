@@ -22,7 +22,10 @@ pub enum Method {
     Deflate,
     Deflate64,
     Bzip2,
-    Implode(ImplodedShape),
+    Implode {
+        shape: ImplodedShape,
+        declared_size: u64,
+    },
 }
 
 pub enum Decoded {
@@ -113,7 +116,10 @@ impl<'o> Stream<'o> {
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
             Method::Deflate64 => Decoder::Deflate64(Box::new(Deflate64::new(compressed))),
             Method::Bzip2 => Decoder::Bzip2(Box::new(Bzip2::new(compressed))),
-            Method::Implode(shape) => Decoder::Implode(Box::new(Imploded::new(compressed, shape))),
+            Method::Implode {
+                shape,
+                declared_size,
+            } => Decoder::Implode(Box::new(Imploded::new(compressed, shape, declared_size))),
         };
         Self {
             decoder,

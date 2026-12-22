@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
-use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::coded_streams::{ImplodeShape, imploded};
+use acceptance::ole2_document::{
+    Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
+};
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -1416,6 +1419,31 @@ fn rtf_object_data() -> String {
     )
 }
 
+fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
+    let dir = dir_stream(
+        "Project",
+        &[Module {
+            name: "ThisModule".to_owned(),
+            source: Vec::new(),
+        }],
+    );
+    let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
+    Ok(vec![
+        left(
+            "zip-member-whose-sizes-are-zip64-fields",
+            zip_member_with_zip64_sizes(&clean_contents())?,
+            "zip64-member-sizes",
+            "not-built",
+        ),
+        left(
+            "ole2-vba-project-without-unicode-module-names",
+            ole2_document_holding_a_project(&compressed(&without_unicode_names)),
+            "vba-project-without-unicode-module-names",
+            "not-built",
+        ),
+    ])
+}
+
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let mut files = Vec::new();
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
@@ -1470,6 +1498,7 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         "encrypted-archive-member",
         "encrypted",
     ));
+    files.extend(content_in_a_form_not_read()?);
     let encrypted_folder = Archive::new(
         &[Folder::of(SevenZipMethod::Aes)],
         vec![SevenZipEntry::file("secret.txt", &clean_contents(), 0)],
@@ -2244,12 +2273,150 @@ const ZIP_DEFLATED: u16 = 8;
 const ZIP_DEFLATED_64: u16 = 9;
 const ZIP_BZIP2: u16 = 12;
 const ZIP_IMPLODED: u16 = 6;
+const IMPLODED_SHAPE: ImplodeShape = ImplodeShape {
+    large_window: true,
+    literal_code: true,
+};
 const ZIP_FLAGS_AT: usize = 6;
+const ZIP_COMPRESSED_SIZE_AT: usize = 18;
+const ZIP_EXTRA_LENGTH_AT: usize = 28;
+const ZIP_FIXED_LOCAL_HEADER_BYTES: usize = 30;
 const ZIP_SIZES_IN_A_DATA_DESCRIPTOR: u8 = 0x08;
 const ZIP_MASKED_HEADER: u8 = 0x20;
 const DEFLATE_BLOCK_OF_NO_KIND: u8 = 0x07;
 const DEFLATE_64_STORED_BLOCK_CUT_SHORT: &[u8] = b"\x01\x0a\x00\xf5\xffcut";
 const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
+
+const OLE2_SECTOR_BYTES: usize = 512;
+const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
+const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
+const VBA_MODULE_NAME_UNICODE: &[u8] = &[0x47, 0x00];
+
+fn u32_at(bytes: &[u8], at: usize) -> Checked<u32> {
+    let field = bytes
+        .get(at..at.saturating_add(4))
+        .ok_or("a field past the end")?;
+    Ok(u32::from_le_bytes(field.try_into()?))
+}
+
+fn put(bytes: &mut [u8], at: usize, piece: &[u8]) -> Checked<()> {
+    bytes
+        .get_mut(at..at.saturating_add(piece.len()))
+        .ok_or("a piece past the end")?
+        .copy_from_slice(piece);
+    Ok(())
+}
+
+fn ole2_document_whose_only_stream_has_two_sectors_exchanged(
+    stream: &[u8],
+    exchanged: [usize; 2],
+) -> Checked<Vec<u8>> {
+    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", stream)]);
+    let fat_at = sector_offset(layout.first_fat_sector);
+    let next_at = |sector: u32| -> Checked<usize> {
+        Ok(fat_at.saturating_add(usize::try_from(sector)?.saturating_mul(4)))
+    };
+    let first = u32_at(
+        &document,
+        directory_entry_offset(layout, 1).saturating_add(STARTING_SECTOR_IN_AN_ENTRY),
+    )?;
+    let mut chain = vec![first];
+    while let Some(&last) = chain.last() {
+        let next = u32_at(&document, next_at(last)?)?;
+        if next == OLE2_END_OF_CHAIN {
+            break;
+        }
+        chain.push(next);
+    }
+    let whole = document.clone();
+    let mut placed = chain.clone();
+    let [one, other] = exchanged;
+    placed.swap(one, other);
+    for (at, (sector, held)) in placed.iter().zip(&chain).enumerate() {
+        let from = sector_offset(*held);
+        let bytes = whole
+            .get(from..from.saturating_add(OLE2_SECTOR_BYTES))
+            .ok_or("a sector past the end")?;
+        put(&mut document, sector_offset(*sector), bytes)?;
+        let next = placed
+            .get(at.saturating_add(1))
+            .copied()
+            .unwrap_or(OLE2_END_OF_CHAIN);
+        put(&mut document, next_at(*sector)?, &next.to_le_bytes())?;
+    }
+    Ok(document)
+}
+
+fn text_that_compresses_to_several_sectors() -> Vec<u8> {
+    let mut text = String::new();
+    for line in 0u32..2_000 {
+        text.push_str(&line.wrapping_mul(7_919).wrapping_rem(100_003).to_string());
+        text.push(' ');
+    }
+    text.into_bytes()
+}
+
+fn a_zip_in_the_raw_bytes_of_an_ole2_document() -> Checked<DamagedAndWhole> {
+    let member = Member::deflated("part.xml", &text_that_compresses_to_several_sectors());
+    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add(member.name.len());
+    let mut stream = vec![b' '; OLE2_SECTOR_BYTES.saturating_sub(header_bytes)];
+    stream.extend_from_slice(&zip_archive(&[member]));
+    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
+    let first_sector_of_its_data = 1;
+    let sector_no_deflate_data_starts_with = stream.len().div_ceil(OLE2_SECTOR_BYTES);
+    stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
+    let whole = ole2_document_whose_only_stream_has_two_sectors_exchanged(
+        &stream,
+        [first_sector_of_its_data, sector_no_deflate_data_starts_with],
+    )?;
+    let mut broken = deflate(&clean_contents());
+    if let Some(block) = broken.first_mut() {
+        *block = DEFLATE_BLOCK_OF_NO_KIND;
+    }
+    let mut in_no_stream =
+        Member::coded("lost", ZIP_DEFLATED, 0, &broken, &clean_contents()).local_record();
+    in_no_stream.resize(OLE2_SECTOR_BYTES, 0);
+    let mut damaged = whole.clone();
+    damaged.extend_from_slice(&in_no_stream);
+    Ok(DamagedAndWhole {
+        name: "ole2-document-with-a-broken-zip-in-no-stream",
+        damaged,
+        whole,
+    })
+}
+
+fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
+    let size = u64::try_from(contents.len())?.to_le_bytes();
+    let field = [
+        [0x01, 0x00].as_slice(),
+        &16u16.to_le_bytes(),
+        size.as_slice(),
+        size.as_slice(),
+    ]
+    .concat();
+    let mut member = Member::stored("m", contents).local_record();
+    put(&mut member, ZIP_COMPRESSED_SIZE_AT, &[0xff; 8])?;
+    put(
+        &mut member,
+        ZIP_EXTRA_LENGTH_AT,
+        &u16::try_from(field.len())?.to_le_bytes(),
+    )?;
+    let data = member.split_off(ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len()));
+    Ok([member, field, data].concat())
+}
+
+fn dir_records_without_unicode_module_names(dir: &[u8]) -> Checked<Vec<u8>> {
+    let name = "ThisModule";
+    let mut record = VBA_MODULE_NAME_UNICODE.to_vec();
+    record.extend_from_slice(&u32::try_from(name.len().saturating_mul(2))?.to_le_bytes());
+    record.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+    let at = dir
+        .windows(record.len())
+        .position(|window| window == record)
+        .ok_or("no Unicode module name")?;
+    let (before, rest) = dir.split_at(at);
+    Ok([before, rest.get(record.len()..).unwrap_or_default()].concat())
+}
 
 fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
     let contents = clean_contents();
@@ -2259,6 +2426,7 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
     ];
     let whole = zip_archive(&members);
     let local_records: Vec<u8> = members.iter().flat_map(Member::local_record).collect();
+    let members_before_a_cut_header: &[u8] = &local_records.clone();
     let mut sizes_after_the_data = Member::stored("a.txt", &contents).local_record();
     if let Some(flags) = sizes_after_the_data.get_mut(ZIP_FLAGS_AT) {
         *flags |= ZIP_SIZES_IN_A_DATA_DESCRIPTOR;
@@ -2270,11 +2438,25 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
     }
     let holding =
         |code: u16, data: &[u8]| zip_archive(&[Member::coded("member", code, 0, data, &contents)]);
+    let imploded_member = |data: &[u8]| {
+        zip_archive(&[Member::coded(
+            "member",
+            ZIP_IMPLODED,
+            IMPLODED_SHAPE.flags(),
+            data,
+            &contents,
+        )])
+    };
+    let implode_data = imploded(&contents, IMPLODED_SHAPE);
     let half = |data: Vec<u8>| cut_short_by(data.clone(), data.len() / 2);
     [
         (
             "zip-archive-cut-short-inside-a-member",
             cut_short_by(local_records, 10),
+        ),
+        (
+            "zip-archive-cut-short-inside-a-local-header",
+            [members_before_a_cut_header, b"PK\x03\x04\x14\x00"].concat(),
         ),
         (
             "zip-archive-listing-a-member-twice",
@@ -2310,7 +2492,13 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
         damaged,
         whole: whole.clone(),
     })
-    .into()
+    .into_iter()
+    .chain([DamagedAndWhole {
+        name: "zip-member-whose-implode-data-ends-halfway",
+        damaged: imploded_member(&half(implode_data.clone())),
+        whole: imploded_member(&implode_data),
+    }])
+    .collect()
 }
 
 fn ole2_document_holding_compressed(zlib: &[u8]) -> Checked<Vec<u8>> {
@@ -2366,6 +2554,12 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             damaged: ole2_document_holding_a_project(b"\x01\x00\xb0\xff"),
             whole: whole_project,
         },
+        DamagedAndWhole {
+            name: "ole2-stream-named-dir-that-holds-no-project",
+            damaged: ole2_document_holding_a_project(b"\x01 not the records of a project"),
+            whole: ole2_document_holding_a_project(b"\xcc not the records of a project"),
+        },
+        a_zip_in_the_raw_bytes_of_an_ole2_document()?,
     ])
 }
 

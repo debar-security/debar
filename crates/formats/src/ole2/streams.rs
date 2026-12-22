@@ -9,12 +9,12 @@ use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::{Object, Regenerable};
-use crate::ole2::compressed_container::{Records, decompressed};
+use crate::ole2::compressed_container::{Records, decompressed, starts_as_a_container};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
-use crate::ole2::project_text::{ProjectSegment, project_text};
+use crate::ole2::project_text::{ProjectSegment, ProjectUnread, project_text};
 use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
@@ -318,9 +318,10 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+        let Some(mut stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
             return Ok(());
         };
+        let lies_in = stream.windows_it_lies_in();
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
             let Some(reading_charged) =
                 context.regenerated_reading_charged(stream.most_reading_state_bytes())
@@ -331,9 +332,10 @@ impl<'o> Pass<'o> {
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
                 inflated_stream(&inflated, context, pending)?;
             }
-            return Ok(());
+        } else {
+            pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
         }
-        pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+        pending.push_back(ModuleOutput::BytesAccountedFor(lies_in));
         Ok(())
     }
 
@@ -388,15 +390,18 @@ impl<'o> FolderPass<'o> {
         while let Some(output) = self.scan.next() {
             match output {
                 FolderOutput::Stream(chain) => {
-                    let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)?
+                    let Some(mut stream) =
+                        ChainedStream::measured(Rc::clone(&self.sectors), chain)?
                     else {
                         continue;
                     };
+                    let lies_in = stream.windows_it_lies_in();
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+                    pending.push_back(ModuleOutput::BytesAccountedFor(lies_in));
                     return Ok(true);
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    if let Some(bytes) = self.project_text(dir, folder, context)? {
+                    if let Some(bytes) = self.project_text(dir, folder, context, pending)? {
                         pending.push_back(ModuleOutput::Part(Part {
                             bytes,
                             role: PartRole::View {
@@ -416,11 +421,20 @@ impl<'o> FolderPass<'o> {
         dir: StreamChain,
         folder: FolderId,
         context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         let work = context.work();
         let located = match self.located_project(dir, folder, context)? {
             ProjectLocation::Located(located) => located,
-            ProjectLocation::LeftOutAndNamed => return Ok(None),
+            ProjectLocation::LeftOutAndNamed | ProjectLocation::NotAProject => return Ok(None),
+            ProjectLocation::WithoutUnicodeModuleNames => {
+                if context.records_wanted() || context.facts_wanted() {
+                    pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                        Unsupported::VbaProjectWithoutUnicodeModuleNames,
+                    )));
+                }
+                return Ok(None);
+            }
             ProjectLocation::Damaged => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(None);
@@ -456,8 +470,18 @@ impl<'o> FolderPass<'o> {
         else {
             return Ok(ProjectLocation::LeftOutAndNamed);
         };
-        let compressed = whole_stream(&dir_stream)?;
+        let Ok(compressed_length) = usize::try_from(dir_stream.length()) else {
+            context.reached_silently(Limit::MostProducedBytesHeld);
+            return Ok(ProjectLocation::LeftOutAndNamed);
+        };
+        let mut compressed = vec![0u8; compressed_length];
+        dir_stream.read_at(0, &mut compressed)?;
         let work = context.work();
+        let unread = if starts_as_a_container(&compressed) {
+            ProjectLocation::Damaged
+        } else {
+            ProjectLocation::NotAProject
+        };
         let mut room_for_the_records = Vec::new();
         let records = match decompressed(&compressed, work, &mut |bytes| {
             context
@@ -465,11 +489,15 @@ impl<'o> FolderPass<'o> {
                 .map(|charged| room_for_the_records.push(charged))
         })? {
             Records::Written(records) => records,
-            Records::Unreadable => return Ok(ProjectLocation::Damaged),
+            Records::Unreadable => return Ok(unread),
             Records::LeftOutUnder(_) => return Ok(ProjectLocation::LeftOutAndNamed),
         };
-        let Some(segments) = project_text(&records) else {
-            return Ok(ProjectLocation::Damaged);
+        let segments = match project_text(&records) {
+            Ok(segments) => segments,
+            Err(ProjectUnread::Damaged) => return Ok(unread),
+            Err(ProjectUnread::WithoutUnicodeModuleNames) => {
+                return Ok(ProjectLocation::WithoutUnicodeModuleNames);
+            }
         };
         let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
         Ok(ProjectLocation::Located(
@@ -501,13 +529,9 @@ impl<'o> FolderPass<'o> {
 enum ProjectLocation {
     Located(Vec<LocatedSegment>),
     Damaged,
+    NotAProject,
+    WithoutUnicodeModuleNames,
     LeftOutAndNamed,
-}
-
-fn whole_stream(stream: &ChainedStream<'_>) -> Result<Vec<u8>, InputError> {
-    let mut bytes = vec![0u8; usize::try_from(stream.length()).unwrap_or(usize::MAX)];
-    stream.read_at(0, &mut bytes)?;
-    Ok(bytes)
 }
 
 fn most_storage_levels(context: &ModuleContext) -> u32 {

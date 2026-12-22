@@ -70,4 +70,6 @@ pub enum Unsupported {
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,
     WebPageViewsAfterATrustedView,
+    Zip64MemberSizes,
+    VbaProjectWithoutUnicodeModuleNames,
 }

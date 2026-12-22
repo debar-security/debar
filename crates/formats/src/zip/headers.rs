@@ -4,6 +4,9 @@ use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
+const LOCAL_HEADER_MAGIC_LENGTH: u64 = 4;
+const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
+const ZIP64_FIELD: u16 = 0x0001;
 const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
@@ -60,12 +63,14 @@ pub struct DeclaredSizes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Masked,
+    SizesInZip64Fields,
     SizesNowhereGiven,
     CutShort,
 }
 
 pub enum LocalParse {
-    Unreadable,
+    NoHeader,
+    HeaderCutShort,
     Rejected {
         entry: ContainerEntry,
         because: Rejection,
@@ -82,19 +87,20 @@ pub fn local_record_at(
     central_sizes: Option<DeclaredSizes>,
     position: u64,
 ) -> Result<LocalParse, InputError> {
+    let magic = read_within(object, offset, LOCAL_HEADER_MAGIC_LENGTH)?;
+    if magic.as_deref() != Some(LOCAL_HEADER_MAGIC.as_slice()) {
+        return Ok(LocalParse::NoHeader);
+    }
     let Some(fixed) = read_within(object, offset, LOCAL_HEADER_LENGTH)? else {
-        return Ok(LocalParse::Unreadable);
+        return Ok(LocalParse::HeaderCutShort);
     };
     let fields = Fields::of(&fixed);
-    if fixed.get(..4) != Some(LOCAL_HEADER_MAGIC.as_slice()) {
-        return Ok(LocalParse::Unreadable);
-    }
     let name_length = u64::from(fields.u16_at(26));
     let extra_length = u64::from(fields.u16_at(28));
     let name_at = offset.saturating_add(LOCAL_HEADER_LENGTH);
     let mut remaining = object.length().saturating_sub(name_at);
     if remaining <= name_length {
-        return Ok(LocalParse::Unreadable);
+        return Ok(LocalParse::HeaderCutShort);
     }
     let flags = fields.u16_at(6);
     let local_sizes = DeclaredSizes {
@@ -126,7 +132,14 @@ pub fn local_record_at(
     }
     remaining = remaining.saturating_sub(extra_length);
     if remaining < sizes.compressed {
-        return rejected(entry, Rejection::CutShort);
+        let because = if sizes.compressed == SIZE_IN_A_ZIP64_FIELD
+            && holds_a_zip64_field(object, name_at.saturating_add(name_length), extra_length)?
+        {
+            Rejection::SizesInZip64Fields
+        } else {
+            Rejection::CutShort
+        };
+        return rejected(entry, because);
     }
     let record = Record {
         offset,
@@ -146,6 +159,26 @@ pub fn local_record_at(
         return rejected(entry, Rejection::CutShort);
     }
     Ok(LocalParse::Accepted { entry, record })
+}
+
+fn holds_a_zip64_field(
+    object: &dyn ObjectBytes,
+    extra_at: u64,
+    extra_length: u64,
+) -> Result<bool, InputError> {
+    let Some(extra) = read_within(object, extra_at, extra_length)? else {
+        return Ok(false);
+    };
+    let mut fields = extra.as_slice();
+    while let Some(header) = fields.get(..4) {
+        let header = Fields::of(header);
+        if header.u16_at(0) == ZIP64_FIELD {
+            return Ok(true);
+        }
+        let length = usize::from(header.u16_at(2)).saturating_add(4);
+        fields = fields.get(length..).unwrap_or_default();
+    }
+    Ok(false)
 }
 
 pub enum CentralParse {

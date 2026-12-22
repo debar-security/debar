@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::limits::Limit;
 use crate::pulled::Reading;
 
+const CONTAINER_SIGNATURE: u8 = 0x01;
 const WINDOW_BYTES: u64 = 4096;
 const RING_BYTES: usize = 4096;
 const RING_MASK: u64 = 4095;
@@ -55,6 +56,10 @@ pub fn decompressed(
             });
         }
     }
+}
+
+pub fn starts_as_a_container(bytes: &[u8]) -> bool {
+    bytes.first() == Some(&CONTAINER_SIGNATURE)
 }
 
 pub trait ContainerBytes {

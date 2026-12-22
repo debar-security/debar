@@ -29,6 +29,7 @@ pub struct Imploded<'o> {
     window: Vec<u8>,
     window_at: usize,
     produced: u64,
+    declared_size: u64,
     state: State,
 }
 
@@ -61,7 +62,7 @@ enum Step {
 }
 
 impl<'o> Imploded<'o> {
-    pub fn new(compressed: Object<'o>, shape: ImplodedShape) -> Self {
+    pub fn new(compressed: Object<'o>, shape: ImplodedShape, declared_size: u64) -> Self {
         let window_bytes = if shape.large_window {
             LARGE_WINDOW_BYTES
         } else {
@@ -73,6 +74,7 @@ impl<'o> Imploded<'o> {
             window: vec![0u8; window_bytes],
             window_at: 0,
             produced: 0,
+            declared_size,
             state: State::Trees,
         }
     }
@@ -97,6 +99,9 @@ impl<'o> Imploded<'o> {
             }
         }
         let decoding = match &self.state {
+            State::Ended(Decoding::CutShort) if self.produced >= self.declared_size => {
+                Decoding::Ended
+            }
             State::Ended(decoding) => *decoding,
             _ => Decoding::Going,
         };

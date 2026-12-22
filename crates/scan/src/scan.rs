@@ -47,7 +47,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, BytesItStartsIn, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree,
+    ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -428,7 +429,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded) => Self::NotAny,
+            (_, Arrival::Embedded(_)) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -1335,6 +1336,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_content_a_switch_leaves_unopened(unopened);
                 Flow::Continue
             }
+            Ok(Some(ModuleOutput::BytesAccountedFor(windows))) => {
+                self.account_for(windows);
+                Flow::Continue
+            }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
             }
@@ -1372,7 +1377,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
-            | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
+            | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
+            | ModuleOutput::BytesAccountedFor(_) => false,
         }
     }
 
@@ -1453,7 +1459,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::SwitchedOff(_)
-                    | ModuleOutput::ExecutableSections(_) => break,
+                    | ModuleOutput::ExecutableSections(_)
+                    | ModuleOutput::BytesAccountedFor(_) => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -1769,7 +1776,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
-                found_inside_another: self.current().arrival == Arrival::Embedded,
+                found_inside_another: matches!(self.current().arrival, Arrival::Embedded(_)),
                 facts_wanted: self.settings.facts == Facts::Gathered
                     || self.examining_a_certificate_table,
                 records_wanted: self.content_left_unscanned_matters(),
@@ -1963,6 +1970,35 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(child)
+    }
+
+    fn account_for(&mut self, windows: impl Iterator<Item = ObjectWindow>) {
+        let mut accounted = std::mem::take(&mut self.current_mut().bytes_accounted_for);
+        for window in windows {
+            accounted.add_where_there_is_room(window, |bytes| {
+                (bytes <= self.room_made_for(bytes))
+                    .then(|| ChargedRoom::charged_to(self.held(), bytes))
+            });
+        }
+        self.current_mut().bytes_accounted_for = accounted;
+    }
+
+    fn bytes_an_object_starts_in(&self, starts_at: u64) -> BytesItStartsIn {
+        let accounted = &self.current().bytes_accounted_for;
+        self.ledger
+            .shared_work()
+            .charge(accounted.windows_looked_through());
+        if accounted.hold(starts_at) {
+            BytesItStartsIn::AccountedForByTheModule
+        } else {
+            BytesItStartsIn::NotAccountedFor
+        }
+    }
+
+    fn damage_is_of_a_fragment(&mut self) -> bool {
+        self.layers.each_from_the_current_up().any(|layer| {
+            layer.arrival == Arrival::Embedded(BytesItStartsIn::AccountedForByTheModule)
+        })
     }
 
     fn carried_by_a_part(
@@ -3134,7 +3170,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Child::Scanned);
         }
         let child = FoundChild {
-            arrival: Arrival::Embedded,
+            arrival: Arrival::Embedded(self.bytes_an_object_starts_in(find.starts_at)),
             kind: Some(kind),
             bytes,
             held: None,
@@ -3959,6 +3995,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool, found_by: FoundBy) {
         if self.stopped_and_not_out_of_time(limit) {
+            return;
+        }
+        if limit == Limit::DamagedStructure && self.damage_is_of_a_fragment() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
             return;
         }
         let limit = if declined_trust_only {

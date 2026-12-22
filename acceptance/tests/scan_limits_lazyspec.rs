@@ -1194,8 +1194,8 @@ fn content_a_limit_cuts_or_skips_is_named_among_the_limits_reached() {
             &project_whose_dir_stream_fits_beside_the_archives_kept_above_it(),
             &[]
         ),
-        serde_json::json!(["damaged-structure"]),
-        "{REQUIREMENT}: a VBA project inside two ZIP members, whose kept bytes leave its dir stream room, is read and names only the damage of its bytes"
+        serde_json::json!([]),
+        "{REQUIREMENT}: a VBA project inside two ZIP members, whose kept bytes leave its dir stream room, is read and names no limit"
     );
 
     the_compressed_ole2_stream_cut_alerts_when_asked(REQUIREMENT, &scanned);
