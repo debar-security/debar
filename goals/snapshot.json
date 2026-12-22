@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T22:33:22Z",
+ "generatedAt": "2026-12-22T22:49:59Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -844,8 +844,8 @@
    "counts": {
     "open": 25,
     "closed14d": 8,
-    "active": 4,
-    "waiting": 5
+    "active": 2,
+    "waiting": 7
    },
    "measurement": null,
    "issues": [
@@ -966,7 +966,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1019,16 +1019,16 @@
      "url": "https://github.com/debar-security/debar/issues/789",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 798,
       "title": "Name every disk image and whole-file volume as not opened, wherever its mark lies",
       "url": "https://github.com/debar-security/debar/pull/798",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1091,17 +1091,17 @@
      "url": "https://github.com/debar-security/debar/issues/809",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 817,
       "title": "Tell what was left out each time, and judge what detects from the image",
       "url": "https://github.com/debar-security/debar/pull/817",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -1280,7 +1280,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 37,
+    "open": 38,
     "closed14d": 3,
     "active": 10,
     "waiting": 2
@@ -1646,6 +1646,16 @@
      "number": 815,
      "title": "Making a web page's views is not charged to the scan time limit",
      "url": "https://github.com/debar-security/debar/issues/815",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 823,
+     "title": "Opening what is found inside other files costs more than it is charged",
+     "url": "https://github.com/debar-security/debar/issues/823",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2321,7 +2331,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     }
