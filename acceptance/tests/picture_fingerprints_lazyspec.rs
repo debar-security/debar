@@ -18,7 +18,7 @@ mod pictures;
 mod tiffs;
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::zip_archive::{Member, zip_archive};
@@ -89,7 +89,10 @@ fn signature_for(fingerprint: &str) -> String {
     format!("Test.Fingerprint.{fingerprint}.UNOFFICIAL")
 }
 
-fn databases_with(test: &str, fingerprints: Option<&str>) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    fingerprints: Option<&str>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -102,7 +105,7 @@ fn databases_with(test: &str, fingerprints: Option<&str>) -> (PathBuf, CompiledI
     (directory, compiled)
 }
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, Some(&fingerprint_signatures(5)))
 }
 
@@ -1083,7 +1086,7 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
 fn decoding_a_picture_never_costs_more_than_it_is_charged() {
     const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
     let (directory, fingerprinting) = databases("picture-fingerprint-cost");
-    let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
+    let (_scratch, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
     let mut overspent = Vec::new();
     for (name, file) in cost_cases() {
         let input = directory.join("cost-input");

@@ -57,10 +57,27 @@ fn refusal(arguments: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, St
     )
 }
 
-fn settings_file(test: &str, contents: &str) -> PathBuf {
-    let path = scratch_directory(test).unwrap().join("settings.toml");
+struct SettingsFile {
+    _directory: acceptance::ScratchDirectory,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for SettingsFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn settings_file(test: &str, contents: &str) -> SettingsFile {
+    let directory = scratch_directory(test).unwrap();
+    let path = directory.join("settings.toml");
     write_file(&path, contents.as_bytes()).unwrap();
-    path
+    SettingsFile {
+        _directory: directory,
+        path,
+    }
 }
 
 fn path_text(path: &Path) -> &str {
@@ -405,9 +422,8 @@ fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from(
     let read_back = listed(&["--settings-file", path_text(&file)], &[]);
     assert_eq!(read_back["limits.files"].value, "7", "{REQUIREMENT}");
 
-    let breaking = scratch_directory("settings-path-with-a-line-break")
-        .unwrap()
-        .join("x\n[matching]\nevery-match = true\n#");
+    let line_break_scratch = scratch_directory("settings-path-with-a-line-break").unwrap();
+    let breaking = line_break_scratch.join("x\n[matching]\nevery-match = true\n#");
     std::fs::create_dir_all(&breaking).unwrap();
     let file = breaking.join("settings.toml");
     write_file(&file, b"[limits]\ndepth = 3\n").unwrap();

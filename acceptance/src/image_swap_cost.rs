@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::swap_cost_corpus::write_swap_cost_corpus;
@@ -23,7 +23,14 @@ pub struct Held {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImagePlacement {
+    MappedInPlace,
+    Copied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryHeld {
+    pub image_placement: ImagePlacement,
     pub with_one_image: Held,
     pub with_two_images: Held,
 }
@@ -134,6 +141,7 @@ fn printed_memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Ou
 
 fn memory_held_as_printed(printed: &str) -> Outcome<MemoryHeld> {
     Ok(MemoryHeld {
+        image_placement: image_placement(printed)?,
         with_one_image: held(printed, "one image")?,
         with_two_images: held(printed, "two images")?,
     })
@@ -181,6 +189,19 @@ fn reservation_pages(printed: &str) -> Outcome<ReservationPages> {
             mapping_present_at_the_second_reading: number(present_after)?,
         }),
         _ => Err(unreadable()),
+    }
+}
+
+fn image_placement(printed: &str) -> Outcome<ImagePlacement> {
+    match printed
+        .lines()
+        .find_map(|line| line.strip_prefix("image placement: "))
+    {
+        Some("in place") => Ok(ImagePlacement::MappedInPlace),
+        Some("copied") => Ok(ImagePlacement::Copied),
+        _ => Err(Failure(format!(
+            "swap-cost printed no readable \"image placement: \" line: {printed}"
+        ))),
     }
 }
 
@@ -262,14 +283,9 @@ fn swap(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<Command> 
     Ok(command)
 }
 
-#[must_use]
-pub fn served_from_the_temporary_directory(name: &str) -> PathBuf {
-    std::env::temp_dir().join(name)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Held, MemoryHeld};
+    use super::{Held, ImagePlacement, MemoryHeld};
 
     fn held(private_writable_bytes: u64) -> Held {
         Held {
@@ -284,6 +300,7 @@ mod tests {
     #[test]
     fn a_lower_mapped_reading_with_two_images_is_not_comparable() {
         let memory = MemoryHeld {
+            image_placement: ImagePlacement::MappedInPlace,
             with_one_image: held(3_022_848),
             with_two_images: held(3_018_752),
         };
@@ -294,6 +311,7 @@ mod tests {
     #[test]
     fn a_lower_committed_reading_with_two_images_is_no_growth() {
         let memory = MemoryHeld {
+            image_placement: ImagePlacement::MappedInPlace,
             with_one_image: Held {
                 committed_private_bytes: 786_432,
                 ..held(3_022_848)

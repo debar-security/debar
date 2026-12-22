@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use acceptance::{
-    CompiledImage, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
+    CompiledImage, ScratchDirectory, compile, lowercase_hex, release_binaries, scratch_directory,
+    write_file,
 };
 use md5::{Digest as _, Md5};
 
@@ -33,7 +34,7 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
 ];
 
 struct Function {
-    directory: PathBuf,
+    directory: ScratchDirectory,
     image: CompiledImage,
     object: PathBuf,
     spill_directory: PathBuf,
@@ -94,12 +95,6 @@ impl Function {
         write_file(&left.join("nested/spill-left"), &[0; 4096]).unwrap();
         std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o700)).unwrap();
         left
-    }
-}
-
-impl Drop for Function {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 

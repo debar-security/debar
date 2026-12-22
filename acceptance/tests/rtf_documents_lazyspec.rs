@@ -6,7 +6,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::ole2_document::{Node, ole2_document};
@@ -33,15 +33,21 @@ const IN_RTF: &str =
     "Test.InRtf;Engine:51-255,Container:CL_TYPE_RTF,Target:0;0;4d454d424552424f4459\n";
 const BLOCK: usize = 8192;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_typing_with(test, FILE_TYPES)
 }
 
-fn databases_typing_with(test: &str, file_types: &str) -> (PathBuf, CompiledImage) {
+fn databases_typing_with(
+    test: &str,
+    file_types: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_holding(test, &[("types.ftm", file_types)])
 }
 
-fn databases_holding(test: &str, more: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn databases_holding(
+    test: &str,
+    more: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

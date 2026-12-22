@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use debar_platform::filesystem::FilesystemError;
+use debar_platform::filesystem::{FileIdentity, FilesystemError};
 use debar_platform::mapped_file::{
     MappedFile, MappingError, MappingPlace, MappingRules, Overlay, SharedFolder,
 };
@@ -15,6 +15,7 @@ use debar_matching::{MatchingStateUnreadable, largest_matching_state_bytes};
 
 use crate::comparison_report::ReadyImageError;
 use crate::confinement::ConfinementInForce;
+use crate::database_versions::DatabaseDowngrade;
 use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
 
@@ -38,6 +39,7 @@ struct Shared {
 struct Held {
     image: ImageState,
     check_started: bool,
+    check_running_since: Option<Stopwatch>,
 }
 
 struct ImageState {
@@ -45,10 +47,12 @@ struct ImageState {
     previous: Weak<HeldImage>,
     since_the_last_check: Stopwatch,
     refusal: Option<String>,
+    waiting_for_scans_since: Option<Stopwatch>,
 }
 
 enum Checked {
-    Unchanged,
+    CurrentFoundAgain,
+    NothingToTake,
     WaitingForScans,
     Refused(ImageError),
     Opened(HeldImage),
@@ -66,6 +70,29 @@ pub enum ImageCheck {
     Switched,
     WaitingForScans,
     Refused(ImageError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewerImageDelay {
+    CheckRunning { for_how_long: Duration },
+    WaitingForScansOnTheOlderImage { for_how_long: Duration },
+}
+
+impl fmt::Display for NewerImageDelay {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CheckRunning { for_how_long } => write!(
+                formatter,
+                "the look for a newer image has run for {} s, waiting on the filesystem of the image path",
+                for_how_long.as_secs()
+            ),
+            Self::WaitingForScansOnTheOlderImage { for_how_long } => write!(
+                formatter,
+                "a newer image has waited {} s for the scans still on the older of the two images held to end",
+                for_how_long.as_secs()
+            ),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -97,6 +124,7 @@ enum ImageFailure {
         scanners: Option<u64>,
         images: Option<u64>,
     },
+    DatabaseDowngradedFromTheImageInUse(DatabaseDowngrade),
 }
 
 impl ImageError {
@@ -160,6 +188,10 @@ impl fmt::Display for ImageError {
                 written_bytes(*images),
                 written_bytes(*scanners)
             ),
+            ImageFailure::DatabaseDowngradedFromTheImageInUse(downgrade) => write!(
+                formatter,
+                "refused the image {path}: {downgrade}; a running scanner never moves to older or fewer databases, so restart it to use this image"
+            ),
         }
     }
 }
@@ -175,7 +207,8 @@ impl std::error::Error for ImageError {
             ImageFailure::CheckedTooSeldom(error) => Some(error.as_ref()),
             ImageFailure::MatchingStateUnreadable(error) => Some(error),
             ImageFailure::MatchingStatePastItsSetting { .. }
-            | ImageFailure::MatchingStateSettingBelowTheImages { .. } => None,
+            | ImageFailure::MatchingStateSettingBelowTheImages { .. }
+            | ImageFailure::DatabaseDowngradedFromTheImageInUse(_) => None,
         }
     }
 }
@@ -214,8 +247,10 @@ impl Image {
                         previous: Weak::new(),
                         since_the_last_check: Stopwatch::start(),
                         refusal: None,
+                        waiting_for_scans_since: None,
                     },
                     check_started: false,
+                    check_running_since: None,
                 }),
                 one_check_at_a_time: Mutex::new(()),
             }),
@@ -272,6 +307,22 @@ impl Image {
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
         self.shared.held().image.refusal.clone()
+    }
+
+    #[must_use]
+    pub fn newer_image_delay(&self) -> Option<NewerImageDelay> {
+        let held = self.shared.held();
+        let running = held
+            .check_running_since
+            .map(|since| NewerImageDelay::CheckRunning {
+                for_how_long: since.elapsed(),
+            });
+        let waiting = held.image.waiting_for_scans_since.map(|since| {
+            NewerImageDelay::WaitingForScansOnTheOlderImage {
+                for_how_long: since.elapsed(),
+            }
+        });
+        running.or(waiting)
     }
 
     #[must_use]
@@ -339,6 +390,7 @@ impl Shared {
             .one_check_at_a_time
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        self.held().check_running_since = Some(Stopwatch::start());
         let checked = self.look_for_a_newer_image(&turn);
         self.record(turn, checked)
     }
@@ -352,17 +404,15 @@ impl Shared {
             )
         };
         let opened_from = current.source_identity();
-        let published = match self.place.identity() {
+        let published = match self.published() {
             Ok(published) => published,
-            Err(error) => {
-                return Checked::Refused(ImageError {
-                    path: self.place.path().to_path_buf(),
-                    failure: ImageFailure::Uninspectable(error),
-                });
-            }
+            Err(error) => return Checked::Refused(error),
         };
-        if published.is_none_or(|published| published == opened_from) {
-            return Checked::Unchanged;
+        let Some(published) = published else {
+            return Checked::NothingToTake;
+        };
+        if published == opened_from {
+            return Checked::CurrentFoundAgain;
         }
         if oldest_still_held {
             return Checked::WaitingForScans;
@@ -374,47 +424,72 @@ impl Shared {
             overlay: self.overlay,
             shared_folder: self.image_folder,
         };
-        match held_image_in(&self.place, &rules, self.largest_matching_state) {
-            Ok(newer) => Checked::Opened(newer),
-            Err(refused) => {
-                let refused = naming_a_link_beyond_reach(
+        let opened = held_image_in(&self.place, &rules, self.largest_matching_state)
+            .map_err(|refused| {
+                naming_a_link_beyond_reach(
                     refused,
                     self.place.link_target_in_another_folder(),
                     ConfinementInForce::of_this_process(),
-                );
-                after_a_refusal(&current, refused, |current| {
-                    current.private_copy(self.place.path(), &rules)
-                })
-            }
+                )
+            })
+            .and_then(|newer| no_database_downgraded_from(&current, newer, self.place.path()));
+        match opened {
+            Ok(newer) => taken_while_still_published(opened_from, newer, self.published()),
+            Err(refused) => after_a_refusal(&current, refused, |current| {
+                current.private_copy(self.place.path(), &rules)
+            }),
         }
+    }
+
+    fn published(&self) -> Result<Option<FileIdentity>, ImageError> {
+        self.place.identity().map_err(|error| ImageError {
+            path: self.place.path().to_path_buf(),
+            failure: ImageFailure::Uninspectable(error),
+        })
     }
 
     fn record(&self, _turn: CheckTurn<'_>, checked: Checked) -> ImageCheck {
         let mut held = self.held();
         let (next, reported) = held.image.after(checked);
         held.image = next;
+        held.check_running_since = None;
         reported
     }
 }
 
 impl ImageState {
     fn after(&self, checked: Checked) -> (Self, ImageCheck) {
-        let kept = |refusal| Self {
+        let kept = |refusal, waiting_for_scans_since| Self {
             current: Arc::clone(&self.current),
             previous: Weak::clone(&self.previous),
             since_the_last_check: Stopwatch::start(),
             refusal,
+            waiting_for_scans_since,
         };
         match checked {
-            Checked::Unchanged => (kept(None), ImageCheck::Unchanged),
-            Checked::WaitingForScans => (kept(self.refusal.clone()), ImageCheck::WaitingForScans),
-            Checked::Refused(error) => (kept(Some(error.to_string())), ImageCheck::Refused(error)),
+            Checked::CurrentFoundAgain => (kept(None, None), ImageCheck::Unchanged),
+            Checked::NothingToTake => (kept(self.refusal.clone(), None), ImageCheck::Unchanged),
+            Checked::WaitingForScans => (
+                kept(
+                    self.refusal.clone(),
+                    Some(
+                        self.waiting_for_scans_since
+                            .unwrap_or_else(Stopwatch::start),
+                    ),
+                ),
+                ImageCheck::WaitingForScans,
+            ),
+            Checked::Refused(error) => (
+                kept(Some(error.to_string()), None),
+                ImageCheck::Refused(error),
+            ),
             Checked::Opened(newer) => (
                 Self {
                     current: Arc::new(newer),
                     previous: Arc::downgrade(&self.current),
                     since_the_last_check: Stopwatch::start(),
                     refusal: None,
+                    waiting_for_scans_since: None,
                 },
                 ImageCheck::Switched,
             ),
@@ -424,6 +499,7 @@ impl ImageState {
                     previous: Arc::downgrade(&self.current),
                     since_the_last_check: Stopwatch::start(),
                     refusal: Some(refused.to_string()),
+                    waiting_for_scans_since: None,
                 },
                 ImageCheck::Refused(refused),
             ),
@@ -448,6 +524,22 @@ fn naming_a_link_beyond_reach(
     }
 }
 
+fn taken_while_still_published(
+    current_source: FileIdentity,
+    newer: HeldImage,
+    published_after_the_open: Result<Option<FileIdentity>, ImageError>,
+) -> Checked {
+    if newer.source_identity() == current_source {
+        return Checked::CurrentFoundAgain;
+    }
+    match published_after_the_open {
+        Ok(Some(published)) if published == newer.source_identity() => Checked::Opened(newer),
+        Ok(Some(published)) if published == current_source => Checked::CurrentFoundAgain,
+        Ok(Some(_) | None) => Checked::NothingToTake,
+        Err(error) => Checked::Refused(error),
+    }
+}
+
 fn after_a_refusal(
     current: &HeldImage,
     refused: ImageError,
@@ -464,6 +556,20 @@ fn after_a_refusal(
                 refused: Box::new(refused),
                 not_copied,
             },
+        }),
+    }
+}
+
+fn no_database_downgraded_from(
+    current: &HeldImage,
+    newer: HeldImage,
+    path: &Path,
+) -> Result<HeldImage, ImageError> {
+    match newer.first_database_downgrade_from(current) {
+        None => Ok(newer),
+        Some(downgrade) => Err(ImageError {
+            path: path.to_path_buf(),
+            failure: ImageFailure::DatabaseDowngradedFromTheImageInUse(downgrade),
         }),
     }
 }
@@ -557,6 +663,7 @@ mod tests {
             previous: Weak::new(),
             since_the_last_check: Stopwatch::start(),
             refusal: None,
+            waiting_for_scans_since: None,
         };
         let command = EffectiveSettings::defaults().command_settings();
         let checked = after_a_refusal(&state.current, refused(), |current| {
@@ -630,5 +737,114 @@ mod tests {
             panic!("not refused");
         };
         assert!(error.to_string().contains("shared folder"), "{error}");
+    }
+
+    fn source(folder: &str) -> FileIdentity {
+        identity_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn held_from(source: FileIdentity) -> HeldImage {
+        HeldImage::built(
+            ImageBuilder::new().finish().unwrap(),
+            source,
+            Placement::InPlace,
+        )
+        .unwrap()
+    }
+
+    fn state_refused_before(current: HeldImage) -> ImageState {
+        ImageState {
+            current: Arc::new(current),
+            previous: Weak::new(),
+            since_the_last_check: Stopwatch::start(),
+            refusal: Some("an earlier refusal".to_owned()),
+            waiting_for_scans_since: None,
+        }
+    }
+
+    #[test]
+    fn a_check_that_opens_the_file_the_current_image_came_from_keeps_it_and_holds_no_second_image()
+    {
+        let rolled_back = source("src");
+        let state = state_refused_before(held_from(rolled_back));
+
+        let checked =
+            taken_while_still_published(rolled_back, held_from(rolled_back), Ok(Some(rolled_back)));
+        let (next, reported) = state.after(checked);
+
+        assert!(matches!(reported, ImageCheck::Unchanged), "{reported:?}");
+        assert!(Arc::ptr_eq(&next.current, &state.current));
+        assert_eq!(next.previous.strong_count(), 0);
+        assert_eq!(next.refusal, None);
+    }
+
+    #[test]
+    fn an_image_rolled_back_from_the_image_path_while_it_was_opened_is_not_taken() {
+        let current = source("src");
+        let newer = source("tests");
+        let state = state_refused_before(held_from(current));
+
+        let checked = taken_while_still_published(current, held_from(newer), Ok(Some(current)));
+        let (next, reported) = state.after(checked);
+
+        assert!(matches!(reported, ImageCheck::Unchanged), "{reported:?}");
+        assert!(Arc::ptr_eq(&next.current, &state.current));
+        assert_eq!(next.previous.strong_count(), 0);
+        assert_eq!(next.refusal, None);
+    }
+
+    #[test]
+    fn an_image_replaced_again_while_it_was_opened_is_left_for_the_next_check() {
+        let current = source("src");
+        let newer = source("tests");
+        let state = state_refused_before(held_from(current));
+
+        for published_after_the_open in [Some(source(".")), None] {
+            let checked = taken_while_still_published(
+                current,
+                held_from(newer),
+                Ok(published_after_the_open),
+            );
+            let (next, reported) = state.after(checked);
+
+            assert!(matches!(reported, ImageCheck::Unchanged), "{reported:?}");
+            assert!(Arc::ptr_eq(&next.current, &state.current));
+            assert_eq!(next.refusal.as_deref(), Some("an earlier refusal"));
+        }
+    }
+
+    #[test]
+    fn an_image_still_at_the_image_path_once_opened_is_taken() {
+        let current = source("src");
+        let newer = source("tests");
+
+        let checked = taken_while_still_published(current, held_from(newer), Ok(Some(newer)));
+
+        assert!(matches!(checked, Checked::Opened(_)));
+    }
+
+    #[test]
+    fn a_check_that_finds_no_image_at_the_image_path_keeps_the_earlier_refusal() {
+        let state = state_refused_before(held_from(source("src")));
+
+        let (next, reported) = state.after(Checked::NothingToTake);
+
+        assert!(matches!(reported, ImageCheck::Unchanged), "{reported:?}");
+        assert_eq!(next.refusal.as_deref(), Some("an earlier refusal"));
+    }
+
+    #[test]
+    fn a_newer_image_waiting_for_scans_is_timed_from_the_first_check_that_waited() {
+        let state = state_refused_before(held_from(source("src")));
+
+        let (waiting, _) = state.after(Checked::WaitingForScans);
+        let (still_waiting, _) = waiting.after(Checked::WaitingForScans);
+        let (taken, _) = still_waiting.after(Checked::Opened(held_from(source("tests"))));
+
+        assert!(waiting.waiting_for_scans_since.is_some());
+        assert!(still_waiting.waiting_for_scans_since.is_some());
+        assert!(taken.waiting_for_scans_since.is_none());
     }
 }
