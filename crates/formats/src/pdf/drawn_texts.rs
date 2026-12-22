@@ -76,8 +76,13 @@ pub fn drawn_runs(
     drawn: &mut impl FnMut(usize) -> usize,
 ) -> Vec<(Vec<u8>, usize)> {
     const TIMES: usize = 400;
+    const TIMES_OF_A_FILLER: usize = 12 * TIMES;
     (0..=drawn(3))
         .map(|_| {
+            if drawn(4) == 0 {
+                let filler = pieces.get(drawn(pieces.len())).copied().unwrap();
+                return (filler.to_vec(), TIMES_OF_A_FILLER);
+            }
             let unit = (0..=drawn(7))
                 .flat_map(|_| pieces.get(drawn(pieces.len())).copied().unwrap())
                 .copied()

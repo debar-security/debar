@@ -105,7 +105,8 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## Finding A PDF's Scripts And References Takes Work In Proportion To The Document
 
-- Twice as many script names, script strings or references in one object of a PDF are charged at most twice the work units to `limits.scan-time`, but for the rounding of a charge.
+- Twice as many script names, script strings or references in one object of a PDF are charged at most twice the work units to `limits.scan-time`, but for the rounding of a charge and for the text of the scripts that is written out to be scanned, which is charged by its length.
+- Script text that `limits.file-size` or `limits.scan-size` would refuse is not written out beyond about the length of its object.
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged beyond that file, at the instructions a unit stands for.
 - This holds for names with a script and without one, for strings that end and strings that do not, and for names and references within a comment.
 

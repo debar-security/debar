@@ -13,7 +13,6 @@ pub struct ClosedLiterals {
 
 #[derive(Clone, Copy, Default)]
 struct Block {
-    starts_escaped: bool,
     closes_unopened: u64,
     opens_unclosed: u64,
     closes_left_after: u64,
@@ -69,10 +68,7 @@ impl ClosedLiterals {
         let mut held = Vec::new();
         let mut at = from;
         while at < end {
-            let mut block = Block {
-                starts_escaped: escaped,
-                ..Block::default()
-            };
+            let mut block = Block::default();
             for byte in bytes_of(text, at, block_bytes.min(end.saturating_sub(at)), &mut held) {
                 match parenthesis(*byte, &mut escaped) {
                     Parenthesis::None => {}
@@ -131,7 +127,7 @@ impl ClosedLiterals {
         let start = self
             .from
             .checked_add(number.checked_mul(self.block_bytes)?)?;
-        let mut escaped = block.starts_escaped;
+        let mut escaped = false;
         let length = self.block_bytes.min(self.end.checked_sub(start)?);
         let mut held = Vec::new();
         let parentheses: Vec<Parenthesis> = bytes_of(text, start, length, &mut held)
@@ -212,6 +208,19 @@ mod tests {
                     "at {open} of {length}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_object_of_any_length_is_cut_into_a_bounded_number_of_blocks() {
+        for length in [1usize, 16 * 1024 * 1024, 40 * 1024 * 1024 + 1] {
+            let text = vec![b'x'; length];
+            let literals = ClosedLiterals::between(text.as_slice(), 0, text.as_slice().length());
+            assert!(
+                (1..=4096).contains(&literals.blocks.len()),
+                "{} blocks for {length} bytes",
+                literals.blocks.len()
+            );
         }
     }
 }

@@ -1,12 +1,10 @@
 use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{WalkedByte, is_line_end, walked_byte};
 
-const STRETCHES_KEPT: usize = 4;
-
 pub struct TokenWalk<'t, T: Searchable + ?Sized> {
     text: &'t T,
     end: u64,
-    lines_skipped: [Option<LinesSkipped>; STRETCHES_KEPT],
+    lines_skipped: Option<LinesSkipped>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,36 +25,24 @@ impl LinesSkipped {
     }
 }
 
-pub struct ReadAtTokens<R> {
-    near: Option<(u64, R)>,
-    past_lines: Option<(u64, R)>,
-}
+pub struct ReadPastLines<R>(Option<(u64, R)>);
 
-impl<R> Default for ReadAtTokens<R> {
+impl<R> Default for ReadPastLines<R> {
     fn default() -> Self {
-        Self {
-            near: None,
-            past_lines: None,
-        }
+        Self(None)
     }
 }
 
-impl<R: Copy> ReadAtTokens<R> {
+impl<R: Copy> ReadPastLines<R> {
     pub fn read(&self, token: Token) -> Option<R> {
-        let kept = if token.past_lines {
-            self.past_lines
-        } else {
-            self.near
-        };
-        kept.filter(|(at, _)| *at == token.at).map(|(_, read)| read)
+        self.0
+            .filter(|(at, _)| token.past_lines && *at == token.at)
+            .map(|(_, read)| read)
     }
 
     pub fn keep(&mut self, token: Token, read: R) {
-        let kept = Some((token.at, read));
         if token.past_lines {
-            self.past_lines = kept;
-        } else {
-            self.near = kept;
+            self.0 = Some((token.at, read));
         }
     }
 }
@@ -66,7 +52,7 @@ impl<'t, T: Searchable + ?Sized> TokenWalk<'t, T> {
         Self {
             text,
             end,
-            lines_skipped: [None; STRETCHES_KEPT],
+            lines_skipped: None,
         }
     }
 
@@ -96,23 +82,12 @@ impl<'t, T: Searchable + ?Sized> TokenWalk<'t, T> {
     }
 
     fn object_after_the_lines_skipped(&mut self, from: u64) -> Option<u64> {
-        let kept = self
-            .lines_skipped
-            .iter()
-            .position(|kept| kept.is_some_and(|skipped| skipped.pass(from)));
-        if let Some(used_last) = self
-            .lines_skipped
-            .get_mut(..=kept.unwrap_or(STRETCHES_KEPT - 1))
-        {
-            used_last.rotate_right(1);
+        if let Some(skipped) = self.lines_skipped.filter(|skipped| skipped.pass(from)) {
+            return skipped.to;
         }
-        if kept.is_none() {
-            let to = self.object_after_skipping_lines(from);
-            if let Some(first) = self.lines_skipped.first_mut() {
-                *first = Some(LinesSkipped { from, to });
-            }
-        }
-        self.lines_skipped.first().copied().flatten()?.to
+        let to = self.object_after_skipping_lines(from);
+        self.lines_skipped = Some(LinesSkipped { from, to });
+        to
     }
 
     fn object_after_skipping_lines(&self, from: u64) -> Option<u64> {

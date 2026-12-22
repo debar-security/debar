@@ -1,7 +1,7 @@
 use crate::pdf::names::{DocumentSigns, NameState, mark_for_reference, name_read};
 use crate::pdf::objects::{Home, Mark, ObjectTable, StreamBounds, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::token_walk::{ReadAtTokens, Token, TokenWalk};
+use crate::pdf::token_walk::{ReadPastLines, Token, TokenWalk};
 use crate::pdf::tokens::{hex_pair, is_digit, next_object, read_count};
 
 const STREAM_KEYWORD: &[u8] = b"stream";
@@ -243,11 +243,19 @@ enum Reference {
     Unreadable,
 }
 
+#[derive(Clone, Copy)]
+enum Generation {
+    Of(u64),
+    Absent,
+    Unreadable,
+}
+
 struct References<'t, T: Searchable + ?Sized> {
     text: &'t T,
     end: u64,
     tokens: TokenWalk<'t, T>,
-    read: ReadAtTokens<Reference>,
+    read: ReadPastLines<Reference>,
+    generations_read: ReadPastLines<Generation>,
 }
 
 impl<'t, T: Searchable + ?Sized> References<'t, T> {
@@ -256,7 +264,8 @@ impl<'t, T: Searchable + ?Sized> References<'t, T> {
             text,
             end,
             tokens: TokenWalk::until(text, end),
-            read: ReadAtTokens::default(),
+            read: ReadPastLines::default(),
+            generations_read: ReadPastLines::default(),
         }
     }
 
@@ -288,22 +297,37 @@ impl<'t, T: Searchable + ?Sized> References<'t, T> {
         let Some(generation) = self.tokens.next_object(after_number) else {
             return Reference::Absent;
         };
-        let generation_at = generation.at;
-        if !is_digit(text.byte_or_nul(generation_at)) {
-            return Reference::Absent;
+        match self.generation(generation) {
+            Generation::Of(generation) => Reference::To(object_id(number, generation)),
+            Generation::Absent => Reference::Absent,
+            Generation::Unreadable => Reference::Unreadable,
         }
-        let Some(generation) = read_count(text, generation_at, end.saturating_sub(generation_at))
-        else {
-            return Reference::Unreadable;
+    }
+
+    fn generation(&mut self, at: Token) -> Generation {
+        if let Some(generation) = self.generations_read.read(at) {
+            return generation;
+        }
+        let generation = self.generation_read_at(at.at);
+        self.generations_read.keep(at, generation);
+        generation
+    }
+
+    fn generation_read_at(&mut self, at: u64) -> Generation {
+        if !is_digit(self.text.byte_or_nul(at)) {
+            return Generation::Absent;
+        }
+        let Some(generation) = read_count(self.text, at, self.end.saturating_sub(at)) else {
+            return Generation::Unreadable;
         };
         let names_an_object = self
             .tokens
-            .next_object(generation_at)
-            .is_some_and(|keyword| text.byte(keyword.at) == Some(b'R'));
+            .next_object(at)
+            .is_some_and(|keyword| self.text.byte(keyword.at) == Some(b'R'));
         if names_an_object {
-            Reference::To(object_id(number, generation))
+            Generation::Of(generation)
         } else {
-            Reference::Absent
+            Generation::Absent
         }
     }
 }
@@ -325,12 +349,16 @@ fn follow_reference(reference: Reference, table: &mut ObjectTable, index: usize,
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
     use super::{References, read_object};
     use crate::pdf::drawn_texts::{CountedBytes, drawing, drawn_runs, text_of};
     use crate::pdf::names::DocumentSigns;
-    use crate::pdf::objects::{Home, ObjectTable};
+    use crate::pdf::objects::{Home, Mark, Marks, ObjectTable, object_id};
     use crate::pdf::searchable::Searchable;
 
     #[test]
@@ -409,6 +437,72 @@ mod tests {
                 runs.iter()
                     .map(|(unit, times)| (String::from_utf8_lossy(unit), times))
                     .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_shared_by_many_names_is_read_in_proportion_to_the_object() {
+        const NAMES: usize = 1_000;
+        const MOST_READS_OF_A_BYTE: u64 = 12;
+        for (shape, name, shared) in [
+            ("a number", "/Contents %", "0"),
+            ("a generation", "/Contents 1%", "0"),
+            ("spaces after a generation", "/Contents 1%", " "),
+            ("a token after a generation", "/Contents 1%", "x"),
+        ] {
+            let text = format!(
+                "<<{}\n0{} R>>",
+                name.repeat(NAMES),
+                shared.repeat(12 * NAMES)
+            )
+            .into_bytes();
+            let counted = CountedBytes::of(&text);
+            let length = text.as_slice().length();
+            let mut table = ObjectTable::default();
+            let index = table.push(1, 0, length, Home::Document).unwrap();
+            read_object(&counted, &mut table, index, &mut DocumentSigns::default());
+            let read = counted.read();
+            assert!(
+                read <= MOST_READS_OF_A_BYTE * length,
+                "{shape}: {read} bytes read of {length}"
+            );
+        }
+    }
+
+    fn marks_of_the_objects_after_reading(first: &[u8]) -> Vec<Marks> {
+        let mut table = ObjectTable::default();
+        let length = first.length();
+        table
+            .push(object_id(1, 0), 0, length, Home::Document)
+            .unwrap();
+        table
+            .push(object_id(5, 0), 0, length, Home::Document)
+            .unwrap();
+        read_object(first, &mut table, 0, &mut DocumentSigns::default());
+        table.objects().iter().map(|object| object.marks).collect()
+    }
+
+    #[test]
+    fn a_number_too_large_to_read_ends_the_names_read() {
+        const TOO_LARGE: &str = "99999999999999999999";
+        for reference in [format!("{TOO_LARGE} 0 R"), format!("5 {TOO_LARGE} R")] {
+            let object = format!("<</Contents {reference} /Launch>>").into_bytes();
+            let marks = marks_of_the_objects_after_reading(&object);
+            assert!(!marks[0].has(Mark::LaunchAction), "{reference}");
+        }
+        let marks = marks_of_the_objects_after_reading(b"<</Contents 5 0 R /Launch>>");
+        assert!(marks[0].has(Mark::LaunchAction) && marks[1].has(Mark::Contents));
+    }
+
+    #[test]
+    fn a_reference_needs_digits_for_its_generation_and_its_keyword() {
+        for reference in ["5 +0 R", "5 x R", "5 0 x", "+5 0 R"] {
+            let object = format!("<</Contents {reference}>>").into_bytes();
+            let marks = marks_of_the_objects_after_reading(&object);
+            assert!(
+                marks[0].has(Mark::Contents) && !marks[1].has(Mark::Contents),
+                "{reference}"
             );
         }
     }

@@ -1,7 +1,7 @@
 use crate::pdf::closed_literals::ClosedLiterals;
 use crate::pdf::javascript::ScriptPiece;
 use crate::pdf::searchable::Searchable;
-use crate::pdf::token_walk::{ReadAtTokens, Token, TokenWalk};
+use crate::pdf::token_walk::{ReadPastLines, Token, TokenWalk};
 use crate::pdf::tokens::hex_pair;
 
 const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
@@ -20,9 +20,9 @@ pub struct ScriptWalk<'t, T: Searchable + ?Sized> {
     next_literal_close: NextFound,
     next_hex_close: NextFound,
     tokens: TokenWalk<'t, T>,
-    values: ReadAtTokens<Option<ScriptString>>,
-    value_starts: ReadAtTokens<u64>,
-    trailing_ends: ReadAtTokens<u64>,
+    values: ReadPastLines<Option<ScriptString>>,
+    value_starts: ReadPastLines<u64>,
+    trailing_ends: ReadPastLines<u64>,
     literals: Option<ClosedLiterals>,
 }
 
@@ -66,7 +66,7 @@ impl NextFound {
 
 fn run_start<T: Searchable + ?Sized>(
     text: &T,
-    starts: &mut ReadAtTokens<u64>,
+    starts: &mut ReadPastLines<u64>,
     run_end: Token,
     no_earlier_than: u64,
     in_the_run: fn(u8) -> bool,
@@ -97,9 +97,9 @@ impl<'t, T: Searchable + ?Sized> ScriptWalk<'t, T> {
             next_literal_close: NextFound::default(),
             next_hex_close: NextFound::default(),
             tokens: TokenWalk::until(text, end),
-            values: ReadAtTokens::default(),
-            value_starts: ReadAtTokens::default(),
-            trailing_ends: ReadAtTokens::default(),
+            values: ReadPastLines::default(),
+            value_starts: ReadPastLines::default(),
+            trailing_ends: ReadPastLines::default(),
             literals: None,
         }
     }
@@ -557,7 +557,11 @@ mod tests {
     #[test]
     fn finding_the_scripts_reads_bytes_in_proportion_to_the_object() {
         let repeated = |unit: &str, count: usize| unit.repeat(count);
-        let shapes: [Shape; 14] = [
+        let shapes: [Shape; 15] = [
+            (
+                "keys on one comment line before a string far after it",
+                |n, of| of("/JavaScript/JS%", n) + "\n <" + &of("\n", 8 * n) + "x",
+            ),
             ("names with no key", |n, of| of("/JavaScript ", n)),
             ("names long before a key", |n, of| {
                 of("/JavaScript ", n) + "/JS 1"

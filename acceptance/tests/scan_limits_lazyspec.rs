@@ -2270,11 +2270,15 @@ mod pdf_script_cost {
     const PATTERN: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
     const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";
     const NAMES: usize = 10_000;
+    const NAMES_WHOSE_TEXT_IS_ADMITTED: usize = 2_000;
     const ROUNDED_BY_AT_MOST_ONE_PART_IN: u64 = 50;
 
     type Shape = (&'static str, fn(usize) -> String);
 
-    const SHAPES: [Shape; 8] = [
+    const A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE: fn(usize) -> String =
+        |names| "/JavaScript/JS<41>%".repeat(names) + "\n1";
+
+    const SHAPES: [Shape; 13] = [
         ("names with no script", |names| "/JavaScript ".repeat(names)),
         ("names before one script", |names| {
             "/JavaScript ".repeat(names) + "/JS (1)"
@@ -2292,8 +2296,25 @@ mod pdf_script_cost {
             "/JavaScript/JS%".repeat(names) + "\n1"
         }),
         ("references on one line of comment", |names| {
-            "/Contents%".repeat(names) + "\n1 0 R"
+            "/Contents %".repeat(names) + "\n1 0 R"
         }),
+        ("references sharing a long number", |names| {
+            "/Contents %".repeat(names) + "\n" + &"0".repeat(12 * names) + " 0 R"
+        }),
+        ("references sharing a long generation", |names| {
+            "/Contents 1%".repeat(names) + "\n" + &"0".repeat(12 * names) + " R"
+        }),
+        (
+            "references sharing the spaces after a generation",
+            |names| "/Contents 1%".repeat(names) + "\n0" + &" ".repeat(12 * names) + "R",
+        ),
+        ("references sharing a token after a generation", |names| {
+            "/Contents 1%".repeat(names) + "\n0 " + &"x".repeat(12 * names)
+        }),
+        (
+            "scripts whose text would be refused",
+            A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE,
+        ),
         ("scripts of one character", |names| {
             "/JavaScript/JS(1)".repeat(names)
         }),
@@ -2350,6 +2371,18 @@ mod pdf_script_cost {
                     whole.1, half.1
                 ));
             }
+        }
+        let (spent, charged) = spent_and_charged(&pdf_of(
+            A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE,
+            NAMES_WHOSE_TEXT_IS_ADMITTED,
+        ));
+        println!("scripts whose text is admitted: ({spent}, {charged}) (instructions, units)");
+        if spent.saturating_sub(small_spent)
+            > charged.saturating_sub(small_charged) * INSTRUCTIONS_A_UNIT_STANDS_FOR
+        {
+            failures.push(format!(
+                "scripts whose text is admitted: {spent} instructions spent, {charged} units charged"
+            ));
         }
         assert_eq!(failures, Vec::<String>::new(), "{REQUIREMENT}");
     }

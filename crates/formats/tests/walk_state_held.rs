@@ -779,7 +779,7 @@ fn finding_an_objects_scripts_takes_work_in_proportion_to_the_object() -> Outcom
         ("literal strings that never close", "/JavaScript/JS("),
         ("hexadecimal strings that never close", "/JavaScript/JS<41 "),
         ("names on one line of comment", "/JavaScript/JS%"),
-        ("references on one line of comment", "/Contents%"),
+        ("references on one line of comment", "/Contents %"),
     ] {
         let work_of = |times: usize| -> Result<u64, Box<dyn std::error::Error>> {
             let object = repeated.repeat(times);
