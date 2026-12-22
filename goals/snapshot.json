@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:12:39Z",
+ "generatedAt": "2026-12-22T05:15:31Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -266,7 +266,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pass",
       "harness": "pass"
      }
@@ -844,7 +844,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 19,
+    "open": 21,
     "closed14d": 1,
     "active": 1,
     "waiting": 5
@@ -1066,6 +1066,26 @@
      "pr": null
     },
     {
+     "number": 787,
+     "title": "Some Excel workbooks' streams are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/787",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 788,
+     "title": "Damage in compressed data can go unnamed where zlib would refuse it",
+     "url": "https://github.com/debar-security/debar/issues/788",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 755,
      "title": "A page or text larger than a view-size setting is reported clean, though that view is never matched",
      "url": "https://github.com/debar-security/debar/issues/755",
@@ -1096,7 +1116,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "pending",
       "harness": "none"
      }
