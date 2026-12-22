@@ -18,7 +18,7 @@ use crate::zip::members_left_out::named_as_left_out;
 const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
 const END_RECORD_LENGTH: u64 = 22;
 const END_RECORD_READ: u64 = 20;
-const COMMENT_LENGTH_BYTES: u64 = 2;
+const COMMENT_LENGTH_BYTES: usize = 2;
 const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
 const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
@@ -448,7 +448,7 @@ fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError>
             if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
                 return Ok(Some(EndRecord {
                     central_directory_offset: offset,
-                    comment: comment_of_the_end_record_at(object, start)?,
+                    comment: comment_after(start, chunk_start, &chunk),
                 }));
             }
         }
@@ -463,18 +463,20 @@ fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError>
     Ok(None)
 }
 
-fn comment_of_the_end_record_at(object: &dyn ObjectBytes, at: u64) -> Result<Span, InputError> {
-    let start = at.saturating_add(END_RECORD_LENGTH);
-    let length = read_within(
-        object,
-        at.saturating_add(END_RECORD_READ),
-        COMMENT_LENGTH_BYTES,
-    )?
-    .map_or(0, |field| Fields::of(&field).u16_at(0));
-    Ok(Span {
+fn comment_after(end_record: u64, chunk_start: u64, chunk: &[u8]) -> Span {
+    let start = end_record.saturating_add(END_RECORD_LENGTH);
+    let length = usize::try_from(
+        end_record
+            .saturating_add(END_RECORD_READ)
+            .saturating_sub(chunk_start),
+    )
+    .ok()
+    .and_then(|at| chunk.get(at..at.checked_add(COMMENT_LENGTH_BYTES)?))
+    .map_or(0, |field| Fields::of(field).u16_at(0));
+    Span {
         start,
         end: start.saturating_add(u64::from(length)),
-    })
+    }
 }
 
 fn next_local_magic(

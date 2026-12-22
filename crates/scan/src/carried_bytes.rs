@@ -32,7 +32,7 @@ pub(crate) struct PartSearched {
 }
 
 pub(crate) struct ScannedInAPart<'o> {
-    pub(crate) objects: Vec<EmbeddedObjectFound>,
+    pub(crate) members: Vec<u64>,
     pub(crate) part: Object<'o>,
 }
 

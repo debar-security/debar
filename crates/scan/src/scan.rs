@@ -466,6 +466,7 @@ impl Child {
     }
 }
 
+const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -915,7 +916,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     objects_found: popped.objects_its_search_found,
                 },
                 scanned_in_it: ScannedInAPart {
-                    objects: popped.objects_scanned_where_they_start,
+                    members: popped.members_scanned_where_they_start,
                     part: popped.bytes,
                 },
             })
@@ -1340,8 +1341,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_content_a_switch_leaves_unopened(unopened);
                 Flow::Continue
             }
-            Ok(Some(ModuleOutput::HandedOnFrom { starts_at, as_kind })) => {
-                self.note_an_object_scanned_where_it_starts(starts_at, as_kind);
+            Ok(Some(ModuleOutput::MemberHandedOnFrom { starts_at })) => {
+                self.note_a_member_scanned_where_it_starts(starts_at);
                 Flow::Continue
             }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
@@ -1382,7 +1383,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::ExecutableSections(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
-            | ModuleOutput::HandedOnFrom { .. } => false,
+            | ModuleOutput::MemberHandedOnFrom { .. } => false,
         }
     }
 
@@ -1464,7 +1465,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
-                    | ModuleOutput::HandedOnFrom { .. } => break,
+                    | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -1969,7 +1970,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }) = last_part
         {
             let noted = self
-                .note_the_fragments_of(scanned_in_it, searched.search.searched_as)
+                .note_the_fragments_of(scanned_in_it)
                 .and_then(|()| match child {
                     Child::Scanned => self.carried_by_a_part(&carried, &searched),
                     Child::Trusted
@@ -1991,58 +1992,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(child)
     }
 
-    fn note_an_object_scanned_where_it_starts(&mut self, starts_at: u64, scanned_as: ObjectKind) {
+    fn note_a_member_scanned_where_it_starts(&mut self, starts_at: u64) {
         self.current_mut()
-            .objects_scanned_where_they_start
-            .push(EmbeddedObjectFound {
-                starts_at,
-                scanned_as,
-            });
+            .members_scanned_where_they_start
+            .push(starts_at);
     }
 
-    fn note_the_fragments_of(
-        &mut self,
-        scanned: ScannedInAPart<'o>,
-        part_scanned_as: ObjectKind,
-    ) -> Result<(), InputError> {
-        let ScannedInAPart {
-            objects: mut scanned,
-            part,
-        } = scanned;
-        if self.modules.claim(part_scanned_as) {
-            scanned.push(EmbeddedObjectFound {
-                starts_at: 0,
-                scanned_as: part_scanned_as,
-            });
-        }
-        if scanned.is_empty() {
+    fn note_the_fragments_of(&mut self, scanned: ScannedInAPart<'o>) -> Result<(), InputError> {
+        let ScannedInAPart { mut members, part } = scanned;
+        if members.is_empty() {
             return Ok(());
         }
-        scanned.sort_unstable();
-        scanned.dedup();
-        let starts: Vec<u64> = scanned.iter().map(|object| object.starts_at).collect();
-        let fragments = part.fragments_in_its_container(&starts)?;
+        members.sort_unstable();
+        members.dedup();
+        let fragments = part.fragments_in_its_container(&members)?;
         self.current_mut()
             .fragments_of_what_its_parts_scanned
-            .extend(
-                scanned
-                    .iter()
-                    .zip(&fragments)
-                    .map(|(object, fragment)| EmbeddedObjectFound {
-                        starts_at: fragment.starts_in_the_container_at,
-                        scanned_as: object.scanned_as,
-                    }),
-            );
+            .extend(fragments);
         Ok(())
     }
 
     fn embedding_of(&self, find: &EmbeddedFind) -> Embedding {
         let fragments = &self.current().fragments_of_what_its_parts_scanned;
-        if fragments.contains(&EmbeddedObjectFound {
-            starts_at: find.starts_at,
-            scanned_as: find.scanned_as,
-        }) {
-            Embedding::FragmentOfAnObjectAPartScanned
+        if find.scanned_as == FOUND_AS_ONE_MEMBER && fragments.contains(&find.starts_at) {
+            Embedding::FragmentOfAMemberAPartScanned
         } else {
             Embedding::ObjectOfItsOwn
         }
@@ -3228,8 +3201,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             held: None,
         };
         let outcome = self.found_child(found_by, child)?;
-        if matches!(outcome, Child::Scanned | Child::Trusted | Child::Queued) {
-            self.note_an_object_scanned_where_it_starts(find.starts_at, kind);
+        if kind == FOUND_AS_ONE_MEMBER
+            && matches!(outcome, Child::Scanned | Child::Trusted | Child::Queued)
+        {
+            self.note_a_member_scanned_where_it_starts(find.starts_at);
         }
         Ok(outcome)
     }
@@ -4053,7 +4028,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
-        if limit == Limit::DamagedStructure && self.layers.within_a_fragment() {
+        if limit == Limit::DamagedStructure && self.layers.current_is_a_fragment() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
             return;
         }

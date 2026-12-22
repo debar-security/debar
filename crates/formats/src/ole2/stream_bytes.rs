@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::ChargedRoom;
-use crate::object::{FragmentInAContainer, Regenerable};
+use crate::object::Regenerable;
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::pulled::Reading;
@@ -80,10 +80,7 @@ impl Regenerable for ChainedStream<'_> {
         0
     }
 
-    fn fragments_in_its_container(
-        &self,
-        sorted_starts: &[u64],
-    ) -> Result<Vec<FragmentInAContainer>, InputError> {
+    fn fragments_in_its_container(&self, sorted_starts: &[u64]) -> Result<Vec<u64>, InputError> {
         let mut starts = sorted_starts.iter().copied().peekable();
         let mut units = Cursor::reading(&self.sectors, self.chain, self.length);
         let mut fragments = Vec::new();
@@ -97,10 +94,7 @@ impl Regenerable for ChainedStream<'_> {
             let unit_end = unit.stream_offset.saturating_add(unit.taken);
             while let Some(start) = starts.next_if(|start| *start < unit_end) {
                 let within = start.saturating_sub(unit.stream_offset);
-                fragments.push(FragmentInAContainer {
-                    starts_in_the_part_at: start,
-                    starts_in_the_container_at: unit.span.offset.saturating_add(within),
-                });
+                fragments.push(unit.span.offset.saturating_add(within));
             }
         }
         fragments.truncate(broken_off);
@@ -354,7 +348,7 @@ mod tests {
         assert_eq!(again, first);
     }
 
-    fn fragments_in(document: Vec<u8>, starts: &[u64]) -> Vec<(u64, u64)> {
+    fn fragments_in(document: Vec<u8>, starts: &[u64]) -> Vec<u64> {
         let memory = BoundedMemory::bounded_by(None);
         let document = Object::held(document, WorkMeter::unlimited());
         let chain = StreamChain {
@@ -367,14 +361,6 @@ mod tests {
             .unwrap()
             .fragments_in_its_container(starts)
             .unwrap()
-            .into_iter()
-            .map(|fragment| {
-                (
-                    fragment.starts_in_the_part_at,
-                    fragment.starts_in_the_container_at,
-                )
-            })
-            .collect()
     }
 
     fn document_whose_chain_goes_on_backwards_after_four_sectors() -> Vec<u8> {
@@ -396,7 +382,7 @@ mod tests {
                 document_whose_chain_goes_on_backwards_after_four_sectors(),
                 &starts
             ),
-            [(0, 1024), (700, 1724), (2048, 4608), (3583, 4095)]
+            [1024, 1724, 4608, 4095]
         );
     }
 

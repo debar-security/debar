@@ -128,9 +128,8 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
-    HandedOnFrom {
+    MemberHandedOnFrom {
         starts_at: u64,
-        as_kind: ObjectKind,
     },
 }
 

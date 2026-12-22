@@ -14,7 +14,7 @@ use crate::sightings::{Sight, Sighting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
-    FragmentOfAnObjectAPartScanned,
+    FragmentOfAMemberAPartScanned,
     ObjectOfItsOwn,
 }
 
@@ -63,8 +63,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
-    pub(crate) objects_scanned_where_they_start: Vec<EmbeddedObjectFound>,
-    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<EmbeddedObjectFound>,
+    pub(crate) members_scanned_where_they_start: Vec<u64>,
+    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -74,7 +74,6 @@ pub(crate) struct PlaceInTheTree {
     pub(crate) parent_depth: u32,
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
-    within_a_fragment: bool,
 }
 
 impl PlaceInTheTree {
@@ -118,7 +117,7 @@ impl<'o> Layer<'o> {
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
-            objects_scanned_where_they_start: Vec::new(),
+            members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
@@ -232,12 +231,8 @@ impl<'o> Layers<'o> {
         }
     }
 
-    pub(crate) fn within_a_fragment(&self) -> bool {
-        let chain = self.chain();
-        chain.place().is_some_and(|place| place.within_a_fragment)
-            || chain.objects_up().any(|layer| {
-                layer.arrival == Arrival::Embedded(Embedding::FragmentOfAnObjectAPartScanned)
-            })
+    pub(crate) fn current_is_a_fragment(&self) -> bool {
+        self.current().arrival == Arrival::Embedded(Embedding::FragmentOfAMemberAPartScanned)
     }
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
@@ -248,7 +243,6 @@ impl<'o> Layers<'o> {
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
-            within_a_fragment: self.within_a_fragment(),
         }
     }
 
@@ -369,35 +363,5 @@ impl<'a, 'o> Chain<'a, 'o> {
         self.placed_at()
             .and_then(|at| self.nested.get(at))
             .and_then(|layer| layer.place.as_deref())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FILE: &[u8] = b"a file";
-
-    fn within_a_fragment_where_an_object_waits(embedding: Embedding) -> bool {
-        let object = Object::borrowed(&FILE, WorkMeter::unlimited());
-        let mut layers = Layers::with_top_level(&FILE, WorkMeter::unlimited());
-        layers.push(Arrival::Embedded(embedding), object.clone());
-        layers.push(Arrival::Part, object.clone());
-        let place = Rc::new(layers.place_of_a_child());
-        layers.pop();
-        layers.pop();
-        assert!(!layers.within_a_fragment());
-        layers.push_in_its_place(Arrival::Part, object, place);
-        layers.within_a_fragment()
-    }
-
-    #[test]
-    fn an_object_that_waited_lies_within_the_fragment_it_was_found_in() {
-        assert!(within_a_fragment_where_an_object_waits(
-            Embedding::FragmentOfAnObjectAPartScanned
-        ));
-        assert!(!within_a_fragment_where_an_object_waits(
-            Embedding::ObjectOfItsOwn
-        ));
     }
 }

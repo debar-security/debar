@@ -1,4 +1,4 @@
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::FoundBy;
 use debar_matching::SetupWork;
 use std::collections::VecDeque;
 
@@ -238,9 +238,8 @@ impl<'o> Members<'o> {
                 found_by: FoundBy::TheReference,
             },
         }));
-        self.pending.push_back(ModuleOutput::HandedOnFrom {
+        self.pending.push_back(ModuleOutput::MemberHandedOnFrom {
             starts_at: record.offset,
-            as_kind: ObjectKind::Zip,
         });
     }
 }

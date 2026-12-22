@@ -16,7 +16,8 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::ole2_document::{
-    Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
+    Node, directory_entry_offset, ole2_document,
+    ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
 };
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
@@ -2516,6 +2517,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
+    naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
     Ok(())
 }
 
@@ -2547,6 +2549,30 @@ fn image_listing(
     )?;
     let compiled = compile(&databases, &directory, "loose")?;
     Ok((directory, compiled))
+}
+
+fn naming_zip64_sizes_costs_no_detection(requirement: &str) -> Checked<()> {
+    const HEADERS: usize = 28_000;
+    const LONGEST_EXTRA: usize = 65_535;
+    let (directory, compiled) = image_listing(
+        "scan-results-many-zip64-headers",
+        b"nothing listed",
+        PAGE_AND_ZIP_TYPES,
+        "Test.InAMember:0:*:616c706861206265746120616c7068612062657461\n",
+    )?;
+    let mut claiming = Member::stored("", b"").local_record();
+    put(&mut claiming, ZIP_COMPRESSED_SIZE_AT, &[0xff; 8])?;
+    put(&mut claiming, ZIP_EXTRA_LENGTH_AT, &[0xff; 2])?;
+    let mut archive = claiming.repeat(HEADERS);
+    archive.resize(archive.len().saturating_add(LONGEST_EXTRA), b'.');
+    archive.extend(Member::deflated("member", b"alpha beta alpha beta").local_record());
+    archive.extend_from_slice(&[0; 40]);
+    let path = directory.join("archive");
+    write_file(&path, &archive)?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
+    Ok(())
 }
 
 const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
@@ -2797,18 +2823,9 @@ const DEFLATE_64_STORED_BLOCK_CUT_SHORT: &[u8] = b"\x01\x0a\x00\xf5\xffcut";
 const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
 
 const OLE2_SECTOR_BYTES: usize = 512;
-const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
-const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
 const STREAM_SIZE_IN_AN_ENTRY: usize = 120;
 const OLE2_STREAM_OF_WHOLE_SECTORS: usize = 5120;
 const VBA_MODULE_NAME_UNICODE: &[u8] = &[0x47, 0x00];
-
-fn u32_at(bytes: &[u8], at: usize) -> Checked<u32> {
-    let field = bytes
-        .get(at..at.saturating_add(4))
-        .ok_or("a field past the end")?;
-    Ok(u32::from_le_bytes(field.try_into()?))
-}
 
 fn put(bytes: &mut [u8], at: usize, piece: &[u8]) -> Checked<()> {
     bytes
@@ -2831,49 +2848,6 @@ fn broken_zip() -> Vec<u8> {
     Member::coded("lost", ZIP_DEFLATED, 0, &data, &clean_contents()).local_record()
 }
 
-fn ole2_document_whose_first_stream_has_two_sectors_exchanged(
-    stream: &[u8],
-    exchanged: [usize; 2],
-    beside: &[Node],
-) -> Checked<Vec<u8>> {
-    let mut nodes = vec![Node::stream("Data", stream)];
-    nodes.extend_from_slice(beside);
-    let (mut document, layout) = ole2_document_with_layout(&nodes);
-    let fat_at = sector_offset(layout.first_fat_sector);
-    let next_at = |sector: u32| -> Checked<usize> {
-        Ok(fat_at.saturating_add(usize::try_from(sector)?.saturating_mul(4)))
-    };
-    let first = u32_at(
-        &document,
-        directory_entry_offset(layout, 1).saturating_add(STARTING_SECTOR_IN_AN_ENTRY),
-    )?;
-    let mut chain = vec![first];
-    while let Some(&last) = chain.last() {
-        let next = u32_at(&document, next_at(last)?)?;
-        if next == OLE2_END_OF_CHAIN {
-            break;
-        }
-        chain.push(next);
-    }
-    let whole = document.clone();
-    let mut placed = chain.clone();
-    let [one, other] = exchanged;
-    placed.swap(one, other);
-    for (at, (sector, held)) in placed.iter().zip(&chain).enumerate() {
-        let from = sector_offset(*held);
-        let bytes = whole
-            .get(from..from.saturating_add(OLE2_SECTOR_BYTES))
-            .ok_or("a sector past the end")?;
-        put(&mut document, sector_offset(*sector), bytes)?;
-        let next = placed
-            .get(at.saturating_add(1))
-            .copied()
-            .unwrap_or(OLE2_END_OF_CHAIN);
-        put(&mut document, next_at(*sector)?, &next.to_le_bytes())?;
-    }
-    Ok(document)
-}
-
 fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     let mut text = String::new();
     for line in 0u32..2_000 {
@@ -2886,6 +2860,7 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
 struct ArchiveInAStream {
     before_it: Vec<u8>,
     archive: Vec<u8>,
+    last_sector: Vec<u8>,
     a_sector_of_its_data: usize,
 }
 
@@ -2898,6 +2873,7 @@ fn zip_whose_second_members_data_starts_a_sector(before_it: &[u8]) -> ArchiveInA
     ArchiveInAStream {
         before_it: before_it.to_vec(),
         archive,
+        last_sector: NO_ARCHIVE_DATA.to_vec(),
         a_sector_of_its_data: before_it
             .len()
             .div_euclid(OLE2_SECTOR_BYTES)
@@ -2914,29 +2890,79 @@ fn cabinet_whose_data_starts_a_sector() -> Checked<ArchiveInAStream> {
         )
     };
     Ok(ArchiveInAStream {
-        before_it: Vec::new(),
+        before_it: vec![b' '; OLE2_SECTOR_BYTES],
         archive: cabinet(&[CabFolder::of(
             Compression::Mszip,
             vec![file("a"), file("b")],
         )])?,
+        last_sector: NO_ARCHIVE_DATA.to_vec(),
+        a_sector_of_its_data: 2,
+    })
+}
+
+const NO_ARCHIVE_DATA: &[u8] = &[0xff; OLE2_SECTOR_BYTES];
+
+fn stored_deflate_block(contents: &[u8], is_the_last: bool) -> Checked<Vec<u8>> {
+    let length = u16::try_from(contents.len())?;
+    Ok([
+        [u8::from(is_the_last)].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        contents,
+    ]
+    .concat())
+}
+
+fn zip_member_with_another_end_in_the_last_sector() -> Checked<ArchiveInAStream> {
+    const BLOCK_HEADER_BYTES: usize = 5;
+    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len());
+    let first = vec![
+        b'.';
+        OLE2_SECTOR_BYTES
+            .saturating_sub(header_bytes)
+            .saturating_sub(BLOCK_HEADER_BYTES)
+    ];
+    let first_block = stored_deflate_block(&first, false)?;
+    let end_in_the_stream =
+        stored_deflate_block(&[b'.'; OLE2_SECTOR_BYTES - BLOCK_HEADER_BYTES], true)?;
+    let hidden = [broken_zip(), vec![b' '; OLE2_SECTOR_BYTES]].concat();
+    let mut end_in_the_last_sector = deflate(&hidden);
+    end_in_the_last_sector.resize(OLE2_SECTOR_BYTES, 0);
+    let member = Member::coded(
+        "m",
+        ZIP_DEFLATED,
+        0,
+        &[first_block, end_in_the_stream].concat(),
+        &[first, hidden].concat(),
+    );
+    let mut archive = member.local_record();
+    archive.extend_from_slice(&[b' '; 8 * OLE2_SECTOR_BYTES]);
+    Ok(ArchiveInAStream {
+        before_it: Vec::new(),
+        archive,
+        last_sector: end_in_the_last_sector,
         a_sector_of_its_data: 1,
     })
 }
 
 impl ArchiveInAStream {
-    fn in_a_document_across_exchanged_sectors(&self, beside: &[Node]) -> Checked<Vec<u8>> {
+    fn stream(&self) -> Vec<u8> {
         let mut stream = [self.before_it.as_slice(), &self.archive].concat();
         stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
-        let sector_no_archive_data_starts_with = stream.len().div_euclid(OLE2_SECTOR_BYTES);
-        stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
+        stream.extend_from_slice(&self.last_sector);
+        stream
+    }
+
+    fn in_a_document_across_exchanged_sectors(&self, beside: &[Node]) -> Checked<Vec<u8>> {
+        let stream = self.stream();
+        let the_last_sector = stream.len().div_euclid(OLE2_SECTOR_BYTES).saturating_sub(1);
+        let mut nodes = vec![Node::stream("Data", &stream)];
+        nodes.extend_from_slice(beside);
         ole2_document_whose_first_stream_has_two_sectors_exchanged(
-            &stream,
-            [
-                self.a_sector_of_its_data,
-                sector_no_archive_data_starts_with,
-            ],
-            beside,
+            &nodes,
+            [self.a_sector_of_its_data, the_last_sector],
         )
+        .ok_or_else(|| "a sector the stream does not have".into())
     }
 }
 
@@ -3063,11 +3089,6 @@ fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> 
             Vec::new(),
         ),
         (
-            "ole2-document-whose-stream-is-a-cabinet-with-a-broken-zip-in-no-stream",
-            cabinet_whose_data_starts_a_sector()?,
-            Vec::new(),
-        ),
-        (
             "ole2-macro-document-with-a-broken-zip-in-no-stream",
             in_text(),
             vec![project],
@@ -3085,7 +3106,36 @@ fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> 
             whole,
         });
     }
+    for (name, archive) in [
+        (
+            "ole2-document-holding-a-cabinet-across-exchanged-sectors",
+            cabinet_whose_data_starts_a_sector()?,
+        ),
+        (
+            "ole2-document-whose-raw-bytes-give-a-zip-member-another-end",
+            zip_member_with_another_end_in_the_last_sector()?,
+        ),
+    ] {
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: archive.in_a_document_across_exchanged_sectors(&[])?,
+            whole: ole2_document(&[Node::stream("Data", &archive.stream())]),
+        });
+    }
     Ok(cases)
+}
+
+fn end_record(members: usize, directory_bytes: usize, directory_at: usize) -> Checked<Vec<u8>> {
+    let count = u16::try_from(members)?.to_le_bytes();
+    Ok([
+        b"PK\x05\x06\0\0\0\0".as_slice(),
+        &count,
+        &count,
+        &u32::try_from(directory_bytes)?.to_le_bytes(),
+        &u32::try_from(directory_at)?.to_le_bytes(),
+        &[0, 0],
+    ]
+    .concat())
 }
 
 fn zip_archive_whose_members_lie_inside_each_other(depth: usize) -> Checked<Vec<u8>> {
@@ -3095,22 +3145,12 @@ fn zip_archive_whose_members_lie_inside_each_other(depth: usize) -> Checked<Vec<
         members.push(Member::stored("m", &inner));
     }
     let mut archive = members.last().map_or_else(Vec::new, Member::local_record);
-    let directory_at = u32::try_from(archive.len())?;
     let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len());
     let mut directory = Vec::new();
     for (level, member) in members.iter().rev().enumerate() {
         directory.extend(member.central_record(u32::try_from(level.saturating_mul(header_bytes))?));
     }
-    let count = u16::try_from(depth)?.to_le_bytes();
-    let end = [
-        b"PK\x05\x06\0\0\0\0".as_slice(),
-        &count,
-        &count,
-        &u32::try_from(directory.len())?.to_le_bytes(),
-        &directory_at.to_le_bytes(),
-        &[0, 0],
-    ]
-    .concat();
+    let end = end_record(depth, directory.len(), archive.len())?;
     archive.extend(directory);
     archive.extend(end);
     Ok(archive)
@@ -3233,12 +3273,57 @@ fn a_whole_member_past_the_file_size_names_only_that_limit(
     Ok(())
 }
 
+fn zip_archive_whose_found_members_overlap_the_listed_ones() -> Checked<Vec<u8>> {
+    const MEMBERS: usize = 7;
+    let listed = Member::stored("listed", &clean_contents());
+    let mut found = Member::stored("found", &clean_contents()).local_record();
+    found.truncate(ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("found".len()));
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for _ in 0..MEMBERS {
+        archive.extend_from_slice(&found);
+        directory.extend(listed.central_record(u32::try_from(archive.len())?));
+        archive.extend(listed.local_record());
+    }
+    let end = end_record(MEMBERS, directory.len(), archive.len())?;
+    archive.extend(directory);
+    archive.extend(end);
+    Ok(archive)
+}
+
+fn members_left_out_for_their_overlaps_are_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-archive-whose-found-members-overlap-the-listed-ones");
+    write_file(
+        &path,
+        &zip_archive_whose_found_members_overlap_the_listed_ones()?,
+    )?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg("--matching.every-match=true")
+            .arg(&path),
+    )?;
+    let record = record_for(&records, &path)?;
+    let named: Vec<String> = findings(record)?
+        .into_iter()
+        .map(|(limit, _)| limit)
+        .collect();
+    assert_eq!(named, ["damaged-structure"], "{requirement}: {record}");
+    assert_eq!(
+        record["detections"],
+        serde_json::json!([{"name": "Heuristics.Zip.OverlappingFiles"}]),
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
 fn a_fragment_of_a_trusted_stream_names_no_damage(requirement: &str) -> Checked<()> {
     let archive = zip_whose_second_members_data_starts_a_sector(&[b' '; OLE2_SECTOR_BYTES]);
     let document = archive.in_a_document_across_exchanged_sectors(&[])?;
-    let mut stream = [archive.before_it.as_slice(), &archive.archive].concat();
-    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
-    stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
+    let stream = archive.stream();
     let (directory, compiled) = image_listing(
         "scan-results-trusted-stream",
         &stream,
@@ -3716,6 +3801,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     );
     a_whole_member_past_the_file_size_names_only_that_limit(REQUIREMENT, &official.image, &files)?;
     a_fragment_of_a_trusted_stream_names_no_damage(REQUIREMENT)?;
+    members_left_out_for_their_overlaps_are_named(REQUIREMENT, &official.image, &files)?;
     Ok(())
 }
 
