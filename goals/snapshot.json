@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T04:45:19Z",
+ "generatedAt": "2026-12-22T04:46:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2371,7 +2371,7 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 13,
+    "open": 14,
     "closed14d": 3,
     "active": 0,
     "waiting": 1
@@ -2492,6 +2492,16 @@
      "number": 598,
      "title": "Debar's parallel work runs on free hosted compute instead of one developer laptop",
      "url": "https://github.com/debar-security/debar/issues/598",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 785,
+     "title": "The spill directory's substitution test fails when the substituting thread always wins",
+     "url": "https://github.com/debar-security/debar/issues/785",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
