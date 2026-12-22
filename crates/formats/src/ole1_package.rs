@@ -87,7 +87,7 @@ impl Reader<'_, '_> {
             };
             self.charged_to.charge_decoded(now)?;
             self.native.read_at(self.at, into)?;
-            if let Some(end) = into.iter().position(|&byte| byte == 0) {
+            if let Some(end) = memchr::memchr(0, into) {
                 self.at = self
                     .at
                     .saturating_add(u64::try_from(end).unwrap_or(u64::MAX))

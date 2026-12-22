@@ -15,17 +15,15 @@ pub fn packaged_file(
     native: &KeptNative<'_>,
     charged_to: &Object<'_>,
 ) -> Result<PackagedFile, InputError> {
-    Ok(
-        match ole1_package::packaged_file(native, 0, charged_to)? {
-            Some(ole1_package::PackagedFile {
-                start,
-                declared_length,
-            }) => PackagedFile::At {
-                start,
-                declared_length,
-            },
-            None if native.all_written() => PackagedFile::Absent,
-            None => PackagedFile::BeyondWhatIsKept,
+    Ok(match ole1_package::packaged_file(native, 0, charged_to)? {
+        Some(ole1_package::PackagedFile {
+            start,
+            declared_length,
+        }) => PackagedFile::At {
+            start,
+            declared_length,
         },
-    )
+        None if native.all_written() => PackagedFile::Absent,
+        None => PackagedFile::BeyondWhatIsKept,
+    })
 }

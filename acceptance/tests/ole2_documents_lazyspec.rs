@@ -2710,6 +2710,20 @@ fn a_file_packaged_in_an_ole2_document_is_scanned_as_an_object_of_its_own() {
         );
     }
 
+    assert_a_package_only_native_mode_reaches_is_unpacked(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &attached,
+    );
+}
+
+fn assert_a_package_only_native_mode_reaches_is_unpacked(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    attached: &[u8],
+) {
     let noise: Vec<u8> = (0..1_000u32)
         .flat_map(|at| Sha256::digest(at.to_le_bytes()))
         .collect();
@@ -2717,16 +2731,16 @@ fn a_file_packaged_in_an_ole2_document_is_scanned_as_an_object_of_its_own() {
         LARGE_SECTOR_BYTES,
         &[
             Node::stream("Noise", &noise),
-            Node::stream(NATIVE_STREAM, &native_stream(&package("a.zip", &attached))),
+            Node::stream(NATIVE_STREAM, &native_stream(&package("a.zip", attached))),
         ],
     );
     let input = directory.join("installer");
     write_file(&input, &installer).unwrap();
-    let result = native_scan(&compiled.image, &input, &[]);
+    let result = native_scan(image, &input, &[]);
     assert_eq!(
         sorted_native_detections(&result),
         ["Test.Member.UNOFFICIAL"],
-        "{REQUIREMENT}: a stream only native mode reaches: {result}"
+        "{requirement}: a stream only native mode reaches: {result}"
     );
 }
 
