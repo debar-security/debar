@@ -5,8 +5,8 @@ use crate::object::Object;
 
 const MOST_BYTES_A_LINE_READ_TAKES: u64 = 999;
 const CHUNK_BYTES: usize = 64 * 1024;
-const WORK_OF_A_LINE_IN_BYTES: u64 = 48;
-const TIMES_A_BYTE_OF_A_LINE_IS_CONVERTED: u64 = 2;
+const WORK_OF_A_LINE_IN_BYTES: u64 = 80;
+const TIMES_A_BYTE_OF_A_LINE_IS_CONVERTED: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
