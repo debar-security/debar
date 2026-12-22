@@ -38,8 +38,9 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
-  options, the settings or the image are refused, or when this system cannot confine the scan\n\
-  while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
+  options, the settings or the image are refused, when spill.check-at-start is on and this\n\
+  machine has less memory or spill space than one scan needs, or when this system cannot confine\n\
+  the scan while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
   Landlock and seccomp, it closes the descriptors it inherited beyond the standard streams and,\n\
   once its image is mapped, starts no program, opens no socket and reaches no file but those\n\
   under the image's directory and the paths named, read only, and its own private directory in\n\
@@ -287,6 +288,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
+    if let Err(refused) = scanner.refuse_unless_this_machine_holds_one_scan() {
+        say(&refused.to_string());
+        return ExitCode::from(SETTINGS_REFUSED);
+    }
     if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
         say(&refused);
         return ExitCode::from(SETTINGS_REFUSED);

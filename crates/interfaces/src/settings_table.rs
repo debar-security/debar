@@ -172,6 +172,7 @@ pub enum SettingId {
     SpillDirectory,
     SpillSpace,
     SpillMode,
+    SpillCheckAtStart,
     ImagePath,
     UpdateDirectory,
     OwnDatabases,
@@ -301,7 +302,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 83] {
+pub fn settings_table() -> [Setting; 84] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -491,10 +492,10 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             },
-            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "matching a page of 10 to 40 MiB through its page without tags as well took 10% to 30% longer, 6 to 18 ms a MiB, measured on one arm64 machine with the official databases; the view is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -506,10 +507,10 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
             },
-            does: "The largest plain text or script matched through its normalised text; larger text is matched without it, the limit is named and the scan is not wholly scanned.",
+            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "matching a text of 25 to 100 MiB through its normalised text as well took 1.7 to 2.7 times as long, 12 to 19 ms a MiB, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -1111,6 +1112,16 @@ pub fn settings_table() -> [Setting; 83] {
                 bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
                 sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SpillCheckAtStart,
+            scope: Scope::Spill,
+            setting: "check-at-start",
+            kind: Kind::Switch { default: false },
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

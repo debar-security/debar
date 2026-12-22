@@ -1,9 +1,12 @@
 mod attempts;
+mod call_filter;
 mod fixed_headers;
 mod image_fields;
 mod lzma_streams;
 mod nrv_streams;
+mod pack_header;
 mod rebuilt_image;
+mod wide_executables;
 
 use debar_image::FoundBy;
 use debar_matching::WorkMeter;
@@ -12,7 +15,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::HistoryCharged;
-use crate::executable_layout::{PackingLayout, PackingSection};
+use crate::executable_layout::{PackingLayout, PackingSection, WidePackingLayout};
 use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
@@ -23,9 +26,11 @@ use crate::upx_packed_executables::attempts::{
     ENTRY_CODE_BYTES, Outcome, PackedExecutable, names_a_decompressor, unpacked,
 };
 use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_PAST_THE_IMAGE};
+use crate::upx_packed_executables::wide_executables::wide_unpacked_image;
+pub use crate::upx_packed_executables::wide_executables::wide_upx_packed_image_left_unopened;
 
-const LEAST_PACKED_BYTES: u32 = 0x1a;
-const LARGEST_IMAGE: u32 = 1 << 30;
+pub(crate) const LEAST_PACKED_BYTES: u32 = 0x1a;
+pub(crate) const LARGEST_IMAGE: u32 = 1 << 30;
 const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
 const HANDED_OUT_BETWEEN_CHARGES: usize = 64 * 1024;
 
@@ -48,15 +53,32 @@ pub fn upx_attempt<'o>(
     layout: &PackingLayout,
     context: &mut ModuleContext,
 ) -> Result<UpxAttempt<'o>, ModuleError> {
-    let (working_image, unpacked, found_by, decoder_memory) =
-        match unpacked_image(object, layout, context)? {
-            Unpacking::Image(working_image, unpacked, found_by, decoder_memory) => {
-                (working_image, unpacked, found_by, decoder_memory)
-            }
-            Unpacking::NotUnpacked => return Ok(UpxAttempt::NotUnpacked),
-            Unpacking::LimitEndsTheScan => return Ok(UpxAttempt::LimitEndsTheScan),
-            Unpacking::SizesEndTheScan => return Ok(UpxAttempt::SizesEndTheScan),
-        };
+    let unpacking = unpacked_image(object, layout, context)?;
+    handed_on(object, unpacking, context)
+}
+
+pub fn wide_upx_attempt<'o>(
+    object: &Object<'o>,
+    layout: &WidePackingLayout,
+    context: &mut ModuleContext,
+) -> Result<UpxAttempt<'o>, ModuleError> {
+    let unpacking = wide_unpacked_image(object, layout, context)?;
+    handed_on(object, unpacking, context)
+}
+
+fn handed_on<'o>(
+    object: &Object<'o>,
+    unpacking: Unpacking,
+    context: &mut ModuleContext,
+) -> Result<UpxAttempt<'o>, ModuleError> {
+    let (working_image, unpacked, found_by, decoder_memory) = match unpacking {
+        Unpacking::Image(working_image, unpacked, found_by, decoder_memory) => {
+            (working_image, unpacked, found_by, decoder_memory)
+        }
+        Unpacking::NotUnpacked => return Ok(UpxAttempt::NotUnpacked),
+        Unpacking::LimitEndsTheScan => return Ok(UpxAttempt::LimitEndsTheScan),
+        Unpacking::SizesEndTheScan => return Ok(UpxAttempt::SizesEndTheScan),
+    };
     let production = match found_by {
         FoundBy::TheReference => context.produce(),
         FoundBy::DebarAlone => context.produce_beyond_the_reference(),

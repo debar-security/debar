@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -981,7 +981,7 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
 }
 
 fn each_name_once(detections: &[String]) -> Vec<&str> {
-    let mut seen = HashSet::with_capacity(detections.len());
+    let mut seen = BTreeSet::new();
     detections
         .iter()
         .map(String::as_str)

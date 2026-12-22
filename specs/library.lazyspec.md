@@ -51,7 +51,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - From a result, the caller may scan another file on its own thread, or wait on another thread's scan, even one that spills, and every scan finishes.
 - A scanner runs at most `threads.scans` scans at once, whichever way they come in, and a further scan waits for one to end, so scans that need its spill at the same time each finish.
 
-## A Scanner Admits Every Way In In Arrival Order, Holding Nothing While A Scan Waits
+## A Scanner Admits Every Way In In Arrival Order, Reading No Stream And Opening No Walked File While A Scan Waits
 
 - A scanner admits at most `threads.scans` scans at once, whether they come in as paths, opened files or streams, in the order they arrived: no scan starts while one that arrived before it still waits.
 - A scanner reports how many scans wait to be admitted.

@@ -41,7 +41,7 @@ fn cube_offset() -> f64 {
     f64::from(16.0_f32 / 116.0_f32)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rounding {
     EachOperation,
     FusedMultiplyAdd,

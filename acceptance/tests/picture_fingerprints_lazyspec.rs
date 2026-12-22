@@ -843,6 +843,41 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
 }
 
 #[test]
+fn a_baseline_jpeg_of_one_scan_holds_memory_for_its_picture_not_its_coefficients() {
+    const REQUIREMENT: &str =
+        "A Baseline JPEG Of One Scan Holds Memory For Its Picture, Not Its Coefficients";
+    const MEMORY: &str = "--memory.picture=7MiB";
+    let grey = jpegs::grey(2048, 2048);
+    let colour = jpegs::colour(1024, 1024, (1, 1));
+    let (directory, compiled) = databases("picture-fingerprint-jpeg-scans");
+    for (name, one_scan, held) in [
+        (
+            "grey, progressive",
+            grey.encoded(),
+            grey.clone().progressive(0).encoded(),
+        ),
+        (
+            "colour, a scan for each component",
+            colour.encoded(),
+            colour.clone().scan_per_component().encoded(),
+        ),
+    ] {
+        let fingerprinted = native(&compiled.image, &directory, &one_scan, &[MEMORY]);
+        assert_eq!(
+            not_scanned(&fingerprinted),
+            Vec::<Value>::new(),
+            "{REQUIREMENT}: {name}: one scan: {fingerprinted}"
+        );
+        let refused = native(&compiled.image, &directory, &held, &[MEMORY]);
+        assert_eq!(
+            not_scanned(&refused),
+            [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+            "{REQUIREMENT}: {name}: {refused}"
+        );
+    }
+}
+
+#[test]
 fn matching_picture_hashes_off_decodes_no_picture_and_names_the_pictures_left() {
     const REQUIREMENT: &str =
         "matching.picture-hashes Off Decodes No Picture And Names The Pictures Left";
