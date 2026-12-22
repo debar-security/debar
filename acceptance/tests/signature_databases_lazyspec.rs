@@ -1462,8 +1462,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 68, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 12, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 70, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 10, "{REQUIREMENT}");
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -1506,11 +1506,17 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             .collect()
     };
     assert_eq!(
-        awaits("3986321.cbc"),
-        ["host call: disasm_x86"],
+        awaits("5044126.cbc"),
+        ["hook point: EveryExecutable"],
         "{REQUIREMENT}"
     );
-    for runnable in ["4306157.cbc", "5999914.cbc", "5999936.cbc"] {
+    for runnable in [
+        "3986321.cbc",
+        "4306157.cbc",
+        "5999914.cbc",
+        "5999936.cbc",
+        "7001009.cbc",
+    ] {
         assert_eq!(
             state_of(runnable)["state"],
             "runnable",

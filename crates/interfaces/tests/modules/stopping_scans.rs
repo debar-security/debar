@@ -14,7 +14,7 @@ use debar_image::{
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
-    TypingRules, Width,
+    TypingRules, Width, X86InstructionRecord,
 };
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
@@ -119,6 +119,7 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,

@@ -7,7 +7,7 @@ use debar_image::{
     MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand, PointerNumbering, PrefixClass,
     ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
     ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    SignaturePrograms, Width, X86_OPERATIONS, X86InstructionRecord, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -31,6 +31,7 @@ fn rules() -> ProgramRules {
             }],
         }],
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -685,6 +686,46 @@ fn a_section_record_larger_than_the_largest_a_program_may_be_handed_is_refused()
         build_program_section(&larger, &[returning_operand(Operand::Zero)]),
         Err(ProgramsNotBuilt::SectionRecordTooLarge)
     );
+}
+
+#[test]
+fn an_instruction_record_that_leaves_an_operation_out_or_reaches_past_its_bytes_is_refused() {
+    let described = |change: fn(&mut X86InstructionRecord)| {
+        let mut rules = rules();
+        rules.instruction_record = X86InstructionRecord {
+            bytes: 8,
+            operation_numbers: vec![0; X86_OPERATIONS],
+            ..X86InstructionRecord::default()
+        };
+        change(&mut rules.instruction_record);
+        build_program_section(&rules, &[returning_operand(Operand::Zero)])
+    };
+    let whole = described(|_| {}).unwrap();
+    let read = SignaturePrograms::read(&whole).unwrap();
+    assert_eq!(
+        read.index()
+            .unwrap()
+            .rules()
+            .instruction_record
+            .operation_numbers
+            .len(),
+        X86_OPERATIONS
+    );
+    let changes: [fn(&mut X86InstructionRecord); 5] = [
+        |record| {
+            record.operation_numbers.pop();
+        },
+        |record| record.operation_numbers.clear(),
+        |record| record.bytes = 7,
+        |record| record.operand_places.displacement = 5,
+        |record| record.bytes = 65,
+    ];
+    for change in changes {
+        assert_eq!(
+            described(change),
+            Err(ProgramsNotBuilt::InstructionRecordIncomplete)
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+#[path = "../tests/modules/x86_instruction_form.rs"]
+mod x86_instruction_form;
+
 use debar_formats::{
     ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramBuffersInMemory, ProgramHost,
     ScanTimeCharge, TriggerFacts, run_program_charged,
@@ -12,6 +15,7 @@ use debar_image::{
     Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
+use x86_instruction_form::form;
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
@@ -46,7 +50,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 12] = [
+const HOST_CALLS: [HostCall; 13] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -59,6 +63,7 @@ const HOST_CALLS: [HostCall; 12] = [
     HostCall::AllocateBuffer,
     HostCall::FindInMemory,
     HostCall::ExecutableSection,
+    HostCall::DecodeInstruction,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -269,6 +274,7 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
+        instruction_record: form(),
         section_record: SectionRecord {
             bytes: 12,
             fields: [
