@@ -503,6 +503,14 @@ fn fixed(value: u64, width: u32) -> String {
         .collect()
 }
 
+const BREAK_VALUE: u64 = 0x000c_ea5e;
+
+fn constant(value: u64) -> String {
+    let mut written = number(value);
+    written.replace_range(..1, &char::from(written.as_bytes()[0] - 0x20).to_string());
+    written
+}
+
 fn empty_string() -> String {
     format!("|{}", number(0))
 }
@@ -586,8 +594,32 @@ fn a_destination_past_every_slot_of_its_function_fails_the_compile() {
 }
 
 #[test]
+fn a_program_proven_inert_carries_no_code_in_the_image() {
+    let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let inert = program_of_one_block(256, (51, 0), TRIGGER, 1, &return_nothing);
+    let compiled = compile_files(&[("test.cbc", inert.as_bytes())]).unwrap();
+    let image = Image::open(&compiled.image).unwrap();
+    let programs: Vec<_> = image
+        .signature_programs()
+        .unwrap()
+        .unwrap()
+        .programs()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(programs.len(), 1);
+    assert!(programs[0].proven_inert);
+    assert!(programs[0].body.is_none());
+}
+
+#[test]
 fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
-    let text = program(256, (51, 0), TRIGGER, 19);
+    let returning_the_break_value = format!(
+        "BT{}{}{}dE",
+        fixed(19, 2),
+        number(32),
+        constant(BREAK_VALUE)
+    );
+    let text = program_of_one_block(256, (51, 0), TRIGGER, 1, &returning_the_break_value);
     let compiled = compile_files(&[("test.cbc", text.as_bytes())]).unwrap();
     assert!(
         outcomes(&compiled, "test.cbc")

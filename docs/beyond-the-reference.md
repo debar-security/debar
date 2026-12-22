@@ -44,6 +44,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/signature-programs.lazyspec.md`, "matching.programs Off Runs No Signature Program And Names Each One It Skips" and "A Signature Program From An Unsigned Database File Runs Only With matching.unsigned-programs".
 - **Never a false positive because**: it is not a detection. No signature name is reported; the finding names a loaded signature the operator's setting kept from running.
 
+## A hook program Debar does not run is named where the reference scanner may not run it
+
+- **Debar reports**: in native mode, a file with nothing detected holding an object whose scan reaches a hook program's hook, where the program is not proven inert and Debar does not run it, is `incomplete`, with a `not-scanned` finding giving `what` `signature-program` and the program. An object's scan reaches the hooks of the kind it was typed as or given (a universal Mach-O binary reaches the Mach-O hook as a Mach-O file does); a raw-only scan reaches none. A trigger that matches in a view of an object, such as its normalised text, counts as matching on that object. Debar names the program on every object so typed, and a hook for every object on every object, where the reference scanner runs the program only when its reading of that object comes to the program's hook.
+- **The reference scanner reports**: `OK` for such a file when nothing else is detected and its reading of the object does not come to the hook.
+- **Settings that matter**: native mode only, with a database holding a hook program that is not proven inert. Compatibility mode and the comparison report (`debar comparison-report`) report nothing found, as the reference scanner does. The pinned databases hold no such program: their two triggerless hook programs are proven inert.
+- **Proved by**: `specs/signature-programs.lazyspec.md`, "A Hook Program With No Trigger Leaves Every Object Whose Scan Reaches Its Hook Incomplete, Naming The Program, Unless It Is Inert" and "A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program".
+- **Never a false positive because**: it is not a detection. No signature name is reported; the finding names a loaded program that might have acted on the object and did not run. A record disappears when Debar builds that hook.
+
 ## An RTF object refused while outer objects hold the scan room alerts its limit
 
 - **Debar reports**: in compatibility mode with `--alert-exceeds-max`, near `--max-scan-size`, `Heuristics.Limits.Exceeded.MaxScanSize` for an RTF document when an embedded object is refused because the bytes of objects waiting in its outer groups hold the room left to scan. Debar keeps those bytes in the room so that the objects scanned meanwhile cannot spend it (`specs/rtf-documents.lazyspec.md`, "RTF Objects Waiting In Outer Groups Share The Room Left To Scan").
