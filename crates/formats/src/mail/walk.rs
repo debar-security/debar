@@ -3,13 +3,14 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::boundaries::{Delimits, delimits};
+use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
-    MailboxSeparators, Markers, Message, charge_a_header, is_folded_into, read_inner_message,
+    MailboxSeparators, Markers, Message, charge_a_header, is_folded_into, read_a_header,
+    read_inner_message,
 };
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
@@ -546,7 +547,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             if line.text.is_none() {
                 continue;
             }
-            if delimits(self.object, line.text(), boundary)?.is_some_and(Delimits::starts_a_part) {
+            if starts_a_part(self.object, line.text(), boundary)? {
                 return Ok(true);
             }
             if markers.binhex_line == Some(line.mark.position) {
@@ -760,6 +761,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         if text.first().is_some_and(|first| is_c_space(*first)) {
+            charge_a_header(self.object, text.len())?;
             part.add_parameter(text);
             if part.media_type == MediaType::Unstated {
                 part.media_type = MediaType::Application;
@@ -779,8 +781,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             full.extend_from_slice(next.text());
             current = next;
         }
-        charge_a_header(self.object, full.len())?;
-        part.read_header_line(&full);
+        read_a_header(self.object, part, &full)?;
         Ok(())
     }
 

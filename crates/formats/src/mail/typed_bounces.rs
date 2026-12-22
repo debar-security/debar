@@ -50,7 +50,12 @@ impl FirstBytes {
 }
 
 impl<'m> LineTyping<'m> {
-    pub fn new(magic: TypeMagic<'m>) -> Self {
+    pub fn charged_to(object: &Object<'_>, magic: TypeMagic<'m>) -> Result<Self, InputError> {
+        charge_a_look_at_every_rule(object, magic)?;
+        Ok(Self::new(magic))
+    }
+
+    fn new(magic: TypeMagic<'m>) -> Self {
         let first_bytes_of_mail = magic
             .rules(MagicTable::Files)
             .filter(|rule| rule.found == ObjectKind::Mail)
@@ -73,16 +78,23 @@ impl<'m> LineTyping<'m> {
         {
             return Ok(false);
         }
-        object.work().charge_bytes_within_the_budget(
-            ByteWork::ConvertedAgain,
-            u64::try_from(self.magic.rule_count()).unwrap_or(u64::MAX),
-        )?;
+        charge_a_look_at_every_rule(object, self.magic)?;
         Ok(self
             .magic
             .rules(MagicTable::Files)
             .find(|rule| rule.holds(line))
             .is_some_and(|rule| rule.found == ObjectKind::Mail))
     }
+}
+
+fn charge_a_look_at_every_rule(
+    object: &Object<'_>,
+    magic: TypeMagic<'_>,
+) -> Result<(), InputError> {
+    object.work().charge_bytes_within_the_budget(
+        ByteWork::ConvertedAgain,
+        u64::try_from(magic.rule_count()).unwrap_or(u64::MAX),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

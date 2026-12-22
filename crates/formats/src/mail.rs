@@ -183,7 +183,10 @@ fn next_uuencoded_block<'o>(
 
 impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
-        let line_typing = context.type_magic().map(LineTyping::new);
+        let line_typing = match context.type_magic() {
+            Some(magic) => Some(LineTyping::charged_to(&self.object, magic)?),
+            None => None,
+        };
         let mut walker = self.walker(context, line_typing);
         let mut message = match open_message_file(&self.object)? {
             Opened::Nothing => return Ok(None),

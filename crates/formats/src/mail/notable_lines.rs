@@ -88,11 +88,13 @@ impl NotableLines {
         let Some((stretch, before)) = self.stretches.split_last_mut() else {
             return;
         };
-        if marker
-            && !stretch.any_line
-            && let Some(before) = before.last_mut()
-        {
-            before.may_hold_a_marker = true;
+        if marker && !stretch.any_line {
+            for before in before.iter_mut().rev() {
+                before.may_hold_a_marker = true;
+                if before.any_line {
+                    break;
+                }
+            }
         }
         stretch.any_line = true;
         stretch.may_hold_a_delimiter |= may_be_a_delimiter(text);
@@ -182,6 +184,22 @@ mod tests {
     #[test]
     fn a_marker_first_in_its_stretch_makes_the_stretch_before_it_notable_too() {
         let notable = a_line_in_each_stretch([b"a", b"b", MARKER]);
+        assert_eq!(
+            notable.next_after_lines_without(Notable::Markers, at(0), u64::MAX, &mut 0),
+            Some(at(STRETCH))
+        );
+    }
+
+    #[test]
+    fn a_marker_makes_the_last_stretch_with_a_line_notable_past_stretches_with_none() {
+        let mut notable = NotableLines::none_read_yet();
+        notable.reached(at(0));
+        notable.holds_a_line(b"a");
+        notable.reached(at(STRETCH));
+        notable.holds_a_line(b"b");
+        notable.reached(at(2 * STRETCH));
+        notable.reached(at(3 * STRETCH));
+        notable.holds_a_line(MARKER);
         assert_eq!(
             notable.next_after_lines_without(Notable::Markers, at(0), u64::MAX, &mut 0),
             Some(at(STRETCH))

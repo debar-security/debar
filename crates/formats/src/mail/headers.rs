@@ -109,6 +109,7 @@ pub struct PartHeaders {
     disposition: Option<Vec<u8>>,
     parameters: Vec<Option<Vec<u8>>>,
     pub limits_reached: Vec<Limit>,
+    encoding_names_compared: usize,
 }
 
 impl PartHeaders {
@@ -127,6 +128,10 @@ impl PartHeaders {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
         }
+    }
+
+    pub fn take_encoding_names_compared(&mut self) -> usize {
+        std::mem::take(&mut self.encoding_names_compared)
     }
 
     pub fn read_header_line(&mut self, line: &[u8]) -> HeaderLine {
@@ -283,10 +288,11 @@ impl PartHeaders {
         if value.eq_ignore_ascii_case(b"8 bit") {
             value = b"8bit";
         }
-        let mut index = 0usize;
-        while let Some(token) = field(value, index, b" \t") {
+        for token in value
+            .split(|byte| is_c_blank(*byte))
+            .filter(|token| !token.is_empty())
+        {
             self.add_one_transfer_encoding(token);
-            index = index.saturating_add(1);
         }
     }
 
@@ -299,6 +305,7 @@ impl PartHeaders {
             if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
                 continue;
             }
+            self.encoding_names_compared = self.encoding_names_compared.saturating_add(1);
             let score = similarity(token, name);
             if score == IDENTICAL {
                 if !self.encodings.contains(&encoding) {

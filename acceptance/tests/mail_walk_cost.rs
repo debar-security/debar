@@ -66,6 +66,11 @@ fn repeated_lines() -> Vec<(&'static str, String)> {
             "encodings",
             "Content-Transfer-Encoding: base64\n".to_owned(),
         ),
+        (
+            "names of many encodings",
+            format!("Content-Transfer-Encoding:{}\n", " b x8 qp".repeat(100)),
+        ),
+        ("folded parameters", " a=b\n".to_owned()),
         ("starts of mail", "From: a\n".to_owned()),
         ("starts of received mail", "Received: \n".to_owned()),
         (
@@ -129,6 +134,10 @@ fn hostile_messages() -> Vec<(String, String)> {
         (
             "encoded words".to_owned(),
             filled(headed, "Subject: =?utf-8?q?a?= =?utf-8?b?YQ==?=\n"),
+        ),
+        (
+            "one header naming encodings".to_owned(),
+            filled(&format!("{headed}Content-Transfer-Encoding:"), " b x8 qp"),
         ),
         ("messages of a mailbox".to_owned(), filled("", "From a\n\n")),
     ]);
