@@ -1,11 +1,11 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use debar_image::{
-    AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
+    AnchorBytes, AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
     MatchingCounts, MatchingPass, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
@@ -66,6 +66,7 @@ const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
 const PLACED_CANDIDATE_BYTES: u64 = 16;
+const LEFT_TO_PROBE_FOR_A_PROGRAM_TO_REST: u64 = 1 << 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternSettings<'s> {
@@ -668,6 +669,7 @@ enum Arming {
 struct GroupProbe<'g, 'm> {
     group: usize,
     view: &'g PatternGroup<'m>,
+    at_rest: &'g ProgramsAtRest<'g>,
     tables: AnchorTables<'m>,
     exact: LongAnchorTable<'m>,
     exact_filter: LongAnchorFilter<'m>,
@@ -692,12 +694,14 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
         bucket
     }
 
-    fn of(group: usize, view: &'g PatternGroup<'m>, tables: AnchorTables<'m>) -> Self {
+    fn of(group: usize, selected: &'g SelectedGroup<'m>, at_rest: &'g ProgramsAtRest<'g>) -> Self {
+        let tables = selected.tables;
         let exact = tables.exact_long();
         let folded = tables.folded_long();
         Self {
             group,
-            view,
+            view: &selected.view,
+            at_rest,
             tables,
             exact,
             exact_filter: exact.filter(),
@@ -706,6 +710,52 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
                 .has_short_anchors()
                 .then(|| tables.short_anchor_filter()),
             last_bucket: Cell::new(None),
+        }
+    }
+}
+
+struct ProgramsAtRest<'g> {
+    nothing_at_rest: bool,
+    resting: &'g IndexBits,
+    awaiting_predecessor: &'g IndexBits,
+    with_candidates: &'g IndexBits,
+    predecessors_found: RefCell<IndexBits>,
+}
+
+impl<'g> ProgramsAtRest<'g> {
+    fn of(selected: &'g SelectedGroup<'_>) -> Self {
+        Self {
+            nothing_at_rest: selected.programs_resting.is_empty()
+                && selected.programs_awaiting_predecessor.is_empty(),
+            resting: &selected.programs_resting,
+            awaiting_predecessor: &selected.programs_awaiting_predecessor,
+            with_candidates: &selected.programs_with_candidates,
+            predecessors_found: RefCell::new(IndexBits::sized_for(selected.view.program_count())),
+        }
+    }
+
+    #[inline]
+    fn holds(&self, program: ProgramId) -> bool {
+        if self.nothing_at_rest {
+            return false;
+        }
+        self.resting.contains(program.0)
+            || (self.awaiting_predecessor.contains(program.0)
+                && program.0.checked_sub(1).is_some_and(|predecessor| {
+                    !self.with_candidates.contains(predecessor)
+                        && !self.predecessors_found.borrow().contains(predecessor)
+                }))
+    }
+
+    #[inline]
+    fn note_found(&self, program: ProgramId) {
+        if !self.nothing_at_rest
+            && program
+                .0
+                .checked_add(1)
+                .is_some_and(|successor| self.awaiting_predecessor.contains(successor))
+        {
+            self.predecessors_found.borrow_mut().insert(program.0);
         }
     }
 }
@@ -1073,7 +1123,10 @@ fn long_hits(
         if probe.exact_filter.may_hold(long) {
             let compared = probe.exact.each_anchored(long.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
-                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                if !probe.at_rest.holds(hit.program)
+                    && neighbours_admit(probe, &hit, window.bytes, offset)
+                {
+                    probe.at_rest.note_found(hit.program);
                     window.hold(hits, (position, probe.group, hit));
                 }
             });
@@ -1084,7 +1137,10 @@ fn long_hits(
         {
             let compared = folded.each_anchored(lowered.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
-                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                if !probe.at_rest.holds(hit.program)
+                    && neighbours_admit(probe, &hit, window.bytes, offset)
+                {
+                    probe.at_rest.note_found(hit.program);
                     window.hold(hits, (position, probe.group, hit));
                 }
             });
@@ -1120,11 +1176,23 @@ fn short_hits(
                 bucket,
                 |check_offset| window.byte_beside(offset, check_offset),
                 &mut search,
-                |hit| window.hold(hits, (position, probe.group, hit)),
+                |hit| hold_unless_at_rest(window, probe, hits, (position, probe.group, hit)),
             );
             window.work.short_lookup(search.steps);
             window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
         }
+    }
+}
+
+#[inline(never)]
+fn hold_unless_at_rest(
+    window: &ProbedWindow<'_, '_>,
+    probe: &GroupProbe<'_, '_>,
+    hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+    hit: (u64, usize, AnchoredProgram),
+) {
+    if !probe.at_rest.holds(hit.2.program) {
+        window.hold(hits, hit);
     }
 }
 
@@ -1243,6 +1311,10 @@ impl IndexBits {
         self.blocks.clear();
     }
 
+    fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
     fn bytes(&self) -> usize {
         let held_blocks = self.blocks.iter().filter(|block| block.is_some()).count();
         self.blocks
@@ -1274,8 +1346,11 @@ struct SelectedGroup<'m> {
     chains: BTreeMap<u32, Vec<RememberedEnds>>,
     first_part_starts: BTreeMap<u32, FirstPartStarts>,
     deferred: BTreeMap<u32, VecDeque<DeferredPart>>,
+    resting_first_parts: BTreeMap<u32, RestingFirstPart>,
     detected: IndexBits,
     programs_with_candidates: IndexBits,
+    programs_resting: IndexBits,
+    programs_awaiting_predecessor: IndexBits,
 }
 
 impl SelectedGroup<'_> {
@@ -1289,12 +1364,54 @@ impl SelectedGroup<'_> {
         self.chains.remove(&signature);
         self.first_part_starts.remove(&signature);
         self.deferred.remove(&signature);
+        if let Some(resting) = self.resting_first_parts.remove(&signature) {
+            self.programs_resting.remove(resting.program.0);
+        }
     }
 }
 
 struct DeferredPart {
     candidate: Candidate,
     useful_until: u64,
+}
+
+#[derive(Clone, Copy)]
+struct RestingFirstPart {
+    program: ProgramId,
+    anchor: FirstPartAnchor,
+    case: AnchorCase,
+    displacement: Displacement,
+    reach: u64,
+    resting_from: u64,
+    looked_back_to: u64,
+}
+
+impl RestingFirstPart {
+    fn looked_back_from(&self, successor_anchor: u64) -> u64 {
+        self.resting_from.max(self.looked_back_to).max(
+            successor_anchor
+                .saturating_add(u64::from(self.displacement.nearest))
+                .saturating_sub(self.reach),
+        )
+    }
+
+    fn anchored_by(&self, window: [u8; LONG_ANCHOR_LENGTH]) -> bool {
+        let anchor: &[u8] = match &self.anchor {
+            FirstPartAnchor::Long(anchor) => anchor,
+            FirstPartAnchor::Short(anchor) => anchor,
+        };
+        let found = window.get(..anchor.len()).unwrap_or_default();
+        match self.case {
+            AnchorCase::Exact => found == anchor,
+            AnchorCase::Folded => found.eq_ignore_ascii_case(anchor),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FirstPartAnchor {
+    Long([u8; LONG_ANCHOR_LENGTH]),
+    Short([u8; SHORT_ANCHOR_LENGTH]),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1465,8 +1582,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 chains: BTreeMap::new(),
                 first_part_starts: BTreeMap::new(),
                 deferred: BTreeMap::new(),
+                resting_first_parts: BTreeMap::new(),
                 detected: IndexBits::sized_for(view.signature_count()),
                 programs_with_candidates: IndexBits::sized_for(view.program_count()),
+                programs_resting: IndexBits::sized_for(view.program_count()),
+                programs_awaiting_predecessor: IndexBits::sized_for(view.program_count()),
             });
         }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
@@ -1783,7 +1903,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             group.chains.clear();
             group.first_part_starts.clear();
             group.deferred.clear();
+            group.resting_first_parts.clear();
             group.programs_with_candidates.clear();
+            group.programs_resting.clear();
+            group.programs_awaiting_predecessor.clear();
         }
         self.retained.clear();
         self.first_retained = 0;
@@ -2163,6 +2286,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .ok_or(GroupMalformed::UnknownProgram(hit.program))?;
         let program = group.view.program_header(hit.program)?;
         if predecessor_never_a_candidate(group, program, hit.program) {
+            if found_as == FoundAs::OnItsOwn
+                && rest_pays_off(self.object_length, self.probed_to)
+                && predecessor_found_in_the_long_tables(&group.view, program, hit.program)?
+            {
+                group.programs_awaiting_predecessor.insert(hit.program.0);
+            }
             return Ok(None);
         }
         let Some(last_start) = position.checked_sub(u64::from(hit.displacement.nearest)) else {
@@ -2406,16 +2535,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok((ProbedWork::default(), pass_end));
         };
         let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        let probes: Vec<GroupProbe<'_, 'm>> = if self.second_pass_search.is_some() {
+        let probed_groups: Vec<(usize, &SelectedGroup<'m>)> = if self.second_pass_search.is_some() {
             Vec::new()
         } else {
             self.groups
                 .iter()
                 .enumerate()
                 .filter(|(_, group)| !group.tables.is_empty())
-                .map(|(index, group)| GroupProbe::of(index, &group.view, group.tables))
                 .collect()
         };
+        let at_rest: Vec<ProgramsAtRest<'_>> = probed_groups
+            .iter()
+            .map(|(_, group)| ProgramsAtRest::of(group))
+            .collect();
+        let probes: Vec<GroupProbe<'_, 'm>> = probed_groups
+            .iter()
+            .zip(&at_rest)
+            .map(|((index, group), at_rest)| GroupProbe::of(*index, group, at_rest))
+            .collect();
         let window = ProbedWindow {
             bytes,
             work: ProbeCounts::default(),
@@ -2783,6 +2920,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         let signature = header.signature.get();
         if group.detected.contains(signature) {
+            self.rest(candidate);
             return Ok(());
         }
         let segment = header.segment.get();
@@ -2793,17 +2931,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let own_ends =
             chain.and_then(|ends| ends.get(usize::try_from(segment).unwrap_or(usize::MAX)));
         if end_adds_nothing(header, own_ends, candidate.first_start) {
-            return Ok(());
+            return self.rest_once_no_end_adds_anything(candidate, segment, signature);
         }
         if deferral == Deferral::Allowed
             && let Some(useful_until) = deferrable_until(view, header, own_ends, candidate)?
             && !(group.finds_types && view.signature_finds_a_type(PatternSignatureId(signature))?)
         {
-            self.defer(candidate, signature, useful_until);
-            return Ok(());
+            return self.defer_and_rest(candidate, signature, header, useful_until);
         }
         let record = view.signature(PatternSignatureId(signature))?;
         if !self.category_is_live(record.category) {
+            self.rest(candidate);
             return Ok(());
         }
         if unarmed_in_the_second_pass(self.pass, group, record.outcome) {
@@ -2867,6 +3005,212 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             signature,
         };
         self.matched(candidate, signature, &record, order, earliest_end)
+    }
+
+    fn defer_and_rest(
+        &mut self,
+        candidate: &Candidate,
+        signature: u32,
+        first_part: &ProgramHeader,
+        useful_until: u64,
+    ) -> Result<(), PatternScanError> {
+        self.defer(candidate, signature, useful_until);
+        if self.second_pass_search.is_some()
+            || candidate.found_as != FoundAs::OnItsOwn
+            || !rest_pays_off(self.object_length, self.probed_to)
+        {
+            return Ok(());
+        }
+        let Some(group) = self.groups.get(candidate.group) else {
+            return Ok(());
+        };
+        if group.resting_first_parts.contains_key(&signature) {
+            return Ok(());
+        }
+        let successor = group
+            .view
+            .program_header(ProgramId(candidate.program.0.saturating_add(1)))?;
+        let placement = group
+            .view
+            .signature(PatternSignatureId(signature))?
+            .placement;
+        let first_anchor = first_part.anchor();
+        let AnchorBytes::Long(successor_anchor) = successor.anchor().bytes else {
+            return Ok(());
+        };
+        let anchor = match first_anchor.bytes {
+            AnchorBytes::Long(anchor)
+                if ascii_lowercase(anchor) != ascii_lowercase(successor_anchor) =>
+            {
+                FirstPartAnchor::Long(anchor)
+            }
+            AnchorBytes::Short(anchor) => FirstPartAnchor::Short(anchor),
+            AnchorBytes::Long(_) | AnchorBytes::None => return Ok(()),
+        };
+        let queued_reach = self.settings.bounds.queued_reach;
+        if placement != Placement::Anywhere
+            || ready_after_its_anchor(first_part) > ready_after_its_anchor(successor)
+            || reaches_beyond_the_queue(first_part, queued_reach)
+            || reaches_beyond_the_queue(successor, queued_reach)
+        {
+            return Ok(());
+        }
+        let resting = RestingFirstPart {
+            program: candidate.program,
+            anchor,
+            case: first_anchor.case,
+            displacement: first_anchor.displacement,
+            reach: useful_until.saturating_sub(candidate.last_start),
+            resting_from: self.probed_to,
+            looked_back_to: 0,
+        };
+        let program = candidate.program.0;
+        if let Some(group) = self.groups.get_mut(candidate.group) {
+            group.resting_first_parts.insert(signature, resting);
+            group.programs_resting.insert(program);
+        }
+        Ok(())
+    }
+
+    fn resting_first_parts_before(
+        &mut self,
+        group: usize,
+        signature: u32,
+        successor_anchor: u64,
+    ) -> Result<Vec<Candidate>, PatternScanError> {
+        let Some(selected) = self.groups.get_mut(group) else {
+            return Ok(Vec::new());
+        };
+        let Some(resting) = selected.resting_first_parts.get_mut(&signature) else {
+            return Ok(Vec::new());
+        };
+        let from = resting.looked_back_from(successor_anchor);
+        resting.looked_back_to = resting.looked_back_to.max(successor_anchor);
+        let resting = *resting;
+        let header = selected.view.program_header(resting.program)?;
+        let positions = self.first_part_anchors_within(&resting, from..successor_anchor)?;
+        Ok(positions
+            .into_iter()
+            .filter_map(|anchor| {
+                let last_start = anchor.checked_sub(u64::from(resting.displacement.nearest))?;
+                Some(Candidate {
+                    group,
+                    anchor,
+                    program: resting.program,
+                    found_as: FoundAs::OnItsOwn,
+                    first_start: anchor.saturating_sub(u64::from(resting.displacement.farthest)),
+                    last_start,
+                    ready_at: ready_at(header, last_start),
+                })
+            })
+            .collect())
+    }
+
+    fn first_part_anchors_within(
+        &self,
+        resting: &RestingFirstPart,
+        searched: Range<u64>,
+    ) -> Result<Vec<u64>, InputError> {
+        let mut found = Vec::new();
+        if searched.is_empty() {
+            return Ok(found);
+        }
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Examined(Examined {
+                searched: searched.end.saturating_sub(searched.start),
+                ..Examined::default()
+            }))?;
+        let mut visit = |at: u64, bytes: &[u8]| {
+            for (offset, window) in bytes.windows(LONG_ANCHOR_LENGTH).enumerate() {
+                let position = at.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
+                if position >= searched.end {
+                    break;
+                }
+                if let Ok(window) = <[u8; LONG_ANCHOR_LENGTH]>::try_from(window)
+                    && resting.anchored_by(window)
+                {
+                    found.push(position);
+                }
+            }
+        };
+        let overlap = u64::try_from(LONG_ANCHOR_LENGTH - 1).unwrap_or(0);
+        if searched.start < self.first_retained {
+            let released_end = self.first_retained.min(searched.end);
+            each_window_of_released(
+                &self.object,
+                searched.start..released_end,
+                overlap,
+                |at, bytes| {
+                    visit(at, bytes);
+                },
+            )?;
+        }
+        let from = searched.start.max(self.first_retained);
+        if from < searched.end {
+            let first =
+                usize::try_from(from.saturating_sub(self.first_retained)).unwrap_or(usize::MAX);
+            let last = usize::try_from(
+                searched
+                    .end
+                    .saturating_add(overlap)
+                    .saturating_sub(self.first_retained),
+            )
+            .unwrap_or(usize::MAX)
+            .min(self.retained.len());
+            if let Some(bytes) = self.retained.get(first..last) {
+                visit(from, bytes);
+            }
+        }
+        Ok(found)
+    }
+
+    fn resting_first_parts_needed_from(&self, next_verified: u64) -> u64 {
+        self.groups
+            .iter()
+            .flat_map(|group| group.resting_first_parts.values())
+            .map(|resting| {
+                resting
+                    .looked_back_from(next_verified)
+                    .saturating_sub(u64::from(resting.displacement.farthest))
+            })
+            .fold(u64::MAX, u64::min)
+    }
+
+    fn rest_once_no_end_adds_anything(
+        &mut self,
+        candidate: &Candidate,
+        segment: u32,
+        signature: u32,
+    ) -> Result<(), PatternScanError> {
+        if !rest_pays_off(self.object_length, self.probed_to)
+            || segment == 1
+            || candidate.found_as != FoundAs::OnItsOwn
+            || candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
+        {
+            return Ok(());
+        }
+        let finds_a_type = match self.groups.get(candidate.group) {
+            Some(group) => {
+                group.finds_types
+                    && group
+                        .view
+                        .signature_finds_a_type(PatternSignatureId(signature))?
+            }
+            None => return Ok(()),
+        };
+        if !finds_a_type {
+            self.rest(candidate);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn rest(&mut self, candidate: &Candidate) {
+        if rest_pays_off(self.object_length, self.probed_to)
+            && let Some(group) = self.groups.get_mut(candidate.group)
+        {
+            group.programs_resting.insert(candidate.program.0);
+        }
     }
 
     fn retained_bytes(&self) -> RetainedBytes<'_> {
@@ -3118,17 +3462,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         signature: u32,
         successor_anchor: u64,
     ) -> Result<(), PatternScanError> {
-        let Some(waiting) = self
+        let waiting = self
             .groups
             .get_mut(group)
             .and_then(|group| group.deferred.remove(&signature))
-        else {
-            return Ok(());
-        };
+            .unwrap_or_default();
         for part in waiting {
             if part.useful_until >= successor_anchor {
                 self.verify_part(&part.candidate, Deferral::Refused)?;
             }
+        }
+        for part in self.resting_first_parts_before(group, signature, successor_anchor)? {
+            self.verify_part(&part, Deferral::Refused)?;
         }
         Ok(())
     }
@@ -3319,7 +3664,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .into_iter()
             .chain(far_reaching.and_then(FarReaching::earliest_anchor))
             .fold(self.probed_to, u64::min);
-        let oldest_deferred = self.drop_deferred_parts_no_successor_can_use(next_verified);
+        let oldest_deferred = self
+            .drop_deferred_parts_no_successor_can_use(next_verified)
+            .min(self.resting_first_parts_needed_from(next_verified));
         let oldest_needed = self
             .queue
             .front()
@@ -3579,6 +3926,39 @@ fn end_adds_nothing(
             .is_some_and(|earliest| {
                 first_start.saturating_add(u64::from(program.shortest.get())) >= earliest
             })
+}
+
+fn rest_pays_off(object_length: u64, probed_to: u64) -> bool {
+    object_length.saturating_sub(probed_to) >= LEFT_TO_PROBE_FOR_A_PROGRAM_TO_REST
+}
+
+fn reaches_beyond_the_queue(program: &ProgramHeader, queued_reach: Option<u64>) -> bool {
+    queued_reach.is_some_and(|reach| ready_after_its_anchor(program) > reach)
+}
+
+fn ready_after_its_anchor(program: &ProgramHeader) -> u64 {
+    u64::from(program.longest.get())
+        .saturating_add(u64::from(program.after_reach.get()))
+        .saturating_sub(u64::from(program.anchor_nearest.get()))
+}
+
+fn predecessor_found_in_the_long_tables(
+    view: &PatternGroup<'_>,
+    successor: &ProgramHeader,
+    successor_id: ProgramId,
+) -> Result<bool, PatternScanError> {
+    let Some(predecessor_id) = successor_id.0.checked_sub(1) else {
+        return Ok(false);
+    };
+    let predecessor = view.program_header(ProgramId(predecessor_id))?;
+    let long_anchored = matches!(predecessor.anchor().bytes, AnchorBytes::Long(_))
+        && !predecessor.is_armed_by_predecessor();
+    let placed_anywhere = predecessor.segment.get() > 0
+        || view
+            .signature(PatternSignatureId(successor.signature.get()))?
+            .placement
+            == Placement::Anywhere;
+    Ok(long_anchored && placed_anywhere)
 }
 
 fn predecessor_never_a_candidate(

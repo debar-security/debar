@@ -232,6 +232,20 @@ impl PlacedByAnchorEntry {
 const ANCHOR_CASE_EXACT: u8 = 0;
 const ANCHOR_CASE_FOLDED: u8 = 1;
 
+fn leading_run<T>(entries: &[T], in_run: impl Fn(&T) -> bool) -> usize {
+    let mut beyond = 1usize;
+    while entries.get(beyond).is_some_and(&in_run) {
+        beyond = beyond.saturating_mul(2);
+    }
+    let within = beyond / 2;
+    let end = beyond.min(entries.len());
+    within.saturating_add(
+        entries
+            .get(within..end)
+            .map_or(0, |candidates| candidates.partition_point(&in_run)),
+    )
+}
+
 const fn anchor_case_code(case: AnchorCase) -> u8 {
     match case {
         AnchorCase::Exact => ANCHOR_CASE_EXACT,
@@ -1338,7 +1352,7 @@ impl<'m> PatternGroup<'m> {
                 return;
             }
             let class = first.anchor_class();
-            let in_class = rest.partition_point(|entry| {
+            let in_class = leading_run(rest, |entry| {
                 entry.anchor_position.get() == anchor_position && entry.anchor_class() == class
             });
             let (entries, after) = rest.split_at(in_class);
