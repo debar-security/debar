@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T13:26:12Z",
+ "generatedAt": "2026-12-22T13:29:03Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -843,7 +843,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 27,
+    "open": 28,
     "closed14d": 2,
     "active": 2,
     "waiting": 12
@@ -1176,6 +1176,16 @@
      "number": 807,
      "title": "Ordinary installers are never scanned whole at the default settings",
      "url": "https://github.com/debar-security/debar/issues/807",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 809,
+     "title": "Small gaps in how left-out and damaged signatures are reported",
+     "url": "https://github.com/debar-security/debar/issues/809",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
