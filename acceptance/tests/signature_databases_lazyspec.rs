@@ -605,7 +605,7 @@ fn a_signature_the_signature_format_loads_but_never_reports_does_not_fail_the_co
         assert_eq!(
             totals[outcome].as_u64(),
             Some(lines),
-            "{REQUIREMENT}: {outcome}: {totals}"
+            "{REQUIREMENT}: {outcome}"
         );
     }
 }
