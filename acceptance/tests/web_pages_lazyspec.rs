@@ -1017,8 +1017,9 @@ const MOST_TIMES_WHAT_IS_CHARGED: u64 = 2;
 const SMALL_CLEAN_PAGE: &str = "<html>a";
 const PACKED_FUNCTIONS: usize = 400;
 const ORDINARY_CODE_BYTES: usize = 2 * 1024 * 1024;
-const PAGES_NEEDING_MANY_TIMES_THE_LIMIT: [&str; 3] = [
+const PAGES_NEEDING_MANY_TIMES_THE_LIMIT: [&str; 4] = [
     "packed scripts",
+    "scripts packed with fractions",
     "packed functions inside one another, never closed",
     "packed functions never called",
 ];

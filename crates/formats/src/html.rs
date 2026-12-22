@@ -870,6 +870,30 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
+    fn a_script_opened_while_another_waits_to_be_written_is_given_its_room_once_it_is() {
+        const STATEMENTS: usize = 200_000;
+        const MOST_HELD: u64 = 1024 * 1024;
+        let script = format!("<script>{}</script>", "a;".repeat(STATEMENTS));
+        let left_out_of = |scripts: usize| {
+            let page = format!("<html>{}", script.repeat(scripts)).into_bytes();
+            let mut chunks = PageInChunks::new(
+                Object::held(page, WorkMeter::unlimited()),
+                ScriptsOfThePage::Normalised(ScriptBounds {
+                    decoding_allowance: None,
+                    most_held: Some(MOST_HELD),
+                }),
+            );
+            while chunks.normalise_a_chunk(Reread::No).unwrap() {
+                chunks.output(View::Scripts).let_go_of(Ready::Every);
+            }
+            chunks.a_script_was_left_out_for_its_memory()
+        };
+
+        assert!(!left_out_of(1));
+        assert!(!left_out_of(3));
+    }
+
+    #[test]
     fn a_page_without_tags_never_matched_is_not_held() {
         let page = Object::held(page(), WorkMeter::unlimited());
         let held = ProducedBytesHeld::default();

@@ -53,11 +53,11 @@ fn styled(bytes: usize, unit: &str) -> String {
     )
 }
 
-fn unpacking_far_more_than_its_size() -> String {
+fn unpacking_many_times(word: &str) -> String {
     script(&format!(
         "eval(function{PACKED_PARAMETERS}{{return p}}('{}',9,1,'{}'.split('|'),0,{{}}));",
         "0 ".repeat(UNPACKED_TIMES),
-        "x;".repeat(UNPACKED_TIMES)
+        filled(2 * UNPACKED_TIMES, word)
     ))
 }
 
@@ -87,7 +87,7 @@ pub fn ordinary_code_among_packed_functions(bytes: usize, functions: usize) -> S
     format!("<html>{}", script(&(code + &calls)))
 }
 
-pub const HOSTILE_PAGES: [HostilePage; 38] = [
+pub const HOSTILE_PAGES: [HostilePage; 44] = [
     HostilePage {
         name: "plain words",
         bytes: PAGE,
@@ -250,7 +250,43 @@ pub const HOSTILE_PAGES: [HostilePage; 38] = [
     HostilePage {
         name: "packed scripts",
         bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
-        content: |bytes| filled(bytes, &unpacking_far_more_than_its_size()),
+        content: |bytes| filled(bytes, &unpacking_many_times("x;")),
+    },
+    HostilePage {
+        name: "scripts packed with fractions",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| filled(bytes, &unpacking_many_times("1.1 ")),
+    },
+    HostilePage {
+        name: "scripts packed with fractions and commas",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| filled(bytes, &unpacking_many_times("1.,")),
+    },
+    HostilePage {
+        name: "scripts packed with operators",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| filled(bytes, &unpacking_many_times("~")),
+    },
+    HostilePage {
+        name: "functions of three packed parameters inside one another",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| scripted(bytes, "function(p,a,c,){"),
+    },
+    HostilePage {
+        name: "packed functions each called once, far on",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| {
+            let functions = numbered(bytes / 2, |number| {
+                format!("function x{number:x}{PACKED_PARAMETERS}{{}};")
+            });
+            let calls = numbered(bytes / 2, |number| format!("x{number:x}(1,1,1,1,1,1);"));
+            script(&(functions + &calls))
+        },
+    },
+    HostilePage {
+        name: "a script of shifted semicolons",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "dF(';;;;;;;;0')"),
     },
     HostilePage {
         name: "packed functions inside one another, never closed",

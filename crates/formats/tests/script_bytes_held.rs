@@ -156,6 +156,19 @@ fn a_decoded_script_holds_no_more_than_the_least_bound_that_admits_it(script: &s
     )
 }
 
+fn a_script_left_out_holds_no_more_than_its_bound(script: &str, bound: usize) -> Outcome {
+    let page = page_with_the_script(script.as_bytes());
+    let before = ALLOCATOR.allocated();
+    let left_out = a_script_is_left_out(&page, Some(u64::try_from(bound)?))?;
+    let most = ALLOCATOR.max_allocated().saturating_sub(before);
+    assert!(left_out, "{bound} bytes admit it");
+    assert!(
+        most <= bound + BESIDE_THE_SCRIPT,
+        "{most} bytes held at once within a bound of {bound}"
+    );
+    Ok(())
+}
+
 fn page_with_the_script(script: &[u8]) -> Vec<u8> {
     [b"<html><script>", script, b"</script></html>"].concat()
 }
@@ -255,6 +268,31 @@ fn a_script_of_escaped_strings_holds_what_admits_it() -> Outcome {
 #[test]
 fn a_script_of_evaluated_strings_holds_what_admits_it() -> Outcome {
     a_script_holds_no_more_than_the_least_bound_that_admits_it(&repeated("eval(\"a;b;c;d\");"))
+}
+
+#[test]
+fn a_script_of_shifted_strings_holds_what_admits_it() -> Outcome {
+    for call in ["dF(';;;;;;;;0');", "dF(';;;;;;;;0')", "dF('a;b;c;d;0');"] {
+        let script = repeated(call);
+        a_decoded_script_holds_no_more_than_the_least_bound_that_admits_it(std::str::from_utf8(
+            &script,
+        )?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_script_left_out_for_its_unescaped_strings_holds_no_more_than_its_bound() -> Outcome {
+    let script = format!("unescape('{}');", "text".repeat(1024)).repeat(1024);
+    let bound = script.len() + script.len() / 4;
+    a_script_left_out_holds_no_more_than_its_bound(&script, bound)
+}
+
+#[test]
+fn a_script_left_out_while_what_it_decodes_is_read_holds_no_more_than_its_bound() -> Outcome {
+    let decoded = String::from_utf8(repeated("function(a){"))?;
+    let bound = MOST_DECODED * 15 / 2;
+    a_script_left_out_holds_no_more_than_its_bound(&format!("eval('{decoded}')"), bound)
 }
 
 #[test]

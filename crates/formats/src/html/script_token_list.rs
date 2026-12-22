@@ -484,6 +484,7 @@ impl TokenList {
 
     fn cut(&mut self, range: Range<usize>) {
         self.open_at(range.start);
+        self.pack_the_open_before(range.start);
         let start = range.start.saturating_sub(self.tokens_before);
         let mut left = range.end.saturating_sub(range.start);
         loop {
@@ -496,6 +497,17 @@ impl TokenList {
             }
             self.open_the_next();
         }
+    }
+
+    fn pack_the_open_before(&mut self, index: usize) {
+        let passed = index.saturating_sub(self.tokens_before);
+        if passed < TOKENS_IN_A_BLOCK {
+            return;
+        }
+        self.pay_for_shifting_the_open();
+        let kept = self.open.split_off(passed.min(self.open.len()));
+        let packed = Block::of(&std::mem::replace(&mut self.open, kept), &self.work);
+        self.put_before(packed);
     }
 
     fn pay_for_shifting_the_open(&self) {

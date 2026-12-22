@@ -447,6 +447,50 @@ mod tests {
     }
 
     #[test]
+    fn a_function_appended_from_one_function_after_another_leaves_the_first_for_its_own() {
+        let (script, _) = written(
+            "function z(){}function f(a){dF('function(b){b;a;c}0')}function g(c){dF('function(d){d;c;a}0')}",
+            None,
+        );
+        assert_eq!(
+            script,
+            "<script>function n000(){}function n001(n002){}function n003(n004){}\
+             function(n005){n005;n002;c}function(n006){n006;n004;a}</script>"
+        );
+    }
+
+    #[test]
+    fn a_packed_function_is_unpacked_in_a_script_that_evaluates_nothing() {
+        let (script, _) = written(
+            "function x(p,a,c,k,e,d){return p}x('0 1=2;1',9,3,'var|total|7'.split('|'),0,{});q",
+            None,
+        );
+        assert_eq!(
+            script,
+            "<script>function n000(n001,n002,n003,n004,n005,n006){return n001}\
+             x(qvar total=7;);</script>"
+        );
+    }
+
+    #[test]
+    fn a_script_written_in_many_pieces_is_written_whole() {
+        const STATEMENTS: usize = 100_000;
+        let long = "x".repeat(3 * 64 * 1024 + 5);
+        let script = format!(
+            "{}'{long}';{}",
+            "a;".repeat(STATEMENTS),
+            "b;".repeat(STATEMENTS)
+        );
+
+        let (written, _) = written(&script, None);
+
+        assert_eq!(
+            written,
+            format!("<script>{}</script>", script.replace('\'', "\""))
+        );
+    }
+
+    #[test]
     fn a_packed_script_is_unpacked_no_further_than_the_decoding_allowance() {
         let packed = format!(
             "eval(function(p,a,c,k,e,d){{return p}}('{}',9,1,'{}'.split('|'),0,{{}}));",
