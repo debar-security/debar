@@ -236,7 +236,7 @@ mod tests {
             .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
             .unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
         let mut room = [0u8; SMALL_ROOM];
 
         while stream.next_bytes(&mut room).unwrap() > 0 {}
@@ -249,12 +249,36 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_hands_out_what_it_held_when_it_met_the_damage_only_when_told_to() {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
+            .unwrap();
+        let mut damaged_at_its_end = encoder.finish().unwrap();
+        *damaged_at_its_end.last_mut().unwrap() ^= 1;
+        for (held_at_the_damage, produced) in [
+            (HeldAtTheDamage::LeftOut, SMALL_ROOM),
+            (HeldAtTheDamage::HandedOut, HELD_WHEN_INPUT_RUNS_OUT),
+        ] {
+            let compressed = Object::held(damaged_at_its_end.clone(), WorkMeter::unlimited());
+            let mut stream = Stream::new(compressed, u64::MAX, held_at_the_damage);
+            let mut room = [0u8; SMALL_ROOM];
+
+            while stream.next_bytes(&mut room).unwrap() > 0 {}
+
+            assert_eq!(stream.produced, u64::try_from(produced).unwrap());
+            assert!(stream.failed);
+        }
+    }
+
+    #[test]
     fn a_stream_given_no_room_to_inflate_into_ends_its_calls() {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
 
         let made: Vec<usize> = (0..MOST_CALLS)
             .map(|_| stream.next_bytes(&mut []).unwrap())
