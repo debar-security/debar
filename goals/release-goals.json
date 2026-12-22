@@ -41,7 +41,9 @@
         "uuencoded blocks",
         "Bounced messages"
       ],
-      "gaps": []
+      "gaps": [
+        "Every part of every message proven to be scanned or named"
+      ]
     },
     {
       "id": "detect-office",
@@ -154,7 +156,9 @@
         "Byte store with encrypted spill",
         "Error and not-scanned records"
       ],
-      "gaps": []
+      "gaps": [
+        "Every format proven to hand on or name each part of a file"
+      ]
     },
     {
       "id": "bounds",
