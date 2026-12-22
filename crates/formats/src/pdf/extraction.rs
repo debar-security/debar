@@ -534,12 +534,12 @@ fn pulled_into_the_store(
     context: &mut ModuleContext,
 ) -> Result<(Rc<dyn ObjectBytes>, u64), ModuleError> {
     let mut production = context.produce()?;
-    let length = pull_into(
+    let pulled = pull_into(
         source,
         production.as_mut(),
         context.most_written_before_admission(),
     )?;
-    Ok((production.finished(), length))
+    Ok((production.finished(), pulled.length))
 }
 
 fn admitted(part: Rc<dyn ObjectBytes>, length: u64, context: &mut ModuleContext) -> Kept {

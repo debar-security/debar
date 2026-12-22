@@ -11,6 +11,36 @@ pub trait Pull {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulled<E> {
+    More,
+    Ended(E),
+}
+
+pub trait PullToAnEnding {
+    type Ending;
+
+    fn pull_on(&mut self, into: &mut Vec<u8>) -> Result<Pulled<Self::Ending>, InputError>;
+}
+
+impl<P: Pull + ?Sized> PullToAnEnding for P {
+    type Ending = ();
+
+    fn pull_on(&mut self, into: &mut Vec<u8>) -> Result<Pulled<()>, InputError> {
+        Ok(if self.pull(into)? {
+            Pulled::More
+        } else {
+            Pulled::Ended(())
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PulledInto<E> {
+    pub length: u64,
+    pub ending: E,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
     First,
     Again,
@@ -52,19 +82,21 @@ impl Pull for WindowSource<'_> {
     }
 }
 
-pub fn pull_into(
-    source: &mut dyn Pull,
+pub fn pull_into<S: PullToAnEnding + ?Sized>(
+    source: &mut S,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<u64, ModuleError> {
+) -> Result<PulledInto<S::Ending>, ModuleError> {
     let mut length = 0u64;
     let mut fresh = Vec::new();
-    while source.pull(&mut fresh)? {
+    loop {
+        if let Pulled::Ended(ending) = source.pull_on(&mut fresh)? {
+            return Ok(PulledInto { length, ending });
+        }
         length = length.saturating_add(fresh.as_slice().length());
         write_within(production, &fresh, most_written)?;
         fresh.clear();
     }
-    Ok(length)
 }
 
 pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;

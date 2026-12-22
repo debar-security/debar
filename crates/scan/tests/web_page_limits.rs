@@ -7,7 +7,9 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_platform::input::InputError;
-use debar_scan::{Completion, Limits, Matching, ObjectBytes, ScanSettings, Unobserved, scan};
+use debar_scan::{
+    Completion, Limit, Limits, Matching, ObjectBytes, ScanSettings, Unobserved, scan,
+};
 
 const PAGES: SignatureGroup = SignatureGroup(3);
 const PAGE: &[u8] = b"<html>ALPHA <b>BETA</b> pad pad pad\n";
@@ -83,7 +85,7 @@ impl ObjectBytes for Held<'_> {
     }
 }
 
-fn detections_under(limits: &Limits) -> Vec<String> {
+fn scanned_under(limits: &Limits) -> (Vec<String>, Vec<Limit>) {
     let image = image();
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
@@ -92,11 +94,15 @@ fn detections_under(limits: &Limits) -> Vec<String> {
         ..ScanSettings::default()
     };
     let report = scan(&image, &Held(PAGE), &settings, &mut Unobserved);
-    assert!(
-        matches!(report.completion, Completion::Complete),
-        "{:?}",
-        report.completion
-    );
+    let mut limits_reached: Vec<Limit> =
+        report.limits.iter().map(|reached| reached.limit).collect();
+    limits_reached.dedup();
+    let completion_agrees = if limits_reached.is_empty() {
+        matches!(report.completion, Completion::Complete)
+    } else {
+        matches!(report.completion, Completion::LimitReached)
+    };
+    assert!(completion_agrees, "{:?}", report.completion);
     let mut names: Vec<String> = report
         .reported
         .into_iter()
@@ -104,6 +110,12 @@ fn detections_under(limits: &Limits) -> Vec<String> {
         .collect();
     names.sort();
     names.dedup();
+    (names, limits_reached)
+}
+
+fn detections_under(limits: &Limits) -> Vec<String> {
+    let (names, limits_reached) = scanned_under(limits);
+    assert_eq!(limits_reached, []);
     names
 }
 
@@ -126,22 +138,25 @@ fn a_page_within_both_page_limits_is_matched_through_both_views() {
 #[test]
 fn a_page_larger_than_the_normalised_page_limit_is_not_matched_through_its_views() {
     assert_eq!(
-        detections_under(&Limits {
+        scanned_under(&Limits {
             largest_page_normalised: Some(page_length() - 1),
             ..Limits::default()
         }),
-        Vec::<String>::new()
+        (Vec::<String>::new(), vec![Limit::LargestNormalisedPage])
     );
 }
 
 #[test]
 fn a_page_larger_than_the_page_without_tags_limit_is_matched_only_without_comments() {
     assert_eq!(
-        detections_under(&Limits {
+        scanned_under(&Limits {
             largest_page_without_tags: Some(page_length() - 1),
             ..Limits::default()
         }),
-        [WITHOUT_COMMENTS]
+        (
+            vec![WITHOUT_COMMENTS.to_owned()],
+            vec![Limit::LargestPageWithoutTags]
+        )
     );
 }
 

@@ -237,7 +237,7 @@ const BOARD_TASK_USAGE: &str =
     "board tasks (the issue claim workflow, .claude/skills/claim/SKILL.md):
   claim <issue>... [--branch <branch>]
   check-claim <issue>...
-  classify-work <issue> [--theme <x>] [--kind <x>] [--area <x>] [--impact <x>] [--why <sentence>]
+  classify-work <issue> [--theme <x>] [--kind <x>] [--area <x>] [--impact <x>] [--goal <x>] [--why <sentence>]
   classify-work --options
   classify-work --add-area <name> --area-description <sentence>
   record-pull-request-size
@@ -641,8 +641,8 @@ fn check_bounds(root: &Path) -> Result<(), Failure> {
     report_findings(&bound_findings(
         &sources,
         &settings_table,
-        &LEDGER,
-        &UNSETTLED,
+        LEDGER,
+        UNSETTLED,
     ))
 }
 

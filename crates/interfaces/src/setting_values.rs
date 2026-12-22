@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use debar_image::CivilTime;
 use debar_platform::network;
+use debar_platform::walk;
 use debar_scan::DeepestLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub enum Kind {
     WebAddresses,
     OptionalWebAddress,
     DiskSpace,
+    ExcludedPaths,
     MemoryBudget,
 }
 
@@ -104,6 +106,20 @@ pub struct SecondsSinceTheEpoch(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebAddress(network::WebAddress);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedPaths(walk::ExcludedPaths);
+
+impl ExcludedPaths {
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        self.0.pattern()
+    }
+
+    pub(crate) fn for_the_walk(self) -> walk::ExcludedPaths {
+        self.0
+    }
+}
 
 impl SpillSpace {
     pub(crate) const fn for_the_scan(self) -> debar_scan::SpillSpace {
@@ -161,6 +177,7 @@ pub enum Value {
     WebAddresses(Vec<WebAddress>),
     WebAddress(WebAddress),
     DiskSpace(DiskSpace),
+    ExcludedPaths(ExcludedPaths),
     MemoryBudget(MemoryBudget),
 }
 
@@ -233,6 +250,7 @@ pub enum ValueNotTaken {
     NotOfItsKind { expected: String },
     TooLarge { largest: String },
     TooSmall { least: String },
+    NotARegularExpression { reason: String },
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -247,6 +265,9 @@ impl fmt::Display for ValueNotTaken {
             }
             Self::TooSmall { least } => {
                 write!(formatter, "it is too small: the least it takes is {least}")
+            }
+            Self::NotARegularExpression { reason } => {
+                write!(formatter, "it is not a regular expression: {reason}")
             }
         }
     }
@@ -283,7 +304,9 @@ impl Kind {
             Self::Directory { default } | Self::File { default } => {
                 Value::Path(PathBuf::from(default))
             }
-            Self::OptionalDirectory | Self::OptionalWebAddress => Value::Absent,
+            Self::OptionalDirectory | Self::OptionalWebAddress | Self::ExcludedPaths => {
+                Value::Absent
+            }
             Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
             Self::Versions => Value::Versions(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
@@ -319,6 +342,7 @@ impl Kind {
             Self::Versions => "versions",
             Self::Moment => "moment",
             Self::WebAddresses | Self::OptionalWebAddress => "web address",
+            Self::ExcludedPaths => "regular expression",
         }
     }
 
@@ -359,6 +383,7 @@ impl Kind {
                 "none, http:// or https:// addresses separated by commas, or none"
             }
             Self::OptionalWebAddress => "none, an http:// or https:// address, or none",
+            Self::ExcludedPaths => "none, a regular expression matched anywhere in a path, or none",
         }
     }
 
@@ -476,6 +501,16 @@ impl Kind {
                     .ok_or_else(not_of_its_kind)
             }
             Self::DiskSpace => self.disk_space(text),
+            Self::ExcludedPaths => {
+                if text == NONE {
+                    return Ok(Value::Absent);
+                }
+                walk::ExcludedPaths::new(text)
+                    .map(|excluded| Value::ExcludedPaths(ExcludedPaths(excluded)))
+                    .map_err(|refused| ValueNotTaken::NotARegularExpression {
+                        reason: refused.reason,
+                    })
+            }
             Self::MemoryBudget => self.memory_budget(text),
             Self::Versions => versions(text)
                 .map(Value::Versions)
@@ -624,7 +659,8 @@ impl Kind {
             | Self::Versions
             | Self::Moment
             | Self::WebAddresses
-            | Self::OptionalWebAddress => &NO_UNIT,
+            | Self::OptionalWebAddress
+            | Self::ExcludedPaths => &NO_UNIT,
         }
     }
 
@@ -687,6 +723,7 @@ impl Kind {
             Self::OptionalWebAddress => {
                 format!("an http:// or https:// address naming no user or password, or {NONE}")
             }
+            Self::ExcludedPaths => format!("a regular expression, or {NONE}"),
 
             Self::Versions => format!(
                 "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
@@ -735,6 +772,9 @@ impl Kind {
             }
             Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
             Value::Absent => return WrittenValue::Text(NONE.to_owned()),
+            Value::ExcludedPaths(excluded) => {
+                return WrittenValue::Text(excluded.pattern().to_owned());
+            }
             Value::Versions(versions) => {
                 return WrittenValue::Text(if versions.is_empty() {
                     NONE.to_owned()
@@ -784,7 +824,8 @@ impl Kind {
             | Self::Versions
             | Self::Moment
             | Self::WebAddresses
-            | Self::OptionalWebAddress => WrittenValue::Number(amount),
+            | Self::OptionalWebAddress
+            | Self::ExcludedPaths => WrittenValue::Number(amount),
         }
     }
 }

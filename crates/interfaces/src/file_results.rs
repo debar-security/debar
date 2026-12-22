@@ -10,8 +10,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::ScansOwnDirectory;
-use debar_platform::walk::{WalkFailure, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -167,6 +166,7 @@ pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
     DeeperThanWalkDepth,
+    MoreThanWalkEntries,
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
@@ -176,6 +176,8 @@ pub enum FileErrorKind {
     SpillUnreadable,
     StoreBoundExceeded,
     StreamTooLarge,
+    StreamCutShort,
+    StreamLongerThanAnnounced,
     ShuttingDown,
     ScanWallTime,
     ScanFailed,
@@ -187,6 +189,7 @@ impl FileErrorKind {
             Self::Unopenable => "unopenable",
             Self::UnreadableDirectory => "unreadable-directory",
             Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::MoreThanWalkEntries => "more-than-walk-entries",
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
@@ -196,6 +199,8 @@ impl FileErrorKind {
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
             Self::StreamTooLarge => "stream-too-large",
+            Self::StreamCutShort => "stream-cut-short",
+            Self::StreamLongerThanAnnounced => "stream-longer-than-announced",
             Self::ShuttingDown => StopReason::ShuttingDown.name(),
             Self::ScanWallTime => StopReason::ScanWallTime.name(),
             Self::ScanFailed => "scan-failed",
@@ -268,7 +273,7 @@ impl FileResult {
 }
 
 pub(crate) struct PathsWalk<'scanner> {
-    pub(crate) deepest_level: u64,
+    pub(crate) walk_rules: WalkRules,
     pub(crate) scans_at_once: ThreadCount,
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
@@ -309,7 +314,7 @@ pub(crate) fn scan_paths<Finished: Send>(
 ) -> Result<(), PathsScanError> {
     let paths = Mutex::new(walk(
         paths,
-        paths_walk.deepest_level,
+        paths_walk.walk_rules.clone(),
         paths_walk.scans_own_directory.take(),
     ));
     let walk_ended = AtomicBool::new(false);
@@ -598,6 +603,8 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::Directory { .. }
         | InputError::NotARegularFile { .. }
         | InputError::StreamTooLarge { .. }
+        | InputError::StreamCutShort { .. }
+        | InputError::StreamLongerThanAnnounced { .. }
         | InputError::Unreadable { .. }
         | InputError::ChangedWhileScanned(_)
         | InputError::StateUnreadable { .. }
@@ -615,6 +622,9 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
+        Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
+        Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
+        Limit::LargestNormalisedText => SettingId::NormalisedTextSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::SignatureTrustMemory => SettingId::SignatureTrust,
         Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
@@ -681,6 +691,8 @@ fn failed_by_input(
         InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
+        InputError::StreamCutShort { .. } => FileErrorKind::StreamCutShort,
+        InputError::StreamLongerThanAnnounced { .. } => FileErrorKind::StreamLongerThanAnnounced,
         InputError::Unreadable { .. }
         | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
@@ -740,6 +752,10 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
         WalkFailure::DeeperThanAllowed { .. } => (
             FileErrorKind::DeeperThanWalkDepth,
             format!("{failure}; walk.depth bounds how deep a walk goes"),
+        ),
+        WalkFailure::MoreEntriesThanAllowed { .. } => (
+            FileErrorKind::MoreThanWalkEntries,
+            format!("{failure}; walk.entries bounds how many entries a walk lists"),
         ),
     };
     FileResult::Failed {
@@ -1012,6 +1028,9 @@ const fn skip_reason_word(reason: SkipReason) -> &'static str {
     match reason {
         SkipReason::Link => "link",
         SkipReason::NotAFile => "not-a-file",
+        SkipReason::Excluded => "excluded",
+        SkipReason::OtherFilesystem => "other-filesystem",
+        SkipReason::Loop => "loop",
         SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
     }
 }

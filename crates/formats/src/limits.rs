@@ -7,6 +7,9 @@ pub enum Limit {
     DeepestLevel,
     LargestVbaModule,
     MostDecodedScriptBytes,
+    LargestNormalisedPage,
+    LargestPageWithoutTags,
+    LargestNormalisedText,
     MostProducedBytesHeld,
     SpillSpace,
     LargestDecoderHistory,
@@ -68,6 +71,9 @@ impl Limit {
             | Self::DeepestLevel
             | Self::LargestVbaModule
             | Self::MostDecodedScriptBytes
+            | Self::LargestNormalisedPage
+            | Self::LargestPageWithoutTags
+            | Self::LargestNormalisedText
             | Self::MostProducedBytesHeld
             | Self::SpillSpace
             | Self::LargestDecoderHistory

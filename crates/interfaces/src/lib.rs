@@ -19,6 +19,7 @@ mod scanner;
 mod setting_values;
 mod settings_listing;
 mod settings_table;
+mod standard_input;
 mod start_check;
 pub mod update;
 mod walking;
@@ -55,15 +56,15 @@ pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
-    Amount, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace,
-    Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
+    Amount, ExcludedPaths, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch,
+    SpillMode, SpillSpace, Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{
     Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
     settings_table,
 };
-
+pub use standard_input::{StandardInput, StandardInputAtStart, standard_input_at_start};
 pub use start_check::{MemoryNeeded, MemorySetBy, SERVERLESS_RECIPE, SpillNeeded, StartRefusal};
 pub use walking::{Continue, SkipReason, ThreadsError};
 

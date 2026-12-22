@@ -936,9 +936,9 @@ fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> S
 }
 
 #[test]
-fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
- {
-    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
+fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert() {
+    const REQUIREMENT: &str =
+        "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert";
     const HOOK: &str = "local.cbc";
     let settings = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
@@ -954,7 +954,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         assert!(
             listing
                 .lines()
-                .any(|line| line.contains(setting) && line.contains(default)),
+                .any(|line| line.starts_with(&format!("{setting} = {default} #"))),
             "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
         );
     }
