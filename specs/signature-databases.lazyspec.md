@@ -64,6 +64,14 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A signature whose name is not UTF-8 text, one for an unknown target and one with an unknown attribute never detect, and the others in the file are compiled.
 - The account counts each.
 
+## A Number In A Database Line Is Read As The Signature Format Reads It
+
+- A field that holds a whole number may start with zeros, and an empty one is 0.
+- Such a field takes digits alone: a sign, a space or any other character in it fails the compile, naming the file and line.
+- A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
+- An offset, a size or a position of 4,294,967,295 stands for any.
+- The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
+
 ## A Malformed Extended Signature Line Fails The Compile
 
 - A line with too few or too many fields, an empty name, a malformed level, target, offset or body fails the compile, naming the file and line.

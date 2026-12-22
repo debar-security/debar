@@ -1,8 +1,7 @@
 use std::fmt;
 
+use crate::numbers::{leading_number, outside_the_functionality_level};
 use debar_image::EngineFeature;
-
-use crate::FUNCTIONALITY_LEVEL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SwitchModule {
@@ -359,33 +358,22 @@ fn level_applies(line: &[u8]) -> bool {
         .split(|byte| *byte == b':')
         .filter(|field| !field.is_empty())
         .collect();
-    let level = i64::from(u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX));
-    let bound = |field: &[u8]| -> Option<i64> {
-        field.first().filter(|byte| byte.is_ascii_digit())?;
-        Some(leading_decimal(field))
-    };
-    match fields.get(2) {
-        None => true,
-        Some(lowest) => match bound(lowest) {
-            None => false,
-            Some(lowest) if lowest > level => false,
-            Some(_) => match fields.get(3) {
-                None => true,
-                Some(highest) => bound(highest).is_some_and(|highest| highest >= level),
-            },
-        },
-    }
-}
-
-fn leading_decimal(field: &[u8]) -> i64 {
-    field
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .fold(0i64, |value, digit| {
-            value
-                .saturating_mul(10)
-                .saturating_add(i64::from(digit.saturating_sub(b'0')))
+    let level = |index: usize| {
+        fields.get(index).map(|field| {
+            field
+                .first()
+                .is_some_and(u8::is_ascii_digit)
+                .then(|| leading_number(field))
         })
+    };
+    match (level(2), level(3)) {
+        (None, _) => true,
+        (Some(None), _) | (_, Some(None)) => false,
+        (Some(Some(lowest)), None) => !outside_the_functionality_level(Some(lowest), None),
+        (Some(Some(lowest)), Some(Some(highest))) => {
+            !outside_the_functionality_level(Some(lowest), Some(highest))
+        }
+    }
 }
 
 fn hexadecimal_bits(text: &[u8]) -> Option<u32> {

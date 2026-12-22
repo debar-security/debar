@@ -311,11 +311,31 @@ fn a_file_two_default_magics_match_is_typed_by_the_later_one() {
         file
     };
 
+    let with_a_partition_table = |start: &[u8]| {
+        let mut file = vec![0u8; 600];
+        file[..start.len()].copy_from_slice(start);
+        file[512..520].copy_from_slice(b"EFI PART");
+        file
+    };
+
     for (file, expected) in [
         (with_a_tar_mark(b"MZ"), ObjectKind::PosixTar),
         (with_a_tar_mark(b"From: "), ObjectKind::PosixTar),
         (with_a_tar_mark(b"%PDF-"), ObjectKind::Pdf),
         (b"\x1f\x8b\x08\0TFL3".to_vec(), ObjectKind::AiModel),
+        (
+            with_a_partition_table(b"7z\xbc\xaf\x27\x1c"),
+            ObjectKind::GuidPartitionTable,
+        ),
+        (with_a_partition_table(b"{\\rtf1"), ObjectKind::RichText),
+        (
+            with_a_partition_table(b"\x01\x02\x03\x04\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+            ObjectKind::HangulOle2,
+        ),
+        (
+            b"{\\rt\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec(),
+            ObjectKind::RichText,
+        ),
     ] {
         assert_eq!(
             magic_kind(&image, MagicTable::Files, &file),
@@ -334,4 +354,22 @@ fn a_file_magic_in_any_database_leaves_the_default_file_types_out() {
 
     assert!(!account.uses_the_default_file_types());
     assert_eq!(magic_kind(&image, MagicTable::Files, b"\x1f\x8b"), None);
+}
+
+#[test]
+fn compiled_python_1_0_to_1_2_has_the_magics_the_reference_lists_not_the_ones_python_wrote() {
+    let (image, _) = compile_folder(&[("own.ndb", "Own.Marker:0:*:41424344\n")]);
+
+    for (magic, expected) in [
+        (*b"\x02\x09\x99\x00", Some(ObjectKind::PythonCompiled)),
+        (*b"\x03\x09\x99\x00", Some(ObjectKind::PythonCompiled)),
+        (*b"\x02\x99\x99\x00", None),
+        (*b"\x03\x99\x99\x00", None),
+    ] {
+        assert_eq!(
+            magic_kind(&image, MagicTable::Files, &magic),
+            expected,
+            "{magic:02x?}"
+        );
+    }
 }

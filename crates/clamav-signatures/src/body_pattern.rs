@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::numbers::{scanned_number, scanned_range, scanned_wide_number, whole_number};
 use debar_image::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
 
 const BEFORE_A_WORD: &[u8] = b" -./_<@";
@@ -178,7 +179,7 @@ fn read_body_at_least(
     shortest_plain_body: usize,
     prefiltered: bool,
 ) -> Result<ReadBody, MalformedBody> {
-    let mut reader = Reader { text, at: 0 };
+    let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
     while reader.peek().is_some() {
         tokens.push(reader.token()?);
@@ -251,7 +252,7 @@ pub enum ByteWidth {
 }
 
 pub fn longest_part_of_body(text: &[u8], width: ByteWidth) -> Result<u32, MalformedBody> {
-    let mut reader = Reader { text, at: 0 };
+    let mut reader = Reader::over(text);
     let mut tokens = Vec::new();
     while reader.peek().is_some() {
         tokens.push(reader.token()?);
@@ -566,9 +567,18 @@ enum Branch {
 struct Reader<'t> {
     text: &'t [u8],
     at: usize,
+    past_a_gap_not_expanded: bool,
 }
 
-impl Reader<'_> {
+impl<'t> Reader<'t> {
+    const fn over(text: &'t [u8]) -> Self {
+        Self {
+            text,
+            at: 0,
+            past_a_gap_not_expanded: false,
+        }
+    }
+
     fn peek(&self) -> Option<u8> {
         self.text.get(self.at).copied()
     }
@@ -593,7 +603,7 @@ impl Reader<'_> {
                 Ok(Token::Star)
             }
             Some(b'{') => {
-                let (minimum, maximum) = self.range(b'}')?;
+                let (minimum, maximum) = self.gap()?;
                 let exact_small =
                     maximum == Some(minimum) && (1..=LARGEST_EXPANDED_GAP).contains(&minimum);
                 Ok(Token::Gap {
@@ -603,11 +613,9 @@ impl Reader<'_> {
                 })
             }
             Some(b'[') => {
-                let (minimum, maximum) = self.range(b']')?;
+                let (minimum, maximum) = self.lone_byte_distance()?;
                 match maximum {
-                    Some(maximum)
-                        if minimum <= maximum && maximum <= LARGEST_LONE_BYTE_DISTANCE =>
-                    {
+                    maximum if minimum <= maximum && maximum <= LARGEST_LONE_BYTE_DISTANCE => {
                         Ok(Token::LoneByteDistance {
                             minimum,
                             maximum,
@@ -697,7 +705,7 @@ impl Reader<'_> {
                 }
                 Some(b'{') => {
                     let gap_at = self.at;
-                    let (minimum, maximum) = self.range(b'}')?;
+                    let (minimum, maximum) = self.gap()?;
                     let small =
                         maximum == Some(minimum) && (1..=LARGEST_EXPANDED_GAP).contains(&minimum);
                     if !small {
@@ -733,19 +741,39 @@ impl Reader<'_> {
         Some(name)
     }
 
-    fn range(&mut self, closing: u8) -> Result<(u32, Option<u32>), MalformedBody> {
+    fn between_brackets(&mut self, closing: u8) -> Result<&'t [u8], MalformedBody> {
         let started = self.at;
         self.advance();
         let from = self.at;
-        while let Some(character) = self.peek() {
-            if character == closing {
-                let text = self.text.get(from..self.at).unwrap_or_default();
-                self.advance();
-                return range_from(text).ok_or(MalformedBody::MalformedRange { at: started });
-            }
+        while self.peek().is_some_and(|byte| byte != closing) {
             self.advance();
         }
-        Err(MalformedBody::UnclosedGroup { at: started })
+        if self.peek().is_none() {
+            return Err(MalformedBody::UnclosedGroup { at: started });
+        }
+        let to = self.at;
+        self.advance();
+        Ok(self.text.get(from..to).unwrap_or_default())
+    }
+
+    fn gap(&mut self) -> Result<(u32, Option<u32>), MalformedBody> {
+        let at = self.at;
+        let expandable = !self.past_a_gap_not_expanded;
+        let text = self.between_brackets(b'}')?;
+        if expandable && let Some(length) = expanded_gap(text) {
+            return Ok((length, Some(length)));
+        }
+        let gap = gap_from(text).ok_or(MalformedBody::MalformedRange { at })?;
+        self.past_a_gap_not_expanded = true;
+        Ok(gap)
+    }
+
+    fn lone_byte_distance(&mut self) -> Result<(u32, u32), MalformedBody> {
+        let at = self.at;
+        let text = self.between_brackets(b']')?;
+        scanned_range(text)
+            .or_else(|| scanned_number(text).map(|(distance, _)| (distance, distance)))
+            .ok_or(MalformedBody::MalformedRange { at })
     }
 
     fn masked_byte(&mut self) -> Result<MaskedByte, MalformedBody> {
@@ -827,31 +855,32 @@ fn nibble(character: u8) -> Option<Nibble> {
         .map(Nibble::Known)
 }
 
-fn range_from(text: &[u8]) -> Option<(u32, Option<u32>)> {
-    let number = |digits: &[u8]| -> Option<u32> {
-        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        std::str::from_utf8(digits).ok()?.parse().ok()
+fn expanded_gap(text: &[u8]) -> Option<u32> {
+    let (length, after) = scanned_wide_number(text)?;
+    let length = u32::try_from(length).ok()?;
+    (after.is_empty() && (1..=LARGEST_EXPANDED_GAP).contains(&length)).then_some(length)
+}
+
+fn gap_from(text: &[u8]) -> Option<(u32, Option<u32>)> {
+    let length =
+        |digits: &[u8]| whole_number(digits).filter(|length| i32::try_from(*length).is_ok());
+    let Some(hyphen) = text.iter().position(|byte| *byte == b'-') else {
+        let exact = length(text)?;
+        return Some((exact, Some(exact)));
     };
-    match text.iter().position(|byte| *byte == b'-') {
-        None => {
-            let exact = number(text)?;
-            Some((exact, Some(exact)))
-        }
-        Some(dash) => {
-            let low = text.get(..dash)?;
-            let high = text.get(dash.checked_add(1)?..)?;
-            if low.is_empty() && high.is_empty() {
-                return None;
-            }
-            let minimum = if low.is_empty() { 0 } else { number(low)? };
-            let maximum = if high.is_empty() {
-                None
-            } else {
-                Some(number(high)?)
-            };
-            Some((minimum, maximum))
-        }
-    }
+    let lowest = text.get(..hyphen)?;
+    let after = text.get(hyphen..)?;
+    let hyphens = after.iter().take_while(|byte| **byte == b'-').count();
+    let highest = after.get(hyphens..)?;
+    let highest = highest
+        .iter()
+        .rposition(|byte| *byte != b'-')
+        .and_then(|last| highest.get(..=last))
+        .unwrap_or_default();
+    let highest = if highest.is_empty() {
+        None
+    } else {
+        Some(length(highest)?)
+    };
+    Some((length(lowest)?, highest))
 }

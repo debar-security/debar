@@ -13,7 +13,7 @@ The type a scan reports for a file, from the file-type databases loaded with the
 - A file starting with a magic the database lists is reported as that magic's type; where two magics match, the one listed later wins.
 - A file with no listed magic is reported as text or as binary data, by the bytes it holds.
 - A pattern the database lists, found in the first 1,024 bytes of text or binary data, gives its type.
-- A file a listed magic types as binary data is read for those patterns too.
+- A file a listed magic types as binary data is read for those patterns too, and for the header of a tar archive.
 
 ## Every Mark In A File's First Bytes Is Weighed In The Order It Is Found
 

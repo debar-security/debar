@@ -26,7 +26,9 @@ enum Piece {
     Bytes(&'static [u8]),
     OneOf(&'static [u8]),
     AnyBytes(usize),
-    AnyByteWithHighHalfOf(u8),
+    AnyByteWithAHighHalfOf(&'static [u8]),
+    AnyOf(&'static [&'static [u8]]),
+    EachAsAPatternOfItsOwn(&'static [&'static [u8]]),
     Between { fewest: u32, most: u32 },
     AnyDistance,
 }
@@ -43,151 +45,173 @@ const fn at(offset: u32, found: ObjectKind, magics: &'static [&'static [u8]]) ->
     }
 }
 
-const FILE_MAGICS_A_LATER_ONE_WINS: &[FileMagics] = &[
+const fn compiled_python(numbers: &'static [u16]) -> FileMagics {
+    FileMagics {
+        found: ObjectKind::PythonCompiled,
+        offset: 0,
+        magics: Magics::CompiledPythonNumbers(numbers),
+    }
+}
+
+const TIERS_A_LATER_ONE_WINS: [&[FileMagics]; 7] = [
+    GIVES_WAY_TO_A_TAR_HEADER,
+    TAR_HEADER,
+    GIVES_WAY_TO_A_PARTITION_TABLE,
+    GUID_PARTITION_TABLE,
+    OLE2_AFTER_ITS_LENGTH,
+    DECIDED_BY_ITS_FIRST_BYTES,
+    TENSORFLOW_LITE_IDENTIFIER,
+];
+
+const GIVES_WAY_TO_A_TAR_HEADER: &[FileMagics] = &[
     at_start(ObjectKind::WindowsExecutable, &[b"MZ"]),
     at_start(ObjectKind::Elf, &[b"\x7fELF"]),
-    at_start(ObjectKind::Gzip, &[b"\x1f\x8b"]),
-    at_start(ObjectKind::Bzip2, &[b"BZh"]),
-    at_start(ObjectKind::Zip, &[b"PK\x03\x04", b"PK00PK\x03\x04"]),
-    at_start(ObjectKind::Rar, &[b"Rar!"]),
     at_start(ObjectKind::Arj, &[b"\x60\xea"]),
+    at_start(ObjectKind::Bzip2, &[b"BZh"]),
+    at_start(ObjectKind::Gzip, &[b"\x1f\x8b"]),
     at_start(ObjectKind::MicrosoftSzdd, &[b"SZDD"]),
-    at_start(ObjectKind::Ole2, &[b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"]),
-    at_start(ObjectKind::MicrosoftHelp, &[b"ITSF"]),
-    at_start(ObjectKind::ScriptEncoded, &[b"#@~^"]),
-    at_start(ObjectKind::Graphics, &[b"BM"]),
-    at_start(ObjectKind::Riff, &[b"RIFF", b"RIFX"]),
+    at_start(ObjectKind::Rar, &[b"Rar!"]),
+    at_start(ObjectKind::Zip, &[b"PK\x03\x04", b"PK00PK\x03\x04"]),
     at_start(
         ObjectKind::BinHex,
         &[b"(This file must be converted with BinHex 4.0)"],
     ),
-    at_start(ObjectKind::Tnef, &[b"\x78\x9f\x3e\x22"]),
     at_start(ObjectKind::CryptFf, &[b"\xb6\xb9\xac\xae\xfe\xff\xff\xff"]),
+    at_start(ObjectKind::ScriptEncoded, &[b"#@~^"]),
+    at_start(ObjectKind::Tnef, &[b"\x78\x9f\x3e\x22"]),
     at_start(ObjectKind::Uuencoded, &[b"begin "]),
-    at_start(
-        ObjectKind::Ignored,
-        &[b".RMF", b"ID3", b"\xff\xfb\x90", b"OggS", b"SIP-HIT (SIP/H"],
-    ),
+    at_start(ObjectKind::MicrosoftHelp, &[b"ITSF"]),
+    at_start(ObjectKind::Ole2, &[COMPOUND_FILE_SIGNATURE]),
     at_start(
         ObjectKind::Mail,
         &[
-            b"From ",
-            b"From: ",
-            b">From ",
-            b"To: ",
-            b"For: ",
             b"Date: ",
-            b"Subject: ",
-            b"Received: ",
-            b"Message-ID: ",
-            b"Message-Id: ",
-            b"Return-Path: ",
-            b"Return-path: ",
             b"Delivered-To: ",
             b"Delivery-date: ",
             b"Envelope-to: ",
+            b"For: ",
+            b"From ",
+            b"From: ",
+            b"Message-ID: ",
+            b"Message-Id: ",
+            b"Received: ",
+            b"Return-Path: ",
+            b"Return-path: ",
+            b"Subject: ",
+            b"To: ",
             b"X-Apparently-To: ",
+            b"X-EVS",
             b"X-Envelope-From: ",
             b"X-Original-To: ",
             b"X-Real-To: ",
             b"X-Sieve: ",
             b"X-Symantec-",
             b"X-UIDL: ",
-            b"X-EVS",
+            b">From ",
             b"Hi. This is the qmail-send",
             b"v:\nReceived: ",
             b"v:\r\nReceived: ",
         ],
     ),
-    at(257, ObjectKind::PosixTar, &[b"ustar"]),
-    at_start(ObjectKind::PosixTar, &[b"[aliases]"]),
-    at_start(ObjectKind::Mail, &[b"Received-SPF: "]),
+    at_start(ObjectKind::Graphics, &[b"BM"]),
+    at_start(ObjectKind::Riff, &[b"RIFF", b"RIFX"]),
+    at_start(
+        ObjectKind::Ignored,
+        &[b".RMF", b"ID3", b"OggS", b"\xff\xfb\x90", b"SIP-HIT (SIP/H"],
+    ),
+];
+
+const TAR_HEADER: &[FileMagics] = &[at(257, ObjectKind::PosixTar, &[b"ustar"])];
+
+const GIVES_WAY_TO_A_PARTITION_TABLE: &[FileMagics] = &[
     at_start(
         ObjectKind::MachO,
         &[
-            b"\xce\xfa\xed\xfe",
-            b"\xcf\xfa\xed\xfe",
             b"\xfe\xed\xfa\xce",
             b"\xfe\xed\xfa\xcf",
+            b"\xce\xfa\xed\xfe",
+            b"\xcf\xfa\xed\xfe",
         ],
     ),
-    at_start(ObjectKind::SevenZip, &[b"7z\xbc\xaf\x27\x1c"]),
-    at_start(ObjectKind::CpioOld, &[b"\x71\xc7", b"\xc7\x71"]),
-    at_start(ObjectKind::CpioOdc, &[b"070707"]),
     at_start(ObjectKind::CpioNewc, &[b"070701"]),
     at_start(ObjectKind::CpioCrc, &[b"070702"]),
+    at_start(ObjectKind::CpioOdc, &[b"070707"]),
+    at_start(ObjectKind::CpioOld, &[b"\x71\xc7", b"\xc7\x71"]),
     at_start(ObjectKind::MicrosoftCabinet, &[b"MSCF\0\0\0\0"]),
+    at_start(ObjectKind::PosixTar, &[b"[aliases]"]),
+    at_start(ObjectKind::SevenZip, &[b"7z\xbc\xaf\x27\x1c"]),
     at_start(ObjectKind::Xar, &[b"xar!"]),
     at_start(ObjectKind::Xz, &[b"\xfd7zXZ\0"]),
     at_start(ObjectKind::Pdf, &[b"%PDF-"]),
+    at_start(ObjectKind::Mail, &[b"Received-SPF: "]),
     at_start(ObjectKind::Flash, &[b"FWS"]),
     at_start(ObjectKind::Graphics, &[b"\0\0\0\x0cjP  \r\n\x87\n"]),
     at_start(ObjectKind::BinaryData, &[b"\0\0\x01\xb3", b"\0\0\x01\xba"]),
     at_start(
         ObjectKind::Ignored,
         &[
-            b"SYMC\x01\0",
             b"SQLite format 3\0",
             b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7",
             b"\x37\x7f\x06\x82\0\x2d\xe2\x18",
             b"\x37\x7f\x06\x83\0\x2d\xe2\x18",
+            b"SYMC\x01\0",
         ],
     ),
-    at(512, ObjectKind::GuidPartitionTable, &[b"EFI PART"]),
-    at(
-        4,
-        ObjectKind::HangulOle2,
-        &[b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
+];
+
+const GUID_PARTITION_TABLE: &[FileMagics] =
+    &[at(512, ObjectKind::GuidPartitionTable, &[b"EFI PART"])];
+
+const OLE2_AFTER_ITS_LENGTH: &[FileMagics] =
+    &[at(4, ObjectKind::HangulOle2, &[COMPOUND_FILE_SIGNATURE])];
+
+const DECIDED_BY_ITS_FIRST_BYTES: &[FileMagics] = &[
+    at_start(ObjectKind::Alz, &[b"ALZ\x01"]),
+    at_start(ObjectKind::Egg, &[b"EGGA"]),
+    at_start(
+        ObjectKind::Zip,
+        &[b"PK\x03\x03PK\x03\x04", b"PK\x07\x08PK\x03\x04"],
     ),
     at_start(
         ObjectKind::Hangul3,
         &[b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05"],
     ),
-    at_start(ObjectKind::RichText, &[b"{\\rt"]),
+    at_start(
+        ObjectKind::OneNote,
+        &[b"\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29\x96\xd3"],
+    ),
     at_start(ObjectKind::PostScript, &[b"%!PS-Adobe-"]),
+    at_start(ObjectKind::RichText, &[b"{\\rt"]),
     at_start(
         ObjectKind::WindowsShortcut,
         &[b"\x4c\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0\x46"],
     ),
     at_start(ObjectKind::Flash, &[b"CWS", b"ZWS"]),
-    at_start(ObjectKind::Egg, &[b"EGGA"]),
-    at_start(ObjectKind::Alz, &[b"ALZ\x01"]),
-    at_start(ObjectKind::Png, &[b"\x89PNG"]),
     at_start(ObjectKind::Gif, &[b"GIF"]),
     at_start(ObjectKind::Jpeg, &[b"\xff\xd8\xff"]),
+    at_start(ObjectKind::Png, &[b"\x89PNG"]),
     at_start(ObjectKind::Tiff, &[b"II*\0", b"MM"]),
     at_start(
-        ObjectKind::OneNote,
-        &[b"\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29\x96\xd3"],
+        ObjectKind::AiModel,
+        &[b"GGUF\x01\0\0\0", b"GGUF\x02\0\0\0", b"GGUF\x03\0\0\0"],
+    ),
+    compiled_python(COMPILED_PYTHON_1_3_TO_3_7),
+    compiled_python(COMPILED_PYPY_2_7_AND_3_7_TO_3_9),
+    at_start(
+        ObjectKind::PythonCompiled,
+        COMPILED_PYTHON_1_0_TO_1_2_AS_THE_REFERENCE_LISTS_THEM,
     ),
     at_start(
         ObjectKind::ScannerMetadata,
         &[b"{\n  \"Magic\":\"CLAMJSONv0\""],
     ),
-    at_start(
-        ObjectKind::PythonCompiled,
-        &[b"\x02\x09\x99\0", b"\x03\x09\x99\0"],
-    ),
-    FileMagics {
-        found: ObjectKind::PythonCompiled,
-        offset: 0,
-        magics: Magics::CompiledPythonNumbers(COMPILED_PYTHON_1_3_TO_3_7),
-    },
-    FileMagics {
-        found: ObjectKind::PythonCompiled,
-        offset: 0,
-        magics: Magics::CompiledPythonNumbers(COMPILED_PYPY_2_7_AND_3_7_TO_3_9),
-    },
-    at_start(
-        ObjectKind::AiModel,
-        &[b"GGUF\x01\0\0\0", b"GGUF\x02\0\0\0", b"GGUF\x03\0\0\0"],
-    ),
-    at(4, ObjectKind::AiModel, &[b"TFL3"]),
-    at_start(
-        ObjectKind::Zip,
-        &[b"PK\x07\x08PK\x03\x04", b"PK\x03\x03PK\x03\x04"],
-    ),
 ];
+
+const TENSORFLOW_LITE_IDENTIFIER: &[FileMagics] = &[at(4, ObjectKind::AiModel, &[b"TFL3"])];
+
+const COMPOUND_FILE_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+const COMPILED_PYTHON_1_0_TO_1_2_AS_THE_REFERENCE_LISTS_THEM: &[&[u8]] =
+    &[b"\x02\x09\x99\0", b"\x03\x09\x99\0"];
 
 const COMPILED_PYTHON_1_3_TO_3_7: &[u16] = &[
     11913, 5892, 20121, 50428, 50429, 50823, 50824, 60202, 60203, 60717, 60718, 62011, 62012,
@@ -280,7 +304,6 @@ const CONTENT_TYPE_LINE: &[Piece] = &[
 ];
 const UP_TO_1024: &[Piece] = &[up_to(1024)];
 const UP_TO_2048: &[Piece] = &[up_to(2048)];
-const LINK_ADDRESS: &[Piece] = &[Piece::AnyDistance, Piece::OneOf(b"Hh"), Piece::OneOf(b"Rr")];
 const XML_DECLARATION: &[Piece] = &[Piece::Bytes(b"<?xml version=\"1.0\"")];
 const ANY_NAMESPACE: &[Piece] = &[Piece::Bytes(b"<"), Piece::AnyBytes(1), Piece::Bytes(b":")];
 const MODEL_PRODUCER_FIELD: &[Piece] = &[
@@ -289,6 +312,23 @@ const MODEL_PRODUCER_FIELD: &[Piece] = &[
     Piece::Bytes(b"\x12"),
     Piece::AnyBytes(1),
 ];
+
+const MODEL_PRODUCERS: &[&[u8]] = &[
+    b"CNTK",
+    b"OnnxMLTools",
+    b"caffe:",
+    b"onnx-caffe2",
+    b"onnx-tool",
+    b"onnx_tool",
+    b"pytorch",
+    b"tf2onnx",
+];
+const LHARC_AND_LARC_METHODS: &[&[u8]] = &[
+    b"h0", b"h1", b"h2", b"h3", b"h4", b"h5", b"h6", b"h7", b"hd", b"hx", b"z4", b"z5", b"zs",
+];
+const UNIVERSAL_BINARY_OR_JAVA_CLASS: &[Piece] = &[Piece::Bytes(b"\xca\xfe\xba\xbe\0\0\0")];
+const FEWER_THAN_32_ARCHITECTURES: &[Piece] = &[Piece::AnyByteWithAHighHalfOf(&[0x00, 0x10])];
+const CLASS_FILE_VERSION_32_TO_63: &[Piece] = &[Piece::AnyByteWithAHighHalfOf(&[0x20, 0x30])];
 
 const fn mark(
     found: ObjectKind,
@@ -306,38 +346,15 @@ const MARKS: &[Mark] = &[
     mark(
         ObjectKind::Html,
         ANYWHERE,
-        &[
-            &[Piece::Bytes(b"<A ")],
-            LINK_ADDRESS,
-            &[Piece::Bytes(b"EF")],
-        ],
-    ),
-    mark(
-        ObjectKind::Html,
-        ANYWHERE,
-        &[
-            &[Piece::Bytes(b"<A ")],
-            LINK_ADDRESS,
-            &[Piece::Bytes(b"ef")],
-        ],
-    ),
-    mark(
-        ObjectKind::Html,
-        ANYWHERE,
-        &[
-            &[Piece::Bytes(b"<a ")],
-            LINK_ADDRESS,
-            &[Piece::Bytes(b"EF")],
-        ],
-    ),
-    mark(
-        ObjectKind::Html,
-        ANYWHERE,
-        &[
-            &[Piece::Bytes(b"<a ")],
-            LINK_ADDRESS,
-            &[Piece::Bytes(b"ef")],
-        ],
+        &[&[
+            Piece::Bytes(b"<"),
+            Piece::EachAsAPatternOfItsOwn(&[b"a", b"A"]),
+            Piece::Bytes(b" "),
+            Piece::AnyDistance,
+            Piece::OneOf(b"Hh"),
+            Piece::OneOf(b"Rr"),
+            Piece::EachAsAPatternOfItsOwn(&[b"ef", b"EF"]),
+        ]],
     ),
     mark(
         ObjectKind::Html,
@@ -438,16 +455,7 @@ const MARKS: &[Mark] = &[
         ObjectKind::Pdf,
         ANYWHERE,
         &[&[
-            Piece::Bytes(b"%PDF-"),
-            Piece::AnyBytes(1),
-            Piece::Bytes(b"."),
-        ]],
-    ),
-    mark(
-        ObjectKind::Pdf,
-        ANYWHERE,
-        &[&[
-            Piece::Bytes(b"%pdf-"),
+            Piece::EachAsAPatternOfItsOwn(&[b"%PDF-", b"%pdf-"]),
             Piece::AnyBytes(1),
             Piece::Bytes(b"."),
         ]],
@@ -460,34 +468,12 @@ const MARKS: &[Mark] = &[
     mark(
         ObjectKind::MachOUniversal,
         AT_THE_START,
-        &[&[
-            Piece::Bytes(b"\xca\xfe\xba\xbe\0\0\0"),
-            Piece::AnyByteWithHighHalfOf(0x00),
-        ]],
-    ),
-    mark(
-        ObjectKind::MachOUniversal,
-        AT_THE_START,
-        &[&[
-            Piece::Bytes(b"\xca\xfe\xba\xbe\0\0\0"),
-            Piece::AnyByteWithHighHalfOf(0x10),
-        ]],
+        &[UNIVERSAL_BINARY_OR_JAVA_CLASS, FEWER_THAN_32_ARCHITECTURES],
     ),
     mark(
         ObjectKind::JavaClass,
         AT_THE_START,
-        &[&[
-            Piece::Bytes(b"\xca\xfe\xba\xbe\0\0\0"),
-            Piece::AnyByteWithHighHalfOf(0x20),
-        ]],
-    ),
-    mark(
-        ObjectKind::JavaClass,
-        AT_THE_START,
-        &[&[
-            Piece::Bytes(b"\xca\xfe\xba\xbe\0\0\0"),
-            Piece::AnyByteWithHighHalfOf(0x30),
-        ]],
+        &[UNIVERSAL_BINARY_OR_JAVA_CLASS, CLASS_FILE_VERSION_32_TO_63],
     ),
     mark(
         ObjectKind::PythonCompiled,
@@ -498,17 +484,8 @@ const MARKS: &[Mark] = &[
         ObjectKind::Lha,
         THIRD_BYTE,
         &[&[
-            Piece::Bytes(b"-lh"),
-            Piece::OneOf(b"01234567dx"),
-            Piece::Bytes(b"-"),
-        ]],
-    ),
-    mark(
-        ObjectKind::Lha,
-        THIRD_BYTE,
-        &[&[
-            Piece::Bytes(b"-lz"),
-            Piece::OneOf(b"s45"),
+            Piece::Bytes(b"-l"),
+            Piece::AnyOf(LHARC_AND_LARC_METHODS),
             Piece::Bytes(b"-"),
         ]],
     ),
@@ -623,49 +600,16 @@ const MARKS: &[Mark] = &[
         AT_THE_START,
         &[
             MODEL_PRODUCER_FIELD,
-            &[
-                Piece::Bytes(b"onnx"),
-                Piece::OneOf(b"-_"),
-                Piece::Bytes(b"tool"),
-            ],
+            &[Piece::EachAsAPatternOfItsOwn(MODEL_PRODUCERS)],
         ],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"tf2onnx")]],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"pytorch")]],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"caffe:")]],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"OnnxMLTools")]],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"CNTK")]],
-    ),
-    mark(
-        ObjectKind::AiModel,
-        AT_THE_START,
-        &[MODEL_PRODUCER_FIELD, &[Piece::Bytes(b"onnx-caffe2")]],
     ),
 ];
 
 pub fn default_file_types() -> impl Iterator<Item = Result<ReadFileTypeLine, MalformedFileTypeLine>>
 {
-    let files = FILE_MAGICS_A_LATER_ONE_WINS
-        .iter()
+    let files = TIERS_A_LATER_ONE_WINS
+        .into_iter()
+        .flatten()
         .flat_map(|magics| magic_lines(MagicTarget::File, magics));
     let partitions = PARTITION_MAGICS
         .iter()
@@ -675,11 +619,12 @@ pub fn default_file_types() -> impl Iterator<Item = Result<ReadFileTypeLine, Mal
         .flat_map(|(found, marks)| {
             marks
                 .iter()
-                .map(|mark| recognition(ANYWHERE, &body_text(&[Piece::Bytes(mark)]), *found))
+                .map(|mark| recognition(ANYWHERE, &hex_text(mark), *found))
         });
-    let marks = MARKS.iter().map(|mark| {
-        let body: String = mark.pieces.iter().map(|pieces| body_text(pieces)).collect();
-        recognition(mark.placement, &body, mark.found)
+    let marks = MARKS.iter().flat_map(|mark| {
+        bodies_of(mark)
+            .into_iter()
+            .map(|body| recognition(mark.placement, &body, mark.found))
     });
     files
         .chain(partitions)
@@ -715,20 +660,98 @@ fn recognition(
     read_recognition(&Offset::Placed(placement), body.as_bytes(), None, found)
 }
 
-fn body_text(pieces: &[Piece]) -> String {
-    pieces
+fn bodies_of(mark: &Mark) -> Vec<String> {
+    mark.pieces
         .iter()
-        .map(|piece| match piece {
-            Piece::Bytes(bytes) => hex_of_each(bytes).concat(),
-            Piece::OneOf(bytes) => format!("({})", hex_of_each(bytes).join("|")),
-            Piece::AnyBytes(count) => "??".repeat(*count),
-            Piece::AnyByteWithHighHalfOf(byte) => format!("{:x}?", byte >> 4),
-            Piece::Between { fewest, most } => format!("{{{fewest}-{most}}}"),
-            Piece::AnyDistance => "*".to_owned(),
+        .copied()
+        .flatten()
+        .fold(vec![String::new()], |bodies, piece| {
+            let choices = body_texts(piece);
+            bodies
+                .iter()
+                .flat_map(|body| choices.iter().map(move |choice| format!("{body}{choice}")))
+                .collect()
         })
-        .collect()
 }
 
-fn hex_of_each(bytes: &[u8]) -> Vec<String> {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+fn body_texts(piece: &Piece) -> Vec<String> {
+    vec![match piece {
+        Piece::EachAsAPatternOfItsOwn(each) => {
+            return each.iter().map(|bytes| hex_text(bytes)).collect();
+        }
+        Piece::Bytes(bytes) => hex_text(bytes),
+        Piece::OneOf(bytes) => alternatives(bytes.iter().map(|byte| hex_text(&[*byte]))),
+        Piece::AnyOf(texts) => alternatives(texts.iter().map(|bytes| hex_text(bytes))),
+        Piece::AnyByteWithAHighHalfOf(halves) => {
+            alternatives(halves.iter().map(|half| format!("{:x}?", half >> 4)))
+        }
+        Piece::AnyBytes(count) => "??".repeat(*count),
+        Piece::Between { fewest, most } => format!("{{{fewest}-{most}}}"),
+        Piece::AnyDistance => "*".to_owned(),
+    }]
+}
+
+fn alternatives(texts: impl Iterator<Item = String>) -> String {
+    format!("({})", texts.collect::<Vec<String>>().join("|"))
+}
+
+fn hex_text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<String>>()
+        .concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn both_can_start_a_file(one: &MagicLine, other: &MagicLine) -> bool {
+        let byte_at = |magic: &MagicLine, at: u32| {
+            at.checked_sub(magic.offset)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| magic.magic.get(index).copied())
+        };
+        (0..1024).all(|at| match (byte_at(one, at), byte_at(other, at)) {
+            (Some(one), Some(other)) => one == other,
+            (Some(_), None) | (None, Some(_) | None) => true,
+        })
+    }
+
+    #[test]
+    fn within_a_tier_no_file_matches_the_magics_of_two_kinds() {
+        for tier in TIERS_A_LATER_ONE_WINS {
+            let magics: Vec<MagicLine> = tier
+                .iter()
+                .flat_map(|magics| magic_lines(MagicTarget::File, magics))
+                .collect();
+            for one in &magics {
+                for other in &magics {
+                    assert!(
+                        one.found == other.found || !both_can_start_a_file(one, other),
+                        "{one:?} and {other:?}: their order would decide, so they need two tiers"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_is_a_pattern_of_its_own_for_each_case_of_its_first_and_last_letters() {
+        let link = MARKS
+            .iter()
+            .find(|mark| mark.found == ObjectKind::Html)
+            .map(bodies_of);
+
+        assert_eq!(
+            link.unwrap_or_default(),
+            [
+                "3c6120*(48|68)(52|72)6566",
+                "3c6120*(48|68)(52|72)4546",
+                "3c4120*(48|68)(52|72)6566",
+                "3c4120*(48|68)(52|72)4546",
+            ]
+        );
+    }
 }

@@ -2,6 +2,8 @@ use std::fmt;
 
 use debar_image::{CountComparison, CountTest, Expression};
 
+use crate::numbers::scanned_number;
+
 const DEEPEST_NESTING: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,11 +44,7 @@ pub struct ParsedExpression {
 }
 
 pub fn parse_expression(text: &[u8]) -> Result<ParsedExpression, MalformedExpression> {
-    let compact: Vec<u8> = text
-        .iter()
-        .copied()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
+    let compact = without_spaces_outside_counts(text);
     if compact.is_empty() {
         return Err(MalformedExpression::Empty);
     }
@@ -127,25 +125,17 @@ fn joined(
     })
 }
 
-fn leading_number(text: &[u8]) -> Option<u32> {
-    let unsigned = text.strip_prefix(b"+").unwrap_or(text);
-    let digits = unsigned
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    (digits > 0).then(|| decimal(unsigned.get(..digits).unwrap_or_default()))
-}
-
 fn leaf(text: &[u8], highest_index: &mut u32) -> Result<Expression, MalformedExpression> {
-    let index = leading_number(text).ok_or(MalformedExpression::NotASubsignatureIndex)?;
+    let index = number_at_the_start_of(text).ok_or(MalformedExpression::NotASubsignatureIndex)?;
     let count = match text
         .iter()
         .rposition(|byte| matches!(byte, b'<' | b'>' | b'='))
     {
         None => None,
         Some(at) => {
-            let threshold = leading_number(text.get(at.saturating_add(1)..).unwrap_or_default())
-                .ok_or(MalformedExpression::ModifierWithoutNumber)?;
+            let threshold =
+                number_at_the_start_of(text.get(at.saturating_add(1)..).unwrap_or_default())
+                    .ok_or(MalformedExpression::ModifierWithoutNumber)?;
             let comparison = match text.get(at) {
                 Some(b'=') => CountComparison::Exactly(threshold),
                 Some(b'>') => CountComparison::MoreThan(threshold),
@@ -168,22 +158,19 @@ fn count_test(text: &[u8]) -> Result<CountTest, MalformedExpression> {
     let (symbol, numbers) = text
         .split_first()
         .ok_or(MalformedExpression::ModifierWithoutNumber)?;
-    let (count, distinct) = match numbers.iter().position(|byte| *byte == b',') {
-        Some(comma) => (
-            numbers.get(..comma).unwrap_or_default(),
-            Some(numbers.get(comma.saturating_add(1)..).unwrap_or_default()),
-        ),
-        None => (numbers, None),
-    };
-    let number = |digits: &[u8]| {
-        let digits = digits.strip_prefix(b"+").unwrap_or(digits);
-        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-            return Err(MalformedExpression::ModifierWithoutNumber);
-        }
-        Ok(decimal(digits))
-    };
-    let threshold = number(count)?;
-    let distinct_at_least = distinct.map(number).transpose()?.unwrap_or(0);
+    let (threshold, after) =
+        scanned_number(numbers).ok_or(MalformedExpression::ModifierWithoutNumber)?;
+    let ends_the_group = numbers
+        .iter()
+        .skip(1)
+        .all(|byte| byte.is_ascii_digit() || *byte == b',');
+    if !ends_the_group {
+        return Err(MalformedExpression::ModifierWithoutNumber);
+    }
+    let distinct_at_least = after
+        .strip_prefix(b",")
+        .and_then(number_at_the_start_of)
+        .unwrap_or(0);
     let comparison = match symbol {
         b'=' => CountComparison::Exactly(threshold),
         b'>' => CountComparison::MoreThan(threshold),
@@ -196,12 +183,26 @@ fn count_test(text: &[u8]) -> Result<CountTest, MalformedExpression> {
     })
 }
 
-fn decimal(digits: &[u8]) -> u32 {
-    digits.iter().fold(0u32, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u32::from(digit.saturating_sub(b'0')))
-    })
+fn number_at_the_start_of(text: &[u8]) -> Option<u32> {
+    scanned_number(text).map(|(number, _ignored_by_the_format)| number)
+}
+
+fn without_spaces_outside_counts(text: &[u8]) -> Vec<u8> {
+    let mut in_a_count = false;
+    text.iter()
+        .copied()
+        .filter(|byte| {
+            if byte.is_ascii_whitespace() {
+                return in_a_count;
+            }
+            in_a_count = match byte {
+                b'<' | b'>' | b'=' => true,
+                b'&' | b'|' | b'(' | b')' => false,
+                _ => in_a_count,
+            };
+            true
+        })
+        .collect()
 }
 
 fn top_level_operator(text: &[u8], choice: OperatorChoice) -> Option<usize> {

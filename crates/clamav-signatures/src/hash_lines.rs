@@ -2,15 +2,14 @@ use std::fmt;
 
 use debar_image::{Category, Digest, HashPurpose, HashedSize, Indicator};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::{IgnoreList, hex_value};
 use crate::name_classes::indicator_named;
-use crate::numbers::{leading_integer, whole_unsigned_decimal};
+use crate::numbers::{leading_number, outside_the_functionality_level, whole_unsigned_decimal};
 
 const FIELD_SEPARATOR: u8 = b':';
 const MOST_FIELDS: usize = 5;
 const ANY_SIZE: &[u8] = b"*";
-const LOWEST_LEVEL_FOR_ANY_SIZE: i64 = 73;
+const LOWEST_LEVEL_FOR_ANY_SIZE: u32 = 73;
 const LARGEST_SIZE_EXCLUSIVE: u64 = 4_294_967_295;
 const NAME_TRAILER: &[u8] = b" (Clam)";
 const COMMENT_MARK: u8 = b'#';
@@ -91,11 +90,9 @@ pub fn read_line<'a>(
     if fields.len() > MOST_FIELDS {
         return Err(MalformedLine::TooManyFields);
     }
-    let lowest_level = fields.get(3).map(|field| leading_integer(field));
-    let highest_level = fields.get(4).map(|field| leading_integer(field));
-    if lowest_level.is_some_and(|lowest| FUNCTIONALITY_LEVEL < lowest)
-        || highest_level.is_some_and(|highest| FUNCTIONALITY_LEVEL > highest)
-    {
+    let lowest_level = fields.get(3).map(|field| leading_number(field));
+    let highest_level = fields.get(4).map(|field| leading_number(field));
+    if outside_the_functionality_level(lowest_level, highest_level) {
         return Ok(ReadLine::OutsideFunctionalityLevel);
     }
     let (hash_field, size_field) = match file.field_order {
@@ -148,7 +145,7 @@ fn text_of_name(name: &[u8]) -> NameText<'_> {
     }
 }
 
-fn read_size(field: &[u8], lowest_level: Option<i64>) -> Result<HashedSize, MalformedLine> {
+fn read_size(field: &[u8], lowest_level: Option<u32>) -> Result<HashedSize, MalformedLine> {
     if field == ANY_SIZE {
         return if lowest_level.is_some_and(|lowest| lowest >= LOWEST_LEVEL_FOR_ANY_SIZE) {
             Ok(HashedSize::Any)

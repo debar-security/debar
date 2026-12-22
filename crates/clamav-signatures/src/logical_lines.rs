@@ -15,6 +15,7 @@ use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset, without_
 use crate::ignore_list::IgnoreList;
 use crate::logical_expression::{MalformedExpression, parse_expression};
 use crate::name_classes::indicator_named;
+use crate::numbers::whole_number;
 use crate::regular_expression_subsignatures::{
     MalformedRegularExpressionSubsignature, ReadRegularExpression, read_regular_expression,
 };
@@ -506,21 +507,8 @@ fn kind_condition(name: &[u8]) -> Option<KindCondition> {
     }
 }
 
-fn atoi_as_unsigned(digits: &[u8]) -> u32 {
-    let value = digits.iter().fold(0u64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit.saturating_sub(b'0')))
-            .min(u64::try_from(i64::MAX).unwrap_or(u64::MAX))
-    });
-    u32::try_from(value & u64::from(u32::MAX)).unwrap_or(u32::MAX)
-}
-
 fn read_number(value: &[u8]) -> Result<u32, MalformedLogicalLine> {
-    if !value.iter().all(u8::is_ascii_digit) {
-        return Err(MalformedLogicalLine::MalformedAttribute);
-    }
-    Ok(atoi_as_unsigned(value))
+    whole_number(value).ok_or(MalformedLogicalLine::MalformedAttribute)
 }
 
 fn read_range(value: &[u8]) -> Result<InclusiveRange, MalformedLogicalLine> {
