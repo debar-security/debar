@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:36:59Z",
+ "generatedAt": "2026-12-22T05:55:24Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -822,8 +822,8 @@
    "counts": {
     "open": 21,
     "closed14d": 1,
-    "active": 2,
-    "waiting": 5
+    "active": 1,
+    "waiting": 6
    },
    "measurement": null,
    "issues": [
@@ -1080,10 +1080,10 @@
      "number": 776,
      "title": "Scan every part of a mail message, or report it as not wholly scanned",
      "url": "https://github.com/debar-security/debar/pull/776",
-     "draft": true,
-     "conflicts": true,
+     "draft": false,
+     "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -1927,9 +1927,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "447f74fbee445ffa73d6eb40eb22ebf40b874872",
-     "committedAt": "2026-12-22T04:19:18Z",
-     "commitsBehindMain": 1,
+     "sha": "ca45dd9a587985214a10c2782e065de4d4b1a45c",
+     "committedAt": "2026-12-22T05:32:42Z",
+     "commitsBehindMain": 0,
      "mainHead": "ca45dd9a587985214a10c2782e065de4d4b1a45c"
     },
     "checks": {
