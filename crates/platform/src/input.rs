@@ -662,7 +662,7 @@ pub fn standard_input() -> io::Result<StandardInput> {
     let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     if is_the_null_device(&file.metadata()?)? {
         return Err(io::Error::other(
-            "standard input is closed or the null device, which the process is given in place of a closed standard input",
+            "standard input is the null device, which the process is given in place of a standard input that is closed or a file open only for writing",
         ));
     }
     Ok(StandardInput(file))

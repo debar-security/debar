@@ -23,8 +23,8 @@ What `debar scan -` does with an object streamed on its standard input, announce
 
 ## Standard Input That Cannot Be Read Gets An Error Record, And Is Never Clean
 
-- Standard input closed, or the null device, when `debar scan -` starts gets an error record of kind `unopenable`, not retryable, with no verdict, and `debar scan -` exits 3.
-- Standard input open only for writing gets an error record of kind `unreadable`, not retryable, with no verdict, and `debar scan -` exits 3.
+- Standard input closed, the null device, or a file open only for writing when `debar scan -` starts gets an error record of kind `unopenable`, not retryable, with no verdict, and `debar scan -` exits 3.
+- Standard input whose reading fails, such as a directory, gets an error record of kind `unreadable`, not retryable, with no verdict, and `debar scan -` exits 3.
 
 ## A Stream That Ends Before Its Announced Length Gets An Error Record Of Kind stream-cut-short, And Is Never Clean
 

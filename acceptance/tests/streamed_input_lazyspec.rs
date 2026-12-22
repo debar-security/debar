@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use acceptance::{
-    CompiledImage, Outcome, compile, release_binaries, scratch_directory, write_file,
+    CompiledImage, Outcome, ScratchDirectory, compile, release_binaries, scratch_directory,
+    write_file,
 };
 use serde_json::Value;
 
@@ -28,15 +29,13 @@ const INCOMPLETE_EXIT: i32 = 2;
 const ERROR_EXIT: i32 = 3;
 const REFUSED_EXIT: i32 = 4;
 
-fn image(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+fn image(test: &str) -> Checked<(ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
     let compiled = compile(&databases, &directory, "streamed")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    Ok((directory, compiled))
 }
 
 fn detected_contents() -> Vec<u8> {
@@ -159,8 +158,8 @@ fn file_size_reached(record: &Value) -> bool {
 #[test]
 fn debar_scan_dash_scans_standard_input_as_one_file_named_stdin() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan - Scans Standard Input As One File Named stdin";
-    let (files, compiled) = image("streamed-input-stdin")?;
-    let as_a_file = files.join("detected");
+    let (directory, compiled) = image("streamed-input-stdin")?;
+    let as_a_file = directory.join("detected");
     write_file(&as_a_file, &detected_contents())?;
 
     let streamed = scanned(
@@ -252,7 +251,7 @@ fn debar_scan_dash_scans_standard_input_as_one_file_named_stdin() -> Checked<()>
 fn a_stream_announced_with_stdin_length_is_scanned_as_exactly_that_many_bytes() -> Checked<()> {
     const REQUIREMENT: &str =
         "A Stream Announced With --stdin-length Is Scanned As Exactly That Many Bytes";
-    let (_, compiled) = image("streamed-input-announced")?;
+    let (_directory, compiled) = image("streamed-input-announced")?;
     let announced = clean_contents();
     let mut stream = announced.clone();
     stream.extend_from_slice(ANYWHERE);
@@ -307,14 +306,15 @@ fn debar_scan_with_standard_input_redirected(image: &Path, redirection: &str) ->
 fn standard_input_that_cannot_be_read_gets_an_error_record_and_is_never_clean() -> Checked<()> {
     const REQUIREMENT: &str =
         "Standard Input That Cannot Be Read Gets An Error Record, And Is Never Clean";
-    let (files, compiled) = image("streamed-input-unreadable")?;
-    let written_only = files.join("written-only");
+    let (directory, compiled) = image("streamed-input-unreadable")?;
+    let written_only = directory.join("written-only");
     write_file(&written_only, &detected_contents())?;
     let open_for_writing = format!("0>>'{}'", written_only.display());
     for (redirection, kind) in [
         ("<&-", "unopenable"),
         ("</dev/null", "unopenable"),
-        (open_for_writing.as_str(), "unreadable"),
+        (open_for_writing.as_str(), "unopenable"),
+        ("</", "unreadable"),
     ] {
         let unread = scanned(
             &mut debar_scan_with_standard_input_redirected(&compiled.image, redirection)?,
@@ -338,7 +338,7 @@ fn standard_input_that_cannot_be_read_gets_an_error_record_and_is_never_clean() 
 fn a_stream_that_ends_before_its_announced_length_gets_an_error_record_of_kind_stream_cut_short()
 -> Checked<()> {
     const REQUIREMENT: &str = "A Stream That Ends Before Its Announced Length Gets An Error Record Of Kind stream-cut-short, And Is Never Clean";
-    let (_, compiled) = image("streamed-input-cut-short")?;
+    let (_directory, compiled) = image("streamed-input-cut-short")?;
     for contents in [detected_contents(), clean_contents()] {
         let announced = contents.len().saturating_add(1000);
         let cut_short = scanned(
@@ -362,7 +362,7 @@ fn a_stream_that_ends_before_its_announced_length_gets_an_error_record_of_kind_s
 fn a_stream_announced_past_what_is_scanned_is_answered_before_any_byte_is_read() -> Checked<()> {
     const REQUIREMENT: &str =
         "A Stream Announced Past What Is Scanned Is Answered Before Any Byte Is Read";
-    let (_, compiled) = image("streamed-input-announced-past")?;
+    let (_directory, compiled) = image("streamed-input-announced-past")?;
 
     let past_the_file_size = scanned(
         debar_scan(&compiled.image)?
