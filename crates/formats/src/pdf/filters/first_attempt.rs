@@ -8,6 +8,7 @@ pub enum Inflation {
     Producing,
     Ended,
     Broken,
+    BrokenPartWay,
     WorkSpent,
 }
 
@@ -53,6 +54,7 @@ pub struct FirstAttempt<I> {
     produced: u64,
     capacity: Capacity,
     finished: Option<StageOutcome>,
+    cut_short_by_damage: bool,
 }
 
 impl<I: Inflater> FirstAttempt<I> {
@@ -67,6 +69,7 @@ impl<I: Inflater> FirstAttempt<I> {
             produced: 0,
             capacity: Capacity::new(limit),
             finished: None,
+            cut_short_by_damage: false,
         }
     }
 
@@ -183,6 +186,10 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.finished
     }
 
+    fn cut_short_by_damage(&self) -> bool {
+        self.cut_short_by_damage
+    }
+
     fn needed_beyond_the_limit(&self) -> Option<u64> {
         self.capacity.needed_beyond_the_limit()
     }
@@ -262,6 +269,10 @@ impl<I: Inflater> FirstAttempt<I> {
                     match inflation {
                         Inflation::Ended => self.ended(attempt, false),
                         Inflation::Broken => self.ended(attempt, true),
+                        Inflation::BrokenPartWay => {
+                            self.ended(attempt, true);
+                            self.cut_short_by_damage = self.finished == Some(StageOutcome::Decoded);
+                        }
                         Inflation::WorkSpent => return Err(InputError::WorkSpent),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {

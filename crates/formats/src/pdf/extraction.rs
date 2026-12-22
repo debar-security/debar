@@ -3,6 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
 use crate::pdf::ciphers::{Deciphering, Decryption};
@@ -105,6 +106,9 @@ impl<'o> Extraction<'_, 'o> {
         let window = window.resuming_at(measured.retry_points);
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             context.charge_noting_any_refusal(needed);
+        }
+        if measured.verdict.cut_short_by_damage {
+            context.reached_silently(Limit::DamagedStructure);
         }
         let layout = layout.filter(|_| {
             matches!(
@@ -598,6 +602,7 @@ fn refused_deciphering() -> Measured {
             scanned: Content::Raw,
             object_stream: None,
             needed_beyond_the_limit: None,
+            cut_short_by_damage: false,
         },
         kept: None,
         retry_points: Vec::new(),

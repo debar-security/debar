@@ -2513,6 +2513,55 @@ fn zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
+const COPIES_FROM_ITS_START: [u8; 7] = [0x4b, 0x4c, 0x4a, 0x06, 0xa2, 0x2a, 0x00];
+const COPIES_FROM_BEFORE_ITS_START: [u8; 6] = [0x4b, 0x4c, 0x02, 0xa2, 0x2a, 0x00];
+const RESERVED_BLOCK: &[u8] = &[0b111];
+const LAST_EMPTY_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+
+fn gzip_member(deflated: &[u8], as_decoded: &[u8]) -> Checked<Vec<u8>> {
+    const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut check = flate2::Crc::new();
+    check.update(as_decoded);
+    Ok([
+        &HEADER,
+        deflated,
+        &check.sum().to_le_bytes(),
+        &u32::try_from(as_decoded.len())?.to_le_bytes(),
+    ]
+    .concat())
+}
+
+fn zlib_of_a_stored_block(contents: &[u8], then: &[u8]) -> Checked<Vec<u8>> {
+    const ADLER_MODULUS: u32 = 65_521;
+    let length = u16::try_from(contents.len())?;
+    let (low, high) = contents.iter().fold((1u32, 0u32), |(low, high), byte| {
+        let low = low.saturating_add(u32::from(*byte)) % ADLER_MODULUS;
+        (low, high.saturating_add(low) % ADLER_MODULUS)
+    });
+    Ok([
+        &[0x78, 0x01, 0],
+        &length.to_le_bytes()[..],
+        &(!length).to_le_bytes(),
+        contents,
+        then,
+        &(high << 16 | low).to_be_bytes(),
+    ]
+    .concat())
+}
+
+fn pdf_with_a_flate_stream(stream: &[u8]) -> Vec<u8> {
+    [
+        format!(
+            "%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode /Length {}>>\nstream\n",
+            stream.len()
+        )
+        .as_bytes(),
+        stream,
+        b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    ]
+    .concat()
+}
+
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     let seven_zip = seven_zip_archive(&Archive::new(
@@ -2565,6 +2614,16 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
             name: "gzip-file-cut-short",
             damaged: cut_short_by(gzip.clone(), GZIP_LENGTH_BYTES),
             whole: gzip,
+        },
+        DamagedAndWhole {
+            name: "gzip-file-copying-from-before-its-start",
+            damaged: gzip_member(&COPIES_FROM_BEFORE_ITS_START, b"ab\0abz")?,
+            whole: gzip_member(&COPIES_FROM_ITS_START, b"abcabcz")?,
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-damaged-part-way",
+            damaged: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, RESERVED_BLOCK)?),
+            whole: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?),
         },
         DamagedAndWhole {
             name: "bzip2-file-cut-short",
@@ -2658,6 +2717,13 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     for (name, contents) in files_carrying_a_bare_7z_signature() {
         whole.extend(alone_and_inside_a_zip(name, &contents));
     }
+    whole.extend(alone_and_inside_a_zip(
+        "pdf-whose-flate-stream-fails-only-its-check",
+        &pdf_with_a_flate_stream(&with_its_last_byte_flipped(zlib_of_a_stored_block(
+            &clean_contents(),
+            LAST_EMPTY_BLOCK,
+        )?)),
+    ));
     whole.push((
         "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-end".to_owned(),
         text_carrying_a_7z_signature_whose_start_header_fails_its_check(

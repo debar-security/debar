@@ -39,6 +39,7 @@ pub struct StageReport {
     pub outcome: StageOutcome,
     pub produced: u64,
     pub needed_beyond_the_limit: Option<u64>,
+    pub cut_short_by_damage: bool,
 }
 
 impl StageReport {
@@ -46,6 +47,7 @@ impl StageReport {
         outcome: StageOutcome::Failed,
         produced: 0,
         needed_beyond_the_limit: None,
+        cut_short_by_damage: false,
     };
 }
 
@@ -61,6 +63,10 @@ pub trait Decoder {
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {
         None
+    }
+
+    fn cut_short_by_damage(&self) -> bool {
+        false
     }
 
     fn read_again_from(&mut self) -> Option<u64> {
@@ -317,6 +323,7 @@ impl FilterStage<'_> {
             outcome,
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
+            cut_short_by_damage: self.decoder.cut_short_by_damage(),
         });
         self.pending.clear();
         while !self.upstream_finished {
@@ -673,6 +680,7 @@ mod tests {
                 outcome: StageOutcome::Decoded,
                 produced: u64::try_from(layer.len()).unwrap(),
                 needed_beyond_the_limit: None,
+                cut_short_by_damage: false,
             })
             .collect();
         assert_eq!(reports, produced_once);
