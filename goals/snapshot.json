@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:31:19Z",
+ "generatedAt": "2026-12-22T05:33:00Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -187,12 +187,12 @@
    ],
    "gaps": [],
    "label": "goal: Detection: PDF",
-   "state": "waiting",
+   "state": "not-started",
    "counts": {
-    "open": 6,
-    "closed14d": 0,
+    "open": 4,
+    "closed14d": 1,
     "active": 0,
-    "waiting": 2
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -227,27 +227,6 @@
      "pr": null
     },
     {
-     "number": 749,
-     "title": "Encrypted PDFs that open with an empty password are matched as ciphertext",
-     "url": "https://github.com/debar-security/debar/issues/749",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 758,
-      "title": "Scan encrypted PDFs that open with an empty password as their decrypted content",
-      "url": "https://github.com/debar-security/debar/pull/758",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pass"
-      }
-     }
-    },
-    {
      "number": 756,
      "title": "A /Crypt stream filter in a decryptable PDF is not applied as the reference applies it",
      "url": "https://github.com/debar-security/debar/issues/756",
@@ -256,22 +235,19 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 749,
+     "title": "Encrypted PDFs that open with an empty password are matched as ciphertext",
+     "url": "https://github.com/debar-security/debar/issues/749",
+     "state": "closed",
+     "closedAt": "2026-12-22T05:32:44Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 784,
-     "title": "Scan encrypted PDFs that open without a password, and objects streamed on standard input",
-     "url": "https://github.com/debar-security/debar/pull/784",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pass",
-      "harness": "pass"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-archives",
@@ -565,7 +541,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -864,7 +840,7 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -885,7 +861,7 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -986,7 +962,7 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1141,10 +1117,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 35,
+    "open": 34,
     "closed14d": 1,
     "active": 9,
-    "waiting": 2
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -1384,7 +1360,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1405,7 +1381,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1468,9 +1444,20 @@
      "url": "https://github.com/debar-security/debar/issues/770",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 783,
+      "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
+      "url": "https://github.com/debar-security/debar/pull/783",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 782,
@@ -1478,9 +1465,20 @@
      "url": "https://github.com/debar-security/debar/issues/782",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 783,
+      "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
+      "url": "https://github.com/debar-security/debar/pull/783",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 672,
@@ -1540,18 +1538,6 @@
       "ci": "fail",
       "review": "none",
       "harness": "none"
-     }
-    },
-    {
-     "number": 783,
-     "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
-     "url": "https://github.com/debar-security/debar/pull/783",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pending",
-      "harness": "pending"
      }
     }
    ]
@@ -1941,10 +1927,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "d8ff8ddbf4e29f87154b3bdec655fd4b63572aa2",
-     "committedAt": "2026-12-22T03:41:28Z",
-     "commitsBehindMain": 0,
-     "mainHead": "d8ff8ddbf4e29f87154b3bdec655fd4b63572aa2"
+     "sha": "447f74fbee445ffa73d6eb40eb22ebf40b874872",
+     "committedAt": "2026-12-22T04:19:18Z",
+     "commitsBehindMain": 1,
+     "mainHead": "ca45dd9a587985214a10c2782e065de4d4b1a45c"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -1969,10 +1955,10 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 7,
     "closed14d": 2,
-    "active": 3,
-    "waiting": 1
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1992,10 +1978,10 @@
      "url": "https://github.com/debar-security/debar/issues/692",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "Open",
      "claim": {
       "branch": "scan-standard-input",
-      "stale": false
+      "stale": true
      },
      "pr": null
     },
@@ -2012,7 +1998,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2092,20 +2078,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 699,
-     "title": "Scan an object streamed on standard input with debar scan -",
-     "url": "https://github.com/debar-security/debar/pull/699",
-     "draft": false,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "pass",
-      "harness": "none"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "update-swap",
@@ -2636,5 +2609,7 @@
    }
   }
  ],
- "problems": []
+ "problems": [
+  "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed"
+ ]
 }
