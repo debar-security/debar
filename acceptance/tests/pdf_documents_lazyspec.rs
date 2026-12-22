@@ -5,17 +5,23 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
+    native_verdict, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+
+#[path = "builders/encrypted_pdf.rs"]
+mod encrypted_pdf;
+
+use encrypted_pdf::{Ending, Handler, Part, Stored, encrypted_pdf, pdf_with_a_security_handler};
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
@@ -486,4 +492,215 @@ fn an_object_refused_by_a_limit_ends_the_scan_of_a_pdfs_objects() {
 
     assert!(holding(&refused, &later).is_none(), "{REQUIREMENT}");
     assert!(holding(&admitted, &later).is_some(), "{REQUIREMENT}");
+}
+
+#[test]
+fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
+    const REQUIREMENT: &str =
+        "An Encrypted PDF That Opens With An Empty Password Is Scanned Decrypted";
+    let (directory, compiled) = databases("pdf-encrypted");
+    let content = b"BT /F1 12 Tf (hello pdf page) Tj ET\n";
+    let flated = text_holding(STREAM_BODY, "an encrypted flate stream");
+    let unfiltered = text_holding(STREAM_BODY, "an encrypted stream with no filter");
+    let parts = |content: &[u8], flated: &[u8], unfiltered: &[u8], script: &[u8]| {
+        vec![
+            (
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (String::new(), Some("/Filter /FlateDecode"), zlib(content)),
+            (String::new(), Some("/Filter /FlateDecode"), zlib(flated)),
+            (String::new(), Some("/Type /XObject"), unfiltered.to_vec()),
+            (String::new(), None, script.to_vec()),
+        ]
+    };
+    let quiet = text_holding(b"nothing to find", "a quiet stream");
+    let document = |handler: Handler, password: &[u8], literal: bool, probes: bool| {
+        let built = if probes {
+            parts(
+                content,
+                &flated,
+                &unfiltered,
+                b"var body = 'PDFSCRIPTBODY'; (x)",
+            )
+        } else {
+            parts(
+                b"BT (a quiet page) Tj ET\n",
+                &quiet,
+                &quiet,
+                b"var quiet = 1;",
+            )
+        };
+        let objects: Vec<Part<'_>> = built
+            .iter()
+            .map(|(plain, stream, data)| match stream {
+                Some(dictionary) => Part::Stream { dictionary, data },
+                None if plain.is_empty() && literal => Part::LiteralScript(data),
+                None if plain.is_empty() => Part::Script(data),
+                None => Part::Plain(plain.as_bytes()),
+            })
+            .collect();
+        encrypted_pdf(handler, password, &objects)
+    };
+
+    for handler in [
+        Handler::Rc4OfRevision2,
+        Handler::Rc4OfRevision3,
+        Handler::AesOfRevision4,
+        Handler::AesOfRevision5,
+        Handler::AesOfRevision6,
+    ] {
+        for literal in [false, true] {
+            let pdf = document(handler, b"", literal, true);
+            let found = objects(&directory, &compiled.image, &pdf, &[]);
+            let case = format!("{REQUIREMENT}: {handler:?}, literal script {literal}");
+            let decoded = holding(&found, &flated).expect(&case);
+            assert_eq!(detections(decoded), ["Test.Stream.UNOFFICIAL"], "{case}");
+            assert!(holding(&found, content).is_some(), "{case}");
+            assert!(holding(&found, &unfiltered).is_none(), "{case}");
+            let all = all_detections(&found);
+            assert!(
+                all.contains(&"Test.PageText.UNOFFICIAL".to_owned()),
+                "{case}: {all:?}"
+            );
+            assert!(
+                all.contains(&"Test.Script.UNOFFICIAL".to_owned()),
+                "{case}: {all:?}"
+            );
+        }
+        let clean = document(handler, b"", false, false);
+        let input = directory.join("clean.pdf");
+        write_file(&input, &clean).unwrap();
+        let native = native_verdict(&compiled.image, &input).unwrap();
+        assert_eq!(native.verdict, "clean", "{REQUIREMENT}: {handler:?}");
+        assert!(native.not_scanned.is_empty(), "{REQUIREMENT}: {handler:?}");
+    }
+
+    let locked = document(Handler::AesOfRevision4, b"secret", false, true);
+    let found = objects(&directory, &compiled.image, &locked, &[]);
+    assert!(holding(&found, &flated).is_none(), "{REQUIREMENT}");
+    let input = directory.join("locked.pdf");
+    write_file(&input, &locked).unwrap();
+    let native = native_verdict(&compiled.image, &input).unwrap();
+    assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
+    assert_eq!(native.not_scanned, ["encrypted-document"], "{REQUIREMENT}");
+
+    without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+}
+
+fn without_a_trailer_read_nothing_is_deciphered(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    flated: &[u8],
+) {
+    let flated_stream = zlib(flated);
+    let without_a_trailer_read = [
+        Part::Plain(b"<< /Type /Catalog >>"),
+        Part::Stream {
+            dictionary: "/Filter /FlateDecode",
+            data: &flated_stream,
+        },
+    ];
+    for (stored, decoded_found) in [(Stored::Enciphered, false), (Stored::InTheClear, true)] {
+        let pdf = pdf_with_a_security_handler(
+            Handler::Rc4OfRevision2,
+            b"",
+            &without_a_trailer_read,
+            stored,
+            Ending::NoEndOfFileMark,
+        );
+        let found = objects(directory, image, &pdf, &[]);
+        assert_eq!(
+            holding(&found, flated).is_some(),
+            decoded_found,
+            "{requirement}: {stored:?} with no %%EOF"
+        );
+    }
+}
+
+#[test]
+fn an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_little_is_held() {
+    const MEMBERS: usize = 12;
+    const LINES_OF_A_MEMBER: usize = 10_000;
+    let directory = scratch_directory("pdf-encrypted-read-again").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut members = String::new();
+    let mut offsets = String::new();
+    let mut hashes = String::new();
+    for member in 0..MEMBERS {
+        let padding: String = (0..LINES_OF_A_MEMBER).fold(String::new(), |mut lines, line| {
+            write!(lines, "{member} {line};").unwrap();
+            lines
+        });
+        let body = format!("<</OpenAction [{} 0 R] /Note ({padding})>>\n", 500 + member);
+        write!(offsets, "{} {} ", 1_000 + member, members.len()).unwrap();
+        writeln!(
+            hashes,
+            "{}:{}:Test.Member{member:02}",
+            sha256(body.as_bytes()),
+            body.len()
+        )
+        .unwrap();
+        members.push_str(&body);
+    }
+    write!(offsets, "{} {} ", 1_000 + MEMBERS, members.len()).unwrap();
+    members.push_str("<</Type /Filler>>");
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("members.hsb"), hashes.as_bytes()).unwrap();
+    let image = compile(&databases, &directory, "loose").unwrap().image;
+    let every_member: Vec<String> = (0..MEMBERS)
+        .map(|member| format!("Test.Member{member:02}.UNOFFICIAL"))
+        .collect();
+    let plain = format!("{offsets}{members}").into_bytes();
+    let unfiltered = format!("/Type/ObjStm /N {} /First {}", MEMBERS + 1, offsets.len());
+    let partly_decoded = format!("{unfiltered} /Filter [/FlateDecode /JPXDecode]");
+    let flated = zlib(&plain);
+    let input = directory.join("input.pdf");
+
+    for handler in [
+        Handler::Rc4OfRevision3,
+        Handler::AesOfRevision4,
+        Handler::AesOfRevision6,
+    ] {
+        for (dictionary, data) in [(&unfiltered, &plain), (&partly_decoded, &flated)] {
+            let pdf = encrypted_pdf(handler, b"", &[Part::Stream { dictionary, data }]);
+            write_file(&input, &pdf).unwrap();
+            for (produced, reading) in [("unbounded", "unbounded"), ("0B", "64KiB")] {
+                let scanned = native_scan(
+                    &image,
+                    &[
+                        "--matching.every-match=true",
+                        &format!("--memory.produced-bytes={produced}"),
+                        &format!("--memory.regenerated-reading={reading}"),
+                    ],
+                    &input,
+                )
+                .unwrap();
+                let mut found: Vec<String> = scanned["detections"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|detection| detection["name"].as_str().unwrap().to_owned())
+                    .collect();
+                found.sort();
+                assert_eq!(
+                    found, every_member,
+                    "{handler:?}, {dictionary}, holding {produced} and {reading}: {scanned}"
+                );
+            }
+        }
+    }
 }

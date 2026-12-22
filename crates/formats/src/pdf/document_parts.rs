@@ -7,6 +7,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
@@ -15,6 +16,7 @@ use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Mark, ObjectTable, find_objects};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
 
 const HEADER: &[u8] = b"%PDF-";
@@ -34,6 +36,7 @@ pub struct OpenDocument<'o> {
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
     encrypted: bool,
+    decryption: Option<Decryption>,
     next: usize,
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
@@ -56,7 +59,7 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
                     let walk_memory = context.regenerated_reading().clone();
                     if let Some(open) = open(&object, encryption_wanted, &walk_memory)? {
-                        let encrypted = open.encrypted;
+                        let encrypted = open.encrypted && open.decryption.is_none();
                         *self = Self::Open(Box::new(open));
                         if encrypted {
                             return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
@@ -136,6 +139,7 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
+    let decryption = decryption(&document, &table, &object.work())?;
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
@@ -144,6 +148,7 @@ fn open<'o>(
         streams: ObjectStreams::within(walk_memory),
         signs,
         encrypted,
+        decryption,
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
@@ -183,6 +188,7 @@ impl<'o> OpenDocument<'o> {
                 table: &mut self.table,
                 streams: &mut self.streams,
                 signs: &mut self.signs,
+                decryption: self.decryption.as_ref(),
             }
             .extract(index, context);
             self.name_refused_walk_state(context);

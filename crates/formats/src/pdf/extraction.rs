@@ -5,9 +5,12 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 use crate::context::ModuleContext;
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
+use crate::pdf::ciphers::{Deciphering, Decryption};
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::filter_chain::{Content, Keeping, StreamWindow, measure};
-use crate::pdf::javascript::scripts_written;
+use crate::pdf::filter_chain::{
+    ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
+};
+use crate::pdf::javascript::{ScriptStrings, scripts_written};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
@@ -18,6 +21,8 @@ use crate::pdf::page_text::PageTextOf;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
 use crate::pulled::{Pull, PullFactory, Reading, WindowSource, pull_into};
+
+const CROSS_REFERENCE_STREAM_NAME: &[u8] = b"/XRef";
 
 const DUMPED_FOR: [Mark; 9] = [
     Mark::Contents,
@@ -51,6 +56,7 @@ pub struct Extraction<'d, 'o> {
     pub table: &'d mut ObjectTable,
     pub streams: &'d mut ObjectStreams<'o>,
     pub signs: &'d mut DocumentSigns,
+    pub decryption: Option<&'d Decryption>,
 }
 
 impl<'o> Extraction<'_, 'o> {
@@ -94,7 +100,8 @@ impl<'o> Extraction<'_, 'o> {
         } else {
             Keeping::APart
         };
-        let measured = measure(&window, filters, &mut keeping, context)?;
+        let (window, measured) =
+            self.deciphered_and_measured(window, object, dictionary_length, &mut keeping, context)?;
         let window = window.resuming_at(measured.retry_points);
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             context.charge_noting_any_refusal(needed);
@@ -113,17 +120,7 @@ impl<'o> Extraction<'_, 'o> {
             }
             Content::Raw => {
                 if let Some(layout) = layout {
-                    self.streams.add_in_the_document(
-                        self.document.object(),
-                        window.offset,
-                        window.length,
-                        layout,
-                        &mut FoundObjects {
-                            table: self.table,
-                            signs: self.signs,
-                            work: context.work(),
-                        },
-                    )?;
+                    self.raw_object_stream(&window, layout, context)?;
                 }
                 if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
@@ -165,6 +162,41 @@ impl<'o> Extraction<'_, 'o> {
                     })
             }
         })
+    }
+
+    fn raw_object_stream(
+        &mut self,
+        window: &StreamWindow<'o>,
+        layout: ObjectStreamLayout,
+        context: &ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let mut found = FoundObjects {
+            table: self.table,
+            signs: self.signs,
+            work: context.work(),
+        };
+        if window.is_deciphered() {
+            let deciphered = deciphered_length(window)?;
+            self.streams.add_decoded_again(
+                DecodedAgain::new(
+                    window.clone(),
+                    &[],
+                    deciphered,
+                    context.regenerated_reading(),
+                ),
+                layout,
+                &mut found,
+            )?;
+        } else {
+            self.streams.add_in_the_document(
+                self.document.object(),
+                window.offset,
+                window.length,
+                layout,
+                &mut found,
+            )?;
+        }
+        Ok(())
     }
 
     fn object_stream_decoded(
@@ -219,6 +251,52 @@ impl<'o> Extraction<'_, 'o> {
         Ok(Some(part))
     }
 
+    fn deciphered_and_measured(
+        &self,
+        window: StreamWindow<'o>,
+        object: &PdfObject,
+        dictionary_length: u64,
+        keeping: &mut Keeping,
+        context: &ModuleContext,
+    ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
+        let filters = object.filters.as_slice();
+        let window = match self.stream_deciphering(object, dictionary_length) {
+            Deciphering::Copied => window,
+            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
+            Deciphering::Refused => return Ok((window, refused_deciphering())),
+        };
+        let measured = measure(&window, filters, keeping, context)?;
+        Ok((window, measured))
+    }
+
+    fn stream_deciphering(&self, object: &PdfObject, dictionary_length: u64) -> Deciphering {
+        let Some(decryption) = self.decryption else {
+            return Deciphering::Copied;
+        };
+        let names_a_cross_reference_stream = self
+            .document
+            .find(
+                CROSS_REFERENCE_STREAM_NAME,
+                object.start,
+                object.start.saturating_add(dictionary_length),
+            )
+            .is_some();
+        if object.marks.has(Mark::Crypt) || names_a_cross_reference_stream {
+            return Deciphering::Copied;
+        }
+        decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
+    }
+
+    fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
+        self.decryption
+            .map_or(ScriptStrings::AsStored, |decryption| {
+                ScriptStrings::Decrypted(
+                    decryption.of_a_string(object.id),
+                    self.document.object().work(),
+                )
+            })
+    }
+
     fn stream_length(
         &self,
         index: usize,
@@ -267,6 +345,7 @@ impl<'o> Extraction<'_, 'o> {
         let mut production = context.produce()?;
         let most_written = context.most_written_before_admission();
         let work = context.work();
+        let strings = self.script_strings(object);
         let mut admitting = |so_far: u64| context.admit(so_far).is_ok();
         let length = match object.home {
             Home::Document => scripts_written(
@@ -276,6 +355,7 @@ impl<'o> Extraction<'_, 'o> {
                 &mut admitting,
                 production.as_mut(),
                 most_written,
+                &strings,
             )?,
             Home::ObjectStream(stream) => {
                 match self
@@ -290,6 +370,7 @@ impl<'o> Extraction<'_, 'o> {
                         &mut admitting,
                         production.as_mut(),
                         most_written,
+                        &strings,
                     )?,
                     Some(MemberText::DecodedAgain(member)) => {
                         let member_length = member.length();
@@ -301,13 +382,14 @@ impl<'o> Extraction<'_, 'o> {
                             &mut admitting,
                             production.as_mut(),
                             most_written,
+                            &strings,
                         )?;
                         text.take_failure()?;
                         written
                     }
                     Some(MemberText::Kept(member)) => {
                         let member_length = member.length();
-                        let text = DocumentBytes::new(Object::kept(member, work));
+                        let text = DocumentBytes::new(Object::kept(member, work.clone()));
                         let written = scripts_written(
                             &text,
                             0,
@@ -315,6 +397,7 @@ impl<'o> Extraction<'_, 'o> {
                             &mut admitting,
                             production.as_mut(),
                             most_written,
+                            &strings,
                         )?;
                         text.take_failure()?;
                         written
@@ -507,4 +590,16 @@ struct DecodedObjectStream<'w, 'o> {
     through_filters: &'w [Filter],
     length: u64,
     layout: ObjectStreamLayout,
+}
+
+fn refused_deciphering() -> Measured {
+    Measured {
+        verdict: ChainVerdict {
+            scanned: Content::Raw,
+            object_stream: None,
+            needed_beyond_the_limit: None,
+        },
+        kept: None,
+        retry_points: Vec::new(),
+    }
 }
