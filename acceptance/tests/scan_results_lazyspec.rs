@@ -1157,12 +1157,65 @@ fn unopened_type_rules() -> Checked<String> {
     Ok(rules)
 }
 
-fn workbook_with_a_macro_sheet() -> Vec<u8> {
-    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0];
-    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x01, 0x01, 0x00]);
+const WORKSHEET: u8 = 0;
+const MACRO_SHEET: u8 = 1;
+
+fn workbook_with_a_sheet(kind: u8) -> Vec<u8> {
+    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x05, 0x05, 0x00, 0, 0, 0, 0];
+    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, kind, 0x01, b'S']);
     stream.extend_from_slice(&[0x0a, 0x00, 0x00, 0x00]);
-    stream.extend_from_slice(&clean_contents());
     stream
+}
+
+fn workbook_with_a_sheet_and_a_drawing_group(kind: u8) -> Vec<u8> {
+    let mut stream = workbook_with_a_sheet(kind);
+    stream.extend_from_slice(&[0xeb, 0x00, 0x08, 0x00, 0x0f, 0x00, 0x00, 0xf0, 0, 0, 0, 0]);
+    stream
+}
+
+fn macro_sheets_left_unlisted() -> Vec<LeftUnopened> {
+    let book = Node::stream("Book", &workbook_with_a_sheet(MACRO_SHEET));
+    [
+        ("macro-sheet-in-a-book", vec![book.clone()]),
+        (
+            "macro-sheet-in-a-book-in-capitals",
+            vec![Node::stream("BOOK", &workbook_with_a_sheet(MACRO_SHEET))],
+        ),
+        (
+            "macro-sheet-in-a-book-after-a-clean-workbook",
+            vec![
+                Node::stream("Workbook", &workbook_with_a_sheet(WORKSHEET)),
+                book.clone(),
+            ],
+        ),
+        (
+            "macro-sheet-in-a-book-before-a-clean-workbook",
+            vec![
+                book.clone(),
+                Node::stream("Workbook", &workbook_with_a_sheet(WORKSHEET)),
+            ],
+        ),
+        (
+            "macro-sheet-in-a-book-after-a-workbook-with-its-own-and-a-drawing-group",
+            vec![
+                Node::stream(
+                    "Workbook",
+                    &workbook_with_a_sheet_and_a_drawing_group(MACRO_SHEET),
+                ),
+                book,
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(name, streams)| {
+        left(
+            name,
+            ole2_document(&streams),
+            "excel-4-macro-sheet",
+            "not-built",
+        )
+    })
+    .collect()
 }
 
 struct LeftUnopened {
@@ -1392,13 +1445,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         "encrypted-document",
         "encrypted",
     ));
-    files.push(left(
-        "excel-4-macro-sheet",
-        ole2_document(&[Node::stream("Workbook", &workbook_with_a_macro_sheet())]),
-        "excel-4-macro-sheet",
-        "not-built",
-    ));
     files.extend(ole2_documents_left_encrypted());
+    files.extend(macro_sheets_left_unlisted());
     files.extend(content_found_by_modules_and_at_offsets());
     Ok(files)
 }

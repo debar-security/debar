@@ -71,3 +71,16 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - What one read of a project counts against the scan time limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
 - Such a project, read by the reference scanner within its scan time limit, is matched within the same limit, however many triggered expressions read its text again.
+
+## An Excel Workbook's Macro Sheet Is Matched As Its Record Listing
+
+- In a document whose `Workbook` or `Book` stream names an Excel 4 macro sheet or holds a drawing group, each `Workbook` stream is written out as a listing: a header line, then one line per record giving its type, length and name, with the cell, formula, name, sheet or string it holds.
+- What is matched is the header line and the record lines up to their last whole 4,096 bytes.
+- The listing is matched as a script; its detections are reported on the document, and it is not an object of its own.
+- A `Workbook` stream holding a record longer than 8,228 bytes, a record cut short, or a drawing group whose records add up to zero bytes or to more than 1 GiB gives no listing and no pictures, and names `damaged-structure` among the limits reached.
+- A `Book` stream is never listed.
+
+## The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own
+
+- Each EMF, WMF, PICT, JPEG, PNG, DIB or TIFF picture in the drawing group of a listed `Workbook` stream is an object one level below the document, typed from its bytes.
+- A picture's bytes start after its record's header and fixed fields and run for the record's stated length counted from there, as far as the drawing group's bytes go.
