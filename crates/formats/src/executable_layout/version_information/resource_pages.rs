@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -13,7 +13,7 @@ const KEY_RECORD_BYTES: u64 = 8;
 pub struct ResourcePages<'o> {
     object: &'o dyn ObjectBytes,
     work: &'o WorkMeter,
-    pages: HashMap<u64, Vec<u8>>,
+    pages: BTreeMap<u64, Vec<u8>>,
 }
 
 impl<'o> ResourcePages<'o> {
@@ -21,7 +21,7 @@ impl<'o> ResourcePages<'o> {
         Self {
             object,
             work,
-            pages: HashMap::new(),
+            pages: BTreeMap::new(),
         }
     }
 

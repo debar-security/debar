@@ -7,8 +7,10 @@
 
 #[path = "builders/upx_packed.rs"]
 mod upx_packed;
+#[path = "builders/upx_packed_wide.rs"]
+mod upx_packed_wide;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -16,13 +18,17 @@ use serde_json::{Value, json};
 use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
-    peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
+    CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
+    native_verdict, peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
     Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed,
     lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, nrv2b_with_a_run,
     unpacked_program,
+};
+use upx_packed_wide::{
+    CALLS_JUMPS_AND_CONDITIONAL_JUMPS, ProgramSection, UNPACKED_AT, WideMethod, WideUpxPacked,
+    filtered_operand,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n\
@@ -55,7 +61,7 @@ fn databases(
     test: &str,
     whole_image: Option<(usize, &str)>,
     switches: Option<&[u8]>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -582,7 +588,7 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
                 ..rebuilt()
             },
         ),
-        ("64-bit", wide),
+        ("64-bit, without UPX's pack header", wide),
         (
             "room no larger than the packed data",
             room_no_larger_than_the_packed_data,
@@ -1303,7 +1309,7 @@ fn unpacking_holds_only_the_packed_data_and_its_working_image(requirement: &str)
         + 8192
         + u64::from(executable.packed_data_length());
     let (directory, compiled) = databases("upx-peak-heap", None, None);
-    let (_, switched_off) = databases("upx-peak-heap-off", None, Some(UPX_UNPACKING_OFF));
+    let (_scratch, switched_off) = databases("upx-peak-heap-off", None, Some(UPX_UNPACKING_OFF));
     let input = directory.join("long-run");
     write_file(&input, &executable.bytes()).unwrap();
     let unpacking = peak_heap_bytes_to_scan(&compiled.image, &input, &directory).unwrap();
@@ -1401,7 +1407,7 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
     );
 }
 
-fn databases_typing_zip(test: &str) -> (PathBuf, CompiledImage) {
+fn databases_typing_zip(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1767,5 +1773,196 @@ fn an_lzma_stub_declaring_no_output_needs_no_room_for_the_lzma_decoder() {
         (&unpacked["limits"], &unpacked["verdict"]),
         (&json!([]), &json!("StrongIndicator")),
         "{unpacked}"
+    );
+}
+
+const IN_THE_UNPACKED_PROGRAM: &str = "Test.InTheUnpackedProgram";
+const REPORTED_IN_THE_UNPACKED_PROGRAM: &str = "Test.InTheUnpackedProgram.UNOFFICIAL";
+const CALL_TARGET: u32 = 0x0000_0123;
+const CONDITIONAL_JUMP_TARGET: u32 = 0x0000_0456;
+
+fn program_code() -> (Vec<u8>, Vec<u8>) {
+    let mut code = b"code of the 64-bit program ".repeat(6);
+    code.extend_from_slice(UNPACKED_MARKER);
+    let mut restored = code.clone();
+    code.push(0xe8);
+    code.extend(filtered_operand(code.len(), CALL_TARGET));
+    code.extend([0x0f, 0x85]);
+    code.extend(filtered_operand(code.len(), CONDITIONAL_JUMP_TARGET));
+    restored.push(0xe8);
+    restored.extend(CALL_TARGET.to_le_bytes());
+    restored.extend([0x0f, 0x85]);
+    restored.extend(CONDITIONAL_JUMP_TARGET.to_le_bytes());
+    code.extend(b"more code of the program ".repeat(30));
+    (code, restored)
+}
+
+fn wide_packed(method: WideMethod) -> WideUpxPacked {
+    let (code, _) = program_code();
+    WideUpxPacked {
+        method,
+        filter: CALLS_JUMPS_AND_CONDITIONAL_JUMPS,
+        code_length: u32::try_from(code.len()).unwrap(),
+        sections: vec![
+            ProgramSection {
+                address: UNPACKED_AT,
+                size_in_memory: 0x900,
+                bytes: code,
+            },
+            ProgramSection {
+                address: UNPACKED_AT + 0x1000,
+                size_in_memory: 0x300,
+                bytes: b"data of the 64-bit program, ".repeat(20),
+            },
+        ],
+        packed_replaced_by: None,
+        stored_magic: 0x20b,
+        section_listed_past_the_data: false,
+    }
+}
+
+fn wide_databases(test: &str, switches: Option<&[u8]>) -> (ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    let (_, restored) = program_code();
+    write_file(
+        &databases.join("local.ndb"),
+        format!(
+            "{IN_THE_UNPACKED_PROGRAM}:0:*:{}\n",
+            lowercase_hex(&restored[restored.len() - UNPACKED_MARKER.len() - 11..])
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    if let Some(switches) = switches {
+        write_file(&databases.join("daily.cfg"), switches).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    lowercase_hex(&sha2::Sha256::digest(bytes))
+}
+
+#[test]
+fn a_upx_packed_64_bit_windows_executable_is_unpacked_only_as_unproved_extra_content() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed 64-Bit Windows Executable Is Unpacked Only As Unproved Extra Content";
+    let (directory, compiled) = wide_databases("upx-wide", None);
+    let input = directory.join("input");
+    for (case, method) in [
+        ("NRV2B", WideMethod::Nrv(NrvStream::TwoB)),
+        ("NRV2D", WideMethod::Nrv(NrvStream::TwoD)),
+        ("NRV2E", WideMethod::Nrv(NrvStream::TwoE)),
+        ("LZMA", WideMethod::Lzma),
+    ] {
+        let packed = wide_packed(method);
+        let file = packed.bytes();
+        let scanned = objects(&directory, &compiled.image, &file, &[]);
+        assert_eq!(scanned.len(), 1, "{REQUIREMENT}: {case}: {scanned:?}");
+        assert_eq!(
+            scanned[0]["limits"],
+            json!(["not-built"]),
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(detections(&scanned[0]).is_empty(), "{REQUIREMENT}: {case}");
+        write_file(&input, &file).unwrap();
+        assert_eq!(
+            native_verdict(&compiled.image, &input).unwrap().verdict,
+            json!("incomplete"),
+            "{REQUIREMENT}: {case}"
+        );
+
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &file,
+            &["--unproved-extra-content"],
+        );
+        let unpacked = the_unpacked_image(REQUIREMENT, &found);
+        assert_eq!(unpacked["parent"], found[0]["id"], "{REQUIREMENT}: {case}");
+        assert_eq!(unpacked["type"], "CL_TYPE_MSEXE", "{REQUIREMENT}: {case}");
+        assert_eq!(
+            detections(&unpacked),
+            [REPORTED_IN_THE_UNPACKED_PROGRAM],
+            "{REQUIREMENT}: {case}: the calls and jumps hold their own targets again"
+        );
+        assert_eq!(
+            unpacked["sha256"],
+            json!(sha256_hex(&packed.expected_image(&file))),
+            "{REQUIREMENT}: {case}: laid out at its addresses in memory"
+        );
+    }
+    wide_damage_names_damaged_structure(REQUIREMENT, &directory, &compiled.image);
+    wide_switched_off_names_the_packed_image(REQUIREMENT);
+}
+
+fn wide_damage_names_damaged_structure(requirement: &str, directory: &Path, image: &Path) {
+    for (case, packed) in [
+        (
+            "data that does not decode",
+            WideUpxPacked {
+                packed_replaced_by: Some(vec![0xff; 0x400]),
+                ..wide_packed(WideMethod::Nrv(NrvStream::TwoB))
+            },
+        ),
+        (
+            "a stored header that is not a 64-bit program's",
+            WideUpxPacked {
+                stored_magic: 0x10b,
+                ..wide_packed(WideMethod::Nrv(NrvStream::TwoB))
+            },
+        ),
+        (
+            "a section outside the decoded data",
+            WideUpxPacked {
+                section_listed_past_the_data: true,
+                ..wide_packed(WideMethod::Lzma)
+            },
+        ),
+        (
+            "a filter UPX does not write for 64-bit executables",
+            WideUpxPacked {
+                filter: 0x26,
+                ..wide_packed(WideMethod::Nrv(NrvStream::TwoB))
+            },
+        ),
+    ] {
+        let found = objects(
+            directory,
+            image,
+            &packed.bytes(),
+            &["--unproved-extra-content"],
+        );
+        assert_eq!(found.len(), 1, "{requirement}: {case}: {found:?}");
+        assert_eq!(
+            found[0]["limits"],
+            json!(["not-built", "damaged-structure"]),
+            "{requirement}: {case}"
+        );
+    }
+}
+
+fn wide_switched_off_names_the_packed_image(requirement: &str) {
+    let (directory, compiled) = wide_databases("upx-wide-switched-off", Some(UPX_UNPACKING_OFF));
+    let file = wide_packed(WideMethod::Nrv(NrvStream::TwoB)).bytes();
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &file,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(found.len(), 1, "{requirement}: switched off: {found:?}");
+    let input = directory.join("input");
+    write_file(&input, &file).unwrap();
+    let scanned = native_verdict(&compiled.image, &input).unwrap();
+    assert_eq!(
+        (scanned.verdict, scanned.not_scanned),
+        (json!("incomplete"), vec![json!("upx-packed-image")]),
+        "{requirement}: switched off"
     );
 }

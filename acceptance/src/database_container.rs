@@ -11,9 +11,16 @@ const TAR_SIZE_FIELD_AT: usize = 124;
 const TAR_NAME_FIELD_BYTES: usize = 100;
 
 #[must_use]
-pub fn unsigned_container(stem: &str, members: &[(&str, &[u8])], build_seconds: u64) -> Vec<u8> {
+pub fn unsigned_container(
+    stem: &str,
+    version: u32,
+    members: &[(&str, &[u8])],
+    build_seconds: u64,
+) -> Vec<u8> {
     let fields = |md5: &str| {
-        format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:sig:builder:{build_seconds}")
+        format!(
+            "ClamAV-VDB:01 Jan 2026 00-00 +0000:{version}:2:90:{md5}:sig:builder:{build_seconds}"
+        )
     };
     let info_name = format!("{stem}.info");
     for (at, (name, _)) in members.iter().enumerate() {

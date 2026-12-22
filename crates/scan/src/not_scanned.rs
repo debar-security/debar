@@ -33,7 +33,6 @@ pub struct ContentNotScanned {
     pub first: LayerId,
     pub what: WhatWasNotScanned,
     pub cause: NotScannedCause,
-    pub at_least: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +242,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             Some(not_built("zip-member-compression-method"))
         }
         Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
+        Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
+            Some(not_built("excel-4-macro-sheet"))
+        }
         Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
         Fact::Unsupported(Unsupported::CompressedFlashFile) => {
             Some(not_built("compressed-flash-file"))
@@ -269,8 +271,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => {
             Some(not_built("web-page-style-after-undecodable-data"))
         }
-        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(not_built("excel-4-macro-sheet")),
-        Fact::Macros(MacroLanguage::VisualBasic)
+        Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
         | Fact::DocumentAction(_)

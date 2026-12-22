@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -25,7 +25,7 @@ const CONTAINED_BODY: &[u8] = b"CONTAINEDBODY";
 const CONTAINED_TEXT: &[u8] = b"contained text";
 const OBFUSCATED_NAME: &str = "Heuristics.PDF.ObfuscatedNameObject";
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

@@ -237,8 +237,6 @@ struct Model {
     repeats_in_a_row: u32,
     literal_only: bool,
     flags_left: i32,
-    last_length: u32,
-    last_distance: u32,
 }
 
 impl Model {
@@ -262,8 +260,6 @@ impl Model {
             repeats_in_a_row: 0,
             literal_only: false,
             flags_left: 0,
-            last_length: 0,
-            last_distance: 0,
         }
     }
 }
@@ -318,7 +314,13 @@ impl Writer {
                     out.push(*byte);
                     continue;
                 }
-                Op::Repeat | Op::RepeatByItsIndex => (last_length, last_distance),
+                Op::Repeat | Op::RepeatByItsIndex => {
+                    assert!(
+                        last_length > 0,
+                        "a repeat before any match in its own entry repeats the previous entry's last match, which output_of does not carry across entries"
+                    );
+                    (last_length, last_distance)
+                }
                 Op::ShortMatch { length, distance } | Op::LongMatch { length, distance } => {
                     (*length, *distance)
                 }
@@ -466,7 +468,6 @@ fn short_match(model: &mut Model, bits: &mut Bits, length: u32, distance: u32) {
     if place > 0 {
         model.short_distances.swap(place - 1, place);
     }
-    (model.last_length, model.last_distance) = (length, distance);
 }
 
 fn repeat(model: &mut Model, bits: &mut Bits) {
@@ -522,6 +523,10 @@ fn long_match(model: &mut Model, bits: &mut Bits, length: u32, distance: u32) {
     } else if raw < 8 {
         bits.put(1, raw + 1);
     } else {
+        assert!(
+            raw < 256,
+            "a long match of {length} bytes needs a length form this writer does not write"
+        );
         bits.put(u64::from(raw), 16);
     }
     model.average_long_length += raw;
@@ -556,7 +561,6 @@ fn long_match(model: &mut Model, bits: &mut Bits, length: u32, distance: u32) {
     } else {
         0x2001
     };
-    (model.last_length, model.last_distance) = (length, distance);
 }
 
 fn byte_of(place: usize) -> u8 {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use debar_platform::input::InputError;
 
@@ -12,7 +12,7 @@ const ID_ENTRIES_AT: u64 = 14;
 const ENTRY_BYTES: u64 = 8;
 const ENTRY_BYTES_IN_A_SLICE: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResourceType {
     Icon,
     IconGroup,
@@ -50,7 +50,7 @@ pub struct Resources<'p, 'o> {
     pub pages: &'p mut ResourcePages<'o>,
     pub addresses: &'p dyn AddressMap,
     root: u32,
-    quiet_languages: HashSet<(ResourceType, u64, u32)>,
+    quiet_languages: BTreeSet<(ResourceType, u64, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -80,7 +80,7 @@ impl<'p, 'o> Resources<'p, 'o> {
             pages,
             addresses,
             root,
-            quiet_languages: HashSet::new(),
+            quiet_languages: BTreeSet::new(),
         }
     }
 

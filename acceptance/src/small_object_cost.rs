@@ -7,7 +7,9 @@ use crate::scan_speed::{
     GENERATED_SLICES, NANOSECONDS_PER_SECOND, SYSTEM_FILES, SliceRandom, best_recorded,
     measurement_key, slice_file, vocabulary,
 };
-use crate::{Failure, Outcome, instructions_to_measure_scan, target_directory};
+use crate::{
+    Failure, Outcome, exclusively_across_processes, instructions_to_measure_scan, target_directory,
+};
 
 pub const BEST_SMALL_OBJECT_RECORD: &str = "acceptance/best-small-object-cost.json";
 pub const SMALL_OBJECT_LENGTH: usize = 1 << 10;
@@ -129,6 +131,10 @@ fn small_system_files() -> Outcome<Vec<PathBuf>> {
 }
 
 pub fn measured_small_object_cost(image: &Path) -> Outcome<Vec<SmallObjectsMeasured>> {
+    exclusively_across_processes("small-object-cost", || measure_small_object_cost(image))
+}
+
+fn measure_small_object_cost(image: &Path) -> Outcome<Vec<SmallObjectsMeasured>> {
     let directory = target_directory()
         .join("acceptance")
         .join("small-object-cost");

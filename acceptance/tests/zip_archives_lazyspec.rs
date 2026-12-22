@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
 use acceptance::zip_archive::{Member, zip_archive, zip_archive_listing};
@@ -33,7 +33,10 @@ const IMPLODED: u16 = 6;
 const BZIP2_TEXT: &[u8] = b"plain text of a bzip2 member .... MEMBERBODY ....\n";
 const BZIP2_STREAM: &str = "425a6839314159265359e177128c0000175f80401040011000160290203327d45020002229ed243d4c986a19a21400001932108e5816a2bdd4b6893d59855b80192f807f4dedaa3ae4cf29a808fe2ee48a70a121c2ee2518";
 
-fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    container_signatures: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

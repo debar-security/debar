@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_image::{
@@ -8,12 +7,11 @@ use debar_image::{
     DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{
-    BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
-};
+use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
+use debar_platform::walk::WalkRules;
 use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ReadAhead, ScanSettings,
     ScanTime, SignaturePrograms, UnsignedPrograms,
@@ -23,10 +21,15 @@ use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
+use crate::auto_from_the_environment::{
+    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, READY_PROCESS_BYTES,
+    ResolvedFromTheEnvironment, ThisProcess, WhenUnreadable,
+    seven_eighths_beyond_the_ready_process,
+};
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
-    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, SpillSpace, Threads, Value, ValueNotTaken,
-    WebAddress, WrittenValue,
+    Amount, DiskSpace, MOST_SCANS_AT_ONCE, MemoryBudget, OutputFormat, SpillSpace, Threads, Value,
+    ValueNotTaken, WebAddress, WrittenValue,
 };
 use crate::settings_table::{
     Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY,
@@ -35,9 +38,9 @@ use crate::settings_table::{
     DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
     DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS, DEFAULT_LARGEST_IMAGE_COPIED,
     DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
-    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
-    settings_table,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, DEFAULT_WALK_ENTRIES, ENVIRONMENT_PREFIX,
+    LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR,
+    Setting, SettingId, settings_table,
 };
 
 #[doc(hidden)]
@@ -45,7 +48,7 @@ use crate::settings_table::{
 pub struct CommandSettings {
     pub output_format: OutputFormat,
     pub scans_at_once: Threads,
-    pub deepest_level: u64,
+    pub walk_rules: WalkRules,
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
@@ -54,6 +57,7 @@ pub struct CommandSettings {
     pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
     pub memory_budget: Option<u64>,
+    pub spill_check_at_start: bool,
 }
 
 impl CommandSettings {
@@ -87,8 +91,27 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
-        (SettingId::MemoryBudget, Value::Amount(amount)) => command.memory_budget = amount.limit(),
-        (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
+        (SettingId::WalkDepth, Value::Count(levels)) => command.walk_rules.deepest_level = levels,
+        (SettingId::WalkEntries, Value::Amount(amount)) => {
+            command.walk_rules.most_entries = amount.limit();
+        }
+        (SettingId::WalkOneFilesystem, Value::Switch(on)) => command.walk_rules.one_filesystem = on,
+        (SettingId::WalkFollowFileLinks, Value::Switch(on)) => {
+            command.walk_rules.follow_file_links = on;
+        }
+        (SettingId::WalkFollowDirectoryLinks, Value::Switch(on)) => {
+            command.walk_rules.follow_directory_links = on;
+        }
+        (SettingId::WalkExclude, Value::ExcludedPaths(excluded)) => {
+            command.walk_rules.excluded = Some(excluded.for_the_walk());
+        }
+        (SettingId::WalkExclude, Value::Absent) => command.walk_rules.excluded = None,
+        (SettingId::MemoryBudget, Value::MemoryBudget(budget)) => {
+            command.memory_budget = match budget {
+                MemoryBudget::Bounded(bytes) => Some(bytes),
+                MemoryBudget::Unbounded | MemoryBudget::FromTheEnvironment => None,
+            };
+        }
         (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
         (SettingId::ImageCopyDirectory, Value::Path(path)) => {
             command.image_copy_directory = path;
@@ -107,6 +130,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             command.confinement_required = required;
         }
+        (SettingId::SpillCheckAtStart, Value::Switch(on)) => command.spill_check_at_start = on,
         (SettingId::SharedImageFolder, Value::Switch(declared)) => {
             command.shared_image_folder = shared_folder_as_declared(declared);
         }
@@ -114,9 +138,15 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
@@ -138,7 +168,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::ExcludedPaths(_)
+            | Value::MemoryBudget(_),
         )
         | (
             SettingId::FileSize
@@ -302,7 +334,13 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::ImagePath
@@ -464,9 +502,15 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
@@ -483,9 +527,11 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SpillSpaceShortfall {
     pub steps_kept: u64,
     pub steps_one_scan_needs: StepsNeeded,
+    pub spill_space_written: SpillSpaceWritten,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,8 +567,12 @@ impl fmt::Display for UnreadableSettingsFile {
 impl std::error::Error for UnreadableSettingsFile {}
 
 impl SpillSpaceShortfall {
-    const fn from_the_scan(shortfall: debar_scan::SpillSpaceShortfall) -> Self {
+    const fn from_the_scan(
+        shortfall: debar_scan::SpillSpaceShortfall,
+        spill_space_written: SpillSpaceWritten,
+    ) -> Self {
         Self {
+            spill_space_written,
             steps_kept: shortfall.steps_kept,
             steps_one_scan_needs: match shortfall.steps_one_scan_needs {
                 debar_scan::StepsNeeded::Bounded(needed) => StepsNeeded::Bounded(needed),
@@ -533,12 +583,18 @@ impl SpillSpaceShortfall {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SettingsWarning {
     SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
     SpillDirectoryFreeSpaceBelowSpillSpace(SpillDirectoryShortOfSpace),
     SpillDirectoryFreeSpaceUnread {
         spill_directory: PathBuf,
-        reason: io::Error,
+        reason: String,
+    },
+    MemoryBudgetRaisedToOneScansPeak {
+        peak: u64,
+        may_use: u64,
+        seven_eighths: u64,
     },
 }
 
@@ -564,21 +620,29 @@ impl fmt::Display for SettingsWarning {
                     1 => "1 spill step".to_owned(),
                     steps => format!("{steps} spill steps"),
                 };
+                let at_auto = match shortfall.spill_space_written {
+                    SpillSpaceWritten::Auto => {
+                        "spill.space at auto takes an equal share of 7/8 of spill.directory's free space for each scan at once, so more free space there or fewer threads.scans keeps it, as "
+                    }
+                    SpillSpaceWritten::Bounded => "",
+                };
                 match shortfall.steps_one_scan_needs {
                     StepsNeeded::Bounded(needed) => write!(
                         formatter,
-                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; {at_auto}spill.space of at least {} bytes keeps it",
                         needed.saturating_mul(STEP_BYTES)
                     ),
                     StepsNeeded::Unbounded => write!(
                         formatter,
-                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at auto keeps it"
+                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at unbounded keeps it"
                     ),
                 }
             }
             Self::SpillDirectoryFreeSpaceBelowSpillSpace(short) => {
                 let spill_space = match short.spill_space_written {
-                    SpillSpaceWritten::Auto => "spill.space at auto, one scan's worst case,",
+                    SpillSpaceWritten::Auto => {
+                        "spill.space, resolved from auto when this process started,"
+                    }
                     SpillSpaceWritten::Bounded => "spill.space",
                 };
                 write!(
@@ -596,6 +660,15 @@ impl fmt::Display for SettingsWarning {
                 formatter,
                 "the free space of spill.directory {} cannot be read, so it is not compared with spill.space: {reason}",
                 spill_directory.display()
+            ),
+            Self::MemoryBudgetRaisedToOneScansPeak {
+                peak,
+                may_use,
+                seven_eighths,
+            } => write!(
+                formatter,
+                "memory.budget at auto is one scan's peak, {peak} bytes, which is {} bytes more than 7/8 of the {may_use} bytes this process may use beyond {READY_PROCESS_BYTES} bytes for the ready process, {seven_eighths} bytes, so a scan can need more memory than this process has; give it more memory, or lower the settings the peak counts",
+                peak.saturating_sub(*seven_eighths)
             ),
         }
     }
@@ -632,7 +705,7 @@ impl fmt::Display for Source {
     }
 }
 
-fn control_characters_escaped(text: &str) -> String {
+pub(crate) fn control_characters_escaped(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control() {
@@ -649,6 +722,7 @@ pub struct EffectiveSetting {
     pub(crate) setting: Setting,
     pub(crate) value: Value,
     pub(crate) source: Source,
+    pub(crate) resolved: Option<AutoFromTheEnvironment>,
 }
 
 impl EffectiveSetting {
@@ -666,6 +740,11 @@ impl EffectiveSetting {
     pub const fn source(&self) -> &Source {
         &self.source
     }
+
+    #[must_use]
+    pub const fn resolved(&self) -> Option<&AutoFromTheEnvironment> {
+        self.resolved.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,6 +760,7 @@ pub struct GivenSettings {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SettingsError {
     UnknownSetting {
         name: String,
@@ -719,6 +799,7 @@ pub enum SettingsError {
         budget: u64,
         peak: PeakMemory,
     },
+    AutoUnresolved(AutoUnresolved),
 }
 
 impl fmt::Display for SettingsError {
@@ -783,6 +864,7 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "memory.budget is {budget} bytes, but a setting one scan's peak memory counts is unbounded, so a scan's peak is unbounded and no budget can hold it; bound every memory setting the peak counts, or set memory.budget to unbounded"
             ),
+            Self::AutoUnresolved(unresolved) => write!(formatter, "{unresolved}"),
         }
     }
 }
@@ -844,6 +926,32 @@ impl std::error::Error for PerScanRefusal {}
 
 impl EffectiveSettings {
     pub fn from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
+        Self::from_given_in(given, &ThisProcess)
+    }
+
+    pub fn from_given_in(
+        given: &GivenSettings,
+        environment: &impl Environment,
+    ) -> Result<Self, SettingsError> {
+        Self::made_from(given, environment, WhenUnreadable::Refused)
+    }
+
+    pub fn listed_from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
+        Self::listed_from_given_in(given, &ThisProcess)
+    }
+
+    pub fn listed_from_given_in(
+        given: &GivenSettings,
+        environment: &impl Environment,
+    ) -> Result<Self, SettingsError> {
+        Self::made_from(given, environment, WhenUnreadable::ListedUnresolved)
+    }
+
+    fn made_from(
+        given: &GivenSettings,
+        environment: &impl Environment,
+        when_unreadable: WhenUnreadable,
+    ) -> Result<Self, SettingsError> {
         let mut effective = Self::defaults();
         if let Some(path) = &given.settings_file {
             effective.apply_settings_file(path)?;
@@ -852,6 +960,9 @@ impl EffectiveSettings {
         for (name, value) in &given.command_line {
             effective.apply(name, value, Source::CommandLine)?;
         }
+        effective
+            .resolve_auto_in(environment, when_unreadable)
+            .map_err(SettingsError::AutoUnresolved)?;
         effective.refuse_a_shared_folder_checked_too_seldom()?;
         effective.refuse_a_memory_budget_below_one_scans_peak()?;
         Ok(effective)
@@ -916,6 +1027,7 @@ impl EffectiveSettings {
                     setting,
                     value: setting.kind.default_value(),
                     source: Source::Default,
+                    resolved: None,
                 })
                 .collect(),
         }
@@ -1072,32 +1184,114 @@ impl EffectiveSettings {
         &self.settings
     }
 
+    pub(crate) fn value_of(&self, id: SettingId) -> Option<&Value> {
+        self.settings
+            .iter()
+            .find(|entry| entry.setting.id == id)
+            .map(|entry| &entry.value)
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        id: SettingId,
+        value: Value,
+        resolved: AutoFromTheEnvironment,
+    ) {
+        if let Some(entry) = self
+            .settings
+            .iter_mut()
+            .find(|entry| entry.setting.id == id)
+        {
+            entry.value = value;
+            entry.resolved = Some(resolved);
+        }
+    }
+
+    pub(crate) fn mark_unresolved(&mut self, id: SettingId, unresolved: AutoUnresolved) {
+        if let Some(entry) = self
+            .settings
+            .iter_mut()
+            .find(|entry| entry.setting.id == id)
+        {
+            entry.resolved = Some(AutoFromTheEnvironment::Unresolved(unresolved));
+        }
+    }
+
+    fn spill_space_written(&self) -> SpillSpaceWritten {
+        let from_auto = self
+            .settings
+            .iter()
+            .find(|entry| entry.setting.id == SettingId::SpillSpace)
+            .is_some_and(|entry| {
+                matches!(entry.resolved, Some(AutoFromTheEnvironment::Resolved(_)))
+                    || entry.value == Value::SpillSpace(SpillSpace::OneScansWorstCase)
+            });
+        if from_auto {
+            SpillSpaceWritten::Auto
+        } else {
+            SpillSpaceWritten::Bounded
+        }
+    }
+
     #[must_use]
     pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.warnings_in(&ThisProcess)
+    }
+
+    #[must_use]
+    pub fn warnings_in(&self, environment: &impl Environment) -> Vec<SettingsWarning> {
         let scan = self.scan_settings();
+        let spill_space_written = self.spill_space_written();
         scan.spill_space_shortfall()
             .map(|shortfall| {
                 SettingsWarning::SpillSpaceBelowOneScansWorstCase(
-                    SpillSpaceShortfall::from_the_scan(shortfall),
+                    SpillSpaceShortfall::from_the_scan(shortfall, spill_space_written),
                 )
             })
             .into_iter()
-            .chain(self.spill_directory_short_of_space(&scan))
+            .chain(self.spill_directory_short_of_space_at(&scan, environment))
+            .chain(self.memory_budget_raised_to_one_scans_peak())
             .collect()
     }
 
-    fn spill_directory_short_of_space(&self, scan: &ScanSettings<'_>) -> Option<SettingsWarning> {
+    pub(crate) fn disk_one_scans_spill_may_take(&self) -> Option<u64> {
+        self.scan_settings()
+            .disk_the_spill_space_lets_one_scan_take()
+            .filter(|bytes| *bytes > 0)
+    }
+
+    fn memory_budget_raised_to_one_scans_peak(&self) -> Option<SettingsWarning> {
+        self.settings
+            .iter()
+            .find_map(|entry| match (&entry.value, &entry.resolved) {
+                (
+                    Value::MemoryBudget(MemoryBudget::Bounded(peak)),
+                    Some(AutoFromTheEnvironment::Resolved(
+                        ResolvedFromTheEnvironment::MemoryBudget {
+                            may_use,
+                            budget: BudgetTaken::OneScansPeak,
+                        },
+                    )),
+                ) => Some(SettingsWarning::MemoryBudgetRaisedToOneScansPeak {
+                    peak: *peak,
+                    may_use: may_use.bytes,
+                    seven_eighths: seven_eighths_beyond_the_ready_process(may_use.bytes),
+                }),
+                _ => None,
+            })
+    }
+
+    fn spill_directory_short_of_space_at(
+        &self,
+        scan: &ScanSettings<'_>,
+        environment: &impl Environment,
+    ) -> Option<SettingsWarning> {
         let spill_space_bytes = scan
             .disk_the_spill_space_lets_one_scan_take()
             .filter(|bytes| *bytes > 0)?;
-        let spill_space_written = match scan.limits.spill_space {
-            debar_scan::SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
-            debar_scan::SpillSpace::Bounded(_) | debar_scan::SpillSpace::Unbounded => {
-                SpillSpaceWritten::Bounded
-            }
-        };
+        let spill_space_written = self.spill_space_written();
         let spill_directory = self.command_settings().spill_directory;
-        match free_bytes_for_this_user(&spill_directory) {
+        match environment.free_bytes_for_this_user(&spill_directory) {
             Ok(free_bytes) => (free_bytes < spill_space_bytes).then_some({
                 SettingsWarning::SpillDirectoryFreeSpaceBelowSpillSpace(
                     SpillDirectoryShortOfSpace {
@@ -1110,7 +1304,7 @@ impl EffectiveSettings {
             }),
             Err(unread) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
                 spill_directory,
-                reason: unread.reason,
+                reason: unread.to_string(),
             }),
         }
     }
@@ -1140,7 +1334,14 @@ impl EffectiveSettings {
         let mut command = CommandSettings {
             output_format: OutputFormat::Auto,
             scans_at_once: Threads::Auto,
-            deepest_level: DEFAULT_WALK_DEPTH,
+            walk_rules: WalkRules {
+                deepest_level: DEFAULT_WALK_DEPTH,
+                most_entries: Some(DEFAULT_WALK_ENTRIES),
+                one_filesystem: false,
+                follow_file_links: false,
+                follow_directory_links: false,
+                excluded: None,
+            },
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
@@ -1151,6 +1352,7 @@ impl EffectiveSettings {
             shared_image_folder: SharedFolder::NotDeclared,
             confinement_required: true,
             memory_budget: None,
+            spill_check_at_start: false,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -1251,12 +1453,14 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::Count(count) => Some(Amount::Bounded(*count)),
         Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
         Value::SpillSpace(SpillSpace::Bounded(space))
-        | Value::DiskSpace(DiskSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
-        Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
-            Some(Amount::Unbounded)
-        }
+        | Value::DiskSpace(DiskSpace::Bounded(space))
+        | Value::MemoryBudget(MemoryBudget::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded)
+        | Value::DiskSpace(DiskSpace::Unbounded)
+        | Value::MemoryBudget(MemoryBudget::Unbounded) => Some(Amount::Unbounded),
         Value::SpillSpace(SpillSpace::OneScansWorstCase)
         | Value::DiskSpace(DiskSpace::Reckoned)
+        | Value::MemoryBudget(MemoryBudget::FromTheEnvironment)
         | Value::WebAddresses(_)
         | Value::WebAddress(_)
         | Value::Switch(_)
@@ -1266,7 +1470,8 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::Path(_)
         | Value::Absent
         | Value::Versions(_)
-        | Value::Moment(_) => None,
+        | Value::Moment(_)
+        | Value::ExcludedPaths(_) => None,
     }
 }
 
@@ -1284,6 +1489,7 @@ fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), 
             })?;
     entry.value = parsed;
     entry.source = source;
+    entry.resolved = None;
     Ok(())
 }
 
@@ -1525,16 +1731,24 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::ExcludedPaths(_)
+            | Value::MemoryBudget(_),
         )
         | (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::MemoryBudget
             | SettingId::WalkDepth
+            | SettingId::WalkEntries
+            | SettingId::WalkOneFilesystem
+            | SettingId::WalkFollowFileLinks
+            | SettingId::WalkFollowDirectoryLinks
+            | SettingId::WalkExclude
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -1615,6 +1829,7 @@ mod tests {
                 }
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::DiskSpace(_) => Value::DiskSpace(DiskSpace::Unbounded),
+                Value::MemoryBudget(_) => Value::MemoryBudget(MemoryBudget::Bounded(1)),
                 Value::OutputFormat(_)
                 | Value::SpillMode(_)
                 | Value::Threads(_)
@@ -1622,7 +1837,8 @@ mod tests {
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::WebAddresses(_)
-                | Value::WebAddress(_) => continue,
+                | Value::WebAddress(_)
+                | Value::ExcludedPaths(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

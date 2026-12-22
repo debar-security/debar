@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::tar_archive::{Entry, tar_archive};
@@ -37,11 +37,11 @@ const LARGER_THAN_THE_ROOM_LEFT_IN_THE_PDF: usize = 3 * MIB + MIB / 2;
 const OLE2_FILLER_BYTES: usize = 5 * MIB;
 const LARGER_THAN_THE_ROOM_LEFT_IN_THE_OLE2_DOCUMENT: usize = 10 * MIB + MIB / 2;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, "")
 }
 
-fn databases_with(test: &str, hashes: &str) -> (PathBuf, CompiledImage) {
+fn databases_with(test: &str, hashes: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

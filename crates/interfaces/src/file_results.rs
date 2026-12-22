@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,9 @@ use std::sync::{Mutex, PoisonError};
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
+use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::{WalkFailure, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -165,6 +166,7 @@ pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
     DeeperThanWalkDepth,
+    MoreThanWalkEntries,
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
@@ -185,6 +187,7 @@ impl FileErrorKind {
             Self::Unopenable => "unopenable",
             Self::UnreadableDirectory => "unreadable-directory",
             Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::MoreThanWalkEntries => "more-than-walk-entries",
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
@@ -266,11 +269,12 @@ impl FileResult {
 }
 
 pub(crate) struct PathsWalk<'scanner> {
-    pub(crate) deepest_level: u64,
+    pub(crate) walk_rules: WalkRules,
     pub(crate) scans_at_once: ThreadCount,
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
+    pub(crate) scans_own_directory: Option<ScansOwnDirectory>,
 }
 
 #[derive(Debug)]
@@ -298,13 +302,17 @@ impl std::error::Error for PathsScanError {}
 pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
-    paths_walk: &PathsWalk<'_>,
+    mut paths_walk: PathsWalk<'_>,
     scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), PathsScanError> {
-    let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
+    let paths = Mutex::new(walk(
+        paths,
+        paths_walk.walk_rules.clone(),
+        paths_walk.scans_own_directory.take(),
+    ));
     let walk_ended = AtomicBool::new(false);
     let a_located_file_met_the_stop = AtomicBool::new(false);
     let stop_requested = || paths_walk.stop.and_then(ScanStop::requested);
@@ -608,6 +616,9 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
+        Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
+        Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
+        Limit::LargestNormalisedText => SettingId::NormalisedTextSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::SignatureTrustMemory => SettingId::SignatureTrust,
         Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
@@ -734,6 +745,10 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
             FileErrorKind::DeeperThanWalkDepth,
             format!("{failure}; walk.depth bounds how deep a walk goes"),
         ),
+        WalkFailure::MoreEntriesThanAllowed { .. } => (
+            FileErrorKind::MoreThanWalkEntries,
+            format!("{failure}; walk.entries bounds how many entries a walk lists"),
+        ),
     };
     FileResult::Failed {
         path,
@@ -829,7 +844,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
         .to_string()
         .chars()
         .fold(String::new(), |mut line, character| {
-            if needs_escaping(character) {
+            if acted_on_by_a_terminal(character) {
                 let mut units = [0_u16; 2];
                 for unit in character.encode_utf16(&mut units) {
                     let _ = write!(line, "\\u{unit:04x}");
@@ -839,6 +854,11 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             }
             line
         })
+}
+
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    terminal::terminal_safe(text)
 }
 
 #[must_use]
@@ -978,7 +998,7 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
 }
 
 fn each_name_once(detections: &[String]) -> Vec<&str> {
-    let mut seen = HashSet::with_capacity(detections.len());
+    let mut seen = BTreeSet::new();
     detections
         .iter()
         .map(String::as_str)
@@ -1000,6 +1020,10 @@ const fn skip_reason_word(reason: SkipReason) -> &'static str {
     match reason {
         SkipReason::Link => "link",
         SkipReason::NotAFile => "not-a-file",
+        SkipReason::Excluded => "excluded",
+        SkipReason::OtherFilesystem => "other-filesystem",
+        SkipReason::Loop => "loop",
+        SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
     }
 }
 
@@ -1020,38 +1044,12 @@ fn detection_records(detections: &[String]) -> Value {
     )
 }
 
-#[must_use]
-pub fn terminal_safe(text: &str) -> String {
-    text.chars().fold(String::new(), |mut escaped, character| {
-        if needs_escaping(character) {
-            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
-        } else {
-            escaped.push(character);
-        }
-        escaped
-    })
-}
-
-fn needs_escaping(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
 fn escaped_for_text(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, character| {
         if character == '\\' || character == '"' {
             escaped.push('\\');
             escaped.push(character);
-        } else if needs_escaping(character) {
+        } else if acted_on_by_a_terminal(character) {
             let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
         } else {
             escaped.push(character);
@@ -1205,7 +1203,7 @@ mod tests {
             not_scanned: Vec::new(),
         };
         let line = json_line(&result, &provenance());
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
         let parsed: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["path"], HOSTILE);
         assert_eq!(parsed["error"]["message"], HOSTILE);
@@ -1227,7 +1225,7 @@ mod tests {
         assert!(
             !text_line(&result, &provenance())
                 .chars()
-                .any(needs_escaping)
+                .any(acted_on_by_a_terminal)
         );
     }
 
@@ -1259,7 +1257,7 @@ mod tests {
             ..provenance()
         };
         let line = text_line(&result, &hostile);
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
     }
 
     #[test]

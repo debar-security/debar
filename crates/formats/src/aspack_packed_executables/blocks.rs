@@ -46,7 +46,7 @@ pub fn walked(
         let Ok(_copy_memory) = context.decoder_memory_charged(copy_length) else {
             return Ok(Walk::CopyRefused);
         };
-        let copy = found(copied(image, block_at, copy_length))?;
+        let copy = found(copied(image, block_at, length))?;
         let block = Block {
             at: block_at,
             length,
@@ -114,14 +114,13 @@ fn within(image: &WorkingImage<'_, '_>, address: u32, length: u32) -> Option<usi
     (length > 0 && end <= image.length()).then_some(start)
 }
 
-fn copied(image: &mut WorkingImage<'_, '_>, block_at: usize, copy_length: u64) -> Option<Vec<u8>> {
-    let mut copy = vec![0u8; usize::try_from(copy_length).ok()?];
-    let length = usize::try_from(copy_length.checked_sub(u64::from(ZEROS_AFTER_A_BLOCK))?).ok()?;
-    let source = image
-        .bytes_mut()
-        .get(block_at..block_at.checked_add(length)?)?;
-    copy.get_mut(..length)?.copy_from_slice(source);
-    image.charge(copy_length)?;
+fn copied(image: &mut WorkingImage<'_, '_>, block_at: usize, length: u32) -> Option<Vec<u8>> {
+    let length = usize::try_from(length).ok()?;
+    let zeros = usize::try_from(ZEROS_AFTER_A_BLOCK).ok()?;
+    let mut copy = Vec::with_capacity(length.checked_add(zeros)?);
+    image.copied_into(block_at, length, &mut copy)?;
+    image.charge(u64::from(ZEROS_AFTER_A_BLOCK))?;
+    copy.resize(copy.len().checked_add(zeros)?, 0);
     Some(copy)
 }
 
@@ -134,6 +133,7 @@ fn calls_fixed_up(
     let end = length.checked_sub(POSITIONS_LEFT_AT_THE_END)?;
     let mut offset = 0u32;
     while offset < end {
+        image.charge(1)?;
         let at = block_at.checked_add(usize::try_from(offset).ok()?)?;
         let operand_at = at.checked_add(1)?;
         if CALLS.contains(&image.byte(at)?) && image.byte(operand_at)? == image.byte(marker_at)? {
@@ -141,9 +141,10 @@ fn calls_fixed_up(
             for (step, byte) in (0usize..).zip(target.wrapping_sub(offset).to_le_bytes()) {
                 image.put(operand_at.checked_add(step)?, byte)?;
             }
+            image.charge(u64::from(FIXED_OPERAND_BYTES))?;
             offset = offset.checked_add(FIXED_OPERAND_BYTES)?;
         }
         offset = offset.checked_add(1)?;
     }
-    image.charge(u64::from(length))
+    Some(())
 }

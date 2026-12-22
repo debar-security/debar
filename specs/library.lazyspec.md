@@ -51,7 +51,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - From a result, the caller may scan another file on its own thread, or wait on another thread's scan, even one that spills, and every scan finishes.
 - A scanner runs at most `threads.scans` scans at once, whichever way they come in, and a further scan waits for one to end, so scans that need its spill at the same time each finish.
 
-## A Scanner Admits Every Way In In Arrival Order, Holding Nothing While A Scan Waits
+## A Scanner Admits Every Way In In Arrival Order, Reading No Stream And Opening No Walked File While A Scan Waits
 
 - A scanner admits at most `threads.scans` scans at once, whether they come in as paths, opened files or streams, in the order they arrived: no scan starts while one that arrived before it still waits.
 - A scanner reports how many scans wait to be admitted.
@@ -79,6 +79,8 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A listed entry is opened only while what has its name has the file identity it was listed with; a file, directory, pipe or device put in its place since is refused without being opened for reading.
 - An entry that is not a regular file when it is opened as a file, or not a directory when it is opened as a directory, is refused without being opened for reading, whatever kind it was listed as.
 - A file opened through the gate gets the result its path gets when handed in opened.
+- A file identity names the filesystem it is on, so a program walking with the gate can keep to the filesystem of the directory it started from.
+- Entries are listed one at a time without `/proc`, so a directory of any size is listed holding one entry; how many entries a walk takes is the program's to bound.
 
 ## Every debar Command Is Built On The Library Alone
 
