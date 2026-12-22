@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T06:25:24Z",
+ "generatedAt": "2026-12-22T06:51:12Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -832,7 +832,7 @@
    "counts": {
     "open": 23,
     "closed14d": 1,
-    "active": 1,
+    "active": 2,
     "waiting": 7
    },
    "measurement": null,
@@ -995,7 +995,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1088,8 +1088,11 @@
      "url": "https://github.com/debar-security/debar/issues/789",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/789-disk-images-marked-past-the-first-bytes",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1136,7 +1139,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "pending",
       "harness": "none"
      }
