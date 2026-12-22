@@ -2386,7 +2386,30 @@ fn the_storages_a_powerpoint_document_holds_compressed_are_scanned_as_objects_of
         );
     }
     storages_after_one_that_does_not_inflate(REQUIREMENT, &directory, &compiled.image, &contents);
+    assert_a_storage_of_nothing_is_damage_only_without_its_compressed_data(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
     storages_after_one_larger_than_a_limit(REQUIREMENT, &directory, &compiled.image, &contents);
+}
+
+fn assert_a_storage_of_nothing_is_damage_only_without_its_compressed_data(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let without_data = office_art(0, COMPRESSED_STORAGE, STORAGE_ATOM, &[0; 4]);
+    for (storage, named) in [(without_data, true), (compressed_storage(&[]), false)] {
+        let document = presentation(&[storage, office_art(0, 0, PLAIN_ATOM, &[0x20; 700])]);
+        let (_, findings) = detected_natively(directory, image, &document);
+        let damage_is_named = findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["limit"] == "damaged-structure");
+        assert_eq!(damage_is_named, named, "{requirement}: {findings}");
+    }
 }
 
 fn storages_after_one_larger_than_a_limit(

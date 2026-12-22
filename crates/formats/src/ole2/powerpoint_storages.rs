@@ -248,7 +248,9 @@ impl<'o> PowerPointStorages<'o> {
         let declared = u64::from(Fields::of(&declared).u32_at(0));
         let is_compressed = record.instance == COMPRESSED || production.length() > 0;
         if is_compressed
-            && (production.length() != declared || matches!(inflated.ended, InflatedAs::Damaged))
+            && (production.length() != declared
+                || inflated.compressed_bytes_used == 0
+                || matches!(inflated.ended, InflatedAs::Damaged))
         {
             name_damage(context);
         }
