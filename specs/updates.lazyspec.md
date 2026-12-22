@@ -82,6 +82,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## An Update Rebuilds An Image This Scanner Cannot Read From The Databases It Holds
 
+- A scan with an image of another layout version is refused, naming the command that compiles the databases again.
 - An image of another layout version, with nothing new to take, is replaced by one compiled from the same databases, and a scan through `image.path` detects the format's test object.
 - A damaged image, with nothing new to take, is replaced the same way.
 - The update says it replaced an image this scanner cannot read, and why.
@@ -90,7 +91,12 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On
 
 - An update whose `update.own-databases` holds a database Debar does not support is refused, naming it, and `image.path` keeps the image it had.
-- With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result names the files left out.
+- With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result says what was left out.
+- An image of another layout version compiled from such an own database is not replaced: the update is refused in the same way.
+
+## A Link Or A Folder In update.own-databases Refuses The Update
+
+- The refusal names it, and `image.path` keeps the image it had.
 
 ## A Change To update.own-databases Alone Publishes A New Generation
 
@@ -146,6 +152,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - After the updater is killed at any point, `image.path` is either absent or the image of a generation holding its databases.
 - After a generation is published, an update killed at any point leaves that generation's image or a whole newer one.
+- The compile it had started ends with it.
 
 ## A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed
 

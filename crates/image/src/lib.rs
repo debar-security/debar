@@ -117,7 +117,7 @@ pub use signature_programs::{
     ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift,
     SignatureProgram, SignaturePrograms, Width, build as build_program_section,
 };
-pub use signatures_left_out::SignaturesLeftOut;
+pub use signatures_left_out::{SignaturesLeftOut, first_and_how_many_more};
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{

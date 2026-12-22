@@ -44,7 +44,14 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - A folder that is empty, or holds only files that are no database, fails the compile.
 - So does a folder whose databases load nothing that detects: comments, signatures outside the functionality level, for an unknown target or dropped by an ignore list, and lists of false positives, ignored names, file types or engine switches.
+- So does a folder holding only hashes that a false positive of the same hash cancels, or only signature programs proven to report nothing.
+- A folder whose every signature needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
 - The refusal names the folder and what was found in it.
+- No image is written.
+
+## A Folder Of Databases Holding Anything But Files Fails The Compile
+
+- A symbolic link, a folder or any other entry that is not a file fails the compile, naming it and what it is, whatever else the folder holds.
 - No image is written.
 
 ## An Image That Holds No Signature Is Refused
@@ -56,8 +63,10 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
 - The refusal names each such file, what it holds and how many lines are concerned.
 - No image is written.
-- With `--skip-unsupported-signatures` the image is compiled without them, and every scan result names the files in `signatures_left_out`, whatever its verdict.
+- With `--skip-unsupported-signatures` the image is compiled without them, and the compiler's account lists each such file in `signatures_left_out`.
+- Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
 - With it, databases that hold no other signature still fail the compile.
+- A YARA file that holds only comments leaves nothing out and does not fail the compile.
 
 ## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
 

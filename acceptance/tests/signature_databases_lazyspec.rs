@@ -329,6 +329,7 @@ fn a_file_type_database_none_of_whose_entries_loads_fails_the_compile() {
     }
 }
 
+const RULES: &[u8] = b"rule Own { strings: $a = \"OWN\" condition: $a }\n";
 const OWN_TEXT: &[u8] = b"some text OWN-MARKER and a tail\n";
 const OWN_MARKER_SIGNATURE: &str = "Own.Marker:0:*:4f574e2d4d41524b4552\n";
 
@@ -356,6 +357,7 @@ fn native_scan(image: &std::path::Path, file: &std::path::Path) -> std::process:
 fn databases_that_hold_no_signature_fail_the_compile() {
     const REQUIREMENT: &str = "Databases That Hold No Signature Fail The Compile";
     let directory = scratch_directory("databases-holding-no-signature").unwrap();
+    let inert_program = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
     for (case, files, found) in [
         ("empty", &[][..], "it holds no file"),
         (
@@ -396,6 +398,15 @@ fn databases_that_hold_no_signature_fail_the_compile() {
             "own.ftm",
         ),
         ("switches", &[("daily.cfg", b"PE:0xffffffff:1:255\n")], "daily.cfg"),
+        (
+            "cancelled-hash",
+            &[
+                ("own.hdb", b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n"),
+                ("own.fp", b"44d88612fea8a8f36de82e1278abb02f:68:Fine\n"),
+            ],
+            "own.hdb",
+        ),
+        ("inert-program", &[("own.cbc", inert_program.as_bytes())], "own.cbc"),
     ] {
         let databases = folder_of(&directory, case, files);
 
@@ -412,6 +423,18 @@ fn databases_that_hold_no_signature_fail_the_compile() {
             "{REQUIREMENT}: {case}"
         );
     }
+
+    let unwanted = folder_of(
+        &directory,
+        "only-unwanted",
+        &[("own.ndu", OWN_MARKER_SIGNATURE.as_bytes())],
+    );
+    let compiled = compiled_with(&[], &unwanted, &directory, "only-unwanted");
+    assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+    assert!(
+        String::from_utf8_lossy(&compiled.stderr).contains("matching.potentially-unwanted"),
+        "{REQUIREMENT}: {compiled:?}"
+    );
 }
 
 const IMAGE_HEADER_LENGTH: usize = 32;
@@ -443,6 +466,49 @@ fn image_whose_one_hash_only_trusts(directory: &std::path::Path) -> Vec<u8> {
 }
 
 #[test]
+fn a_folder_of_databases_holding_anything_but_files_fails_the_compile() {
+    const REQUIREMENT: &str = "A Folder Of Databases Holding Anything But Files Fails The Compile";
+    let directory = scratch_directory("databases-beside-other-entries").unwrap();
+    let elsewhere = folder_of(
+        &directory,
+        "elsewhere",
+        &[("own.ndb", OWN_MARKER_SIGNATURE.as_bytes())],
+    );
+    for (case, files) in [
+        ("alone", &[][..]),
+        (
+            "beside-a-file",
+            &[("good.ndb", OWN_MARKER_SIGNATURE.as_bytes())][..],
+        ),
+    ] {
+        for entry in ["linked.ndb", "nested"] {
+            let case = format!("{case}-{entry}");
+            let databases = folder_of(&directory, &case, files);
+            let named = if entry == "nested" {
+                folder_of(
+                    &databases,
+                    entry,
+                    &[("own.ndb", OWN_MARKER_SIGNATURE.as_bytes())],
+                );
+                "nested (a folder)"
+            } else {
+                std::os::unix::fs::symlink(elsewhere.join("own.ndb"), databases.join(entry))
+                    .unwrap();
+                "linked.ndb (a symbolic link)"
+            };
+
+            let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+            assert!(refused.contains(named), "{REQUIREMENT}: {case}: {refused}");
+            assert!(
+                !directory.join(format!("{case}.image")).exists(),
+                "{REQUIREMENT}: {case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_image_that_holds_no_signature_is_refused() {
     const REQUIREMENT: &str = "An Image That Holds No Signature Is Refused";
     let directory = scratch_directory("image-holding-no-signature").unwrap();
@@ -467,7 +533,6 @@ fn an_image_that_holds_no_signature_is_refused() {
 fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     const REQUIREMENT: &str =
         "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
-    const RULES: &[u8] = b"rule Own { strings: $a = \"OWN\" condition: $a }\n";
     const CONDITIONAL: &[u8] =
         b"Own.Good;Engine:81-255,Target:0;0;41424344\nOwn.Regex;Engine:81-255,Target:0;0&1;4f574e;0/(a)?(?(1)bc|x)/\n";
     const PLAIN: &[u8] = b"Own.Plain:0:*:41424344\n";
@@ -523,7 +588,12 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
             );
             assert_eq!(
                 record["signatures_left_out"],
-                serde_json::json!([{ "file": file, "holds": holds, "lines": lines }]),
+                serde_json::json!({
+                    "files": 1,
+                    "lines": lines,
+                    "first": [{ "file": file, "holds": holds, "lines": lines }],
+                    "every_file_is_listed_in": "the account written when the image was compiled",
+                }),
                 "{REQUIREMENT}: {case}: {record}"
             );
         }
@@ -538,13 +608,83 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
     );
 }
 
+#[test]
+fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("many-unsupported-own-signatures").unwrap();
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any signature looks for\n").unwrap();
+    let names: Vec<String> = (0..50).map(|file| format!("own{file:02}.yara")).collect();
+    let many: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), RULES))
+        .chain([("good.ndb", OWN_MARKER_SIGNATURE.as_bytes())])
+        .collect();
+    let many = folder_of(&directory, "many", &many);
+    let accepted = compiled_skipping_the_unsupported(&many, &directory, "many");
+    assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    let output = native_scan(&directory.join("many.image"), &clean);
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let left_out = &record["signatures_left_out"];
+    assert_eq!(left_out["files"], 50, "{REQUIREMENT}: {record}");
+    assert_eq!(left_out["lines"], 50, "{REQUIREMENT}: {record}");
+    assert_eq!(
+        left_out["first"].as_array().unwrap().len(),
+        3,
+        "{REQUIREMENT}: {record}"
+    );
+    let account: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("many.account.json")).unwrap())
+            .unwrap();
+    let listed: Vec<&str> = account["signatures_left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|left_out| left_out["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, names, "{REQUIREMENT}");
+
+    let comments = folder_of(
+        &directory,
+        "comments-only",
+        &[
+            ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.yara", b"// no rule yet\n/* none */\n"),
+        ],
+    );
+    let image = compile(&comments, &directory, "comments-only")
+        .unwrap()
+        .image;
+    let output = native_scan(&image, &clean);
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        record.get("signatures_left_out").is_none(),
+        "{REQUIREMENT}: {record}"
+    );
+}
+
 fn compiled_skipping_the_unsupported(
     databases: &std::path::Path,
     directory: &std::path::Path,
     name: &str,
 ) -> std::process::Output {
+    compiled_with(
+        &["--skip-unsupported-signatures"],
+        databases,
+        directory,
+        name,
+    )
+}
+
+fn compiled_with(
+    options: &[&str],
+    databases: &std::path::Path,
+    directory: &std::path::Path,
+    name: &str,
+) -> std::process::Output {
     std::process::Command::new(&release_binaries().unwrap().compiler)
-        .arg("--skip-unsupported-signatures")
+        .args(options)
         .arg("--databases")
         .arg(databases)
         .arg("--image")

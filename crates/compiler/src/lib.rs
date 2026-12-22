@@ -2,24 +2,30 @@
 
 mod account_report;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_clamav_signatures::{Account, DatabaseError, DatabaseFile, FileAccount, compile_within};
+use debar_clamav_signatures::{
+    Account, DatabaseError, DatabaseFile, DetectedBy, LineOutcome, compile_within,
+};
 use debar_image::{
     BuildError, Image, ImageBuilder, ImageError, ProgramProofBounds, SignaturesLeftOut,
+    first_and_how_many_more,
 };
-use debar_platform::filesystem::{FilesystemError, PreparedFile, read_file, regular_files_in};
+use debar_platform::filesystem::{
+    FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
+};
 
 pub use account_report::account_report;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
-pub const PUBLISHERS_SIGNATURES_LEFT_OUT: &str = "the publisher's signatures left out: ";
-const MOST_FILES_NAMED: usize = 10;
+pub const MOST_FILES_NAMED: usize = 10;
 
 #[derive(Debug)]
 pub enum CompileError {
     Filesystem(FilesystemError),
+    Databases(FolderOfFilesError),
     FileNameNotText(PathBuf),
     SameNameTwice(String),
     Database(DatabaseError),
@@ -49,6 +55,10 @@ impl fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filesystem(error) => write!(formatter, "{error}"),
+            Self::Databases(error) => write!(
+                formatter,
+                "{error}; give a folder that holds the database files themselves"
+            ),
             Self::FileNameNotText(path) => {
                 write!(formatter, "{} has a name that is not UTF-8", path.display())
             }
@@ -73,15 +83,18 @@ impl fmt::Display for CompileError {
                 if found.is_empty() {
                     write!(formatter, "it holds no file")
                 } else {
-                    write!(formatter, "it holds {}", first_named(found))
+                    write!(
+                        formatter,
+                        "it holds {}",
+                        first_and_how_many_more(found, MOST_FILES_NAMED)
+                    )
                 }
             }
             Self::UnsupportedSignatures(left_out) => {
-                let files: Vec<String> = left_out.iter().map(left_out_text).collect();
                 write!(
                     formatter,
                     "Debar does not support some of these signatures, and compiling without them would leave them out of every scan: {}; remove them, or accept that they are never matched with --skip-unsupported-signatures (update.skip-unsupported-signatures for debar update)",
-                    first_named(&files)
+                    first_and_how_many_more(left_out, MOST_FILES_NAMED)
                 )
             }
             Self::LargerThanAllowed {
@@ -117,6 +130,7 @@ impl CompileError {
                 error.is_larger_than_allowed()
             }
             Self::Filesystem(_)
+            | Self::Databases(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
             | Self::Database(_)
@@ -151,7 +165,7 @@ pub fn compile_directories(
 ) -> Result<Compilation, CompileError> {
     let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for directory in directories {
-        for path in regular_files_in(directory).map_err(CompileError::Filesystem)? {
+        for path in regular_files_in(directory).map_err(CompileError::Databases)? {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -191,10 +205,9 @@ pub fn compile_directories(
 
 fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), CompileError> {
     let left_out: Vec<SignaturesLeftOut> = account
-        .files
-        .iter()
-        .filter(|file| !file.signed)
-        .filter_map(FileAccount::signatures_left_out)
+        .signatures_left_out()
+        .into_iter()
+        .filter(|left_out| !left_out.signed_by_the_publisher)
         .collect();
     if left_out.is_empty() {
         Ok(())
@@ -204,24 +217,25 @@ fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), 
 }
 
 #[must_use]
-pub fn publishers_signatures_left_out(account: &Account) -> Option<String> {
-    let files: Vec<String> = account
+pub fn settings_every_detection_needs(account: &Account) -> Option<Vec<&'static str>> {
+    let mut needed = BTreeSet::new();
+    let detecting = account
         .files
         .iter()
-        .filter(|file| file.signed)
-        .filter_map(FileAccount::signatures_left_out)
-        .map(|left_out| left_out_text(&left_out))
-        .collect();
-    (!files.is_empty()).then(|| first_named(&files))
-}
-
-fn left_out_text(left_out: &SignaturesLeftOut) -> String {
-    let place = match &left_out.member {
-        Some(member) => format!("{member} in {}", left_out.file),
-        None => left_out.file.clone(),
-    };
-    let lines = if left_out.lines == 1 { "line" } else { "lines" };
-    format!("{place} ({}, {} {lines})", left_out.holds, left_out.lines)
+        .filter(|file| file.count(LineOutcome::Compiled) > 0);
+    for file in detecting {
+        match file.detects {
+            Some(DetectedBy::APotentiallyUnwantedSignature) => {
+                needed.insert("matching.potentially-unwanted");
+            }
+            Some(DetectedBy::ASignatureProgram) if !file.signed => {
+                needed.insert("matching.unsigned-programs");
+            }
+            Some(DetectedBy::ASignature | DetectedBy::ASignatureProgram) => return None,
+            None => {}
+        }
+    }
+    (!needed.is_empty()).then(|| needed.into_iter().collect())
 }
 
 fn what_was_found(account: &Account) -> Vec<String> {
@@ -234,20 +248,6 @@ fn what_was_found(account: &Account) -> Vec<String> {
         .iter()
         .map(|name| format!("{name} (not a database)"));
     databases.chain(others).collect()
-}
-
-fn first_named(files: &[String]) -> String {
-    let first: Vec<&str> = files
-        .iter()
-        .take(MOST_FILES_NAMED)
-        .map(String::as_str)
-        .collect();
-    let unnamed = files.len().saturating_sub(first.len());
-    if unnamed == 0 {
-        first.join(", ")
-    } else {
-        format!("{} and {unnamed} more", first.join(", "))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,7 +405,9 @@ fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), Comp
 
 #[cfg(test)]
 mod tests {
-    use debar_clamav_signatures::LineOutcome;
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_clamav_signatures::FileAccount;
 
     use super::*;
 
@@ -418,19 +420,22 @@ mod tests {
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
                 matched_by_scans: true,
+                detects: Some(DetectedBy::ASignature),
             }],
             ..Account::default()
         }
     }
 
     #[test]
-    fn a_signature_its_publisher_signed_never_refuses_the_compile_and_is_named() {
+    fn a_signature_its_publisher_signed_never_refuses_the_compile_and_is_accounted_as_theirs() {
         let account = account_leaving_out_a_line(true);
 
         assert!(refuse_the_operators_unsupported_signatures(&account).is_ok());
+        let left_out = account.signatures_left_out();
+        assert!(left_out[0].signed_by_the_publisher);
         assert_eq!(
-            publishers_signatures_left_out(&account).as_deref(),
-            Some("daily.ldb in daily.cvd (logical signatures, 1 line)")
+            left_out[0].to_string(),
+            "daily.ldb in daily.cvd (logical signatures, 1 line)"
         );
     }
 
@@ -442,13 +447,51 @@ mod tests {
             refuse_the_operators_unsupported_signatures(&account),
             Err(CompileError::UnsupportedSignatures(left_out)) if left_out.len() == 1
         ));
-        assert_eq!(publishers_signatures_left_out(&account), None);
+    }
+
+    fn compiled(file: &str, detects: Option<DetectedBy>, signed: bool) -> FileAccount {
+        FileAccount {
+            file: file.to_owned(),
+            member: None,
+            kind: "",
+            lines: vec![LineOutcome::Compiled],
+            signed,
+            matched_by_scans: true,
+            detects,
+        }
     }
 
     #[test]
-    fn a_long_list_of_files_names_the_first_and_counts_the_rest() {
-        let files: Vec<String> = (0..12).map(|file| format!("{file}.yara")).collect();
+    fn a_folder_is_warned_of_only_when_every_signature_in_it_needs_a_setting() {
+        let unwanted = compiled(
+            "own.ndu",
+            Some(DetectedBy::APotentiallyUnwantedSignature),
+            false,
+        );
+        let program = compiled("own.cbc", Some(DetectedBy::ASignatureProgram), false);
+        let signed_program = compiled("bytecode.cvd", Some(DetectedBy::ASignatureProgram), true);
+        let plain = compiled("own.ndb", Some(DetectedBy::ASignature), false);
+        let types = compiled("own.ftm", None, false);
+        let needed = |files: &[&FileAccount]| {
+            settings_every_detection_needs(&Account {
+                files: files.iter().copied().cloned().collect(),
+                ..Account::default()
+            })
+        };
 
-        assert!(first_named(&files).ends_with("9.yara and 2 more"));
+        assert_eq!(
+            needed(&[&unwanted, &program, &types]).unwrap(),
+            [
+                "matching.potentially-unwanted",
+                "matching.unsigned-programs"
+            ]
+        );
+        assert_eq!(
+            needed(&[&unwanted]).unwrap(),
+            ["matching.potentially-unwanted"]
+        );
+        assert_eq!(needed(&[&unwanted, &plain]), None);
+        assert_eq!(needed(&[&unwanted, &signed_program]), None);
+        assert_eq!(needed(&[&types]), None);
     }
 }

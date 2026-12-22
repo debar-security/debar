@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
     make_folder_read_only, make_private_folder, publish_read_only_file, read_file_of_at_most,
@@ -10,7 +11,7 @@ use debar_platform::filesystem::{
     write_new_read_only_file,
 };
 
-use crate::compiler_child::{CompileConfinement, CompileFailure, Compiled, compile_in_a_child};
+use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
 use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
@@ -421,12 +422,31 @@ pub(crate) struct BuildingGeneration<'a> {
     folder: PathBuf,
 }
 
+struct Compiled {
+    confinement: CompileConfinement,
+    signatures_left_out: Vec<SignaturesLeftOut>,
+}
+
 pub(crate) struct FinishedGeneration {
     generation: Generation,
     compiled: Compiled,
 }
 
 impl FinishedGeneration {
+    #[cfg(test)]
+    pub(crate) fn leaving_out(signatures_left_out: Vec<SignaturesLeftOut>) -> Self {
+        Self {
+            generation: Generation {
+                folder: PathBuf::new(),
+                name: String::new(),
+            },
+            compiled: Compiled {
+                confinement: CompileConfinement::Confined,
+                signatures_left_out,
+            },
+        }
+    }
+
     pub(crate) fn name(&self) -> &str {
         &self.generation.name
     }
@@ -439,8 +459,8 @@ impl FinishedGeneration {
         &self.compiled.confinement
     }
 
-    pub(crate) fn publishers_signatures_left_out(&self) -> Option<&str> {
-        self.compiled.publishers_signatures_left_out.as_deref()
+    pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
+        &self.compiled.signatures_left_out
     }
 
     pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
@@ -522,7 +542,7 @@ impl<'a> BuildingGeneration<'a> {
         )
         .map_err(UpdateError::Filesystem)?;
         let image = compiled.join(IMAGE_FILE);
-        let compiled_image = compile_in_a_child(
+        let confinement = compile_in_a_child(
             &[&databases, &own],
             &image,
             &compiled.join(ACCOUNT_FILE),
@@ -537,13 +557,16 @@ impl<'a> BuildingGeneration<'a> {
                 },
             ));
         }
-        check_image_as_a_scanner_would(&image, test_object)
+        let signatures_left_out = check_image_as_a_scanner_would(&image, test_object)
             .map_err(|reason| UpdateError::ImageRefused { reason })?;
         for folder in [&databases, &own, &compiled] {
             seal(folder)?;
         }
         seal(&self.folder)?;
-        Ok(compiled_image)
+        Ok(Compiled {
+            confinement,
+            signatures_left_out,
+        })
     }
 }
 

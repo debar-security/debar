@@ -17,19 +17,30 @@ pub struct PartitionKey {
 }
 
 const PURPOSE_SHIFT: u32 = 16;
-const TRUST_CODE: u32 = 3;
-
-pub fn qualifier_detects(qualifier: u32) -> bool {
-    qualifier >> PURPOSE_SHIFT != TRUST_CODE
-}
-
 impl PartitionKey {
+    pub fn all_with(purpose: HashPurpose) -> impl Iterator<Item = Self> {
+        [Category::Malware, Category::PotentiallyUnwanted]
+            .into_iter()
+            .flat_map(move |category| {
+                [
+                    DigestAlgorithm::Md5,
+                    DigestAlgorithm::Sha1,
+                    DigestAlgorithm::Sha256,
+                ]
+                .map(|algorithm| Self {
+                    purpose,
+                    category,
+                    algorithm,
+                })
+            })
+    }
+
     #[must_use]
     pub fn qualifier(self) -> u32 {
         let purpose: u32 = match self.purpose {
             HashPurpose::WholeObjectDetection => 1,
             HashPurpose::ExecutableSectionDetection => 2,
-            HashPurpose::WholeObjectTrust => TRUST_CODE,
+            HashPurpose::WholeObjectTrust => 3,
         };
         let category: u32 = match self.category {
             Category::Malware => 1,
@@ -230,6 +241,56 @@ impl<'m> HashPartition<'m> {
 
     pub fn lookup_any_size(&self, digest: &[u8]) -> Result<Option<NameId>, PartitionMalformed> {
         self.last_loaded_match(self.any_size_entries, digest)
+    }
+
+    pub fn holds(&self, size: HashedSize, digest: &[u8]) -> Result<bool, PartitionMalformed> {
+        let of_that_size = match size {
+            HashedSize::Exactly(size) => self.lookup_exact_size(size, digest)?,
+            HashedSize::Any => None,
+        };
+        Ok(of_that_size.is_some() || self.lookup_any_size(digest)?.is_some())
+    }
+
+    pub fn entries(
+        &self,
+    ) -> impl Iterator<Item = Result<(HashedSize, &'m [u8]), PartitionMalformed>> + '_ {
+        let of_exact_sizes = self.sizes.iter().enumerate().flat_map(|(index, size)| {
+            let records = self
+                .entry_start(index)
+                .and_then(|start| {
+                    let after = index.checked_add(1).ok_or(PartitionMalformed::Sizes)?;
+                    self.byte_range(start, self.entry_start(after)?)
+                })
+                .and_then(|range| {
+                    self.exact_entries
+                        .get(range)
+                        .ok_or(PartitionMalformed::Entries)
+                });
+            let (records, malformed) = match records {
+                Ok(records) => (records, None),
+                Err(malformed) => (&[][..], Some(Err(malformed))),
+            };
+            let size = HashedSize::Exactly(size.get());
+            self.digests_in(records)
+                .map(move |digest| digest.map(|digest| (size, digest)))
+                .chain(malformed)
+        });
+        let of_any_size = self
+            .digests_in(self.any_size_entries)
+            .map(|digest| digest.map(|digest| (HashedSize::Any, digest)));
+        of_exact_sizes.chain(of_any_size)
+    }
+
+    fn digests_in(
+        &self,
+        records: &'m [u8],
+    ) -> impl Iterator<Item = Result<&'m [u8], PartitionMalformed>> + use<'m> {
+        let digest_length = self.digest_length;
+        records.chunks(self.record_length()).map(move |record| {
+            record
+                .get(..digest_length)
+                .ok_or(PartitionMalformed::Entries)
+        })
     }
 
     fn size_index(&self, size: u32) -> Option<usize> {

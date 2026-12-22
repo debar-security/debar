@@ -10,8 +10,6 @@ use crate::update_error::UpdateError;
 
 const COMPILER_PROGRAM: &str = "debar-compiler";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
-const PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX: &str =
-    "debar-compiler: the publisher's signatures left out: ";
 const CONFINEMENT_REFUSED: i32 = 3;
 const LARGER_THAN_ALLOWED: i32 = 4;
 const CONFINED: &str = "confined";
@@ -20,12 +18,6 @@ const CONFINED: &str = "confined";
 pub enum CompileConfinement {
     Confined,
     Unconfined { reported: String },
-}
-
-#[derive(Debug)]
-pub(crate) struct Compiled {
-    pub(crate) confinement: CompileConfinement,
-    pub(crate) publishers_signatures_left_out: Option<String>,
 }
 
 #[derive(Debug)]
@@ -79,7 +71,7 @@ pub(crate) fn compile_in_a_child(
     image: &Path,
     account: &Path,
     settings: &UpdateSettings,
-) -> Result<Compiled, UpdateError> {
+) -> Result<CompileConfinement, UpdateError> {
     let mut arguments: Vec<OsString> = Vec::new();
     for folder in databases {
         arguments.push("--databases".into());
@@ -97,7 +89,7 @@ pub(crate) fn compile_in_a_child(
 fn run_compiler(
     mut arguments: Vec<OsString>,
     settings: &UpdateSettings,
-) -> Result<Compiled, UpdateError> {
+) -> Result<CompileConfinement, UpdateError> {
     let name = PlainFileName::new(COMPILER_PROGRAM).map_err(UpdateError::CompilerName)?;
     let program = Program::beside_this_program(&name).map_err(UpdateError::Process)?;
     arguments.extend([
@@ -117,18 +109,7 @@ fn run_compiler(
     let end =
         run_to_end(&program, &arguments, settings.compile_time).map_err(UpdateError::Process)?;
     let error_output = String::from_utf8_lossy(&end.error_output).into_owned();
-    let publishers_signatures_left_out = publishers_signatures_left_out(&error_output);
-    Ok(Compiled {
-        confinement: judged(end.how, error_output, settings)?,
-        publishers_signatures_left_out,
-    })
-}
-
-fn publishers_signatures_left_out(error_output: &str) -> Option<String> {
-    error_output
-        .lines()
-        .find_map(|line| line.strip_prefix(PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX))
-        .map(str::to_owned)
+    judged(end.how, error_output, settings)
 }
 
 fn program_proof_arguments(settings: &UpdateSettings) -> [OsString; 6] {

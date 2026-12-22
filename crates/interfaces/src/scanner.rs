@@ -253,7 +253,7 @@ impl PerScanSettings<'_> {
         Provenance {
             image: image.digest().to_owned(),
             image_from_a_shared_folder: image.mapped_from_a_shared_folder(),
-            signatures_left_out: image.signatures_left_out().to_vec(),
+            signatures_left_out: image.signatures_left_out().cloned(),
             settings: self.settings_digest.clone(),
             confinement: ConfinementInForce::of_this_process(),
             newer_image_refused: self.scanner.image.refusal(),

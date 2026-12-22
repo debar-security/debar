@@ -7,12 +7,12 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CompileRules, Outputs, PUBLISHERS_SIGNATURES_LEFT_OUT,
-    UnsupportedSignatures, WhenUnfinished, compile_to_files, publishers_signatures_left_out,
+    CONFINEMENT_LINE_PREFIX, CompileRules, MOST_FILES_NAMED, Outputs, UnsupportedSignatures,
+    WhenUnfinished, compile_to_files, settings_every_detection_needs,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
-    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds,
+    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds, first_and_how_many_more,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
@@ -154,8 +154,18 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             ));
-            if let Some(left_out) = publishers_signatures_left_out(&compilation.account) {
-                say(&format!("{PUBLISHERS_SIGNATURES_LEFT_OUT}{left_out}"));
+            let left_out = compilation.account.signatures_left_out();
+            if !left_out.is_empty() {
+                say(&format!(
+                    "the image is compiled without the signatures of {}; every scan result says so, and the account lists each",
+                    first_and_how_many_more(&left_out, MOST_FILES_NAMED)
+                ));
+            }
+            if let Some(settings) = settings_every_detection_needs(&compilation.account) {
+                say(&format!(
+                    "nothing here detects under the default settings: every signature needs {} turned on",
+                    settings.join(" or ")
+                ));
             }
             if compilation.account.uses_the_default_file_types() {
                 say(

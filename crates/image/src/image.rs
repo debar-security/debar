@@ -14,14 +14,14 @@ use crate::engine_features::EngineFeatures;
 use debar_platform::checked_automata::CheckedAutomata;
 
 use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
-use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed, qualifier_detects};
+use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
 use crate::icon_signatures::{self, IconGroups};
 use crate::layout::{
     BYTE_ORDER_MARK, CHECKSUM_LENGTH, DatabaseEntry, DirectoryEntry, Header, LAYOUT_VERSION, MAGIC,
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
-use crate::model::UnwantedCategory;
+use crate::model::{Category, HashPurpose, UnwantedCategory};
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
@@ -127,7 +127,7 @@ impl fmt::Display for ImageError {
             Self::NotAnImage => write!(formatter, "the file is not a Debar image"),
             Self::UnsupportedLayout { found } => write!(
                 formatter,
-                "the image has layout version {found}; this build reads version {LAYOUT_VERSION}; compile the databases again"
+                "the image has layout version {found}; this build reads version {LAYOUT_VERSION}; run `debar update`, or debar-compiler on a folder of your own, to compile the databases again"
             ),
             Self::ForeignByteOrder => write!(formatter, "the image's byte-order mark is wrong"),
             Self::LengthDisagrees { recorded, actual } => write!(
@@ -546,43 +546,83 @@ impl<'m> Image<'m> {
     }
 
     pub fn holds_a_signature(&self) -> Result<bool, ImageError> {
-        let typing = self.object_kinds()?.map(|kinds| kinds.typing_rules());
-        let types_alone = |group: SignatureGroup| {
-            typing.is_some_and(|typing| typing.recognition_group == Some(group))
-        };
-        let marks_in = |group: SignatureGroup| match typing {
-            Some(typing) if typing.recognition_beyond_the_reference == Some(group) => {
-                u64::from(typing.entries_beyond_the_reference)
+        Ok(self.holds_a_listed_detection()?
+            || self.holds_a_hash_no_other_cancels()?
+            || self.blocks_a_certificate()?
+            || self.runs_a_signature_program()?)
+    }
+
+    fn holds_a_listed_detection(&self) -> Result<bool, ImageError> {
+        for section in &self.sections {
+            let group = SignatureGroup(section.qualifier);
+            let detects = match section.kind {
+                SectionKind::PatternGroup => match self.pattern_group(group)? {
+                    Some(patterns) => patterns
+                        .holds_a_detection()
+                        .map_err(|reason| ImageError::PatternGroupMalformed { group, reason })?,
+                    None => false,
+                },
+                SectionKind::LogicalGroup => match self.logical_group(group)? {
+                    Some(logical) => logical
+                        .holds_a_detection()
+                        .map_err(|reason| ImageError::LogicalGroupMalformed { group, reason })?,
+                    None => false,
+                },
+                SectionKind::ContainerSignatures => section.item_count > 0,
+                SectionKind::Databases
+                | SectionKind::HashSizes
+                | SectionKind::HashFilter
+                | SectionKind::HashEntries
+                | SectionKind::Names
+                | SectionKind::ObjectKinds
+                | SectionKind::TypeMagic
+                | SectionKind::UnwantedCategories
+                | SectionKind::SelectionFilters
+                | SectionKind::PlugInSubsignatures
+                | SectionKind::EngineFeatures
+                | SectionKind::CertificateRules
+                | SectionKind::IconSignatures
+                | SectionKind::UrlRules
+                | SectionKind::SignaturePrograms
+                | SectionKind::EngineAlerts
+                | SectionKind::SignaturesLeftOut => false,
+            };
+            if detects {
+                return Ok(true);
             }
-            Some(_) | None => 0,
-        };
-        let listed = self.sections.iter().any(|section| match section.kind {
-            SectionKind::HashEntries => {
-                section.item_count > 0 && qualifier_detects(section.qualifier)
+        }
+        Ok(false)
+    }
+
+    fn holds_a_hash_no_other_cancels(&self) -> Result<bool, ImageError> {
+        for key in PartitionKey::all_with(HashPurpose::ExecutableSectionDetection) {
+            if let Some(partition) = self.hash_partition(key)?
+                && partition.entries().next().is_some()
+            {
+                return Ok(true);
             }
-            SectionKind::PatternGroup => {
-                let group = SignatureGroup(section.qualifier);
-                !types_alone(group) && section.item_count > marks_in(group)
+        }
+        for key in PartitionKey::all_with(HashPurpose::WholeObjectDetection) {
+            let malformed = |reason| ImageError::HashPartitionMalformed { key, reason };
+            let Some(partition) = self.hash_partition(key)? else {
+                continue;
+            };
+            let trusting = PartitionKey {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                ..key
+            };
+            let Some(trusted) = self.hash_partition(trusting)? else {
+                return Ok(true);
+            };
+            for entry in partition.entries() {
+                let (size, digest) = entry.map_err(malformed)?;
+                if !trusted.holds(size, digest).map_err(malformed)? {
+                    return Ok(true);
+                }
             }
-            SectionKind::LogicalGroup | SectionKind::ContainerSignatures => section.item_count > 0,
-            SectionKind::Databases
-            | SectionKind::HashSizes
-            | SectionKind::HashFilter
-            | SectionKind::Names
-            | SectionKind::ObjectKinds
-            | SectionKind::TypeMagic
-            | SectionKind::UnwantedCategories
-            | SectionKind::SelectionFilters
-            | SectionKind::PlugInSubsignatures
-            | SectionKind::EngineFeatures
-            | SectionKind::CertificateRules
-            | SectionKind::IconSignatures
-            | SectionKind::UrlRules
-            | SectionKind::SignaturePrograms
-            | SectionKind::EngineAlerts
-            | SectionKind::SignaturesLeftOut => false,
-        });
-        Ok(listed || self.blocks_a_certificate()? || self.runs_a_signature_program()?)
+        }
+        Ok(false)
     }
 
     fn blocks_a_certificate(&self) -> Result<bool, ImageError> {
@@ -604,7 +644,8 @@ impl<'m> Image<'m> {
             return Ok(false);
         };
         for program in programs.programs() {
-            if program.map_err(malformed)?.body.is_some() {
+            let program = program.map_err(malformed)?;
+            if program.body.is_some() && !program.proven_inert {
                 return Ok(true);
             }
         }

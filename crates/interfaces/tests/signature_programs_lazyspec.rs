@@ -277,7 +277,7 @@ fn provenance() -> Provenance {
         settings: String::new(),
         confinement: debar::confinement::ConfinementInForce::Unconfined,
         newer_image_refused: None,
-        signatures_left_out: Vec::new(),
+        signatures_left_out: None,
     }
 }
 

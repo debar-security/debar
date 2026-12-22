@@ -48,6 +48,19 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
             (outcome_name(*outcome).to_owned(), json!(count))
         })
         .collect();
+    let left_out: Vec<Value> = account
+        .signatures_left_out()
+        .iter()
+        .map(|left_out| {
+            json!({
+                "file": left_out.file,
+                "member": left_out.member,
+                "holds": left_out.holds,
+                "lines": left_out.lines,
+                "signed_by_the_publisher": left_out.signed_by_the_publisher,
+            })
+        })
+        .collect();
     Ok(json!({
         "signature_programs": programs_report(
             &account.programs,
@@ -65,6 +78,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
             "used": account.uses_the_default_file_types(),
             "types": account.default_file_types.len(),
         },
+        "signatures_left_out": left_out,
         "not_databases": account.not_databases,
     }))
 }

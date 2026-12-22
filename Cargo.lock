@@ -381,6 +381,7 @@ name = "debar-updater"
 version = "0.0.0"
 dependencies = [
  "debar-clamav-update-rules",
+ "debar-image",
  "debar-platform",
 ]
 

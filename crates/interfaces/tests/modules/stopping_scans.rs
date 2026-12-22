@@ -539,7 +539,7 @@ impl Scanned {
             settings: String::new(),
             confinement: ConfinementInForce::Unconfined,
             newer_image_refused: None,
-            signatures_left_out: Vec::new(),
+            signatures_left_out: None,
         };
         serde_json::from_str(&json_line(&result, &provenance)).unwrap()
     }

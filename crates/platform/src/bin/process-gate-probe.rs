@@ -12,10 +12,10 @@ use debar_platform::mapped_file::{
     SharedFolder,
 };
 use debar_platform::process::{
-    InheritedDescriptors, ScannerReach, close_the_inherited_descriptors, confine_this_process,
-    confine_this_scanner, confinement_in_force, hide_the_confinement_filters_from_this_process,
-    limit_each_file_this_process_writes, limit_this_process_memory,
-    refuse_the_system_call_filter_to_this_process,
+    InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
+    confine_this_process, confine_this_scanner, confinement_in_force,
+    hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
+    limit_this_process_memory, refuse_the_system_call_filter_to_this_process, run_to_end,
 };
 use debar_platform::spill::Spill;
 
@@ -52,6 +52,18 @@ fn main() -> ExitCode {
 
 fn number<T: std::str::FromStr>(word: &str) -> Result<T, ProbeError> {
     word.parse().map_err(|_| ProbeError::NotUnderstood)
+}
+
+fn start_a_child_and_wait() -> Result<ExitCode, ProbeError> {
+    let this_program = std::env::current_exe().map_err(setup("find this program"))?;
+    let this_program = Program::at(&this_program).map_err(setup("name this program"))?;
+    run_to_end(
+        &this_program,
+        &["wait-forever".into()],
+        Duration::from_secs(600),
+    )
+    .map_err(setup("run a child"))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
@@ -98,6 +110,7 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ["start-a-child-and-wait"] => start_a_child_and_wait(),
         ["wait-forever"] => loop {
             std::thread::sleep(Duration::from_secs(60));
         },

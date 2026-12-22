@@ -29,6 +29,13 @@ impl LineOutcome {
     ];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedBy {
+    ASignature,
+    APotentiallyUnwantedSignature,
+    ASignatureProgram,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileAccount {
     pub file: String,
@@ -37,6 +44,7 @@ pub struct FileAccount {
     pub lines: Vec<LineOutcome>,
     pub signed: bool,
     pub matched_by_scans: bool,
+    pub detects: Option<DetectedBy>,
 }
 
 impl FileAccount {
@@ -55,6 +63,7 @@ impl FileAccount {
             member: self.member.clone(),
             holds: self.kind.to_owned(),
             lines: u64::try_from(lines).unwrap_or(u64::MAX),
+            signed_by_the_publisher: self.signed,
         })
     }
 

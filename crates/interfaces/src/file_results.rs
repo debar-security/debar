@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -752,27 +752,87 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
     }
 }
 
+const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
+const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignaturesLeftOut {
+pub struct FileLeftOut {
     pub file: String,
     pub holds: String,
     pub lines: u64,
 }
 
+impl fmt::Display for FileLeftOut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} ({})", self.file, self.holds)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignaturesLeftOut {
+    pub files: usize,
+    pub lines: u64,
+    pub first: Vec<FileLeftOut>,
+}
+
 impl SignaturesLeftOut {
-    pub(crate) fn recorded_in(image: &Image<'_>) -> Result<Vec<Self>, ImageError> {
-        Ok(image
-            .signatures_left_out()?
-            .into_iter()
-            .map(|recorded| Self {
-                file: match recorded.member {
-                    Some(member) => format!("{}:{member}", recorded.file),
-                    None => recorded.file,
-                },
-                holds: recorded.holds,
-                lines: recorded.lines,
+    pub(crate) fn recorded_in(image: &Image<'_>) -> Result<Option<Self>, ImageError> {
+        let recorded = image.signatures_left_out()?;
+        if recorded.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            files: recorded.len(),
+            lines: recorded
+                .iter()
+                .map(|left_out| left_out.lines)
+                .fold(0, u64::saturating_add),
+            first: recorded
+                .into_iter()
+                .take(MOST_FILES_LEFT_OUT_NAMED)
+                .map(|left_out| FileLeftOut {
+                    file: match left_out.member {
+                        Some(member) => format!("{}:{member}", left_out.file),
+                        None => left_out.file,
+                    },
+                    holds: left_out.holds,
+                    lines: left_out.lines,
+                })
+                .collect(),
+        }))
+    }
+
+    fn record(&self) -> Value {
+        let first: Vec<Value> = self
+            .first
+            .iter()
+            .map(|left_out| {
+                json!({
+                    "file": left_out.file,
+                    "holds": left_out.holds,
+                    "lines": left_out.lines,
+                })
             })
-            .collect())
+            .collect();
+        json!({
+            "files": self.files,
+            "lines": self.lines,
+            "first": first,
+            "every_file_is_listed_in": WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED,
+        })
+    }
+
+    fn text(&self) -> String {
+        let first: Vec<String> = self
+            .first
+            .iter()
+            .map(|left_out| escaped_for_text(&left_out.to_string()))
+            .collect();
+        let more = match self.files.saturating_sub(first.len()) {
+            0 => String::new(),
+            more => format!(" and {more} more, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}"),
+        };
+        format!("{}{more}", first.join(", "))
     }
 }
 
@@ -783,7 +843,7 @@ pub struct Provenance {
     pub settings: String,
     pub confinement: ConfinementInForce,
     pub newer_image_refused: Option<String>,
-    pub signatures_left_out: Vec<SignaturesLeftOut>,
+    pub signatures_left_out: Option<SignaturesLeftOut>,
 }
 
 const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
@@ -857,23 +917,8 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     if let Some(refused) = &provenance.newer_image_refused {
         record.insert("newer_image_refused".to_owned(), json!(refused));
     }
-    if !provenance.signatures_left_out.is_empty() {
-        record.insert(
-            "signatures_left_out".to_owned(),
-            Value::Array(
-                provenance
-                    .signatures_left_out
-                    .iter()
-                    .map(|left_out| {
-                        json!({
-                            "file": left_out.file,
-                            "holds": left_out.holds,
-                            "lines": left_out.lines,
-                        })
-                    })
-                    .collect(),
-            ),
-        );
+    if let Some(left_out) = &provenance.signatures_left_out {
+        record.insert("signatures_left_out".to_owned(), left_out.record());
     }
     Value::Object(record)
         .to_string()
@@ -958,19 +1003,8 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
             escaped_for_text(refused)
         );
     }
-    if !provenance.signatures_left_out.is_empty() {
-        let files: Vec<String> = provenance
-            .signatures_left_out
-            .iter()
-            .map(|left_out| {
-                format!(
-                    "{} ({})",
-                    escaped_for_text(&left_out.file),
-                    escaped_for_text(&left_out.holds)
-                )
-            })
-            .collect();
-        let _ = write!(line, " [signatures left out: {}]", files.join(", "));
+    if let Some(left_out) = &provenance.signatures_left_out {
+        let _ = write!(line, " [signatures left out: {}]", left_out.text());
     }
     line
 }
@@ -1127,6 +1161,8 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use debar_platform::input::{FileChange, PartOfTheFileState};
     use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
@@ -1141,8 +1177,81 @@ mod tests {
             settings: String::new(),
             confinement: ConfinementInForce::Confined,
             newer_image_refused: None,
-            signatures_left_out: Vec::new(),
+            signatures_left_out: None,
         }
+    }
+
+    fn left_out_of(files: u64) -> SignaturesLeftOut {
+        let mut image = debar_image::ImageBuilder::new();
+        image.record_signatures_left_out(
+            (0..files)
+                .map(|file| debar_image::SignaturesLeftOut {
+                    file: format!("{file}\n.cud"),
+                    member: (file == 1).then(|| "own.ldb".to_owned()),
+                    holds: "YARA rules".to_owned(),
+                    lines: 2,
+                    signed_by_the_publisher: false,
+                })
+                .collect(),
+        );
+        let image = image.finish().unwrap();
+        SignaturesLeftOut::recorded_in(&Image::open(&image).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn written(left_out: SignaturesLeftOut) -> (Value, String) {
+        let provenance = Provenance {
+            signatures_left_out: Some(left_out),
+            ..provenance()
+        };
+        let result = FileResult::Scanned {
+            path: PathBuf::from("a"),
+            verdict: FileVerdict::Clean,
+            detections: Vec::new(),
+            not_scanned: Vec::new(),
+        };
+        (
+            serde_json::from_str(&json_line(&result, &provenance)).unwrap(),
+            text_line(&result, &provenance),
+        )
+    }
+
+    #[test]
+    fn a_result_counts_every_file_left_out_and_names_the_first_three() {
+        let (record, text) = written(left_out_of(5_000));
+
+        let left_out = &record["signatures_left_out"];
+        assert_eq!(
+            (&left_out["files"], &left_out["lines"]),
+            (&json!(5_000), &json!(10_000))
+        );
+        assert_eq!(
+            left_out["first"],
+            json!([
+                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2 },
+                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2 },
+                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2 },
+            ])
+        );
+        assert!(record.to_string().len() < 1_000, "{record}");
+        assert!(
+            text.ends_with(
+                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more, listed in the account written when the image was compiled]"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_result_names_every_file_left_out_when_there_are_few() {
+        let (record, text) = written(left_out_of(1));
+
+        assert_eq!(record["signatures_left_out"]["files"], 1);
+        assert!(
+            text.ends_with("[signatures left out: 0\\u{a}.cud (YARA rules)]"),
+            "{text}"
+        );
     }
 
     #[test]

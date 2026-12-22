@@ -10,7 +10,9 @@ use debar_image::{
     SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
-use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
+use crate::account::{
+    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness,
+};
 use crate::certificate_lines::{
     CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
 };
@@ -340,8 +342,11 @@ const FILE_KINDS: [(&str, FileKind); 37] = [
 ];
 
 const ARCHIVE_ENTRY_SIGNATURES: &str = "archive entry signatures of the oldest form";
-const MONITORED_URL_RULES: &str = "monitored URL rules";
+const NOT_SIGNATURES: &str = "not signatures";
 const YARA_RULES: &str = "YARA rules";
+const LINE_COMMENT: &[u8] = b"//";
+const BLOCK_COMMENT: &[u8] = b"/*";
+const BLOCK_COMMENT_END: &[u8] = b"*/";
 
 const LOADED_EARLY: [&str; 4] = ["daily.cld", "daily.cvd", "local.gdb", "daily.cfg"];
 
@@ -358,6 +363,31 @@ fn kind_of(name: &str) -> Option<FileKind> {
         })
 }
 
+fn detects(kind: FileKind) -> Option<DetectedBy> {
+    match kind {
+        FileKind::Hashes(HashFile {
+            purpose: HashPurpose::WholeObjectTrust,
+            ..
+        })
+        | FileKind::Container(_)
+        | FileKind::IgnoreList
+        | FileKind::Switches
+        | FileKind::Icons
+        | FileKind::UrlRules(_)
+        | FileKind::FileTypes => None,
+        FileKind::Hashes(HashFile { category, .. })
+        | FileKind::Extended(category)
+        | FileKind::Logical(category) => Some(match category {
+            Category::Malware => DetectedBy::ASignature,
+            Category::PotentiallyUnwanted => DetectedBy::APotentiallyUnwantedSignature,
+        }),
+        FileKind::Programs => Some(DetectedBy::ASignatureProgram),
+        FileKind::CertificateRules
+        | FileKind::ContainerSignatures
+        | FileKind::NotYetCompiled(_) => Some(DetectedBy::ASignature),
+    }
+}
+
 fn kind_description(kind: FileKind) -> &'static str {
     match kind {
         FileKind::Container(ContainerKind::HeaderSigned | ContainerKind::IndexSigned) => {
@@ -368,7 +398,7 @@ fn kind_description(kind: FileKind) -> &'static str {
         FileKind::Switches => "engine switches",
         FileKind::CertificateRules => "certificate rules",
         FileKind::Icons => "icon signatures",
-        FileKind::UrlRules(UrlFile::Monitored) => MONITORED_URL_RULES,
+        FileKind::UrlRules(UrlFile::Monitored) => "monitored URL rules",
         FileKind::UrlRules(UrlFile::Allowed) => "allowed URL rules",
         FileKind::Programs => "signature programs",
         FileKind::Hashes(file) => match (file.purpose, file.category) {
@@ -473,6 +503,30 @@ pub fn compile_within(
         }
     }
     loader.finish()
+}
+
+fn holds_only_comments(rules: &[u8]) -> bool {
+    let mut rest = rules;
+    loop {
+        rest = rest.trim_ascii_start();
+        if rest.is_empty() {
+            return true;
+        }
+        let end: &[u8] = if rest.starts_with(LINE_COMMENT) {
+            b"\n"
+        } else if rest.starts_with(BLOCK_COMMENT) {
+            BLOCK_COMMENT_END
+        } else {
+            return false;
+        };
+        let inside = rest.get(BLOCK_COMMENT.len()..).unwrap_or_default();
+        rest = match inside.windows(end.len()).position(|bytes| bytes == end) {
+            Some(at) => inside
+                .get(at.saturating_add(end.len())..)
+                .unwrap_or_default(),
+            None => return end == b"\n",
+        };
+    }
 }
 
 fn refuse_an_empty_file(source: &Source<'_>, contents: &[u8]) -> Result<(), DatabaseError> {
@@ -685,7 +739,7 @@ impl Loader<'_> {
                 }
                 None => self.account_every_line(
                     &source,
-                    "not signatures",
+                    None,
                     &member.contents,
                     LineOutcome::NotASignature,
                 ),
@@ -708,12 +762,7 @@ impl Loader<'_> {
             FileKind::ContainerSignatures => self.load_container_signatures(source, kind, contents),
             FileKind::IgnoreList => {
                 self.ignored.add_entries_from(contents);
-                self.account_every_line(
-                    source,
-                    kind_description(kind),
-                    contents,
-                    LineOutcome::NotASignature,
-                );
+                self.account_every_line(source, Some(kind), contents, LineOutcome::NotASignature);
                 Ok(())
             }
             FileKind::Switches => self.load_switches(source, kind, contents),
@@ -721,13 +770,12 @@ impl Loader<'_> {
             FileKind::Icons => self.load_icons(source, kind, contents),
             FileKind::UrlRules(url_file) => self.load_url_rules(source, url_file, kind, contents),
             FileKind::Programs => self.load_program(source, kind, contents),
+            FileKind::NotYetCompiled(YARA_RULES) if holds_only_comments(contents) => {
+                self.account_every_line(source, Some(kind), contents, LineOutcome::Comment);
+                Ok(())
+            }
             FileKind::Container(_) | FileKind::NotYetCompiled(_) => {
-                self.account_every_line(
-                    source,
-                    kind_description(kind),
-                    contents,
-                    LineOutcome::NotYetCompiled,
-                );
+                self.account_every_line(source, Some(kind), contents, LineOutcome::NotYetCompiled);
                 Ok(())
             }
         }
@@ -795,7 +843,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -862,7 +910,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -903,17 +951,17 @@ impl Loader<'_> {
                 }
                 ReadLogicalLine::Signature(signature) => {
                     let name = if source.official {
-                        signature.name
+                        signature.name.as_ref()
                     } else {
                         unofficial_name.clear();
-                        unofficial_name.push_str(signature.name);
+                        unofficial_name.push_str(&signature.name);
                         unofficial_name.push_str(UNOFFICIAL_SUFFIX);
                         &unofficial_name
                     };
                     self.lengthen(SignatureGroup(signature.target), signature.longest_part);
                     if category == Category::PotentiallyUnwanted {
                         self.image
-                            .set_unwanted_category(name, unwanted_category_of(signature.name));
+                            .set_unwanted_category(name, unwanted_category_of(&signature.name));
                     }
                     self.image
                         .add_logical_signature(&LogicalSignature {
@@ -931,7 +979,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -985,7 +1033,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1015,7 +1063,7 @@ impl Loader<'_> {
                 member: source.member_name(),
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1084,7 +1132,7 @@ impl Loader<'_> {
         contents: &[u8],
         outcome: LineOutcome,
     ) {
-        self.account_every_line(source, kind_description(kind), contents, outcome);
+        self.account_every_line(source, Some(kind), contents, outcome);
     }
 
     fn load_switches(
@@ -1111,7 +1159,7 @@ impl Loader<'_> {
                 ReadSwitchLine::Applied => LineOutcome::Compiled,
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1151,7 +1199,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1177,7 +1225,7 @@ impl Loader<'_> {
                 ReadIconLine::Signature => LineOutcome::Compiled,
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1216,7 +1264,7 @@ impl Loader<'_> {
                 }
             });
         }
-        self.record(source, kind_description(kind), outcomes);
+        self.record(source, Some(kind), outcomes);
         Ok(())
     }
 
@@ -1327,15 +1375,9 @@ impl Loader<'_> {
             })?;
         let signature = match read {
             ReadLogicalLine::Ignored => return Ok(LineOutcome::Ignored),
-            ReadLogicalLine::NameNotText(_) => {
-                return Err(DatabaseError::MalformedProgramTrigger {
-                    file: source.file_name(),
-                    member: source.member_name(),
-                    reason: MalformedLogicalLine::NameNotText,
-                });
-            }
             ReadLogicalLine::NotYetCompiled { .. } => return Ok(LineOutcome::NotYetCompiled),
             ReadLogicalLine::Comment
+            | ReadLogicalLine::NameNotText(_)
             | ReadLogicalLine::OutsideFunctionalityLevel
             | ReadLogicalLine::TargetNotLoaded
             | ReadLogicalLine::NotLoaded => {
@@ -1353,7 +1395,7 @@ impl Loader<'_> {
             LogicalOutcome::HookTriggered(program)
         };
         let name = if source.official {
-            signature.name.to_owned()
+            signature.name.into_owned()
         } else {
             format!("{}{UNOFFICIAL_SUFFIX}", signature.name)
         };
@@ -1438,7 +1480,7 @@ impl Loader<'_> {
     fn account_every_line(
         &mut self,
         source: &Source<'_>,
-        kind: &'static str,
+        kind: Option<FileKind>,
         contents: &[u8],
         outcome: LineOutcome,
     ) {
@@ -1446,14 +1488,15 @@ impl Loader<'_> {
         self.record(source, kind, outcomes);
     }
 
-    fn record(&mut self, source: &Source<'_>, kind: &'static str, lines: Vec<LineOutcome>) {
+    fn record(&mut self, source: &Source<'_>, kind: Option<FileKind>, lines: Vec<LineOutcome>) {
         self.account.files.push(FileAccount {
             file: source.file.to_owned(),
             member: source.member.map(str::to_owned),
-            kind,
+            kind: kind.map_or(NOT_SIGNATURES, kind_description),
             lines,
             signed: source.signed,
-            matched_by_scans: kind != MONITORED_URL_RULES,
+            matched_by_scans: kind != Some(FileKind::UrlRules(UrlFile::Monitored)),
+            detects: kind.and_then(detects),
         });
     }
 }
