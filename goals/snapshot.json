@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T23:17:52Z",
+ "generatedAt": "2026-12-22T23:30:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -564,7 +564,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -994,7 +994,7 @@
       "title": "Let the scan core tell when part of a container was left out unsaid",
       "url": "https://github.com/debar-security/debar/pull/786",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1532,7 +1532,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1553,7 +1553,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2244,7 +2244,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2285,7 +2285,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
