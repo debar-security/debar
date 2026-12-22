@@ -164,7 +164,13 @@ impl<'o> DocumentStreams<'o> {
                 MacroLanguage::SpreadsheetFormulas,
             )));
         }
-        if (context.records_wanted() || context.facts_wanted()) && findings.is_hangul {
+        let records_wanted = context.records_wanted() || context.facts_wanted();
+        if records_wanted && findings.workbook.has_macro_sheets_left_unlisted {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::MacroSheetInABookStream,
+            )));
+        }
+        if records_wanted && findings.is_hangul {
             self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                 Unsupported::HangulDocument,
             )));
