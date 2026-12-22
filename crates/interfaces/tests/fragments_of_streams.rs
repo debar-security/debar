@@ -118,7 +118,7 @@ fn image_finding_zips() -> Vec<u8> {
 }
 
 fn document_holding_a_zip_across_exchanged_sectors() -> Vec<u8> {
-    let member = Member::deflated(&"n".repeat(NAME_FILLING_A_SECTOR), &[b'a'; 40_000]);
+    let member = Member::deflated(&"n".repeat(NAME_FILLING_A_SECTOR), &vec![b'a'; 40_000]);
     let mut stream = vec![b' '; SECTOR_BYTES];
     stream.extend(member.local_record());
     stream.resize(9 * SECTOR_BYTES, b' ');

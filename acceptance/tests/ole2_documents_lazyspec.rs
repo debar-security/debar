@@ -2012,7 +2012,10 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
     damaged_at_its_start[2] = 0x07;
     let (directory, compiled) = databases("ole2-workbook-damaged-compressed-streams");
     let input = directory.join("workbook");
-    let damage = ("extra-not-scanned".to_owned(), "damaged-structure".to_owned());
+    let damage = (
+        "extra-not-scanned".to_owned(),
+        "damaged-structure".to_owned(),
+    );
     for (compressed, verdict, detections, left_out) in [
         (
             whole.as_slice(),
