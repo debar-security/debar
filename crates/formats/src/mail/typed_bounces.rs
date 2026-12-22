@@ -1,4 +1,5 @@
 use debar_image::{MagicTable, ObjectKind, TypeMagic};
+use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::charged_list::{ChargedItems, ChargedList};
@@ -24,21 +25,76 @@ const ATTACHED_MESSAGE: &[u8] = b"message/rfc822";
 #[derive(Clone, Copy)]
 pub struct LineTyping<'m> {
     magic: TypeMagic<'m>,
+    first_bytes_of_mail: FirstBytes,
+}
+
+#[derive(Clone, Copy)]
+struct FirstBytes([u64; 4]);
+
+impl FirstBytes {
+    const NONE: Self = Self([0; 4]);
+    const EVERY_ONE: Self = Self([u64::MAX; 4]);
+
+    fn with(mut self, byte: u8) -> Self {
+        if let Some(word) = self.0.get_mut(usize::from(byte / 64)) {
+            *word |= 1 << (byte % 64);
+        }
+        self
+    }
+
+    fn contains(&self, byte: u8) -> bool {
+        self.0
+            .get(usize::from(byte / 64))
+            .is_some_and(|word| word & (1 << (byte % 64)) != 0)
+    }
 }
 
 impl<'m> LineTyping<'m> {
-    pub const fn new(magic: TypeMagic<'m>) -> Self {
-        Self { magic }
+    pub fn charged_to(object: &Object<'_>, magic: TypeMagic<'m>) -> Result<Self, InputError> {
+        charge_a_look_at_every_rule(object, magic)?;
+        Ok(Self::new(magic))
+    }
+
+    fn new(magic: TypeMagic<'m>) -> Self {
+        let first_bytes_of_mail = magic
+            .rules(MagicTable::Files)
+            .filter(|rule| rule.found == ObjectKind::Mail)
+            .fold(FirstBytes::NONE, |first_bytes, rule| {
+                match (rule.offset, rule.bytes.first()) {
+                    (0, Some(first)) => first_bytes.with(*first),
+                    _ => FirstBytes::EVERY_ONE,
+                }
+            });
+        Self {
+            magic,
+            first_bytes_of_mail,
+        }
     }
 
     fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
-        object.charge_decoded(self.magic.rule_count())?;
+        if !line
+            .first()
+            .is_some_and(|first| self.first_bytes_of_mail.contains(*first))
+        {
+            return Ok(false);
+        }
+        charge_a_look_at_every_rule(object, self.magic)?;
         Ok(self
             .magic
             .rules(MagicTable::Files)
             .find(|rule| rule.holds(line))
             .is_some_and(|rule| rule.found == ObjectKind::Mail))
     }
+}
+
+fn charge_a_look_at_every_rule(
+    object: &Object<'_>,
+    magic: TypeMagic<'_>,
+) -> Result<(), InputError> {
+    object.work().charge_bytes_within_the_budget(
+        ByteWork::ConvertedAgain,
+        u64::try_from(magic.rule_count()).unwrap_or(u64::MAX),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

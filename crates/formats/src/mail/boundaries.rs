@@ -1,11 +1,78 @@
+use debar_matching::ByteWork;
+use debar_platform::input::InputError;
+
 use crate::mail::header_text::{contains, starts_with_ignoring_case, without_comments_or_as_is};
+use crate::object::Object;
+
+const WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delimits {
+    StartsAPart,
+    EndsTheSection,
+}
+
+impl Delimits {
+    pub const fn starts_a_part(self) -> bool {
+        matches!(self, Self::StartsAPart)
+    }
+}
+
+pub fn may_be_a_delimiter(line: &[u8]) -> bool {
+    matches!(line.first(), Some(b'-' | b'(')) && line.contains(&b'-')
+}
+
+pub fn delimits(
+    object: &Object<'_>,
+    line: &[u8],
+    boundary: &[u8],
+) -> Result<Option<Delimits>, InputError> {
+    if !may_be_a_delimiter(line) {
+        return Ok(None);
+    }
+    charge_a_comparison(object, line, boundary)?;
+    Ok(if is_boundary_end(line, boundary) {
+        Some(Delimits::EndsTheSection)
+    } else if is_boundary_start(line, Some(boundary)) {
+        Some(Delimits::StartsAPart)
+    } else {
+        None
+    })
+}
+
+pub fn starts_a_part(
+    object: &Object<'_>,
+    line: &[u8],
+    boundary: &[u8],
+) -> Result<bool, InputError> {
+    if !may_be_a_delimiter(line) {
+        return Ok(false);
+    }
+    charge_a_comparison(object, line, boundary)?;
+    Ok(is_boundary_start(line, Some(boundary)))
+}
+
+fn charge_a_comparison(
+    object: &Object<'_>,
+    line: &[u8],
+    boundary: &[u8],
+) -> Result<(), InputError> {
+    let work = line
+        .len()
+        .saturating_add(boundary.len())
+        .saturating_add(WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES);
+    object.work().charge_bytes_within_the_budget(
+        ByteWork::ConvertedAgain,
+        u64::try_from(work).unwrap_or(u64::MAX),
+    )
+}
 
 pub fn is_boundary_start(line: &[u8], boundary: Option<&[u8]>) -> bool {
     let Some(boundary) = boundary else {
         return false;
     };
     let trimmed = without_trailing_spaces(line);
-    if !matches!(trimmed.first(), Some(b'-' | b'(')) || !trimmed.contains(&b'-') {
+    if !may_be_a_delimiter(trimmed) {
         return false;
     }
     let cleaned = without_comments_or_as_is(trimmed);
@@ -25,7 +92,7 @@ pub fn is_boundary_start(line: &[u8], boundary: Option<&[u8]>) -> bool {
             .is_some_and(|rest| rest.eq_ignore_ascii_case(boundary))
 }
 
-pub fn is_boundary_end(line: &[u8], boundary: &[u8]) -> bool {
+fn is_boundary_end(line: &[u8], boundary: &[u8]) -> bool {
     let trimmed = without_trailing_spaces(line);
     let Some(after_dashes) = trimmed.strip_prefix(b"--") else {
         return false;
@@ -76,6 +143,15 @@ mod tests {
         assert!(is_boundary_start(b"--ABC", Some(b"abc")));
         assert!(!is_boundary_start(b"--abcd", Some(b"abc")));
         assert!(!is_boundary_start(b"abc", Some(b"abc")));
+    }
+
+    #[test]
+    fn a_line_of_dashes_both_starts_and_ends_a_section_whose_boundary_is_dashes() {
+        let object = Object::held(Vec::new(), debar_matching::WorkMeter::unlimited());
+        let starts = starts_a_part(&object, b"------", b"--");
+        assert!(starts.is_ok_and(|starts| starts));
+        let ends = delimits(&object, b"------", b"--");
+        assert!(ends.is_ok_and(|found| found == Some(Delimits::EndsTheSection)));
     }
 
     #[test]

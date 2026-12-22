@@ -3,15 +3,17 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::boundaries::{is_boundary_end, is_boundary_start};
-use crate::mail::header_text::{contains, starts_with_ignoring_case};
+use crate::mail::boundaries::{delimits, starts_a_part};
+use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
+use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
-    MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
+    MailboxSeparators, Markers, Message, charge_a_header, is_folded_into, read_a_header,
+    read_inner_message,
 };
+use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
-use crate::mail::similarity::similarity;
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };
@@ -19,10 +21,6 @@ use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
-const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex 4.0)";
-const BINHEX_SIMILARITY: i32 = 90;
-const YENC_BEGIN: &[u8] = b"=ybegin line=";
-const ENCODING_HEADER: &[u8] = b"Content-Transfer-Encoding";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -149,6 +147,7 @@ pub struct Walker<'r, 'o> {
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
     memory: BoundedMemory,
+    notable: NotableLines,
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
@@ -169,7 +168,13 @@ impl<'r, 'o> Walker<'r, 'o> {
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
             memory: memory.clone(),
+            notable: NotableLines::none_read_yet(),
         }
+    }
+
+    pub fn note_the_lines_of(&mut self, lines: &mut StoredLines<'_>) -> Result<(), InputError> {
+        self.notable = NotableLines::none_read_yet();
+        lines.note_every_line_in(&mut self.notable)
     }
 
     fn reached(&mut self, limit: Limit) {
@@ -246,7 +251,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 to,
             };
             let mut lines = StoredLines::new(self.object, span, Reading::First);
-            while lines.next_line()?.is_some() {}
+            self.note_the_lines_of(&mut lines)?;
             self.note_the_limits_of_the_lines(&lines);
             if let Some(blocks) = lines.take_uuencoded_blocks() {
                 self.planned_in_the_folder(Planned::UuencodedBlocks(blocks));
@@ -504,7 +509,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 }
                 break;
             };
-            let part = Self::read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
+            let part = self.read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
             self.note_the_limits_of(&part);
             self.part_as_read(main, &mut section, subtype, part)?;
         }
@@ -542,7 +547,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             if line.text.is_none() {
                 continue;
             }
-            if is_boundary_start(line.text(), Some(boundary)) {
+            if starts_a_part(self.object, line.text(), boundary)? {
                 return Ok(true);
             }
             if markers.binhex_line == Some(line.mark.position) {
@@ -555,6 +560,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             {
                 return Ok(true);
             }
+            lines.pass_over_lines_without(Notable::DelimitersAndMarkers, &self.notable);
         }
         Ok(false)
     }
@@ -698,6 +704,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn read_part(
+        &self,
         lines: &mut StoredLines<'_>,
         first: StoredLine,
         boundary: &[u8],
@@ -710,16 +717,16 @@ impl<'r, 'o> Walker<'r, 'o> {
         let mut current = Some(first);
         while let Some(line) = current.take() {
             if *in_headers {
-                Self::part_header_line(lines, line, &mut part, in_headers)?;
-            } else if is_boundary_end(line.text(), boundary) && line.text.is_some() {
+                self.part_header_line(lines, line, &mut part, in_headers)?;
+            } else if let Some(text) = line.text.as_deref()
+                && let Some(delimits) = delimits(self.object, text, boundary)?
+            {
+                *in_headers = delimits.starts_a_part();
                 body_to = line.mark.position;
                 break;
-            } else if line.text.is_some() && is_boundary_start(line.text(), Some(boundary)) {
-                *in_headers = true;
-                body_to = line.mark.position;
-                break;
-            } else if body_from.is_none() {
-                body_from = Some(line.mark);
+            } else {
+                body_from.get_or_insert(line.mark);
+                lines.pass_over_lines_without(Notable::Delimiters, &self.notable);
             }
             current = lines.next_line()?;
         }
@@ -731,6 +738,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn part_header_line(
+        &self,
         lines: &mut StoredLines<'_>,
         line: StoredLine,
         part: &mut PartHeaders,
@@ -753,6 +761,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         if text.first().is_some_and(|first| is_c_space(*first)) {
+            charge_a_header(self.object, text.len())?;
             part.add_parameter(text);
             if part.media_type == MediaType::Unstated {
                 part.media_type = MediaType::Application;
@@ -772,7 +781,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             full.extend_from_slice(next.text());
             current = next;
         }
-        part.read_header_line(&full);
+        read_a_header(self.object, part, &full)?;
         Ok(())
     }
 
@@ -953,19 +962,17 @@ impl<'r, 'o> Walker<'r, 'o> {
             let Some(text) = line.text.as_deref() else {
                 continue;
             };
-            if found.encoding_line.is_none()
-                && starts_with_ignoring_case(text, ENCODING_HEADER)
-                && !contains(text, b"7bit")
+            if found.encoding_line.is_none() && names_an_encoding(text) && !contains(text, b"7bit")
             {
                 found.encoding_line = Some(line.mark);
-            } else if found.binhex_line.is_none()
-                && contains(text, b"BinHex")
-                && similarity(text, BINHEX_NOTICE) > BINHEX_SIMILARITY
-            {
+            } else if found.binhex_line.is_none() && is_a_binhex_notice(self.object, text)? {
                 found.binhex_line = Some(line.mark.position);
-            } else if found.yenc_data.is_none() && text.starts_with(YENC_BEGIN) {
+            } else if found.yenc_data.is_none() && starts_yenc_data(text) {
                 found.yenc_data = Some(YencStart::AfterTheLastLine);
                 awaiting_yenc_data = true;
+            }
+            if !awaiting_yenc_data {
+                lines.pass_over_lines_without(Notable::Markers, &self.notable);
             }
         }
         if lines.ended_at_the_line_fold_limit() {

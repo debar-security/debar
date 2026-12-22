@@ -1,3 +1,4 @@
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::limits::Limit;
@@ -13,6 +14,10 @@ use crate::object::Object;
 
 const MOST_HEADER_BYTES: usize = 256 * 1024;
 const MOST_HEADERS: usize = 1024;
+const WORK_OF_READING_A_HEADER_IN_BYTES: usize = 640;
+const WORK_OF_COMPARING_WITH_AN_ENCODING_NAME_IN_BYTES: usize = 256;
+const TIMES_A_HEADER_IS_READ: usize = 24;
+const BYTES_OF_AN_UNFINISHED_HEADER_LOOKED_AT_FOR_ONE: usize = 8;
 const MBOX_SEPARATOR: &[u8] = b"From ";
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
 const HEADERS_THAT_MAKE_A_MESSAGE: [&[u8]; 3] = [b"From", b"Received", b"De"];
@@ -43,6 +48,45 @@ pub struct Separator {
     pub end: u64,
 }
 
+pub fn read_a_header(
+    object: &Object<'_>,
+    headers: &mut PartHeaders,
+    header: &[u8],
+) -> Result<HeaderLine, InputError> {
+    charge_a_header(object, header.len())?;
+    let read = headers.read_header_line(header);
+    charge(
+        object,
+        headers
+            .take_encoding_names_compared()
+            .saturating_mul(WORK_OF_COMPARING_WITH_AN_ENCODING_NAME_IN_BYTES),
+    )?;
+    Ok(read)
+}
+
+pub fn charge_a_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
+    charge(
+        object,
+        length
+            .saturating_mul(TIMES_A_HEADER_IS_READ)
+            .saturating_add(WORK_OF_READING_A_HEADER_IN_BYTES),
+    )
+}
+
+fn charge_an_unfinished_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
+    charge(
+        object,
+        length.div_euclid(BYTES_OF_AN_UNFINISHED_HEADER_LOOKED_AT_FOR_ONE),
+    )
+}
+
+fn charge(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {
+    object.work().charge_bytes_within_the_budget(
+        ByteWork::ConvertedAgain,
+        u64::try_from(bytes).unwrap_or(u64::MAX),
+    )
+}
+
 pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
     let mut reader = LineReader::new(object, 0, object.length(), Reading::First);
     let Some(first) = reader.next_line_up_to_a_line_feed()? else {
@@ -70,7 +114,7 @@ pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
     let mut line = first_line.text();
     loop {
         let start = reader.position();
-        if let HeaderStep::Ended(found) = reading.read(&line, start, &mut reader)? {
+        if let HeaderStep::Ended(found) = reading.read(object, &line, start, &mut reader)? {
             return Ok(found.map_or(Opened::Nothing, Opened::Message));
         }
         let Some(next) = reader.next_line()? else {
@@ -209,6 +253,7 @@ impl TopHeaders {
 
     fn read(
         &mut self,
+        object: &Object<'_>,
         line: &[u8],
         end_of_line: u64,
         reader: &mut LineReader<'_>,
@@ -239,7 +284,7 @@ impl TopHeaders {
         }
         if line.first().is_some_and(|first| is_c_space(*first))
             && without_trailing_unprintables(line).is_empty()
-            && let Some(step) = self.blank_continuation()
+            && let Some(step) = self.blank_continuation(object)?
         {
             return Ok(step);
         }
@@ -285,6 +330,7 @@ impl TopHeaders {
         if reader.byte_at_position()?.is_some_and(is_c_blank) {
             return Ok(HeaderStep::Going);
         }
+        charge_an_unfinished_header(object, self.pending.len())?;
         let mut unfinished = self.pending.last() == Some(&b';');
         if !unfinished {
             unfinished = !line.is_empty() && has_an_odd_number_of_quotes(&self.pending);
@@ -296,7 +342,7 @@ impl TopHeaders {
                 return Ok(HeaderStep::Ended(self.take().finished()));
             }
             let header = self.pending.clone();
-            unfinished = self.headers.read_header_line(&header) == HeaderLine::Unread;
+            unfinished = read_a_header(object, &mut self.headers, &header)? == HeaderLine::Unread;
         }
         if !unfinished {
             self.pending.clear();
@@ -304,16 +350,19 @@ impl TopHeaders {
         Ok(HeaderStep::Going)
     }
 
-    fn blank_continuation(&mut self) -> Option<HeaderStep> {
+    fn blank_continuation(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<Option<HeaderStep>, InputError> {
         if !self.pending.is_empty() {
             let header = std::mem::take(&mut self.pending);
             self.headers_read = self.headers_read.saturating_add(1);
             if self.headers_read > MOST_HEADERS {
                 self.headers.reached(Limit::EmailHeaders);
-                return Some(HeaderStep::Ended(self.take().finished()));
+                return Ok(Some(HeaderStep::Ended(self.take().finished())));
             }
-            if self.headers.read_header_line(&header) == HeaderLine::Unread {
-                return Some(HeaderStep::Going);
+            if read_a_header(object, &mut self.headers, &header)? == HeaderLine::Unread {
+                return Ok(Some(HeaderStep::Going));
             }
         }
         if self.boundary.is_none() {
@@ -321,9 +370,9 @@ impl TopHeaders {
         }
         if self.boundary.is_some() {
             self.after_a_blank_continuation = true;
-            return Some(HeaderStep::Going);
+            return Ok(Some(HeaderStep::Going));
         }
-        None
+        Ok(None)
     }
 
     fn take(&mut self) -> Self {
@@ -430,6 +479,7 @@ pub fn read_inner_message(
             pending_length = text.len().saturating_add(1);
             text.to_vec()
         };
+        charge_an_unfinished_header(object, pending_length)?;
         if pending_length > MOST_HEADER_BYTES {
             headers.reached(Limit::EmailHeaderBytes);
             break;
@@ -446,7 +496,7 @@ pub fn read_inner_message(
             headers.reached(Limit::EmailHeaders);
             break;
         }
-        if headers.read_header_line(&header) == HeaderLine::Unread {
+        if read_a_header(object, &mut headers, &header)? == HeaderLine::Unread {
             pending = Some(header);
             continue;
         }

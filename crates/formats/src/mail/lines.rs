@@ -1,9 +1,12 @@
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 
 const MOST_BYTES_A_LINE_READ_TAKES: u64 = 999;
 const CHUNK_BYTES: usize = 64 * 1024;
+const WORK_OF_A_LINE_IN_BYTES: u64 = 80;
+const TIMES_A_BYTE_OF_A_LINE_IS_CONVERTED: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -40,6 +43,20 @@ impl<'o> LineReader<'o> {
 
     pub const fn position(&self) -> u64 {
         self.at
+    }
+
+    pub const fn move_to(&mut self, position: u64) {
+        self.at = position;
+    }
+
+    fn charge_a_line(&self, start: u64) -> Result<(), InputError> {
+        self.object.work().charge_bytes_within_the_budget(
+            ByteWork::ConvertedAgain,
+            self.at
+                .saturating_sub(start)
+                .saturating_mul(TIMES_A_BYTE_OF_A_LINE_IS_CONVERTED)
+                .saturating_add(WORK_OF_A_LINE_IN_BYTES),
+        )
     }
 
     pub fn byte_at_position(&mut self) -> Result<Option<u8>, InputError> {
@@ -79,6 +96,7 @@ impl<'o> LineReader<'o> {
             }
         }
         self.at = position;
+        self.charge_a_line(start)?;
         Ok(Some(RawLine { start, text }))
     }
 
@@ -100,6 +118,7 @@ impl<'o> LineReader<'o> {
             return Ok(None);
         }
         self.at = position;
+        self.charge_a_line(start)?;
         Ok(Some(RawLine { start, text: taken }))
     }
 
