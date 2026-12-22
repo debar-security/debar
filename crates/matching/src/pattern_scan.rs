@@ -3121,6 +3121,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         starts: &PositionSet,
         end: u64,
     ) -> Result<u64, PatternScanError> {
+        if candidate.first_start == candidate.last_start {
+            return Ok(candidate.first_start);
+        }
         match_start(
             program,
             candidate.program,
@@ -3691,6 +3694,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 });
             }
             RecordedOutcome::TypeFound(finding) => {
+                self.work
+                    .charge_candidates_within_the_budget(CandidateWork::TypeFound)
+                    .map_err(PatternScanError::Input)?;
                 if type_found
                     && finding
                         .required
@@ -4274,6 +4280,10 @@ fn each_start_matching(
             }
         }
         for start in starts.positions() {
+            if !retained.examined.verified() {
+                stopped = Some(Unverified::WorkSpent);
+                return ControlFlow::Break(());
+            }
             match earliest_end(program, window, &PositionSet::between(start, start)) {
                 Ok(Some(_)) => matching(start)?,
                 Ok(None) => {}

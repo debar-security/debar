@@ -678,6 +678,9 @@ fn apply_step(
         StepView::Choice(alternatives) => {
             let mut next = Vec::new();
             for alternative in alternatives.iter() {
+                if !bytes.examined.verified() {
+                    break;
+                }
                 next.extend(run_ends(alternative?, bytes, positions)?.ranges().cloned());
             }
             Ok(PositionSet::of_unordered(next))
