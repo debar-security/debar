@@ -19,5 +19,6 @@ pub mod process;
 pub mod randomness;
 pub mod spill;
 pub mod stopwatch;
+pub mod terminal;
 pub mod threads;
 pub mod walk;

@@ -107,7 +107,11 @@ fn print_settings(options: &[OsString]) -> ExitCode {
     match EffectiveSettings::from_given(&given) {
         Ok(effective) => {
             warn_of(&effective);
-            print!("{}", settings_listing(&effective, listing));
+            let listed: Vec<String> = settings_listing(&effective, listing)
+                .split('\n')
+                .map(terminal_safe)
+                .collect();
+            print!("{}", listed.join("\n"));
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -119,7 +123,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
 
 fn warn_of(effective: &EffectiveSettings) {
     for warning in effective.warnings() {
-        eprintln!("debar: warning: {warning}");
+        eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
     }
 }
 

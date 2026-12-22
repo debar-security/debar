@@ -12,7 +12,9 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 
 - Starting a program is refused.
 - Opening a TCP, UDP or Unix socket, or connecting one, is refused.
+- Signalling another process, directly or through a descriptor's owner, and locking or leasing a file through a descriptor, is refused.
 - A descriptor inherited beyond the standard streams is closed before the scan starts; the standard streams are passed through as given, unchecked.
+- A descriptor named by `--settings-file` stays open into the scan, as a path named does, and is likewise taken only when it is a regular file opened only for reading.
 - A path `/dev/fd/N` is scanned only when its descriptor is a regular file opened only for reading; any other, a pipe among them, is refused, naming the path.
 - A newer image that would need a copy into `image.copy-directory` is not taken, and the image in use stays in use.
 - Reads reach only the image's directory, the paths named and everything beneath them, including a spill or copy directory that lies beneath a path named.

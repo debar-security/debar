@@ -479,6 +479,26 @@ fn scanned_through_descriptor_seven(
         .output()?)
 }
 
+fn set_through_descriptor_eight(
+    image: &Path,
+    opening: &str,
+    settings: &Path,
+    scanned: &Path,
+) -> Outcome<Output> {
+    Ok(Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!("exec 8{opening}\"$1\"; shift; exec \"$@\""))
+        .arg("sh")
+        .arg(settings)
+        .arg(&release_binaries()?.debar)
+        .args(["scan", "--settings-file", "/dev/fd/8", "--image"])
+        .arg(image)
+        .arg("--")
+        .arg(scanned)
+        .output()?)
+}
+
 fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
     let (files, compiled) = image("confinement-named-descriptors")?;
@@ -497,6 +517,28 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
         return Err(format!("{REQUIREMENT}: one result expected: {read_only:?}").into());
     };
     assert_eq!(record["confinement"], "confined", "{REQUIREMENT}: {record}");
+
+    let settings = files.join("settings");
+    write_file(&settings, b"[output]\nformat = \"text\"\n")?;
+    let readable_settings =
+        set_through_descriptor_eight(&compiled.image, "<", &settings, &detected)?;
+    assert_eq!(
+        readable_settings.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {readable_settings:?}"
+    );
+    let written = text(&readable_settings.stdout);
+    assert!(
+        written.contains(DETECTION) && !written.starts_with('{'),
+        "{REQUIREMENT}: the settings read through descriptor 8 hold: {written}"
+    );
+    let writable_settings =
+        set_through_descriptor_eight(&compiled.image, "<>", &settings, &detected)?;
+    assert_eq!(
+        writable_settings.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {writable_settings:?}"
+    );
 
     let writable =
         scanned_through_descriptor_seven(&compiled.image, "<>\"$1\"", &detected, Stdio::null())?;
