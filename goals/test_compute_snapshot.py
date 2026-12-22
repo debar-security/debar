@@ -302,6 +302,12 @@ class MainChecksFreshness(unittest.TestCase):
         self.assertEqual((commit["sha"], commit["commitsBehindMain"], commit["mainHead"]), ("older", 1, "head"))
         self.assertEqual(commit["committedAt"], "2026-12-21T20:00:00Z")
 
+    def test_a_cancelled_run_says_nothing_of_its_commit_and_a_failed_one_does(self):
+        commit, _ = self.settle({"head": {"a": "cancelled"}, "older": {"a": "success"}})
+        self.assertEqual(commit["sha"], "older")
+        commit, conclusions = self.settle({"head": {"a": "failure"}, "older": {"a": "success"}})
+        self.assertEqual((commit["sha"], conclusions), ("head", {"a": "failure"}))
+
     def test_no_settled_commit_reports_none(self):
         self.assertEqual(self.settle({"head": {}, "older": {}}), (None, {}))
 

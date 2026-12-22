@@ -16,7 +16,8 @@ COMMITS_READ_PER_PULL_REQUEST = 10
 TIMELINE_EVENTS_READ_PER_PULL_REQUEST = 60
 CLAIM_MARKER = re.compile(r"<!-- debar-claim: (.+) -->$")
 RECENTLY_CLOSED_DAYS = 14
-MAIN_COMMITS_TRIED = 10
+MAIN_COMMITS_TRIED = 60
+SAYS_NOTHING_OF_THE_COMMIT = {None, "cancelled", "skipped", "stale"}
 SPEED_RECORDS = "acceptance/best-scan-speed.json"
 SPEED_CALIBRATIONS = "acceptance/src/scan_speed.rs"
 NANOSECONDS_PER_SECOND = 1e9
@@ -164,7 +165,7 @@ def latest_main_checks(repository, required):
     for behind, commit in enumerate(commits):
         conclusions = check_run_conclusions(repository, commit["sha"])
         settled = {name: conclusions.get(name) for name in required}
-        if all(conclusion is not None for conclusion in settled.values()):
+        if SAYS_NOTHING_OF_THE_COMMIT.isdisjoint(settled.values()):
             return {
                 "sha": commit["sha"],
                 "committedAt": commit["commit"]["committer"]["date"],
