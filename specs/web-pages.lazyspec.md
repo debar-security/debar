@@ -39,6 +39,7 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 ## A Page Of Any Size limits.file-size Admits Is Matched Through Every View
 
 - `debar scan` at its default settings detects what only the page without comments, only the page without tags or only the scripts show in a page as large as `limits.file-size`, and such a page with nothing to detect is `clean`.
+- A page with a script that needs more memory to normalise than `memory.picture-or-script` is matched through every view but that script: with nothing detected it is `incomplete`, naming `memory.picture-or-script`.
 - Raising `limits.file-size` alone does the same for the larger pages it admits.
 
 ## The Comparison Report Does Not Match A Page Larger Than 40 MiB

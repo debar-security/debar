@@ -70,7 +70,7 @@ impl Findings {
             || self.workbook.has_drawing_group
     }
 
-    pub const fn folder_is_scanned(self) -> bool {
+    pub const fn the_reference_scans_the_streams(self) -> bool {
         self.project.names_a_macro_stream || self.workbook.has_macro_sheets
     }
 

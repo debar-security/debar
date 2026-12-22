@@ -276,6 +276,62 @@ fn a_process_running_more_than_one_thread_is_refused_confinement() {
     other_thread.join().unwrap();
 }
 
+#[cfg(target_os = "linux")]
+fn processes_started_by(parent: u32) -> Vec<PathBuf> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|process| {
+            std::fs::read_to_string(process.join("stat"))
+                .ok()
+                .and_then(|stat| {
+                    let (_, after_the_name) = stat.rsplit_once(')')?;
+                    after_the_name.split_whitespace().nth(1)?.parse().ok()
+                })
+                .is_some_and(|started_by: u32| started_by == parent)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn still_runs(process: &Path) -> bool {
+    std::fs::read(process.join("cmdline")).is_ok_and(|command| !command.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_child_ends_with_the_process_that_started_it_however_that_ends() {
+    let mut parent = std::process::Command::new(child_program().path())
+        .arg("start-a-child-and-wait")
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let child = loop {
+        let children = processes_started_by(parent.id());
+        if let Some(child) = children.into_iter().find(|child| {
+            std::fs::read(child.join("cmdline"))
+                .is_ok_and(|command| command.ends_with(b"wait-forever\0"))
+        }) {
+            break child;
+        }
+        assert!(started.elapsed() < ENOUGH_TIME);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+
+    let killed = Instant::now();
+    while still_runs(&child) {
+        assert!(
+            killed.elapsed() < Duration::from_secs(10),
+            "the child outlived the process that started it"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]

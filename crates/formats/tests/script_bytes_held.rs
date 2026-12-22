@@ -7,8 +7,8 @@ use std::rc::Rc;
 use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, HTML_PAGES, Limit, ModuleContext, ModuleOutput, Object,
-    PartOutcome, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    DecoderHistoryHeld, FormatModule, HTML_PAGES, Limit, ModuleContext, ModuleOutput, Object, Part,
+    PartOutcome, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -260,4 +260,41 @@ fn a_script_of_one_long_string_holds_what_admits_it() -> Outcome {
 #[test]
 fn a_script_of_numbers_holds_what_admits_it() -> Outcome {
     a_script_holds_no_more_than_the_least_bound_that_admits_it(&repeated("1.5,2e9,0x7;"))
+}
+
+#[test]
+fn a_script_after_a_data_uri_is_not_held_while_the_data_uris_are_walked() -> Outcome {
+    let page = [
+        b"<html><img src=\"data:;base64,QUJD\"><script>".as_slice(),
+        &repeated("a;"),
+        b"</script></html>",
+    ]
+    .concat();
+    let page = page.as_slice();
+    let held = ProducedBytesHeld::default();
+    let mut views = HTML_PAGES.open(
+        Object::borrowed(&page, WorkMeter::unlimited()),
+        &mut context(&held, None, None),
+    )?;
+    let mut last_part = None;
+    loop {
+        match views.next(&mut context(&held, None, last_part))? {
+            Some(ModuleOutput::Part(Part {
+                role: PartRole::NormalisedChild,
+                ..
+            })) => break,
+            Some(ModuleOutput::Part(_)) => last_part = Some(PartOutcome::Scanned),
+            Some(_) => {}
+            None => return Err("the page's data URI was not walked".into()),
+        }
+    }
+    ALLOCATOR
+        .set_limit(ALLOCATOR.allocated().saturating_add(BESIDE_THE_SCRIPT))
+        .map_err(|()| "the limit is below what is held")?;
+    let after_the_data_uri = views.next(&mut context(&held, None, Some(PartOutcome::Scanned)));
+    ALLOCATOR
+        .set_limit(usize::MAX)
+        .map_err(|()| "the limit is below what is held")?;
+    assert!(after_the_data_uri?.is_none());
+    Ok(())
 }

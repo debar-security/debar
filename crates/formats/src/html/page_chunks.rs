@@ -14,6 +14,12 @@ pub enum Reread {
     Yes,
 }
 
+#[derive(Clone, Copy)]
+pub enum ScriptsOfThePage {
+    Normalised(ScriptBounds),
+    PassedOver,
+}
+
 pub struct PageInChunks<'o> {
     page: Object<'o>,
     next_chunk_at: u64,
@@ -23,7 +29,7 @@ pub struct PageInChunks<'o> {
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
-    script_bounds: ScriptBounds,
+    scripts_of_the_page: ScriptsOfThePage,
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
     finished: bool,
@@ -40,7 +46,7 @@ impl<'o> PageInChunks<'o> {
         without_comments: Output,
         without_tags: Output,
         scripts: Output,
-        script_bounds: ScriptBounds,
+        scripts_of_the_page: ScriptsOfThePage,
     ) -> Self {
         Self {
             page,
@@ -51,7 +57,7 @@ impl<'o> PageInChunks<'o> {
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
-            script_bounds,
+            scripts_of_the_page,
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
             finished: false,
@@ -178,9 +184,12 @@ impl<'o> PageInChunks<'o> {
         at: usize,
         script_text_from: &mut Option<usize>,
     ) {
-        if edges.opened && self.open_script.is_none() {
+        if let ScriptsOfThePage::Normalised(script_bounds) = self.scripts_of_the_page
+            && edges.opened
+            && self.open_script.is_none()
+        {
             self.open_script = Some(OpenScript {
-                script: Script::new(self.script_bounds),
+                script: Script::new(script_bounds),
                 text_started: false,
             });
         }

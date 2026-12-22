@@ -163,6 +163,8 @@ mod tests {
         fn copy(&self, _from: u64, _length: u64, _into: &mut Vec<u8>) {}
 
         fn count_an_object_read(&self) {}
+
+        fn count_bytes_examined(&self, _bytes: u64) {}
     }
 
     fn found(sought: &[u8], searched: &[u8]) -> (Option<u64>, u64) {

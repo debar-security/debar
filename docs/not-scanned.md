@@ -291,6 +291,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built. Unpacking one adds detections beyond the reference, which a comparison must prove, and `upx -d` does not restore a program whose pack header is changed.
 - **Status**: Not yet. [#703](https://github.com/debar-security/debar/issues/703).
 
+## Links in mail checked for phishing
+
+- **What**: The check of the links in a mail message against the publisher's lists of monitored and allowed URLs (`.pdb`, `.gdb` and `.wdb` files), which the scanner the lists were written for makes by default.
+- **What Debar does instead**: The lists are compiled into the image and nothing reads them. The message, its parts and its text are matched against every other signature, but a detection only this check would make is missing, and the result does not say so: an otherwise complete scan with nothing detected reports nothing found. A list of monitored URLs of your own is refused when the databases are compiled ([`signature-databases.md`](signature-databases.md)).
+- **Why**: Not built yet. Roadmap piece 6.
+- **Status**: Not yet. [#781](https://github.com/debar-security/debar/issues/781).
+
 ## Signature programs
 
 - **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (executable facts, buffers, new content handed back, disassembly, icons), and every hook program. The 65 triggered programs whose calls Debar provides run in the scan and report what they detect.

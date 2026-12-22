@@ -348,6 +348,23 @@ fn a_page_of_any_size_the_file_size_admits_is_matched_through_every_view() {
             );
         }
     }
+
+    let script = format!("<b>gamma</b> <script>{}</script></html>", "a;".repeat(64 * 1024));
+    let input = directory.join("page");
+    write_file(&input, &page_ending(LARGEST_FILE, script.as_bytes())).unwrap();
+    let result = native_scan_within_memory(
+        MOST_KIBIBYTES,
+        &compiled.image,
+        &["--memory.picture-or-script=1MiB"],
+        &input,
+    )
+    .unwrap();
+    assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {result}");
+    assert_eq!(
+        result["findings"],
+        json!([{"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"}]),
+        "{REQUIREMENT}: {result}"
+    );
 }
 
 #[test]

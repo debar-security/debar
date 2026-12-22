@@ -7,9 +7,8 @@ use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
 use crate::html::data_uri_files::FileBytes;
 use crate::html::output::{Output, Ready};
-use crate::html::page_chunks::{PageInChunks, Reread};
+use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
-use crate::html::script_normaliser::ScriptBounds;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::object::Object;
 
@@ -30,14 +29,14 @@ struct OpenFile {
 }
 
 impl<'o> DataUrisOfAPage<'o> {
-    pub fn new(page: Object<'o>, script_bounds: ScriptBounds) -> Self {
+    pub fn new(page: Object<'o>) -> Self {
         Self {
             chunks: PageInChunks::new(
                 page,
                 Output::new(),
                 Output::new(),
                 Output::new(),
-                script_bounds,
+                ScriptsOfThePage::PassedOver,
             ),
             written: VecDeque::new(),
             a_file_handed_on: false,

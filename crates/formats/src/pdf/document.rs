@@ -134,7 +134,7 @@ impl Searchable for DocumentBytes<'_> {
     }
 
     fn byte(&self, at: u64) -> Option<u8> {
-        self.count_a_byte_examined();
+        self.count_bytes_examined(1);
         let (number, within) = Self::page_of(at);
         if let Some(latest) = self.pages.borrow().last()
             && latest.number == number
@@ -164,6 +164,14 @@ impl Searchable for DocumentBytes<'_> {
 
     fn count_an_object_read(&self) {
         self.count_reads_and_searches(DocumentWalk::ONE_OBJECT_READ);
+    }
+
+    fn count_bytes_examined(&self, bytes: u64) {
+        let examined = self.bytes_examined_uncharged.get().saturating_add(bytes);
+        self.bytes_examined_uncharged.set(examined);
+        if examined >= BYTES_EXAMINED_BETWEEN_CHARGES {
+            self.charge_the_walk_so_far();
+        }
     }
 
     fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>) {
@@ -274,15 +282,6 @@ impl DocumentBytes<'_> {
                 .and_then(|position| self.byte(position))
                 == Some(*wanted)
         })
-    }
-
-    #[inline]
-    fn count_a_byte_examined(&self) {
-        let examined = self.bytes_examined_uncharged.get().saturating_add(1);
-        self.bytes_examined_uncharged.set(examined);
-        if examined >= BYTES_EXAMINED_BETWEEN_CHARGES {
-            self.charge_the_walk_so_far();
-        }
     }
 
     fn count_reads_and_searches(&self, walked: DocumentWalk) {

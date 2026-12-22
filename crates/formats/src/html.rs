@@ -29,7 +29,7 @@ use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
-use crate::html::page_chunks::{PageInChunks, Reread};
+use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
@@ -222,7 +222,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     return Ok(None);
                 }
                 if scripts.length == 0 {
-                    *self = data_uris_next(page, data_uris, context);
+                    *self = data_uris_next(page, data_uris);
                     return self.next(context);
                 }
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
@@ -235,7 +235,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
                 }
-                *self = data_uris_next(page, data_uris, context);
+                *self = data_uris_next(page, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
             }
             PageViews::DataUrisNext(mut data_uris) => {
@@ -250,17 +250,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     }
 }
 
-fn data_uris_next<'o>(
-    page: Object<'o>,
-    data_uris: DataUrisFound,
-    context: &ModuleContext,
-) -> PageViews<'o> {
+fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
-        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(
-            page,
-            context.script_bounds(),
-        ))),
+        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(page))),
     }
 }
 
@@ -468,7 +461,7 @@ fn produce_a_view(
         Output::new(),
         Output::new(),
         Output::new(),
-        script_bounds,
+        ScriptsOfThePage::Normalised(script_bounds),
     );
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
@@ -568,7 +561,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            ScriptBounds::default(),
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec())
@@ -614,7 +607,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            ScriptBounds::default(),
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         let mut files = vec![Vec::new()];
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -640,7 +633,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            ScriptBounds::default(),
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         let mut style = Vec::new();
         while chunks.normalise_a_chunk(Reread::No).unwrap() {

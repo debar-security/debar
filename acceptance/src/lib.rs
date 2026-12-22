@@ -660,6 +660,7 @@ pub fn native_scan_within_memory(
             .arg("scan")
             .arg("--image")
             .arg(image)
+            .arg("--threads.scans=1")
             .args(settings)
             .arg(input),
     )

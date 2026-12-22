@@ -254,6 +254,7 @@ mod tests {
             shared_image_folder: false,
             keep_replaced_images_for: None,
             confinement_required: false,
+            skip_unsupported_signatures: false,
             program_proof_values: 1,
             program_proof_steps: 1,
             program_proof_database_steps: 1,

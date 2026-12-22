@@ -4,11 +4,11 @@ use debar_formats::{
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged,
-    Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust, SolidBlocksKept,
+    Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
+    fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
+    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -135,7 +135,7 @@ pub fn scan_with_modules(
         settings,
         modules,
         None,
-        UnprovedExtraContent::LeftOut,
+        ScannedFor::NativeMode,
         observer,
     )
 }
@@ -153,7 +153,7 @@ pub fn scan_unless_stopped(
         settings,
         FormatModules::built_in(),
         Some(stop),
-        UnprovedExtraContent::LeftOut,
+        ScannedFor::NativeMode,
         observer,
     )
 }
@@ -172,7 +172,7 @@ pub fn scan_with_modules_unless_stopped(
         settings,
         modules,
         Some(stop),
-        UnprovedExtraContent::LeftOut,
+        ScannedFor::NativeMode,
         observer,
     )
 }
@@ -190,7 +190,7 @@ pub fn scan_for_a_comparison_report(
         settings,
         FormatModules::built_in(),
         None,
-        unproved_extra_content,
+        ScannedFor::AComparisonReport(unproved_extra_content),
         observer,
     )
 }
@@ -201,7 +201,7 @@ fn scan_stopped_by(
     settings: &ScanSettings<'_>,
     modules: FormatModules<'_>,
     stop: Option<&ScanStop>,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
     let ledger = Ledger::new(&settings.limits, stop);
@@ -241,7 +241,7 @@ fn scan_stopped_by(
         ledger,
         extra_ledger: None,
         extra_work: &extra_work,
-        unproved_extra_content,
+        scanned_for,
         content: Content::Required,
         waiting: VecDeque::new(),
         layers,
@@ -618,7 +618,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ledger: Ledger,
     extra_ledger: Option<Ledger>,
     extra_work: &'b ExtraWork,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
     layers: Layers<'o>,
@@ -1023,7 +1023,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: &WorkMeter,
     ) -> Result<HeldWhileItWaits<'o>, ScanFailure> {
         let found = found.read_again_and_metered_by(work.clone());
-        if found.lies_in_the_scanned_input() || found.is_a_whole_kept_unit() {
+        if found.waits_holding_only_its_place() || found.is_a_whole_kept_unit() {
             return Ok(HeldWhileItWaits::InPlace(found));
         }
         let length = found.length();
@@ -1360,6 +1360,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
+            ModuleOutput::Part(part) if self.waits_as_extra_content(part) => {
+                self.extra_work
+                    .meter()
+                    .charge_setup(SetupWork::ContentOutput);
+                false
+            }
             ModuleOutput::Part(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
@@ -1373,6 +1379,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
         }
+    }
+
+    fn waits_as_extra_content(&self, part: &Part<'o>) -> bool {
+        self.content == Content::Required
+            && !self.ledger.charges_signature_trust()
+            && matches!(
+                part.role,
+                PartRole::Child {
+                    found_by: FoundBy::DebarAlone,
+                    ..
+                }
+            )
     }
 
     fn every_embedded_certificate_read(
@@ -1788,10 +1806,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             context
                 .keeping_bytes_beyond_the_reference_in(self.extra_kept)
                 .metering_work_beyond_the_reference_by(self.extra_work)
+                .reading_beyond_the_reference_within(BoundedMemory::sharing(
+                    &self.held_beyond_the_reference,
+                    self.settings.limits.extra_content.most_bytes_held,
+                ))
         };
         let mut context = context
             .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
-            .treating_unproved_extra_content(self.unproved_extra_content)
+            .scanned_for(self.scanned_for)
             .scanning(match self.content {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
@@ -3197,7 +3219,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
-            return Ok(match self.unproved_extra_content {
+            return Ok(match self.scanned_for.unproved_extra_content() {
                 UnprovedExtraContent::Scanned => Some(from),
                 UnprovedExtraContent::LeftOut => None,
             });
@@ -3216,7 +3238,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         self.omission_recorded_at(named, parent, OmittedContent::Extra);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        Ok(match self.unproved_extra_content {
+        Ok(match self.scanned_for.unproved_extra_content() {
             UnprovedExtraContent::Scanned => Some(unproved),
             UnprovedExtraContent::LeftOut => None,
         })
