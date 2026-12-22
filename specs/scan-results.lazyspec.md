@@ -87,12 +87,46 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - In text, the path is written in double quotes, with quotes and backslashes escaped.
 - A path that is not UTF-8 text is written with its bytes as `path_bytes`, in hexadecimal, beside the readable `path`.
 
-## A Walk Follows A Link Only When It Is Named
+## A Walk Follows A Link Named, And A Link Inside A Directory Only As walk.follow-file-links And walk.follow-directory-links Allow
 
 - A symbolic link named on the command line is followed.
-- A symbolic link met inside a directory is never followed, to a file or to a directory, and gets a record with its `path` and `skipped` holding the `reason` `link`.
-- An entry inside a directory that is neither a regular file nor a directory is not opened, and gets a `skipped` record with the `reason` `not-a-file`.
+- A symbolic link met inside a directory is followed to a file only with `walk.follow-file-links` true, and to a directory only with `walk.follow-directory-links` true; both are false by default.
+- A confined scan reads what a followed link reaches only where that lies in what it may read, such as beneath a path named; anything else gets an error record, never a verdict.
+- A link not followed gets a record with its `path` and `skipped` holding the `reason` `link`.
+- An entry inside a directory that is neither a regular file nor a directory, or a followed link that reaches one, is not opened, and gets a `skipped` record with the `reason` `not-a-file`.
 - A skipped record has no `verdict`.
+
+## A Walk Never Enters A Directory It Is Already Inside
+
+- A directory with the file identity of a directory the walk is inside, reached through a followed link or a bind mount, is not entered again, and gets a `skipped` record with the `reason` `loop`.
+
+## walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named
+
+- With `walk.one-filesystem` true, an entry on another filesystem than the path named is neither opened nor entered, and gets a `skipped` record with the `reason` `other-filesystem`.
+- `walk.one-filesystem` is false by default, and a walk then enters every filesystem it reaches.
+
+## walk.exclude Keeps A Walk Out Of The Paths It Matches
+
+- An entry inside a directory whose path the regular expression `walk.exclude` matches anywhere is neither opened nor entered, and gets a `skipped` record with the `reason` `excluded`.
+- A path named on the command line is walked whatever `walk.exclude` matches.
+- A `walk.exclude` that is not a regular expression is refused, and `debar scan` exits 4.
+- `walk.exclude` is none by default, and excludes nothing.
+
+## walk.entries Bounds How Many Entries A Walk Lists
+
+- A walk lists at most `walk.entries` directory entries in all, 10,000,000 by default.
+- Once it has, each directory it is inside and each path named and not yet walked gets an error record naming `walk.entries`, the walk ends, and `debar scan` exits 3.
+
+## A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result
+
+- An entry met inside a directory is judged in this order: `walk.entries`; `walk.exclude`; a link not followed; the scan's own private directory in `spill.directory`; `walk.one-filesystem`; an entry that is neither a file nor a directory; a directory the walk is already inside; `walk.depth`.
+- `walk.exclude` is matched against the entry's own path; every rule after the link's judges what a followed link reaches.
+- Every entry a directory lists counts towards `walk.entries`, whether it is scanned, skipped or refused; a path named on the command line does not.
+
+## A Walk Lists A Directory Without /proc <!-- no-test: needs a process without /proc mounted, which the test environment cannot make -->
+
+- A directory is listed through its open descriptor, so a walk lists every directory with `/proc` absent.
+- Without `/proc`, a file reached gets an error record saying it cannot be opened, never a result.
 
 ## walk.depth Bounds How Deep A Walk Goes
 

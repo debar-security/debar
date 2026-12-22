@@ -10,8 +10,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::ScansOwnDirectory;
-use debar_platform::walk::{WalkFailure, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -167,6 +166,7 @@ pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
     DeeperThanWalkDepth,
+    MoreThanWalkEntries,
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
@@ -187,6 +187,7 @@ impl FileErrorKind {
             Self::Unopenable => "unopenable",
             Self::UnreadableDirectory => "unreadable-directory",
             Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::MoreThanWalkEntries => "more-than-walk-entries",
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
@@ -268,7 +269,7 @@ impl FileResult {
 }
 
 pub(crate) struct PathsWalk<'scanner> {
-    pub(crate) deepest_level: u64,
+    pub(crate) walk_rules: WalkRules,
     pub(crate) scans_at_once: ThreadCount,
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
@@ -309,7 +310,7 @@ pub(crate) fn scan_paths<Finished: Send>(
 ) -> Result<(), PathsScanError> {
     let paths = Mutex::new(walk(
         paths,
-        paths_walk.deepest_level,
+        paths_walk.walk_rules.clone(),
         paths_walk.scans_own_directory.take(),
     ));
     let walk_ended = AtomicBool::new(false);
@@ -744,6 +745,10 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
             FileErrorKind::DeeperThanWalkDepth,
             format!("{failure}; walk.depth bounds how deep a walk goes"),
         ),
+        WalkFailure::MoreEntriesThanAllowed { .. } => (
+            FileErrorKind::MoreThanWalkEntries,
+            format!("{failure}; walk.entries bounds how many entries a walk lists"),
+        ),
     };
     FileResult::Failed {
         path,
@@ -1015,6 +1020,9 @@ const fn skip_reason_word(reason: SkipReason) -> &'static str {
     match reason {
         SkipReason::Link => "link",
         SkipReason::NotAFile => "not-a-file",
+        SkipReason::Excluded => "excluded",
+        SkipReason::OtherFilesystem => "other-filesystem",
+        SkipReason::Loop => "loop",
         SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
     }
 }

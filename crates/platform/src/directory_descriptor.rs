@@ -6,6 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::directory_listing::DirectoryListing;
+
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
 #[cfg(not(miri))]
@@ -81,19 +83,36 @@ impl DirectoryDescriptor {
         })
     }
 
+    pub(crate) fn listing(&self) -> io::Result<DirectoryListing> {
+        self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(DirectoryListing::of)
+    }
+
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
-        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
-        std::fs::read_dir(through_the_descriptor)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
+        self.listing()?.collect()
     }
 
     pub(crate) fn first_names(&self, most: usize) -> io::Result<Vec<OsString>> {
-        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
-        std::fs::read_dir(through_the_descriptor)?
-            .take(most)
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
+        self.listing()?.take(most).collect()
+    }
+
+    pub(crate) fn pin(path: &Path) -> io::Result<Self> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)?;
+        Ok(Self { opened })
+    }
+
+    pub(crate) fn pin_child_following(&self, name: &OsStr) -> io::Result<Self> {
+        let opened = self.open_at(name, libc::O_PATH)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
+    pub(crate) fn into_held(self) -> File {
+        self.opened
     }
 
     pub(crate) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {

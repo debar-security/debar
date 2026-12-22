@@ -818,8 +818,9 @@ fn a_detection_s_name_is_written_escaped() -> Checked<()> {
 }
 
 #[test]
-fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
-    const REQUIREMENT: &str = "A Walk Follows A Link Only When It Is Named";
+fn a_walk_follows_a_link_named_and_a_link_inside_a_directory_only_as_the_follow_settings_allow()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Follows A Link Named, And A Link Inside A Directory Only As walk.follow-file-links And walk.follow-directory-links Allow";
     let (scratch, compiled) = images("scan-results-links", None)?;
     let files = scratch.join("files");
     let outside = files.join("outside");
@@ -835,10 +836,11 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
     std::os::unix::fs::symlink(outside.join("detected"), tree.join("file-link"))?;
     std::os::unix::fs::symlink(outside.join("directory"), tree.join("directory-link"))?;
     make_fifo(&tree.join("fifo"))?;
+    std::os::unix::fs::symlink(tree.join("fifo"), tree.join("fifo-link"))?;
 
     let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&tree))?;
     assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
-    assert_eq!(records.len(), 4, "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 5, "{REQUIREMENT}: {records:?}");
     assert_eq!(
         record_for(&records, &tree.join("clean"))?["verdict"],
         "clean",
@@ -847,6 +849,7 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
     for (entry, reason) in [
         ("file-link", "link"),
         ("directory-link", "link"),
+        ("fifo-link", "link"),
         ("fifo", "not-a-file"),
     ] {
         let skipped = record_for(&records, &tree.join(entry))?;
@@ -856,6 +859,45 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
         );
         assert_eq!(skipped["verdict"], Value::Null, "{REQUIREMENT}: {skipped}");
     }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-file-links=true")
+            .arg(&tree),
+    )?;
+    assert_eq!(
+        record_for(&records, &tree.join("file-link"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}: {records:?}"
+    );
+    for (entry, reason) in [("directory-link", "link"), ("fifo-link", "not-a-file")] {
+        assert_eq!(
+            record_for(&records, &tree.join(entry))?["skipped"]["reason"],
+            reason,
+            "{REQUIREMENT}: {records:?}"
+        );
+    }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-directory-links=true")
+            .arg(&tree),
+    )?;
+    assert_eq!(
+        record_for(&records, &tree.join("directory-link").join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}: {records:?}"
+    );
+    assert_eq!(
+        record_for(&records, &tree.join("file-link"))?["skipped"]["reason"],
+        "link",
+        "{REQUIREMENT}: {records:?}"
+    );
+
+    a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+        &compiled,
+        REQUIREMENT,
+    )?;
 
     let named_file = tree.join("file-link");
     let named_directory = tree.join("directory-link");
@@ -873,6 +915,321 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
         record_for(&records, &named_directory.join("detected"))?["verdict"],
         "detected",
         "{REQUIREMENT}"
+    );
+    Ok(())
+}
+
+fn a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+    compiled: &CompiledImage,
+    requirement: &str,
+) -> Checked<()> {
+    let linking = scratch_directory("scan-results-links-out")?;
+    let elsewhere = scratch_directory("scan-results-links-elsewhere")?;
+    write_file(&elsewhere.join("detected"), &detected_contents())?;
+    let file_link = linking.join("file-link");
+    let directory_link = linking.join("directory-link");
+    std::os::unix::fs::symlink(elsewhere.join("detected"), &file_link)?;
+    std::os::unix::fs::symlink(&*elsewhere, &directory_link)?;
+    let following = |named: &[&Path]| -> Checked<(Option<i32>, Vec<Value>)> {
+        scanned(
+            debar_scan(&compiled.image)?
+                .arg("--walk.follow-file-links=true")
+                .arg("--walk.follow-directory-links=true")
+                .args(named),
+        )
+    };
+
+    let (code, records) = following(&[&linking])?;
+    assert_eq!(code, Some(3), "{requirement}: {records:?}");
+    for (link, kind) in [
+        (&file_link, "unopenable"),
+        (&directory_link, "unreadable-directory"),
+    ] {
+        let refused = record_for(&records, link)?;
+        assert_eq!(
+            refused.pointer("/error/kind").and_then(Value::as_str),
+            Some(kind),
+            "{requirement}: {refused}"
+        );
+        assert!(refused.get("verdict").is_none(), "{requirement}: {refused}");
+    }
+
+    let (_, records) = following(&[&linking, &elsewhere])?;
+    for reached in [&file_link, &directory_link.join("detected")] {
+        assert_eq!(
+            record_for(&records, reached)?
+                .get("verdict")
+                .and_then(Value::as_str),
+            Some("detected"),
+            "{requirement}: {records:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_walk_never_enters_a_directory_it_is_already_inside() -> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Never Enters A Directory It Is Already Inside";
+    let (scratch, compiled) = images("scan-results-loop", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&inner)?;
+    write_file(&inner.join("detected"), &detected_contents())?;
+    std::os::unix::fs::symlink(&tree, inner.join("back-to-the-top"))?;
+    std::os::unix::fs::symlink(&inner, inner.join("back-to-itself"))?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-directory-links=true")
+            .arg("--walk.depth=64")
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(1), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 3, "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &inner.join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+    for entry in ["back-to-the-top", "back-to-itself"] {
+        let skipped = record_for(&records, &inner.join(entry))?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "loop",
+            "{REQUIREMENT}: {skipped}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named";
+    let (_scratch, compiled) = images("scan-results-one-filesystem", None)?;
+    let named = Path::new("/dev");
+    let named_filesystem = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(named)?);
+    let mut mounted_inside = Vec::new();
+    for entry in std::fs::read_dir(named)? {
+        let path = entry?.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.is_dir() && std::os::unix::fs::MetadataExt::dev(&metadata) != named_filesystem {
+            mounted_inside.push(path);
+        }
+    }
+    assert!(
+        !mounted_inside.is_empty(),
+        "{REQUIREMENT}: the test needs a filesystem mounted on a directory inside /dev"
+    );
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.one-filesystem=true")
+            .arg("--walk.depth=1")
+            .arg(named),
+    )?;
+    for mount in &mounted_inside {
+        let skipped = record_for(&records, mount)?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "other-filesystem",
+            "{REQUIREMENT}: {skipped}"
+        );
+    }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.depth=1")
+            .arg(named),
+    )?;
+    assert!(
+        records
+            .iter()
+            .all(|record| record["skipped"]["reason"] != "other-filesystem"),
+        "{REQUIREMENT}: {records:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
+    const REQUIREMENT: &str = "walk.exclude Keeps A Walk Out Of The Paths It Matches";
+    let (scratch, compiled) = images("scan-results-exclude", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    std::fs::create_dir_all(tree.join("kept-out"))?;
+    write_file(
+        &tree.join("kept-out").join("detected"),
+        &detected_contents(),
+    )?;
+    write_file(&tree.join("skip-me.bin"), &detected_contents())?;
+    write_file(&tree.join("clean"), &clean_contents())?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=kept-out|\\.bin$")
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 3, "{REQUIREMENT}: {records:?}");
+    for entry in ["kept-out", "skip-me.bin"] {
+        let skipped = record_for(&records, &tree.join(entry))?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "excluded",
+            "{REQUIREMENT}: {skipped}"
+        );
+        assert_eq!(skipped["verdict"], Value::Null, "{REQUIREMENT}: {skipped}");
+    }
+
+    let named = tree.join("skip-me.bin");
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=\\.bin$")
+            .arg(&named),
+    )?;
+    assert_eq!(
+        record_for(&records, &named)?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&tree))?;
+    assert_eq!(
+        record_for(&records, &tree.join("kept-out").join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+
+    let refused = output_within(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=(unclosed")
+            .arg(&tree),
+    )?;
+    assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn walk_entries_bounds_how_many_entries_a_walk_lists() -> Checked<()> {
+    const REQUIREMENT: &str = "walk.entries Bounds How Many Entries A Walk Lists";
+    let (scratch, compiled) = images("scan-results-walk-entries", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&inner)?;
+    for index in 0..4 {
+        write_file(&inner.join(format!("file-{index}")), &clean_contents())?;
+    }
+    let later = files.join("later");
+    write_file(&later, &clean_contents())?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--threads.scans=1")
+            .arg("--walk.entries=3")
+            .arg(&tree)
+            .arg(&later),
+    )?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    let scanned_files = records
+        .iter()
+        .filter(|record| record["verdict"] == "clean")
+        .count();
+    assert_eq!(scanned_files, 2, "{REQUIREMENT}: {records:?}");
+    for unwalked in [&inner, &tree, &later] {
+        let record = record_for(&records, unwalked)?;
+        assert!(
+            record["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("walk.entries")),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&tree).arg(&later))?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 5, "{REQUIREMENT}: {records:?}");
+    Ok(())
+}
+
+#[test]
+fn a_walk_judges_an_entry_by_its_rules_in_one_order_and_the_first_that_holds_names_the_result()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result";
+    let (scratch, compiled) = images("scan-results-walk-order", None)?;
+    let tree = scratch.join("files").join("tree");
+    let spill = tree.join("spill");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&spill)?;
+    std::fs::create_dir(&inner)?;
+    std::os::unix::fs::symlink(&tree, inner.join("back"))?;
+    let spill_setting = format!("--spill.directory={}", spill.display());
+    let reason_of = |options: &[&str], name: &str| -> Checked<Value> {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(&spill_setting)
+                .args(options)
+                .arg(&tree),
+        )?;
+        records
+            .iter()
+            .find(|record| {
+                record["path"]
+                    .as_str()
+                    .is_some_and(|path| path.contains(name))
+            })
+            .map(|record| record["skipped"]["reason"].clone())
+            .ok_or_else(|| format!("{REQUIREMENT}: no {name}: {records:?}").into())
+    };
+    for (options, name, reason) in [
+        (
+            &["--walk.exclude=debar-spill-"][..],
+            "debar-spill-",
+            "excluded",
+        ),
+        (
+            &["--walk.one-filesystem=true"],
+            "debar-spill-",
+            "own-spill-directory",
+        ),
+        (&["--walk.exclude=back$"], "back", "excluded"),
+        (&["--walk.depth=1"], "back", "link"),
+        (
+            &["--walk.depth=1", "--walk.follow-directory-links=true"],
+            "back",
+            "loop",
+        ),
+    ] {
+        assert_eq!(
+            reason_of(options, name)?,
+            reason,
+            "{REQUIREMENT}: {options:?}"
+        );
+    }
+
+    let counted = scratch.join("files").join("counted");
+    std::fs::create_dir(&counted)?;
+    for index in 0..4 {
+        write_file(&counted.join(format!("file-{index}")), &clean_contents())?;
+    }
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=file-")
+            .arg("--walk.entries=3")
+            .arg(&counted),
+    )?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["skipped"]["reason"] == "excluded")
+            .count(),
+        3,
+        "{REQUIREMENT}: {records:?}"
+    );
+    assert_eq!(
+        record_for(&records, &counted)?["error"]["kind"],
+        "more-than-walk-entries",
+        "{REQUIREMENT}: {records:?}"
     );
     Ok(())
 }

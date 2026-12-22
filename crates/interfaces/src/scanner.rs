@@ -146,7 +146,7 @@ impl PerScanSettings<'_> {
     ) -> Result<(), PathsScanError> {
         let process = self.scanner.settings.command_settings();
         let paths_walk = PathsWalk {
-            deepest_level: process.deepest_level,
+            walk_rules: process.walk_rules.clone(),
             scans_at_once: process.scans_at_once(),
             admission: &self.scanner.admission,
             peak: self.peak,

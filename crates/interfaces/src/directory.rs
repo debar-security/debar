@@ -23,6 +23,16 @@ pub enum EntryKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileIdentity(filesystem_gate::FileIdentity);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FilesystemIdentity(filesystem_gate::FilesystemIdentity);
+
+impl FileIdentity {
+    #[must_use]
+    pub const fn filesystem(self) -> FilesystemIdentity {
+        FilesystemIdentity(self.0.filesystem())
+    }
+}
+
 #[derive(Debug)]
 pub enum OpenEntryError {
     Unopenable(io::Error),

@@ -1667,6 +1667,7 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
         ],
         "{REQUIREMENT}"
     );
+    names_the_filesystem_of_each_entry(&directory, &entries, REQUIREMENT)?;
     let identities: Vec<FileIdentity> = entries.iter().map(|(_, entry)| entry.identity()).collect();
     assert!(
         identities
@@ -1726,6 +1727,28 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     assert_eq!(through_the_gate["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(through_the_gate, handed_in, "{REQUIREMENT}");
     refuses_what_stands_in_for_a_listed_entry(REQUIREMENT)?;
+    Ok(())
+}
+
+fn names_the_filesystem_of_each_entry(
+    directory: &Directory,
+    entries: &[(String, Entry)],
+    requirement: &str,
+) -> Checked<()> {
+    let started_on = directory.identity()?.filesystem();
+    assert!(
+        entries
+            .iter()
+            .all(|(_, entry)| entry.identity().filesystem() == started_on),
+        "{requirement}: every entry is on the filesystem of its directory"
+    );
+    assert_ne!(
+        Directory::open(Path::new("/proc"))?
+            .identity()?
+            .filesystem(),
+        started_on,
+        "{requirement}: another filesystem has another name"
+    );
     Ok(())
 }
 
