@@ -25,6 +25,9 @@ use acceptance::seven_zip_archive::{
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream};
+use acceptance::windows_executable::{
+    program_resources_address, program_with_resources, raw_data_resource,
+};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -1986,7 +1989,112 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(ole2_documents_left_encrypted());
     files.extend(macro_sheets_left_unlisted());
     files.extend(content_found_by_modules_and_at_offsets());
+    files.extend(installers_left_unopened()?);
     Ok(files)
+}
+
+const INNO_SETUP_TABLE_RESOURCE: u32 = 11111;
+const INNO_SETUP_POINTER_AT: usize = 0x30;
+
+fn inno_setup_table(mark: &[u8], declared: &[u8]) -> Vec<u8> {
+    let mut table = b"rDlPtS".to_vec();
+    table.extend_from_slice(mark);
+    table.extend_from_slice(declared);
+    table.resize(44, 0);
+    table
+}
+
+fn current_inno_setup_table() -> Vec<u8> {
+    inno_setup_table(
+        b"\xcd\xe6\xd7\x7b\x0b\x2a",
+        &[1, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0],
+    )
+}
+
+fn program_with_an_inno_setup_table(table: &[u8]) -> Vec<u8> {
+    program_with_resources(&raw_data_resource(
+        program_resources_address(),
+        INNO_SETUP_TABLE_RESOURCE,
+        table,
+    ))
+}
+
+fn followed_by(mut program: Vec<u8>, data: &[u8]) -> Vec<u8> {
+    program.extend_from_slice(data);
+    program.extend_from_slice(&clean_contents());
+    program
+}
+
+fn inno_setup_installer_whose_header_points_at_its_table() -> Checked<Vec<u8>> {
+    let mut installer = followed_by(program_with_resources(&[]), b"");
+    let table_at = u32::try_from(installer.len())?;
+    installer.extend(inno_setup_table(b"07\x87eVx", &[0, 2, 0, 0]));
+    let mut pointer = b"Inno".to_vec();
+    pointer.extend_from_slice(&table_at.to_le_bytes());
+    pointer.extend_from_slice(&(!table_at).to_le_bytes());
+    put(&mut installer, INNO_SETUP_POINTER_AT, &pointer)?;
+    Ok(installer)
+}
+
+fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
+    let inno_setup = followed_by(
+        program_with_an_inno_setup_table(&current_inno_setup_table()),
+        b"zlb\x1a",
+    );
+    let install_shield =
+        |mark: &[u8]| followed_by(program_with_resources(&[]), &[mark, &[1, 0, 0, 0]].concat());
+    let inside_a_zip = zip_archive(&[Member::deflated("setup.exe", &inno_setup)]);
+    Ok([
+        ("inno-setup", inno_setup, "inno-setup-installer"),
+        (
+            "inno-setup-inside-a-zip",
+            inside_a_zip,
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-header-points-at-its-table",
+            inno_setup_installer_whose_header_points_at_its_table()?,
+            "inno-setup-installer",
+        ),
+        (
+            "installshield-stream",
+            install_shield(b"ISSetupStream\0"),
+            "installshield-installer",
+        ),
+        (
+            "installshield-files",
+            install_shield(b"InstallShield\0"),
+            "installshield-installer",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, contents, what)| left(name, contents, what, "not-built"))
+    .collect())
+}
+
+fn programs_that_carry_no_installer() -> [(&'static str, Vec<u8>); 4] {
+    let without_sizes = inno_setup_table(b"\xcd\xe6\xd7\x7b\x0b\x2a", &[0; 12]);
+    [
+        (
+            "program-with-data-after-it",
+            followed_by(program_with_resources(&[]), b"appended"),
+        ),
+        (
+            "program-with-an-installer-mark-later-in-the-data-after-it",
+            followed_by(program_with_resources(&[]), b"text, ISSetupStream\0"),
+        ),
+        (
+            "inno-setup-program-with-nothing-after-it",
+            program_with_an_inno_setup_table(&current_inno_setup_table()),
+        ),
+        (
+            "inno-setup-program-not-yet-given-files",
+            followed_by(
+                program_with_an_inno_setup_table(&without_sizes),
+                b"signature",
+            ),
+        ),
+    ]
 }
 
 const PDF_CATALOGUE: &[u8] = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
@@ -2340,6 +2448,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             listed_as_a_false_positive(),
         ),
     ];
+    let clean: Vec<_> = clean
+        .into_iter()
+        .chain(programs_that_carry_no_installer())
+        .collect();
     let mut command = debar_scan(image)?;
     for (name, contents) in &clean {
         let path = files.join(name);

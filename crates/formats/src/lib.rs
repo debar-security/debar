@@ -33,6 +33,7 @@ mod held_bytes;
 mod html;
 mod in_place_sort;
 mod inflater;
+mod installer_payloads;
 mod kept_window;
 mod limits;
 mod little_endian;
@@ -122,6 +123,7 @@ pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
+pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
@@ -172,4 +174,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SECTIONS,
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
+    &INSTALLER_PAYLOADS,
 ];

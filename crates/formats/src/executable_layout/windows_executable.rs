@@ -176,14 +176,44 @@ pub fn program_resources(object: &dyn ObjectBytes) -> Result<Option<ProgramResou
     if parsed.headers.is_library {
         return Ok(None);
     }
-    Ok(parsed
+    Ok(resources_of(parsed))
+}
+
+fn resources_of(parsed: Parsed) -> Option<ProgramResources> {
+    parsed
         .headers
         .resource_directory
         .filter(|resources| resources.size != 0 && resources.address != 0)
         .map(|resources| ProgramResources {
             root: resources.address,
             addresses: parsed.addresses,
-        }))
+        })
+}
+
+pub struct ProgramWithDataAfterIt {
+    pub data_at: u64,
+    pub resources: Option<ProgramResources>,
+}
+
+pub fn program_with_data_after_it(
+    object: &dyn ObjectBytes,
+) -> Result<Option<ProgramWithDataAfterIt>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    let data_at = parsed
+        .sections
+        .iter()
+        .map(|section| u64::from(section.start).saturating_add(u64::from(section.length)))
+        .max()
+        .unwrap_or(0);
+    if data_at >= object.length() {
+        return Ok(None);
+    }
+    Ok(Some(ProgramWithDataAfterIt {
+        data_at,
+        resources: resources_of(parsed),
+    }))
 }
 
 pub struct HashedSections {
