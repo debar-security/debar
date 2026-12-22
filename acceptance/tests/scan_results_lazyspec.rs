@@ -2290,6 +2290,27 @@ fn a_limit_leaves_the_encryption_named(
     Ok(())
 }
 
+fn an_encrypted_stream_names_its_encryption_and_no_damage(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let encrypted_pdf = files.join("encrypted-pdf-holding-a-flate-stream");
+    let mut pdf = pdf_with_a_flate_stream(b"not yet deciphered, so no zlib stream");
+    pdf.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref\n0\n%%EOF\n");
+    write_file(&encrypted_pdf, &pdf)?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&encrypted_pdf))?;
+    let record = record_for(&records, &encrypted_pdf)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
 fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Checked<()> {
     let mut flash = b"FWS\x0a".to_vec();
     flash.extend_from_slice(&clean_contents());
@@ -2512,6 +2533,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
+    an_encrypted_stream_names_its_encryption_and_no_damage(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
@@ -2806,6 +2828,7 @@ const COPIES_FROM_ITS_START: [u8; 7] = [0x4b, 0x4c, 0x4a, 0x06, 0xa2, 0x2a, 0x00
 const COPIES_FROM_BEFORE_ITS_START: [u8; 6] = [0x4b, 0x4c, 0x02, 0xa2, 0x2a, 0x00];
 const RESERVED_BLOCK: &[u8] = &[0b111];
 const LAST_EMPTY_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+const ZLIB_CHECK_BYTES: usize = 4;
 
 fn gzip_member(deflated: &[u8], as_decoded: &[u8]) -> Checked<Vec<u8>> {
     const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
@@ -2949,10 +2972,25 @@ fn stored_deflate_block(contents: &[u8], is_the_last: bool) -> Checked<Vec<u8>> 
     .concat())
 }
 
+fn zlib_refused_at_its_first_block() -> Vec<u8> {
+    [&[0x78, 0x01], RESERVED_BLOCK].concat()
+}
+
 fn pdf_with_a_flate_stream(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream("/Filter /FlateDecode", stream)
+}
+
+fn pdf_naming_its_flate_filter_twice(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream(
+        "/Filter /FlateDecode /Type /XObject /Filter /FlateDecode",
+        stream,
+    )
+}
+
+fn pdf_with_a_stream(filter_keys: &str, stream: &[u8]) -> Vec<u8> {
     [
         format!(
-            "%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode /Length {}>>\nstream\n",
+            "%PDF-1.5\n1 0 obj\n<< {filter_keys} /Length {}>>\nstream\n",
             stream.len()
         )
         .as_bytes(),
@@ -3623,6 +3661,47 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
+    let contents = clean_contents();
+    Ok(vec![
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-refused-at-its-first-block",
+            damaged: pdf_with_a_flate_stream(&zlib_refused_at_its_first_block()),
+            whole: pdf_with_a_flate_stream(&zlib_stream(b"")?),
+        },
+        DamagedAndWhole {
+            name: "pdf-naming-its-flate-filter-twice",
+            damaged: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
+                &contents,
+                RESERVED_BLOCK,
+            )?),
+            whole: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
+                &contents,
+                LAST_EMPTY_BLOCK,
+            )?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-ends-before-its-data",
+            damaged: pdf_with_a_flate_stream(&cut_short_by(
+                zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
+                ZLIB_CHECK_BYTES.saturating_add(LAST_EMPTY_BLOCK.len()),
+            )),
+            whole: pdf_with_a_flate_stream(&cut_short_by(
+                zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
+                ZLIB_CHECK_BYTES,
+            )),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-damaged-part-way",
+            damaged: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, RESERVED_BLOCK)?),
+            whole: pdf_with_a_flate_stream(&with_its_last_byte_flipped(zlib_of_a_stored_block(
+                &contents,
+                LAST_EMPTY_BLOCK,
+            )?)),
+        },
+    ])
+}
+
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     let seven_zip = seven_zip_archive(&Archive::new(
@@ -3680,11 +3759,6 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
             name: "gzip-file-copying-from-before-its-start",
             damaged: gzip_member(&COPIES_FROM_BEFORE_ITS_START, b"ab\0abz")?,
             whole: gzip_member(&COPIES_FROM_ITS_START, b"abcabcz")?,
-        },
-        DamagedAndWhole {
-            name: "pdf-whose-flate-stream-is-damaged-part-way",
-            damaged: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, RESERVED_BLOCK)?),
-            whole: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?),
         },
         DamagedAndWhole {
             name: "bzip2-file-cut-short",
@@ -3770,6 +3844,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
+        .chain(damaged_and_whole_pdfs()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
         .chain(damaged_and_whole_ole2_documents()?)
@@ -3788,13 +3863,6 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     for (name, contents) in files_carrying_a_bare_7z_signature() {
         whole.extend(alone_and_inside_a_zip(name, &contents));
     }
-    whole.extend(alone_and_inside_a_zip(
-        "pdf-whose-flate-stream-fails-only-its-check",
-        &pdf_with_a_flate_stream(&with_its_last_byte_flipped(zlib_of_a_stored_block(
-            &clean_contents(),
-            LAST_EMPTY_BLOCK,
-        )?)),
-    ));
     whole.push((
         "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-end".to_owned(),
         text_carrying_a_7z_signature_whose_start_header_fails_its_check(

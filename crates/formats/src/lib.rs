@@ -4,6 +4,7 @@ mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -78,9 +79,9 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    ContentBeingScanned, ContextOfTheObject, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED,
+    ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;

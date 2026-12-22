@@ -4,6 +4,8 @@ const SIZES_BITS: u32 = 14;
 const LITERAL_LENGTH_SIZE_BITS: u32 = 5;
 const DISTANCE_SIZE_BITS: u32 = 5;
 const SIZE_MASK: u64 = 0x1f;
+const SIZE_GIVING_EVERY_LITERAL_LENGTH: u32 = 286 - 257;
+const SIZE_GIVING_EVERY_DISTANCE: u32 = 30 - 1;
 const LEAST_LENGTHS: u32 = 257 + 1;
 const LEAST_CODE_LENGTH_CODES: u64 = 4;
 const CODE_LENGTH_CODES: usize = 19;
@@ -18,11 +20,25 @@ const REPEAT_PREVIOUS: u8 = 16;
 const REPEAT_ZERO_SHORT: u8 = 17;
 const REPEAT_ZERO_LONG: u8 = 18;
 const ZLIB_HEADER_BITS: u32 = 16;
+const DEFLATE_METHOD: u64 = 8;
+const WINDOW_BITS_OF_32_KIB: u64 = 7;
+const PRESET_DICTIONARY_FLAG: u64 = 0x20;
+const HEADER_CHECK_MULTIPLE: u64 = 31;
+
+const fn opens_a_deflate_stream(zlib_header: u64) -> bool {
+    let (method_and_window, flags) = (zlib_header & 0xff, zlib_header >> u8::BITS);
+    let checked = method_and_window << u8::BITS | flags;
+    checked.is_multiple_of(HEADER_CHECK_MULTIPLE)
+        && method_and_window & 0xf == DEFLATE_METHOD
+        && method_and_window >> 4 <= WINDOW_BITS_OF_32_KIB
+        && flags & PRESET_DICTIONARY_FLAG == 0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHeader {
     NeedsInput,
     LeftToTheDecoder,
+    WillHaveNoEndOfBlockCode,
     HasNoEndOfBlockCode,
 }
 
@@ -47,10 +63,12 @@ struct CodeLengthCode {
     bits: u32,
 }
 
+const NO_LENGTH_READ_AS_ONE_BIT: CodeLengthCode = CodeLengthCode { symbol: 0, bits: 1 };
+
 pub struct EndOfBlockCheck {
     bits: u64,
     count: u32,
-    skipped: u32,
+    zlib_header_unread: bool,
     step: Step,
     lengths: u32,
     code_length_lengths: [u8; CODE_LENGTH_CODES],
@@ -64,7 +82,7 @@ impl EndOfBlockCheck {
 
     pub const fn of_a_zlib_stream() -> Self {
         Self {
-            skipped: ZLIB_HEADER_BITS,
+            zlib_header_unread: true,
             ..Self::of_a_raw_stream()
         }
     }
@@ -73,7 +91,7 @@ impl EndOfBlockCheck {
         Self {
             bits,
             count,
-            skipped: 0,
+            zlib_header_unread: false,
             step: Step::BlockStart,
             lengths: 0,
             code_length_lengths: [0; CODE_LENGTH_CODES],
@@ -90,14 +108,20 @@ impl EndOfBlockCheck {
                 self.bits |= u64::from(*byte).wrapping_shl(self.count);
                 self.count = self.count.saturating_add(u8::BITS);
             }
-            if self.skipped > 0 {
-                let Some(_) = self.taken(self.skipped) else {
+            if self.zlib_header_unread {
+                let Some(header) = self.taken(ZLIB_HEADER_BITS) else {
                     return BlockHeader::NeedsInput;
                 };
-                self.skipped = 0;
+                if !opens_a_deflate_stream(header) {
+                    return BlockHeader::LeftToTheDecoder;
+                }
+                self.zlib_header_unread = false;
             }
             match self.stepped() {
                 Some(BlockHeader::NeedsInput) if input.len() > 0 => {}
+                Some(BlockHeader::NeedsInput) if self.gives_every_code_no_length() => {
+                    return BlockHeader::WillHaveNoEndOfBlockCode;
+                }
                 Some(header) => return header,
                 None => {}
             }
@@ -131,8 +155,14 @@ impl EndOfBlockCheck {
                     return Some(BlockHeader::NeedsInput);
                 };
                 let size = |shift: u32| u32::try_from(sizes >> shift & SIZE_MASK).unwrap_or(0);
-                self.lengths = size(0)
-                    .saturating_add(size(LITERAL_LENGTH_SIZE_BITS))
+                let (literal_lengths, distances) = (size(0), size(LITERAL_LENGTH_SIZE_BITS));
+                if literal_lengths > SIZE_GIVING_EVERY_LITERAL_LENGTH
+                    || distances > SIZE_GIVING_EVERY_DISTANCE
+                {
+                    return Some(BlockHeader::LeftToTheDecoder);
+                }
+                self.lengths = literal_lengths
+                    .saturating_add(distances)
                     .saturating_add(LEAST_LENGTHS);
                 let codes = (sizes >> (LITERAL_LENGTH_SIZE_BITS + DISTANCE_SIZE_BITS))
                     .saturating_add(LEAST_CODE_LENGTH_CODES);
@@ -157,7 +187,9 @@ impl EndOfBlockCheck {
                 };
             }
             Step::CodeLengthCodes { .. } => {
-                if self.lookup_built().is_none() {
+                if self.gives_every_code_no_length() {
+                    self.lookup.fill(NO_LENGTH_READ_AS_ONE_BIT);
+                } else if self.lookup_built().is_none() {
                     return Some(BlockHeader::LeftToTheDecoder);
                 }
                 self.step = Step::Lengths {
@@ -173,6 +205,15 @@ impl EndOfBlockCheck {
             } => return self.lengths_read(symbol, previous, never_ends),
         }
         None
+    }
+
+    fn gives_every_code_no_length(&self) -> bool {
+        let every_code_read = match self.step {
+            Step::BlockStart | Step::Sizes => false,
+            Step::CodeLengthCodes { read, wanted } => read >= wanted,
+            Step::Lengths { .. } => true,
+        };
+        every_code_read && self.code_length_lengths == [0; CODE_LENGTH_CODES]
     }
 
     fn lengths_read(&mut self, symbol: u32, previous: u8, never_ends: bool) -> Option<BlockHeader> {

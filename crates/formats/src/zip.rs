@@ -1,5 +1,6 @@
 mod catalogue;
 mod decoded;
+mod decoded_before_the_damage;
 mod deflate64;
 mod headers;
 mod imploded;

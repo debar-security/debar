@@ -20,12 +20,6 @@ pub enum Inflation {
     Whole,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldAtTheDamage {
-    HandedOut,
-    LeftOut,
-}
-
 impl Inflation {
     pub fn left_something_once_its_damage_is_named(
         &self,
@@ -47,7 +41,6 @@ impl Inflation {
 pub fn inflate(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
-    held_at_the_damage: HeldAtTheDamage,
     production: &mut dyn Production,
 ) -> Result<(Inflation, Extent), ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
@@ -60,7 +53,7 @@ pub fn inflate(
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
     let kept_as_inflated = whole_buffers_allowed.unwrap_or(u64::MAX);
-    let mut stream = Stream::new(compressed.clone(), decoded_at_most, held_at_the_damage);
+    let mut stream = Stream::new(compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_inflated = Vec::new();
     let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
     loop {
@@ -109,15 +102,10 @@ struct Stream<'o> {
     ended: bool,
     cut_short: bool,
     failed: bool,
-    held_at_the_damage: HeldAtTheDamage,
 }
 
 impl<'o> Stream<'o> {
-    fn new(
-        compressed: Object<'o>,
-        most_produced: u64,
-        held_at_the_damage: HeldAtTheDamage,
-    ) -> Self {
+    fn new(compressed: Object<'o>, most_produced: u64) -> Self {
         Self {
             decoder: Inflater::new(InflatedFormat::Zlib, compressed.work()),
             compressed,
@@ -129,7 +117,6 @@ impl<'o> Stream<'o> {
             ended: false,
             cut_short: false,
             failed: false,
-            held_at_the_damage,
         }
     }
 
@@ -142,14 +129,6 @@ impl<'o> Stream<'o> {
         };
         let mut written = 0usize;
         while !self.ended && written < into.len() {
-            if self.failed {
-                let output = into.get_mut(written..).unwrap_or_default();
-                let made = self.decoder.hand_out_what_came_before_the_damage(output);
-                self.compressed.charge_decoded(made)?;
-                written = written.saturating_add(made);
-                self.ended = !self.decoder.holds_output();
-                continue;
-            }
             if self.input_used >= self.input.len()
                 && !self.refill()?
                 && !self.decoder.holds_output()
@@ -184,8 +163,8 @@ impl<'o> Stream<'o> {
                 }
                 Inflated::WorkSpent => return Err(InputError::WorkSpent),
                 Inflated::Corrupt => {
+                    self.ended = true;
                     self.failed = true;
-                    self.ended = self.held_at_the_damage == HeldAtTheDamage::LeftOut;
                 }
             }
         }
@@ -236,7 +215,7 @@ mod tests {
             .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
             .unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
+        let mut stream = Stream::new(compressed, u64::MAX);
         let mut room = [0u8; SMALL_ROOM];
 
         while stream.next_bytes(&mut room).unwrap() > 0 {}
@@ -249,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_hands_out_what_it_held_when_it_met_the_damage_only_when_told_to() {
+    fn a_stream_hands_out_everything_it_inflated_before_the_damage() {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder
@@ -257,19 +236,17 @@ mod tests {
             .unwrap();
         let mut damaged_at_its_end = encoder.finish().unwrap();
         *damaged_at_its_end.last_mut().unwrap() ^= 1;
-        for (held_at_the_damage, produced) in [
-            (HeldAtTheDamage::LeftOut, SMALL_ROOM),
-            (HeldAtTheDamage::HandedOut, HELD_WHEN_INPUT_RUNS_OUT),
-        ] {
-            let compressed = Object::held(damaged_at_its_end.clone(), WorkMeter::unlimited());
-            let mut stream = Stream::new(compressed, u64::MAX, held_at_the_damage);
-            let mut room = [0u8; SMALL_ROOM];
+        let compressed = Object::held(damaged_at_its_end, WorkMeter::unlimited());
+        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut room = [0u8; SMALL_ROOM];
 
-            while stream.next_bytes(&mut room).unwrap() > 0 {}
+        while stream.next_bytes(&mut room).unwrap() > 0 {}
 
-            assert_eq!(stream.produced, u64::try_from(produced).unwrap());
-            assert!(stream.failed);
-        }
+        assert_eq!(
+            stream.produced,
+            u64::try_from(HELD_WHEN_INPUT_RUNS_OUT).unwrap()
+        );
+        assert!(stream.failed);
     }
 
     #[test]
@@ -278,7 +255,7 @@ mod tests {
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
+        let mut stream = Stream::new(compressed, u64::MAX);
 
         let made: Vec<usize> = (0..MOST_CALLS)
             .map(|_| stream.next_bytes(&mut []).unwrap())

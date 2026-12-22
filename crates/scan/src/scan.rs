@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
+    Fact, FormatModule, HeaderCheck, ItsMember, Limit, ModuleContext, ModuleError, ModuleOutput,
+    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
     ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
     SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
@@ -1830,6 +1830,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .scanning(match self.content {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
+            })
+            .whose_member_is(if self.layers.current_is_a_fragment() {
+                ItsMember::ScannedInAPart
+            } else {
+                ItsMember::OnlyHere
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)

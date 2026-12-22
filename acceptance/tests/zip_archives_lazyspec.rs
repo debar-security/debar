@@ -5,12 +5,14 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
+use std::process::Command;
 
 use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
 use acceptance::zip_archive::{Member, zip_archive, zip_archive_listing};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -27,6 +29,8 @@ Test.Member:0:*:4d454d424552424f4459
 Test.Inner:0:*:494e4e4552424f445954455854
 ";
 const OVERLAPPING_FILES: &str = "Heuristics.Zip.OverlappingFiles";
+const STORED: u16 = 0;
+const DEFLATED: u16 = 8;
 const DEFLATED_64: u16 = 9;
 const BZIP2: u16 = 12;
 const IMPLODED: u16 = 6;
@@ -243,6 +247,180 @@ fn a_zip_member_compressed_with_deflate64_bzip2_or_implode_is_decoded_and_scanne
             "{REQUIREMENT}: {case}"
         );
     }
+}
+
+struct DamagedMember {
+    case: &'static str,
+    code: u16,
+    data: Vec<u8>,
+}
+
+fn members_damaged_after(text: &[u8]) -> Vec<DamagedMember> {
+    const COPY_FROM_FARTHER_BACK_THAN_THE_START: &[u8] = &[0x03, 0xde, 0xff, 0x0f, 0x00];
+    const BLOCK_WITH_NO_CODE_TO_END_IT: &[u8] = &{
+        let mut block = [0u8; 50];
+        block[0] = 0x05;
+        block
+    };
+    const BLOCK_OF_NO_KIND: &[u8] = &[0x07];
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(text).unwrap();
+    encoder.flush().unwrap();
+    let before_the_damage = encoder.get_ref().clone();
+    let deflated_then = |damage: &[u8]| [before_the_damage.as_slice(), damage].concat();
+    vec![
+        DamagedMember {
+            case: "a deflate copy from before the start",
+            code: DEFLATED,
+            data: deflated_then(COPY_FROM_FARTHER_BACK_THAN_THE_START),
+        },
+        DamagedMember {
+            case: "a deflate block with no code to end it",
+            code: DEFLATED,
+            data: deflated_then(BLOCK_WITH_NO_CODE_TO_END_IT),
+        },
+        DamagedMember {
+            case: "a deflate64 block of no kind",
+            code: DEFLATED_64,
+            data: deflated_then(BLOCK_OF_NO_KIND),
+        },
+    ]
+}
+
+fn native_scan(image: &Path, input: &Path, settings: &[&str]) -> Value {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()
+        .unwrap();
+    let results = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str(results.lines().next().unwrap()).unwrap()
+}
+
+fn native_detections(result: &Value) -> Vec<&str> {
+    result["detections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|detection| detection["name"].as_str().unwrap())
+        .collect()
+}
+
+fn named_limits(result: &Value) -> Vec<&str> {
+    result["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|finding| finding["limit"].as_str())
+        .collect()
+}
+
+#[test]
+fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str =
+        "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode";
+    const MARKED: [&str; 1] = ["Test.Member.UNOFFICIAL"];
+    const UNPROVED: &str = "--unproved-extra-content";
+    let (directory, compiled) = databases("zip-before-the-damage", "");
+    let input = directory.join("archive");
+    let text = text_holding(
+        MEMBER_BODY,
+        &"a member damaged after its marker, ".repeat(6),
+    );
+    let native = |archive: &[u8], settings: &[&str]| {
+        write_file(&input, archive).unwrap();
+        native_scan(&compiled.image, &input, settings)
+    };
+    let mut wrong_check_value = hex_bytes(BZIP2_STREAM);
+    *wrong_check_value.last_mut().unwrap() ^= 0x80;
+    let bzip2 = DamagedMember {
+        case: "a bzip2 stream failing its last check",
+        code: BZIP2,
+        data: wrong_check_value,
+    };
+
+    for (member, before_the_damage) in members_damaged_after(&text)
+        .iter()
+        .map(|member| (member, text.as_slice()))
+        .chain([(&bzip2, BZIP2_TEXT)])
+    {
+        let case = member.case;
+        let coded = Member::coded("m.txt", member.code, 0, &member.data, before_the_damage);
+        let archive = zip_archive(std::slice::from_ref(&coded));
+        assert!(
+            !archive
+                .windows(MEMBER_BODY.len())
+                .any(|bytes| bytes == MEMBER_BODY),
+            "{case}: the archive's own bytes hold the marker"
+        );
+
+        let scanned = native(&archive, &[]);
+        assert_eq!(
+            native_detections(&scanned),
+            MARKED,
+            "{REQUIREMENT}: {case}: {scanned}"
+        );
+
+        let left_out = native(&archive, &["--limits.extra-files=0"]);
+        assert_eq!(
+            left_out["verdict"], "incomplete",
+            "{REQUIREMENT}: {case}: {left_out}"
+        );
+        for limit in ["damaged-structure", "extra-files"] {
+            assert!(
+                named_limits(&left_out).contains(&limit),
+                "{REQUIREMENT}: {case}: {left_out}"
+            );
+        }
+
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            children_of(&reported, &reported[0]["id"]).is_empty(),
+            "{REQUIREMENT}: {case}"
+        );
+        let unproved = objects(&directory, &compiled.image, &archive, &[UNPROVED]);
+        assert_eq!(
+            hashes(&children_of(&unproved, &unproved[0]["id"])),
+            [sha256(before_the_damage)],
+            "{REQUIREMENT}: {case}"
+        );
+
+        let locked = native(&zip_archive(&[coded.flagged_encrypted()]), &[]);
+        assert!(
+            native_detections(&locked).is_empty(),
+            "{REQUIREMENT}: {case}, encrypted: {locked}"
+        );
+        let larger = [member.data.as_slice(), &member.data].concat();
+        let stored = native(
+            &zip_archive(&[Member::coded("m.txt", STORED, 0, &member.data, &larger)]),
+            &[],
+        );
+        assert!(
+            native_detections(&stored).is_empty(),
+            "{REQUIREMENT}: {case}, stored: {stored}"
+        );
+    }
+
+    let cut_inside_a_block_header = &members_damaged_after(&text)[1].data;
+    let cut_inside_a_block_header =
+        &cut_inside_a_block_header[..cut_inside_a_block_header.len() - 40];
+    let archive = zip_archive(&[Member::coded(
+        "cut.txt",
+        DEFLATED,
+        0,
+        cut_inside_a_block_header,
+        &text,
+    )]);
+    let reported = objects(&directory, &compiled.image, &archive, &[]);
+    assert_eq!(
+        hashes(&children_of(&reported, &reported[0]["id"])),
+        [sha256(&text)],
+        "{REQUIREMENT}: data that only ends early"
+    );
 }
 
 #[test]

@@ -56,6 +56,7 @@ pub struct ModuleContext<'s> {
     no_place_beyond_the_reference: Option<Limit>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
+    its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
 }
@@ -134,6 +135,13 @@ pub enum ContentBeingScanned {
     #[default]
     Required,
     Extra,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItsMember {
+    #[default]
+    OnlyHere,
+    ScannedInAPart,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -282,6 +290,7 @@ impl<'s> ModuleContext<'s> {
             no_place_beyond_the_reference: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
+            its_member: ItsMember::OnlyHere,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
@@ -350,6 +359,17 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn content_being_scanned(&self) -> ContentBeingScanned {
         self.content_being_scanned
+    }
+
+    #[must_use]
+    pub const fn whose_member_is(mut self, its_member: ItsMember) -> Self {
+        self.its_member = its_member;
+        self
+    }
+
+    #[must_use]
+    pub const fn its_member(&self) -> ItsMember {
+        self.its_member
     }
 
     #[must_use]

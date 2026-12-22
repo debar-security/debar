@@ -24,7 +24,7 @@ pub struct ChainVerdict {
     pub scanned: Content,
     pub object_stream: Option<Content>,
     pub needed_beyond_the_limit: Option<u64>,
-    pub cut_short_by_damage: bool,
+    pub first_filter_damaged: Option<usize>,
 }
 
 pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
@@ -66,7 +66,7 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
         scanned,
         object_stream,
         needed_beyond_the_limit,
-        cut_short_by_damage: reports.iter().any(|report| report.cut_short_by_damage),
+        first_filter_damaged: reports.iter().position(|report| report.cut_short_by_damage),
     }
 }
 

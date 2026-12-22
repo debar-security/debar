@@ -92,6 +92,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".
 - **Never a false positive because**: each stream is read from the file by the same rules, and is the same object, as in a workbook whose streams the reference scanner does scan. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## What a damaged ZIP member decodes to before its damage is scanned
+
+- **Debar reports**: in native mode, the detections in what a ZIP member compressed with Deflate, Deflate64, bzip2 or Implode decodes to before the point where its data is corrupt. The member's damage is named as `damaged-structure` as well, and an `extra-not-scanned` finding names the limit when the extra-content limits leave the bytes out. Compatibility mode and the comparison report scan none of it. A member flagged as encrypted is left out, since what it decodes to is not its content.
+- **The reference scanner reports**: nothing for such a member: it decodes the same bytes and drops them when it meets the damage. It scans what came before the end of a member that is only cut short, as Debar does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the bytes are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/zip-archives.lazyspec.md`, "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode".
+- **Never a false positive because**: the bytes are the ones the reference scanner scans for the same member when its data ends where the damage starts. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

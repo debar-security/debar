@@ -8,14 +8,23 @@ pub enum Inflation {
     Producing,
     Ended,
     Broken,
-    BrokenPartWay,
+    Damaged,
     WorkSpent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Whole,
+    Broken,
+    Damaged,
 }
 
 pub trait Inflater {
     fn restart(&mut self);
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
+
+    fn ran_out_inside_its_data(&self) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +37,13 @@ pub enum LoneReturn {
 enum Attempt {
     First,
     Second,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstAttemptWithoutOutput {
+    NotSeen,
+    NotDamaged,
+    Damaged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +67,7 @@ pub struct FirstAttempt<I> {
     consumed: u64,
     second_line: SecondLine,
     read_again_from: Option<u64>,
+    earlier_attempt: FirstAttemptWithoutOutput,
     produced: u64,
     capacity: Capacity,
     finished: Option<StageOutcome>,
@@ -66,6 +83,7 @@ impl<I: Inflater> FirstAttempt<I> {
             consumed: 0,
             second_line: SecondLine::NoLineEndYet,
             read_again_from: None,
+            earlier_attempt: FirstAttemptWithoutOutput::NotSeen,
             produced: 0,
             capacity: Capacity::new(limit),
             finished: None,
@@ -119,16 +137,29 @@ impl<I: Inflater> FirstAttempt<I> {
         }
     }
 
-    fn ended(&mut self, attempt: Attempt, broken: bool) {
+    fn ended(&mut self, attempt: Attempt, ending: Ending) {
         if self.produced == 0 && attempt == Attempt::First {
+            self.earlier_attempt = match ending {
+                Ending::Whole | Ending::Broken => FirstAttemptWithoutOutput::NotDamaged,
+                Ending::Damaged => FirstAttemptWithoutOutput::Damaged,
+            };
             self.retry();
             return;
         }
-        self.finished = Some(if broken && self.produced == 0 {
-            StageOutcome::Failed
-        } else {
-            StageOutcome::Decoded
-        });
+        let outcome = match ending {
+            Ending::Broken | Ending::Damaged if self.produced == 0 => StageOutcome::Failed,
+            Ending::Whole | Ending::Broken | Ending::Damaged => StageOutcome::Decoded,
+        };
+        self.finish(outcome, ending == Ending::Damaged);
+    }
+
+    fn finish(&mut self, outcome: StageOutcome, met_damage: bool) {
+        self.finished = Some(outcome);
+        self.cut_short_by_damage = match self.earlier_attempt {
+            FirstAttemptWithoutOutput::NotSeen => met_damage,
+            FirstAttemptWithoutOutput::NotDamaged => met_damage && self.produced > 0,
+            FirstAttemptWithoutOutput::Damaged => met_damage || self.produced == 0,
+        };
     }
 
     fn retry(&mut self) {
@@ -238,7 +269,7 @@ impl<I: Inflater> FirstAttempt<I> {
                     at = at.saturating_add(self.find_the_next_line(rest, after_a_line_end));
                     if matches!(self.phase, Phase::FindingTheNextLine { .. }) {
                         if last {
-                            self.finished = Some(StageOutcome::Failed);
+                            self.finish(StageOutcome::Failed, false);
                         }
                         return Ok(at);
                     }
@@ -267,17 +298,15 @@ impl<I: Inflater> FirstAttempt<I> {
                         return Ok(input.len());
                     }
                     match inflation {
-                        Inflation::Ended => self.ended(attempt, false),
-                        Inflation::Broken => self.ended(attempt, true),
-                        Inflation::BrokenPartWay => {
-                            self.ended(attempt, true);
-                            self.cut_short_by_damage = self.finished == Some(StageOutcome::Decoded);
-                        }
+                        Inflation::Ended => self.ended(attempt, Ending::Whole),
+                        Inflation::Broken => self.ended(attempt, Ending::Broken),
+                        Inflation::Damaged => self.ended(attempt, Ending::Damaged),
                         Inflation::WorkSpent => return Err(InputError::WorkSpent),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
-                                self.finished = Some(StageOutcome::Decoded);
+                                let cut_short = self.inflater.ran_out_inside_its_data();
+                                self.finish(StageOutcome::Decoded, cut_short);
                                 return Ok(input.len());
                             }
                             return Ok(at);

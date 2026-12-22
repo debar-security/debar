@@ -59,9 +59,9 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
                     let walk_memory = context.regenerated_reading().clone();
                     if let Some(open) = open(&object, encryption_wanted, &walk_memory)? {
-                        let encrypted = open.encrypted && open.decryption.is_none();
+                        let still_encrypted = open.still_encrypted();
                         *self = Self::Open(Box::new(open));
-                        if encrypted {
+                        if still_encrypted {
                             return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
                                 content: EncryptedContent::Document,
                                 decryptable: false,
@@ -156,6 +156,10 @@ fn open<'o>(
 }
 
 impl<'o> OpenDocument<'o> {
+    const fn still_encrypted(&self) -> bool {
+        self.encrypted && self.decryption.is_none()
+    }
+
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
         self.name_refused_walk_state(context);
         match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
@@ -179,6 +183,7 @@ impl<'o> OpenDocument<'o> {
                 }
             }
         }
+        let still_encrypted = self.still_encrypted();
         while self.next < self.table.len() {
             let index = self.next;
             self.next = self.next.saturating_add(1);
@@ -189,6 +194,7 @@ impl<'o> OpenDocument<'o> {
                 streams: &mut self.streams,
                 signs: &mut self.signs,
                 decryption: self.decryption.as_ref(),
+                still_encrypted,
             }
             .extract(index, context);
             self.name_refused_walk_state(context);

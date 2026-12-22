@@ -5,13 +5,14 @@ use std::collections::VecDeque;
 use debar_platform::input::ObjectBytes;
 
 use crate::charged_list::ChargedItems;
-use crate::context::ModuleContext;
+use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, Method, decode};
+use crate::zip::decoded_before_the_damage::decoded_before_the_damage;
 use crate::zip::headers::{LocalParse, Record, local_record_at};
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
@@ -202,12 +203,18 @@ impl<'o> Members<'o> {
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if matches!(extent, Extent::Cut { .. }) {
-            context.reached_silently(Limit::LargestFile);
-        }
         let length = match decoded {
-            Decoded::Failed => {
+            Decoded::Failed { length } => {
+                drop(production);
                 name_the_damage_of(record, context);
+                let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
+                if worth_scanning
+                    && record.says_its_data_is_compressed()
+                    && let Some(decoded) = decoded_before_the_damage(method, data, context)?
+                {
+                    self.pending
+                        .push_back(child(PartBytes::Kept(decoded), FoundBy::DebarAlone));
+                }
                 return Ok(false);
             }
             Decoded::CutShort { length } => {
@@ -224,6 +231,9 @@ impl<'o> Members<'o> {
             }
             Decoded::Whole { length } => length,
         };
+        if matches!(extent, Extent::Cut { .. }) {
+            context.reached_silently(Limit::LargestFile);
+        }
         if context.admit_a_part(length).is_ok() {
             self.member(PartBytes::Kept(production.finished()), record);
         }
@@ -231,16 +241,26 @@ impl<'o> Members<'o> {
     }
 
     fn member(&mut self, bytes: PartBytes<'o>, record: &Record) {
-        self.pending.push_back(ModuleOutput::Part(Part {
-            bytes,
-            role: PartRole::Child {
-                kind: None,
-                found_by: FoundBy::TheReference,
-            },
-        }));
+        self.pending.push_back(child(bytes, FoundBy::TheReference));
         self.pending.push_back(ModuleOutput::MemberHandedOnFrom {
             starts_at: record.offset,
         });
+    }
+}
+
+const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> ModuleOutput<'_> {
+    ModuleOutput::Part(Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    })
+}
+
+impl Record {
+    const fn says_its_data_is_compressed(&self) -> bool {
+        self.method != STORED && !self.encrypted
     }
 }
 

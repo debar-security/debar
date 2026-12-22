@@ -91,8 +91,21 @@ impl Inflater {
         self.window_held != 0
     }
 
-    pub fn hand_out_what_came_before_the_damage(&mut self, output: &mut [u8]) -> usize {
-        self.hand_out_held(output)
+    #[must_use]
+    pub fn lacks_only_its_checksum(&self) -> bool {
+        const BYTES_OF_ANY_CHECKSUM: [u8; 4] = [0; 4];
+        if self.last_status != TINFLStatus::NeedsMoreInput {
+            return false;
+        }
+        let mut given_a_checksum = self.decompressor.clone();
+        let (status, _, _) = decompress(
+            &mut given_a_checksum,
+            &BYTES_OF_ANY_CHECKSUM,
+            &mut [],
+            0,
+            self.flags() | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        matches!(status, TINFLStatus::Done | TINFLStatus::Adler32Mismatch)
     }
 
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8]) -> Inflated {
@@ -156,13 +169,19 @@ impl Inflater {
     fn decompressed_across_blocks(&mut self, input: &[u8]) -> Option<(TINFLStatus, usize)> {
         let mut taken = 0usize;
         loop {
-            if self.next_block_cannot_end(input.get(taken..).unwrap_or_default()) {
-                return Some((TINFLStatus::Failed, taken));
+            let unread = input.get(taken..).unwrap_or_default();
+            match self.next_block_header(unread) {
+                BlockHeader::HasNoEndOfBlockCode => return Some((TINFLStatus::Failed, taken)),
+                BlockHeader::WillHaveNoEndOfBlockCode => {
+                    self.total_in = self.total_in.saturating_add(as_count(unread.len()));
+                    return Some((TINFLStatus::NeedsMoreInput, input.len()));
+                }
+                BlockHeader::NeedsInput | BlockHeader::LeftToTheDecoder => {}
             }
             let flags = self.flags();
             let (status, taken_now, made) = decompress(
                 &mut self.decompressor,
-                input.get(taken..).unwrap_or_default(),
+                unread,
                 &mut self.window,
                 self.window_at.saturating_add(self.window_held),
                 flags,
@@ -185,18 +204,15 @@ impl Inflater {
         }
     }
 
-    fn next_block_cannot_end(&mut self, input: &[u8]) -> bool {
+    fn next_block_header(&mut self, input: &[u8]) -> BlockHeader {
         let Some(check) = self.header_check.as_mut() else {
-            return false;
+            return BlockHeader::LeftToTheDecoder;
         };
-        match check.read(input) {
-            BlockHeader::NeedsInput => false,
-            BlockHeader::LeftToTheDecoder => {
-                self.header_check = None;
-                false
-            }
-            BlockHeader::HasNoEndOfBlockCode => true,
+        let header = check.read(input);
+        if header == BlockHeader::LeftToTheDecoder {
+            self.header_check = None;
         }
+        header
     }
 
     fn block_refused(&mut self) -> bool {
@@ -776,7 +792,6 @@ mod tests {
     #[test]
     fn everything_made_before_damage_is_handed_out_however_little_room_each_call_has() {
         const RESERVED_BLOCK: u8 = 0b111;
-        const ZLIB_HEADER: [u8; 2] = [0x78, 0x01];
         let mut sequence = Sequence(0xda3a);
         for made in [1usize, 20_000, WINDOW_BYTES, 60_000] {
             let body = body(&mut sequence, made, 255);
@@ -807,45 +822,213 @@ mod tests {
         }
     }
 
+    const ZLIB_HEADER: [u8; 2] = [0x78, 0x01];
+    const PIECES_AND_ROOMS: [(usize, usize); 5] = [(1, 1), (1, 100), (3, 7), (2, 100), (100, 100)];
+
+    fn after_a_zlib_header() -> BitWriter {
+        BitWriter::default()
+            .bits(u32::from(ZLIB_HEADER[0]), 8)
+            .bits(u32::from(ZLIB_HEADER[1]), 8)
+    }
+
+    fn with_a_dynamic_block_of_two_letters(
+        before: BitWriter,
+        second_code_ends_the_block: bool,
+    ) -> Vec<u8> {
+        let lengths_of_one_and_of_long_zeros =
+            [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let mut block = before
+            .bits(1, 1)
+            .bits(2, 2)
+            .bits(0, 5)
+            .bits(0, 5)
+            .bits(14, 4);
+        for length in lengths_of_one_and_of_long_zeros {
+            block = block.bits(length, 3);
+        }
+        let one = |block: BitWriter| block.code(0, 1);
+        let zeros = |block: BitWriter, count: u32| block.code(1, 1).bits(count - 11, 7);
+        let block = one(zeros(block, u32::from(b'a')));
+        let block = if second_code_ends_the_block {
+            one(zeros(zeros(block, 138), 20))
+        } else {
+            zeros(zeros(one(block), 138), 20)
+        };
+        one(block).code(0, 1).code(0, 1).code(1, 1).bytes
+    }
+
     #[test]
     fn a_block_whose_codes_never_end_it_is_refused_before_it_makes_anything() {
-        let dynamic_block = |second_code_ends_the_block: bool| {
-            let lengths_of_one_and_of_long_zeros =
-                [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-            let mut block = BitWriter::default()
-                .fixed_block_of(b"before", 0)
-                .bits(1, 1)
-                .bits(2, 2)
-                .bits(0, 5)
-                .bits(0, 5)
-                .bits(14, 4);
-            for length in lengths_of_one_and_of_long_zeros {
-                block = block.bits(length, 3);
-            }
-            let one = |block: BitWriter| block.code(0, 1);
-            let zeros = |block: BitWriter, count: u32| block.code(1, 1).bits(count - 11, 7);
-            let block = one(zeros(block, u32::from(b'a')));
-            let block = if second_code_ends_the_block {
-                one(zeros(zeros(block, 138), 20))
-            } else {
-                zeros(zeros(one(block), 138), 20)
-            };
-            one(block).code(0, 1).code(0, 1).code(1, 1).bytes
+        let after_a_block = |ends| {
+            with_a_dynamic_block_of_two_letters(
+                BitWriter::default().fixed_block_of(b"before", 0),
+                ends,
+            )
         };
-        for (piece, room) in [(1, 1), (1, 100), (3, 7), (100, 100)] {
+        for (piece, room) in PIECES_AND_ROOMS {
             assert_eq!(
-                inflated_raw(&dynamic_block(true), piece, room),
+                inflated_raw(&after_a_block(true), piece, room),
                 (b"beforeaa".to_vec(), Last::Ended)
             );
             assert_eq!(
-                inflated_raw(&dynamic_block(false), piece, room),
+                inflated_raw(&after_a_block(false), piece, room),
                 (b"before".to_vec(), Last::Corrupt)
             );
         }
     }
 
     #[test]
+    fn the_first_block_of_a_zlib_stream_is_refused_when_its_codes_never_end_it() {
+        const CHECKSUM_OF_TWO_LETTERS: [u8; 4] = [0x01, 0x25, 0x00, 0xc3];
+        for (piece, room) in PIECES_AND_ROOMS {
+            for (ends, expected) in [
+                (true, (b"aa".to_vec(), Last::Ended)),
+                (false, (Vec::new(), Last::Corrupt)),
+            ] {
+                let stream = [
+                    with_a_dynamic_block_of_two_letters(after_a_zlib_header(), ends),
+                    CHECKSUM_OF_TWO_LETTERS.to_vec(),
+                ]
+                .concat();
+                let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+
+                assert_eq!(
+                    by_the_inflater(&mut inflater, &stream, piece, &[room]),
+                    expected,
+                    "{piece} bytes at a time"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_after_a_reset_is_refused_when_its_first_block_can_never_end() {
+        let never_ends = with_a_dynamic_block_of_two_letters(BitWriter::default(), false);
+        let zlib_never_ends = with_a_dynamic_block_of_two_letters(after_a_zlib_header(), false);
+        let whole = BitWriter::default().fixed_block_of(b"before", 1).bytes;
+        let cut_inside_a_dynamic_header =
+            with_a_dynamic_block_of_two_letters(BitWriter::default(), true)[..4].to_vec();
+        for (piece, room) in PIECES_AND_ROOMS {
+            for (earlier, how_it_ends) in [
+                (&whole, Last::Ended),
+                (&cut_inside_a_dynamic_header, Last::Stalled),
+                (&never_ends, Last::Corrupt),
+            ] {
+                for (format, stream) in [
+                    (InflatedFormat::Raw, &never_ends),
+                    (InflatedFormat::Zlib, &zlib_never_ends),
+                ] {
+                    let mut inflater = Inflater::new(InflatedFormat::Raw, WorkMeter::unlimited());
+                    let (_, last) = by_the_inflater(&mut inflater, earlier, piece, &[room]);
+                    assert_eq!(last, how_it_ends);
+
+                    inflater.reset(format);
+
+                    assert_eq!(
+                        by_the_inflater(&mut inflater, stream, piece, &[room]),
+                        (Vec::new(), Last::Corrupt),
+                        "{format:?} after a stream that ended as {how_it_ends:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_giving_no_code_a_length_is_refused_only_once_every_length_is_read() {
+        const HEADER_BITS: u32 = 3 + 14 + 4 * 3;
+        const CODES: u32 = 257 + 1;
+        let before = BitWriter::default().fixed_block_of(b"before", 0);
+        let header_starts_at = before.filled;
+        let header = before.bits(1, 1).bits(2, 2).bits(0, HEADER_BITS - 3);
+        let mut stream = (0..CODES).fold(header, |block, _| block.bits(0, 1)).bytes;
+        stream.extend_from_slice(&[0; 8]);
+        let every_length_read =
+            usize::try_from((header_starts_at + HEADER_BITS + CODES).div_ceil(8)).unwrap();
+        for (piece, room) in PIECES_AND_ROOMS {
+            for cut in every_length_read - 34..stream.len() {
+                let last = if cut < every_length_read {
+                    Last::Stalled
+                } else {
+                    Last::Corrupt
+                };
+                assert_eq!(
+                    inflated_raw(&stream[..cut], piece, room),
+                    (b"before".to_vec(), last),
+                    "{cut} bytes, {piece} at a time"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zlib_header_that_is_none_is_refused_whatever_block_follows() {
+        const DYNAMIC_BLOCK_GIVING_NO_CODE_A_LENGTH: [u8; 8] = [0x05, 0, 0, 0, 0, 0, 0, 0];
+        for (header, last) in [
+            (ZLIB_HEADER, Last::Stalled),
+            ([0x78, 0x02], Last::Corrupt),
+            ([0x77, 0x02], Last::Corrupt),
+            ([0x88, 0x1c], Last::Corrupt),
+            ([0x78, 0x20], Last::Corrupt),
+        ] {
+            let stream = [&header[..], &DYNAMIC_BLOCK_GIVING_NO_CODE_A_LENGTH].concat();
+            for (piece, room) in PIECES_AND_ROOMS {
+                let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+                assert_eq!(
+                    by_the_inflater(&mut inflater, &stream, piece, &[room]),
+                    (Vec::new(), last.clone()),
+                    "{header:02x?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_of_more_codes_than_there_are_is_refused_at_once() {
+        for (literal_lengths, distances) in [(30, 0), (0, 30), (31, 31)] {
+            let stream = BitWriter::default()
+                .fixed_block_of(b"before", 0)
+                .bits(1, 1)
+                .bits(2, 2)
+                .bits(literal_lengths, 5)
+                .bits(distances, 5)
+                .bits(0, 4 + 4 * 3)
+                .bytes;
+            for (piece, room) in PIECES_AND_ROOMS {
+                assert_eq!(
+                    inflated_raw(&stream, piece, room),
+                    (b"before".to_vec(), Last::Corrupt)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zlib_stream_cut_anywhere_says_whether_only_its_checksum_is_missing() {
+        const CHECKSUM_BYTES: usize = 4;
+        let mut sequence = Sequence(0xc075);
+        for (length, level) in [(0usize, 6), (1, 6), (300, 0), (300, 1), (3000, 9)] {
+            let body = body(&mut sequence, length, 7);
+            let stream = deflated(&[body], Compression::new(level), true);
+            for cut in 0..=stream.len() {
+                let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+                by_the_inflater(&mut inflater, &stream[..cut], 100, &[1000]);
+                let only_the_checksum =
+                    (stream.len() - CHECKSUM_BYTES..stream.len()).contains(&cut);
+
+                assert_eq!(
+                    inflater.lacks_only_its_checksum(),
+                    only_the_checksum,
+                    "{length} bytes at level {level}, {cut} of {} bytes",
+                    stream.len()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_stream_damaged_anywhere_gives_what_the_strict_decoder_gives() {
+        const BYTES_ENOUGH_TO_END_ANY_BLOCK_HEADER: usize = 64;
         let mut sequence = Sequence(0xba5e);
         for case in 0..6_000 {
             let zlib = case % 2 == 0;
@@ -861,6 +1044,7 @@ mod tests {
                 let at = sequence.below(reach);
                 stream[at] ^= 1 << sequence.below(8);
             }
+            stream.extend_from_slice(&[0; BYTES_ENOUGH_TO_END_ANY_BLOCK_HEADER]);
             let piece = 1 + sequence.below(400);
             let room = 1 + sequence.below(3000);
 

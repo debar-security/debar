@@ -58,6 +58,7 @@ pub struct Extraction<'d, 'o> {
     pub streams: &'d mut ObjectStreams<'o>,
     pub signs: &'d mut DocumentSigns,
     pub decryption: Option<&'d Decryption>,
+    pub still_encrypted: bool,
 }
 
 impl<'o> Extraction<'_, 'o> {
@@ -107,7 +108,13 @@ impl<'o> Extraction<'_, 'o> {
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             context.charge_noting_any_refusal(needed);
         }
-        if measured.verdict.cut_short_by_damage {
+        let filters_applied = object.filters_without_repeated_keys().len();
+        if measured
+            .verdict
+            .first_filter_damaged
+            .is_some_and(|damaged| damaged < filters_applied)
+            && !self.still_encrypted
+        {
             context.reached_silently(Limit::DamagedStructure);
         }
         let layout = layout.filter(|_| {
@@ -575,7 +582,7 @@ fn refused_deciphering() -> Measured {
             scanned: Content::Raw,
             object_stream: None,
             needed_beyond_the_limit: None,
-            cut_short_by_damage: false,
+            first_filter_damaged: None,
         },
         kept: None,
         retry_points: Vec::new(),

@@ -46,11 +46,15 @@ impl Inflater for ZlibInflater {
             Inflated::Corrupt if self.decompress.made_everything_before_failing() => {
                 Inflation::Broken
             }
-            Inflated::Corrupt => Inflation::BrokenPartWay,
+            Inflated::Corrupt => Inflation::Damaged,
             Inflated::Stalled => Inflation::WantsInput,
             Inflated::WorkSpent => Inflation::WorkSpent,
             Inflated::Progressed => Inflation::Producing,
         };
         (consumed, inflation)
+    }
+
+    fn ran_out_inside_its_data(&self) -> bool {
+        !self.decompress.lacks_only_its_checksum()
     }
 }
