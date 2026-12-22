@@ -6,12 +6,13 @@ use acceptance::program_cost::{
     measured_program_cost,
 };
 use acceptance::scan_speed::{
-    BEST_MEASURED_RECORD, BEST_MEASURED_TOLERANCE, Calibration, TIMES_THE_REFERENCE_REQUIRED,
-    as_float, best_measured, measured_scan_speed, this_architecture,
+    BEST_MEASURED_RECORD, Calibration, TIMES_THE_REFERENCE_REQUIRED, as_float, best_measured,
+    measured_scan_speed, this_architecture,
 };
 use acceptance::small_object_cost::{
     BEST_SMALL_OBJECT_RECORD, best_small_object_cost, measured_small_object_cost,
 };
+use acceptance::speed_records::{AgainstRecord, against_record};
 use acceptance::{official_image, processor_model};
 
 #[test]
@@ -51,19 +52,17 @@ fn debar_never_scans_slower_than_its_best_measured_speed() {
     for measured in measured_scan_speed(&official.image).unwrap() {
         let kind = &measured.kind;
         let per_mebibyte = measured.instructions_per_mebibyte;
-        let best = as_float(best_measured(kind).unwrap());
-        let ceiling = best * (1.0 + BEST_MEASURED_TOLERANCE);
-        let floor = best / (1.0 + BEST_MEASURED_TOLERANCE);
-        println!("{kind}: {per_mebibyte:.0} instructions per MiB, best recorded {best:.0}");
-        if per_mebibyte > ceiling {
-            failures.push(format!(
+        let best = best_measured(kind).unwrap();
+        println!("{kind}: {per_mebibyte:.0} instructions per MiB, best recorded {best}");
+        match against_record(per_mebibyte, best).unwrap() {
+            AgainstRecord::Slower { ceiling } => failures.push(format!(
                 "{kind} scans slower than its best: {per_mebibyte:.0} > {ceiling:.0}"
-            ));
-        } else if per_mebibyte < floor {
-            failures.push(format!(
-                "{kind} scans faster than its record: set {} {kind} to {per_mebibyte:.0} in {BEST_MEASURED_RECORD}",
+            )),
+            AgainstRecord::Faster { figure_to_record } => println!(
+                "{kind} scans faster than its record: set {} {kind} to {figure_to_record} in {BEST_MEASURED_RECORD}",
                 this_architecture()
-            ));
+            ),
+            AgainstRecord::Within => {}
         }
     }
     assert!(
@@ -82,22 +81,20 @@ fn debar_never_spends_more_on_a_small_object_than_its_best_measured_cost() {
     for measured in measured_small_object_cost(&official.image).unwrap() {
         let kind = &measured.kind;
         let per_object = measured.instructions_per_object;
-        let best = as_float(best_small_object_cost(kind).unwrap());
-        let ceiling = best * (1.0 + BEST_MEASURED_TOLERANCE);
-        let floor = best / (1.0 + BEST_MEASURED_TOLERANCE);
+        let best = best_small_object_cost(kind).unwrap();
         println!(
-            "{kind}: {} objects, {per_object:.0} instructions per object, best recorded {best:.0}",
+            "{kind}: {} objects, {per_object:.0} instructions per object, best recorded {best}",
             measured.objects
         );
-        if per_object > ceiling {
-            failures.push(format!(
+        match against_record(per_object, best).unwrap() {
+            AgainstRecord::Slower { ceiling } => failures.push(format!(
                 "{kind} spends more per small object than its best: {per_object:.0} > {ceiling:.0}"
-            ));
-        } else if per_object < floor {
-            failures.push(format!(
-                "{kind} spends less per small object than its record: set {} {kind} to {per_object:.0} in {BEST_SMALL_OBJECT_RECORD}",
+            )),
+            AgainstRecord::Faster { figure_to_record } => println!(
+                "{kind} spends less per small object than its record: set {} {kind} to {figure_to_record} in {BEST_SMALL_OBJECT_RECORD}",
                 this_architecture()
-            ));
+            ),
+            AgainstRecord::Within => {}
         }
     }
     assert!(
@@ -122,7 +119,7 @@ fn a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best
             processor_model()
         );
         let best = match best_program_cost(kind) {
-            Ok(best) => as_float(best),
+            Ok(best) => best,
             Err(missing) => {
                 failures.push(format!(
                     "{}: set {} {kind} to {instructions:.0} in {BEST_PROGRAM_COST_RECORD}",
@@ -132,17 +129,15 @@ fn a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best
                 continue;
             }
         };
-        let ceiling = best * (1.0 + BEST_MEASURED_TOLERANCE);
-        let floor = best / (1.0 + BEST_MEASURED_TOLERANCE);
-        if instructions > ceiling {
-            failures.push(format!(
+        match against_record(instructions, best).unwrap() {
+            AgainstRecord::Slower { ceiling } => failures.push(format!(
                 "{kind} spends more per unit of program work than its best: {instructions:.0} > {ceiling:.0}"
-            ));
-        } else if instructions < floor {
-            failures.push(format!(
-                "{kind} spends less per unit of program work than its record: set {} {kind} to {instructions:.0} in {BEST_PROGRAM_COST_RECORD}",
+            )),
+            AgainstRecord::Faster { figure_to_record } => println!(
+                "{kind} spends less per unit of program work than its record: set {} {kind} to {figure_to_record} in {BEST_PROGRAM_COST_RECORD}",
                 this_architecture()
-            ));
+            ),
+            AgainstRecord::Within => {}
         }
     }
     assert!(

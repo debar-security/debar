@@ -156,7 +156,7 @@ fn cases() -> BTreeMap<&'static str, Vec<u8>> {
     every_case().into_iter().collect()
 }
 
-fn databases(test: &str, switches: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+fn databases(test: &str, switches: Option<&[u8]>) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_with, compile, detections,
     scratch_directory, write_file,
 };
 
-fn loose_databases(test: &str, files: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn loose_databases(
+    test: &str,
+    files: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

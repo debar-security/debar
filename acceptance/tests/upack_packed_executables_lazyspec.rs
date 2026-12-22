@@ -8,7 +8,7 @@
 #[path = "builders/upack_packed.rs"]
 mod upack_packed;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn databases(
     test: &str,
     whole_image: Option<(usize, &str)>,
     switches: Option<&[u8]>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
