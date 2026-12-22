@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T19:56:28Z",
+ "generatedAt": "2026-12-22T20:32:17Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -844,8 +844,8 @@
    "counts": {
     "open": 20,
     "closed14d": 8,
-    "active": 1,
-    "waiting": 6
+    "active": 3,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -944,7 +944,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -963,9 +963,9 @@
       "title": "Match text and web pages of any size limits.file-size admits through every view",
       "url": "https://github.com/debar-security/debar/pull/800",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1019,18 +1019,18 @@
      "url": "https://github.com/debar-security/debar/issues/789",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 798,
       "title": "Name every disk image and whole-file volume as not opened, wherever its mark lies",
       "url": "https://github.com/debar-security/debar/pull/798",
-      "draft": false,
-      "conflicts": true,
+      "draft": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
-       "harness": "stale"
+       "harness": "pending"
       }
      }
     },
@@ -1091,9 +1091,20 @@
      "url": "https://github.com/debar-security/debar/issues/809",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 817,
+      "title": "Tell what was left out each time, and judge what detects from the image",
+      "url": "https://github.com/debar-security/debar/pull/817",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 814,
@@ -1216,9 +1227,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 35,
+    "open": 37,
     "closed14d": 3,
-    "active": 9,
+    "active": 10,
     "waiting": 2
    },
    "measurement": null,
@@ -1459,7 +1470,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1480,7 +1491,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1579,6 +1590,16 @@
      "pr": null
     },
     {
+     "number": 815,
+     "title": "Making a web page's views is not charged to the scan time limit",
+     "url": "https://github.com/debar-security/debar/issues/815",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 672,
      "title": "Keep MEW, PESpin and past-the-file reads within the largest single charge",
      "url": "https://github.com/debar-security/debar/issues/672",
@@ -1656,6 +1677,18 @@
       "ci": "fail",
       "review": "none",
       "harness": "none"
+     }
+    },
+    {
+     "number": 816,
+     "title": "Charge every step of making a web page's views to the scan time limit",
+     "url": "https://github.com/debar-security/debar/pull/816",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
@@ -2126,7 +2159,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2167,7 +2200,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2234,7 +2267,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
