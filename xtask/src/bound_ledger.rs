@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 148] = [
+pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -1070,7 +1070,7 @@ pub struct UnsettledBound {
 
 pub const UNSETTLED_HELD_BY: u32 = 190;
 
-pub const UNSETTLED: [UnsettledBound; 13] = [
+pub const UNSETTLED: &[UnsettledBound] = &[
     UnsettledBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LONGEST_RUN_WEIGHT",
