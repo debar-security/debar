@@ -1113,6 +1113,25 @@ fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_read
     Ok(())
 }
 
+#[test]
+fn a_vba_projects_dir_stream_takes_no_room_beside_the_records_it_holds() -> Outcome {
+    let modules = 30;
+    let names: Vec<String> = (0..modules)
+        .map(|number| format!("Module{number}"))
+        .collect();
+    let file = vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(modules, 2 * MEBIBYTE)?;
+    let settings = Settings {
+        room_to_produce: u64::try_from(dir_stream_of_modules(&names).len())?,
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+
+    assert!(walked.refusals.is_empty(), "{:?}", walked.refusals);
+    assert!(walked.views > 0);
+    Ok(())
+}
+
 const MINI_UNIT_BYTES: usize = 64;
 const MINI_UNITS_PER_SECTOR: usize = SECTOR_BYTES / MINI_UNIT_BYTES;
 const TABLE_ENTRIES_PER_SECTOR: usize = SECTOR_BYTES / 4;

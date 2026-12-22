@@ -47,6 +47,7 @@ impl StoredText {
     }
 }
 
+#[derive(Clone, Copy)]
 struct LongText {
     text: StoredText,
     written: usize,

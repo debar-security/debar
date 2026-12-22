@@ -46,7 +46,8 @@ impl Event {
     const fn decoding(self) -> Decoding {
         match self {
             Self::BlockDecoded => Decoding::Going,
-            Self::StreamEnded | Self::InputEnded => Decoding::Ended,
+            Self::StreamEnded => Decoding::Ended,
+            Self::InputEnded => Decoding::CutShort,
             Self::Failed => Decoding::Failed,
         }
     }

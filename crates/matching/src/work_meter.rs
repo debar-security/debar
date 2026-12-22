@@ -71,6 +71,7 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 18;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -186,6 +187,9 @@ pub enum SetupWork {
     PictureFingerprint(PictureCounts),
     CipherKeyed,
     Ciphered {
+        bytes: u64,
+    },
+    TextNormalised {
         bytes: u64,
     },
 }
@@ -323,6 +327,9 @@ impl SetupWork {
             Self::Ciphered { bytes } => {
                 parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
             }
+            Self::TextNormalised { bytes } => parts_for_instructions(
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED),
+            ),
         }
     }
 }

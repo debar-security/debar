@@ -132,7 +132,7 @@ impl<'o> Deflate64<'o> {
             State::BlockHeader => Step::Next(self.block_header()?),
             State::Stored { left: 0 } => Step::Next(self.after_block()),
             State::Stored { left } => match self.bits.whole_byte()? {
-                None => Step::Next(State::Ended(Decoding::Ended)),
+                None => Step::Next(State::Ended(Decoding::CutShort)),
                 Some(byte) => {
                     self.state = State::Stored {
                         left: left.saturating_sub(1),
@@ -176,7 +176,7 @@ impl<'o> Deflate64<'o> {
 
     fn block_header(&mut self) -> Result<State, InputError> {
         let Some(header) = self.bits.bits(3)? else {
-            return Ok(State::Ended(Decoding::Ended));
+            return Ok(State::Ended(Decoding::CutShort));
         };
         self.last_block = header & 1 == 1;
         self.work
@@ -186,7 +186,7 @@ impl<'o> Deflate64<'o> {
             FIXED_BLOCK => State::Coded(self.fixed_codes()?),
             DYNAMIC_BLOCK => match self.dynamic_codes()? {
                 Read::Value(codes) => State::Coded(Rc::new(codes)),
-                Read::InputEnded => State::Ended(Decoding::Ended),
+                Read::InputEnded => State::Ended(Decoding::CutShort),
                 Read::Invalid => State::Ended(Decoding::Failed),
             },
             _ => State::Ended(Decoding::Failed),
@@ -205,7 +205,7 @@ impl<'o> Deflate64<'o> {
     fn stored_header(&mut self) -> Result<State, InputError> {
         self.bits.skip_to_byte_boundary();
         let (Some(length), Some(complement)) = (self.bits.bits(16)?, self.bits.bits(16)?) else {
-            return Ok(State::Ended(Decoding::Ended));
+            return Ok(State::Ended(Decoding::CutShort));
         };
         if length != !complement & 0xffff {
             return Ok(State::Ended(Decoding::Failed));
@@ -295,7 +295,7 @@ impl<'o> Deflate64<'o> {
     fn coded(&mut self, codes: Rc<Codes>) -> Result<Step, InputError> {
         let symbol = match codes.literal_length.decode(|| self.bits.bit())? {
             Decoded::Symbol(symbol) => symbol,
-            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
             Decoded::NoSuchCode => return Ok(Step::Next(State::Ended(Decoding::Failed))),
         };
         if symbol < END_OF_BLOCK {
@@ -312,12 +312,12 @@ impl<'o> Deflate64<'o> {
             return Ok(Step::Next(State::Ended(Decoding::Failed)));
         };
         let Some(extra) = self.bits.bits(*extra_bits)? else {
-            return Ok(Step::Next(State::Ended(Decoding::Ended)));
+            return Ok(Step::Next(State::Ended(Decoding::CutShort)));
         };
         let length = base.saturating_add(extra);
         let distance_symbol = match codes.distance.decode(|| self.bits.bit())? {
             Decoded::Symbol(symbol) => usize::from(symbol),
-            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::Ended))),
+            Decoded::InputEnded => return Ok(Step::Next(State::Ended(Decoding::CutShort))),
             Decoded::NoSuchCode => return Ok(Step::Next(State::Ended(Decoding::Failed))),
         };
         let (Some(base), Some(extra_bits)) = (
@@ -327,7 +327,7 @@ impl<'o> Deflate64<'o> {
             return Ok(Step::Next(State::Ended(Decoding::Failed)));
         };
         let Some(extra) = self.bits.bits(*extra_bits)? else {
-            return Ok(Step::Next(State::Ended(Decoding::Ended)));
+            return Ok(Step::Next(State::Ended(Decoding::CutShort)));
         };
         let distance = base.saturating_add(extra);
         if u64::from(distance) > self.produced {

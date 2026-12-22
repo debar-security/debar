@@ -70,4 +70,7 @@ pub enum Unsupported {
     MachOUniversalBinary,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,
+    WebPageViewsAfterATrustedView,
+    Zip64MemberSizes,
+    VbaProjectWithoutUnicodeModuleNames,
 }

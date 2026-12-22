@@ -192,8 +192,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::WithoutTagsNext(page, later) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
+                    return Ok(ended.record());
                 }
                 let LaterViews {
                     without_tags,
@@ -220,8 +220,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                let content_left = scripts.length > 0 || data_uris == DataUrisFound::Some;
+                if let Some(ended) = ended_by_the_last_view(context, content_left) {
+                    return Ok(ended.record());
                 }
                 if scripts.length == 0 {
                     *self = data_uris_next(page, data_uris);
@@ -234,8 +235,11 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
+                if let Some(ended) =
+                    ended_by_the_last_view(context, left_beside_the_same_bytes_as_text)
+                {
+                    return Ok(ended.record());
                 }
                 *self = data_uris_next(page, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
@@ -249,6 +253,48 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             }
             PageViews::Finished => Ok(None),
         }
+    }
+}
+
+impl LaterViews {
+    fn hold_content(&self) -> bool {
+        self.without_tags
+            .as_ref()
+            .is_some_and(|without_tags| without_tags.length > 0)
+            || self.scripts.length > 0
+            || self.data_uris == DataUrisFound::Some
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndedByAView {
+    LeavingViewsOut,
+    WithNothingToName,
+}
+
+impl EndedByAView {
+    const fn record<'o>(self) -> Option<ModuleOutput<'o>> {
+        match self {
+            Self::LeavingViewsOut => Some(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::WebPageViewsAfterATrustedView,
+            ))),
+            Self::WithNothingToName => None,
+        }
+    }
+}
+
+fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option<EndedByAView> {
+    match context.last_part() {
+        Some(PartOutcome::Scanned) => None,
+        Some(PartOutcome::TrustedAlone) if content_left => Some(EndedByAView::LeavingViewsOut),
+        Some(
+            PartOutcome::TrustedAlone
+            | PartOutcome::TrustedWithItsObject
+            | PartOutcome::Refused(_)
+            | PartOutcome::Queued
+            | PartOutcome::FailedOnItsOwn,
+        )
+        | None => Some(EndedByAView::WithNothingToName),
     }
 }
 
@@ -294,12 +340,7 @@ fn kept_first_view(
         context.script_bounds(),
         production.as_mut(),
         context.most_written_before_admission(),
-        &|growth: Growth| {
-            let room_beside_the_first_view = growth.bytes.saturating_add(growth.left_to_read);
-            (context.room_to_produce() >= room_beside_the_first_view)
-                .then(|| context.charge(growth.bytes))
-                .flatten()
-        },
+        &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
     )?;
     if produced.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);

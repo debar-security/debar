@@ -321,9 +321,7 @@ fn a_script_after_a_data_uri_is_not_held_while_the_data_uris_are_walked() -> Out
 }
 
 fn packed(packed: &str, words: &str) -> String {
-    format!(
-        "eval(function(p,a,c,k,e,d){{return p}}('{packed}',9,1,'{words}'.split('|'),0,{{}}));"
-    )
+    format!("eval(function(p,a,c,k,e,d){{return p}}('{packed}',9,1,'{words}'.split('|'),0,{{}}));")
 }
 
 #[test]
