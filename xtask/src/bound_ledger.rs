@@ -89,6 +89,20 @@ pub const LEDGER: [RecordedBound; 148] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/pdf/ciphers.rs",
+        name: "MOST_OBJECT_KEY_BYTES",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler keys an object with the first n + 5 bytes of its digest, at most 16",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/security_handler.rs",
+        name: "MOST_RC4_KEY_BITS",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler's RC4 key is 40 to 128 bits long",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/pdf/filters/lzw.rs",
         name: "LONGEST_CODE",
         basis: Basis::Format {

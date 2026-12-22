@@ -4,7 +4,7 @@ use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
 use crate::object::Object;
 
-const SOURCE_READ_BYTES: u64 = 64 * 1024;
+pub const SOURCE_READ_BYTES: u64 = 64 * 1024;
 
 pub trait Pull {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError>;

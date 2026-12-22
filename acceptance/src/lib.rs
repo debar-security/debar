@@ -633,15 +633,27 @@ pub struct NativeVerdict {
     pub not_scanned: Vec<Value>,
 }
 
-pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+pub fn native_scan(image: &Path, settings: &[&str], input: &Path) -> Outcome<Value> {
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()
         .arg("scan")
         .arg("--image")
         .arg(image)
+        .args(settings)
         .arg(input)
         .output()?;
-    let record: Value = serde_json::from_slice(&output.stdout)?;
+    if output.stdout.is_empty() {
+        return Err(Failure(format!(
+            "debar scan gave no result: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+    let record = native_scan(image, &[], input)?;
     let not_scanned = record
         .get("findings")
         .and_then(Value::as_array)
