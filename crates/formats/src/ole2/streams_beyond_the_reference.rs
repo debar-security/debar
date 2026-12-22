@@ -9,6 +9,7 @@ use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::object::{Object, ReadingCharged};
 use crate::ole2::extra_reading::left_out_for_want_of_work;
+use crate::ole2::packaged_files::file_packaged_in;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams::{
@@ -130,6 +131,32 @@ pub fn stream_and_what_it_inflates_to<'o>(
         Some(apart) => inflated_if_compressed(&apart, context, pending),
         None => Ok(()),
     }
+}
+
+pub fn file_of_the_package<'o>(
+    stream: &ChainedStream<'o>,
+    context: &mut ModuleContext,
+    pending: &mut VecDeque<ModuleOutput<'o>>,
+) -> Result<(), ModuleError> {
+    let sectors = stream.sectors();
+    let (Some(apart), Some(reading_charged)) = (
+        stream.read_apart(),
+        ReadingCharged::within(sectors.memory(), 0),
+    ) else {
+        return Ok(());
+    };
+    let work = sectors.document().work();
+    let file = file_packaged_in(&Object::regenerable(Box::new(apart), work, reading_charged))?;
+    if file.damaged {
+        context.reached_beyond_the_reference(Limit::DamagedStructure);
+    }
+    if let Some(bytes) = file.bytes {
+        pending.push_back(child_found_by(
+            FoundBy::DebarAlone,
+            PartBytes::Regenerable(Box::new(bytes)),
+        ));
+    }
+    Ok(())
 }
 
 fn inflated_if_compressed<'o>(

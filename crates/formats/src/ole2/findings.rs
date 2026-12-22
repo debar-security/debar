@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::Fields;
 use crate::ole2::directory::{DirectoryEntry, EntryType};
+use crate::ole2::folders::PACKAGE_STREAM;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::ChainedStream;
 
@@ -11,7 +12,7 @@ const MACRO_STREAM_NAMES: [&str; 4] = [
     "_vba_project",
     "powerpoint document",
     "worddocument",
-    "_1_ole10native",
+    PACKAGE_STREAM,
 ];
 const VBA_PROJECT_NAME: &str = "_vba_project";
 pub const LISTED_WORKBOOK_NAME: &str = "workbook";

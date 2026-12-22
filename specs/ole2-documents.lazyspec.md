@@ -123,3 +123,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Where the reference scanner scans a stream whose bytes 4 and 5 are `78 9c` only as it is stored, native mode scans what it inflates to as well, as extra content (`extra-content`), once, whatever storages hold it.
 - Where such a stream inflates to nothing and the reference scanner so scans none of it, native mode scans it as it is stored, as extra content.
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
+
+## A File Packaged In An OLE2 Document Is Scanned As An Object Of Its Own
+
+- The file an OLE1 native stream packages, such as a PDF inserted into a slide, is an object one level below the document, typed from its bytes, once, whatever storages hold the stream.
+- The stream is still scanned as it is stored.
+- A package that declares more bytes than its stream holds gives its file's whole 8,192-byte blocks, and names `damaged-structure` among the limits reached.
+- A package that ends before its file starts gives no file, and names `damaged-structure`.
+- An OLE1 native stream that is no package, such as an equation's or a picture's, names nothing.

@@ -257,13 +257,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Excel 5 and 95 store formulas, names and strings in a different layout from the one the listing decodes.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Files packaged in OLE2 documents
-
-- **What**: The file inside an OLE1 package in an OLE2 document, such as a PDF attached to a slide.
-- **What Debar does instead**: The stream holding the package is matched as an object of its own, so the packaged file's bytes are matched as they lie in it. The file is not an object of its own: its type is not recognised and nothing inside it is opened, and the result does not say so yet.
-- **Why**: Not built yet. The scanner whose signatures Debar supports unwraps such a package, so detections that need the file's type or its contents are missed.
-- **Status**: Not yet ([#797](https://github.com/debar-security/debar/issues/797)).
-
 ## Other document formats
 
 - **What**: Word and Excel 2003 XML documents, XDP packages, HWP documents and OneNote files.

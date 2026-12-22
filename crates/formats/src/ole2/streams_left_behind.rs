@@ -5,6 +5,7 @@ use debar_platform::input::InputError;
 
 use crate::held_bytes::BoundedMemory;
 use crate::ole2::directory::{EntryIndex, EntryType, raw_entry};
+use crate::ole2::folders::PACKAGE_STREAM;
 use crate::ole2::header::{AS_THE_REFERENCE_READS, Geometry};
 use crate::ole2::sectors::{ChainOf, Sector, Sectors};
 use crate::ole2::stream_bytes::{ChainedStream, ClaimedUnits};
@@ -17,6 +18,11 @@ const FIRST_ENTRY: EntryIndex = EntryIndex(0);
 pub enum NotLookedFor {
     PastTheDeepestStorage,
     WithoutMemory,
+}
+
+pub struct StreamLeftBehind<'o> {
+    pub stream: ChainedStream<'o>,
+    pub is_a_package: bool,
 }
 
 pub struct StreamsLeftBehind<'o> {
@@ -110,7 +116,7 @@ impl<'o> StreamsLeftBehind<'o> {
                 .is_some_and(|sectors| sectors.take_reading_refused())
     }
 
-    pub fn next(&mut self) -> Result<Option<ChainedStream<'o>>, InputError> {
+    pub fn next(&mut self) -> Result<Option<StreamLeftBehind<'o>>, InputError> {
         while let Some((sector, slot)) = self.next_entry()? {
             let index = EntryIndex(self.directory.entries);
             self.directory.entries = self.directory.entries.saturating_add(1);
@@ -153,7 +159,10 @@ impl<'o> StreamsLeftBehind<'o> {
             };
             self.lost_something |= !claimed.holds_every_declared_byte;
             if !(was_reached && claimed.lies_where_the_other_reading_puts_it) {
-                return Ok(Some(claimed.stream));
+                return Ok(Some(StreamLeftBehind {
+                    stream: claimed.stream,
+                    is_a_package: entry.name.as_deref() == Some(PACKAGE_STREAM),
+                }));
             }
         }
         self.lost_something |= self.farthest_link >= self.directory.entries;

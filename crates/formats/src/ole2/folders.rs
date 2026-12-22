@@ -9,6 +9,7 @@ use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 const PROJECT_DIRECTORY_STREAM: &str = "dir";
 const PRESENTATION_STREAM: &str = "powerpoint document";
+pub const PACKAGE_STREAM: &str = "_1_ole10native";
 const MAP_ENTRY_BYTES: u64 = 64;
 
 #[derive(Debug, Clone)]
@@ -42,6 +43,7 @@ pub enum FolderOutput {
     },
     Workbook(StreamChain),
     Presentation(StreamChain),
+    Package(StreamChain),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +191,7 @@ enum Task {
     Workbooks(FolderId),
     Workbook(StreamChain),
     Presentation(StreamChain),
+    Package(StreamChain),
     Scan {
         folder: FolderId,
         item: usize,
@@ -245,6 +248,8 @@ impl Iterator for FolderScan {
                         self.tasks
                             .extend(presentations.into_iter().map(Task::Presentation));
                     }
+                    let packages = self.streams_named(folder, PACKAGE_STREAM);
+                    self.tasks.extend(packages.into_iter().map(Task::Package));
                 }
                 Task::Projects(folder) => {
                     let directories = self.folders.project_directories_below(folder);
@@ -262,6 +267,7 @@ impl Iterator for FolderScan {
                     self.tasks.extend(workbooks.into_iter().map(Task::Workbook));
                 }
                 Task::Workbook(chain) => return Some(FolderOutput::Workbook(chain)),
+                Task::Package(chain) => return Some(FolderOutput::Package(chain)),
                 Task::Presentation(chain) => return Some(FolderOutput::Presentation(chain)),
                 Task::Scan {
                     folder,

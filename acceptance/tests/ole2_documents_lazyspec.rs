@@ -16,6 +16,7 @@ use acceptance::ole2_document::{
 use acceptance::produced_bytes::{
     hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
 };
+use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
@@ -2511,4 +2512,111 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
             "{REQUIREMENT}: {holding}"
         );
     }
+}
+
+fn native_stream(native: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(native.len()).unwrap();
+    [&length.to_le_bytes()[..], native].concat()
+}
+
+#[test]
+fn a_file_packaged_in_an_ole2_document_is_scanned_as_an_object_of_its_own() {
+    const REQUIREMENT: &str =
+        "A File Packaged In An OLE2 Document Is Scanned As An Object Of Its Own";
+    const NATIVE_STREAM: &str = "\u{1}Ole10Native";
+    const BLOCK: usize = 8192;
+    let (directory, compiled) = databases_with("ole2-packaged-files", &[("zip.ftm", ZIP_TYPE)]);
+    let slide = text_holding(b"nothing", "a slide", 700);
+    let holding = |stream: &[u8]| {
+        ole2_document(&[
+            Node::stream("PowerPoint Document", &slide),
+            Node::storage(
+                "ObjectPool",
+                vec![Node::storage(
+                    "Object",
+                    vec![Node::stream(NATIVE_STREAM, stream)],
+                )],
+            ),
+        ])
+    };
+    let scanned = |stream: &[u8]| {
+        let found = objects(&directory, &compiled.image, &holding(stream), &[]);
+        let children: Vec<Value> = children_of(&found, &found[0]["id"])
+            .into_iter()
+            .filter(|child| child["sha256"] != sha256(stream) && child["sha256"] != sha256(&slide))
+            .cloned()
+            .collect();
+        let as_stored = found
+            .iter()
+            .filter(|object| object["sha256"] == sha256(stream))
+            .count();
+        assert_eq!(as_stored, 3, "{REQUIREMENT}: once for each storage");
+        (children, found[0]["limits"].clone(), found)
+    };
+
+    let member = text_holding(MEMBER_BODY, "attached", 3000);
+    let attached = zip_of_one_member(&member);
+    let (children, limits, found) = scanned(&native_stream(&package("a.zip", &attached)));
+    assert_eq!(
+        sorted_hashes(&children.iter().collect::<Vec<_>>()),
+        sorted(&[&attached]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(children[0]["depth"], 1, "{REQUIREMENT}");
+    assert_eq!(children[0]["type"], "CL_TYPE_ZIP", "{REQUIREMENT}");
+    assert_eq!(
+        sorted_hashes(&children_of(&found, &children[0]["id"])),
+        sorted(&[&member]),
+        "{REQUIREMENT}: what the file holds is scanned too"
+    );
+    assert_eq!(limits, serde_json::json!([]), "{REQUIREMENT}");
+
+    let long = text_holding(b"nothing", "cut short", 2 * BLOCK + 100);
+    let declaring_more =
+        package_declaring("long.txt", &long, u32::try_from(long.len() + 1).unwrap());
+    let (children, limits, _) = scanned(&native_stream(&declaring_more));
+    assert_eq!(
+        sorted_hashes(&children.iter().collect::<Vec<_>>()),
+        sorted(&[&long[..2 * BLOCK]]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        limits,
+        serde_json::json!(["damaged-structure"]),
+        "{REQUIREMENT}"
+    );
+
+    let whole = package("a.zip", &attached);
+    let without_an_end = whole[..whole.len() - attached.len() - 2].to_vec();
+    let equation = [&[0x1c_u8, 0][..], &[b'e'; 600]].concat();
+    let equation_of_another_version =
+        [&[2u8, 0, 1, 1, 0, 0x0a, 1, 0, 0x12][..], &[0x83; 600]].concat();
+    for (native, named) in [
+        (without_an_end, serde_json::json!(["damaged-structure"])),
+        (equation, serde_json::json!([])),
+        (equation_of_another_version, serde_json::json!([])),
+    ] {
+        let (children, limits, _) = scanned(&native_stream(&native));
+        assert!(children.is_empty(), "{REQUIREMENT}");
+        assert_eq!(limits, named, "{REQUIREMENT}");
+    }
+
+    let noise: Vec<u8> = (0..1_000u32)
+        .flat_map(|at| Sha256::digest(at.to_le_bytes()))
+        .collect();
+    let (installer, _) = ole2_document_in_sectors_of(
+        LARGE_SECTOR_BYTES,
+        &[
+            Node::stream("Noise", &noise),
+            Node::stream(NATIVE_STREAM, &native_stream(&package("a.zip", &attached))),
+        ],
+    );
+    let input = directory.join("installer");
+    write_file(&input, &installer).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.Member.UNOFFICIAL"],
+        "{REQUIREMENT}: a stream only native mode reaches: {result}"
+    );
 }

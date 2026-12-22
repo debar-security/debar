@@ -13,6 +13,7 @@ mod listing_lines;
 mod macro_sheet_listing;
 mod normalised_source;
 mod office_art_pictures;
+mod packaged_files;
 mod powerpoint_storages;
 mod project_text;
 mod project_text_reading;

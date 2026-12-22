@@ -46,6 +46,7 @@ mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
 mod object;
+mod ole1_package;
 mod ole2;
 mod packed_executables;
 mod pdf;

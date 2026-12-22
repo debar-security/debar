@@ -19,15 +19,16 @@ use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders, StreamsScanned};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
+use crate::ole2::packaged_files::file_packaged_in;
 use crate::ole2::powerpoint_storages::PowerPointStorages;
 use crate::ole2::project_text::{ProjectSegment, project_text};
 use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams_beyond_the_reference::{
-    StreamsBeyondTheReference, stream_and_what_it_inflates_to,
+    StreamsBeyondTheReference, file_of_the_package, stream_and_what_it_inflates_to,
 };
-use crate::ole2::streams_left_behind::{NotLookedFor, StreamsLeftBehind};
+use crate::ole2::streams_left_behind::{NotLookedFor, StreamLeftBehind, StreamsLeftBehind};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflation, inflate};
 use crate::pulled::pull_into;
@@ -137,14 +138,24 @@ impl<'o> DocumentStreams<'o> {
                     context.reached_beyond_the_reference(Limit::ExtraSize);
                 }
                 match next {
-                    Ok(Some(stream)) => {
+                    Ok(Some(StreamLeftBehind {
+                        stream,
+                        is_a_package,
+                    })) => {
                         if stream.length() > LARGEST_OBJECT_LEFT_UNSCANNED
                             && let Some(limit) = context.no_place_beyond_the_reference()
                         {
                             context.reached_beyond_the_reference(limit);
                             return Ok(Stepped::On);
                         }
-                        match stream_and_what_it_inflates_to(stream, context, &mut self.pending) {
+                        let unpacked = if is_a_package {
+                            file_of_the_package(&stream, context, &mut self.pending)
+                        } else {
+                            Ok(())
+                        };
+                        match unpacked.and_then(|()| {
+                            stream_and_what_it_inflates_to(stream, context, &mut self.pending)
+                        }) {
                             Ok(()) => self.phase = Phase::LeftBehind(left),
                             Err(error) => left_out_for_want_of_work(error, context)?,
                         }
@@ -507,6 +518,11 @@ impl<'o> FolderPass<'o> {
                     pending.append(&mut inflated);
                     return Ok(true);
                 }
+                FolderOutput::Package(chain) => {
+                    if self.package(chain, context, pending)? {
+                        return Ok(true);
+                    }
+                }
                 FolderOutput::Presentation(chain) => {
                     self.storages = self.presentation(chain, context)?;
                     if self.next_storage(context, pending)? {
@@ -532,6 +548,32 @@ impl<'o> FolderPass<'o> {
             }
         }
         Ok(false)
+    }
+
+    fn package(
+        &self,
+        chain: StreamChain,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(false);
+        };
+        let Some(reading_charged) =
+            context.regenerated_reading_charged(stream.most_reading_state_bytes())
+        else {
+            return Ok(false);
+        };
+        let stream = Object::regenerable(Box::new(stream), context.work(), reading_charged);
+        let file = file_packaged_in(&stream)?;
+        if file.damaged {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        let Some(bytes) = file.bytes else {
+            return Ok(false);
+        };
+        pending.push_back(child(PartBytes::Regenerable(Box::new(bytes))));
+        Ok(true)
     }
 
     fn presentation(
