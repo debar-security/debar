@@ -20,6 +20,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-limits.lazyspec.md`, "A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found".
 - **Never a false positive because**: it is not a detection. No signature name is reported and the verdict is not a threat class; it names the limits that left content unscanned.
 
+## Large text and web pages are matched through every view
+
+- **Debar reports**: in native mode, any detection in the normalised text of a text over 20 MiB, in the page without tags of a web page over 8 MiB, and in every view of a web page over 40 MiB, up to `limits.file-size`.
+- **The reference scanner reports**: nothing from those views. At its defaults it does not normalise text over 20 MiB, does not match a page over 8 MiB without its tags, and matches a page over 40 MiB through no view at all.
+- **Settings that matter**: `limits.normalised-text-size`, `limits.page-without-tags-size` and `limits.normalised-page-size`, all `unbounded` by default. At `20MiB`, `8MiB` and `40MiB` native mode stops where the reference scanner does, and names the setting. The comparison report (`debar comparison-report`) always uses those three sizes.
+- **Proved by**: `specs/plain-text.lazyspec.md`, "Text Of Any Size limits.file-size Admits Is Matched Through Its Normalised Text", and `specs/web-pages.lazyspec.md`, "A Page Of Any Size limits.file-size Admits Is Matched Through Every View".
+- **Never a false positive because**: the views are made as for a smaller file, and the reference scanner makes them for the same file once its own options `--max-scriptnormalize`, `--max-htmlnotags` and `--max-htmlnormalize` are raised. Run on a 25 MiB text and on pages of 10 and 45 MiB, it then reports the same names.
+
 ## A UPX-packed executable whose code names the wrong decoder is still unpacked
 
 - **Debar reports**: the unpacked image as an object one level below the executable, and any detection in it. This covers a 32-bit UPX-packed executable whose packed data is an NRV stream, where the code at its entry point names a different NRV decoder and loads the data from a place in its section other than its start or where UPX's own builds put it.

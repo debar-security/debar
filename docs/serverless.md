@@ -55,6 +55,8 @@ picture = "64MiB"
 type-finds = 16384
 ```
 
+Text and web pages up to `file-size` are matched whole at these settings, but for one thing: a script of more than about 2 MiB inside a web page needs more than this `picture` to normalise. The page is then `incomplete`, naming `memory.picture`. Raise it, and the function's memory by as much, if you scan such pages.
+
 To find what a set of settings needs, run `debar settings --describe` with them (its last lines give one scan's peak memory and temporary space; [sizing-memory-and-disk.md](./sizing-memory-and-disk.md) explains each figure), or run `debar scan --spill.check-at-start=true` with them in a sandbox smaller than the peak: the refusal names the memory the process may use and the peak, or the free space and `spill.space`, in bytes. Making the defaults fit a common function size is open work, [#694](https://github.com/debar-security/debar/issues/694).
 
 ## The handler

@@ -12,6 +12,7 @@ use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, 
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
+use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
@@ -48,6 +49,7 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
+    most_held_for_a_script: Option<u64>,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
@@ -241,6 +243,7 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
+            most_held_for_a_script: None,
             auxiliary_content_kept: None,
             store: None,
             store_beyond_the_reference: None,
@@ -327,6 +330,12 @@ impl<'s> ModuleContext<'s> {
     pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
         self.work_beyond_the_reference
             .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
+    pub const fn holding_a_script_within(mut self, most_held: Option<u64>) -> Self {
+        self.most_held_for_a_script = most_held;
+        self
     }
 
     #[must_use]
@@ -419,8 +428,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
-        self.most_decoded_script_bytes
+    pub(crate) const fn script_bounds(&self) -> ScriptBounds {
+        ScriptBounds {
+            decoding_allowance: self.most_decoded_script_bytes,
+            most_held: self.most_held_for_a_script,
+        }
     }
 
     pub fn admit_a_view_bounded_by(

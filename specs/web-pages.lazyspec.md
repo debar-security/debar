@@ -36,13 +36,18 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.
 
-## A Page Larger Than limits.normalised-page-size, 40 MiB By Default, Is Not Matched At All
+## A Page Of Any Size limits.file-size Admits Is Matched Through Every View
 
-- With the default settings, a file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold.
+- `debar scan` at its default settings detects what only the page without comments, only the page without tags or only the scripts show in a page as large as `limits.file-size`, and such a page with nothing to detect is `clean`.
+- Raising `limits.file-size` alone does the same for the larger pages it admits.
 
-## A Page Larger Than limits.page-without-tags-size, 8 MiB By Default, Is Not Matched Through Its Page Without Tags
+## The Comparison Report Does Not Match A Page Larger Than 40 MiB
 
-- With the default settings, a file typed as HTML of more than 8 MiB is not matched through its page without tags.
+- In `debar comparison-report`, a file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold, and `normalised-page-size` is named among its limits.
+
+## The Comparison Report Does Not Match A Page Larger Than 8 MiB Through Its Page Without Tags
+
+- In `debar comparison-report`, a file typed as HTML of more than 8 MiB is not matched through its page without tags, and `page-without-tags-size` is named among its limits; one of exactly 8 MiB is matched through it.
 
 ## Text Found To Be A Web Page Is Matched Through Its Views
 
@@ -56,7 +61,7 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - After the page without tags, the page's normalised scripts are matched by signatures for web pages and signatures for any kind of file, then by signatures for text and signatures for any kind of file.
 - Signatures for text do not see the page without comments or the page without tags.
-- A page of more than 8 MiB still has its scripts matched.
+- In `debar comparison-report`, a page of more than 8 MiB still has its scripts matched.
 
 ## A Page's Scripts Are Written As The Supported Format Normalises Them
 

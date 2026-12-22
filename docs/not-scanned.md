@@ -108,20 +108,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. These objects' own bytes hold the files they contain, so an archive that does not end the object may be one of those files, already scanned as an object of its own; naming each would report every tar or ZIP holding a RAR file as not wholly scanned. A RAR 1.5 to 4.x end block is optional, and without one nothing shows that the archive ends the object rather than lying inside one of its files. An object found at an offset is searched for RAR archives as part of the object it was found in.
 - **Status**: Not planned. Decided 2026-12-16 ([#367](https://github.com/debar-security/debar/issues/367)).
 
-## Large text and web pages, in one of their views
+## Scripts of a web page too large to normalise within memory.picture
 
-- **What**: The normalised text of a plain text or script larger than `limits.normalised-text-size`, 20 MiB by default, such as a large log file, and the page without tags of a web page larger than `limits.page-without-tags-size`, 8 MiB by default. Data of no known type whose first bytes could be UTF-16 text counts as text.
-- **What Debar does instead**: The text's own bytes, and the page without its comments and its scripts, are matched as in a smaller file. With nothing detected, the file is reported not wholly scanned, naming the setting, and `debar scan` exits 2 (`specs/setting-bounds.lazyspec.md`; `specs/scan-results.lazyspec.md`, "A File Is Clean, Detected Or Incomplete, And Detected Wins").
-- **Why**: The defaults are the bounds of the scanner whose signatures Debar supports. To have such files scanned whole, raise the setting: `limits.normalised-text-size` up to `limits.file-size` (100 MiB by default), `limits.page-without-tags-size` up to `limits.normalised-page-size` (40 MiB by default). Memory stays within `memory.produced-bytes`; the rest of the view goes to the scan's spill. The time below was measured on one arm64 machine with the official databases, as the median of seven runs of `debar scan` from start to exit:
-
-  | File | At the default | With the setting raised | Private memory |
-  | --- | --- | --- | --- |
-  | log, 25 MiB | 0.44 s | 0.74 s | 1 MiB, then 21 MiB |
-  | log, 100 MiB | 1.11 s | 2.98 s | 1 MiB, then 22 MiB |
-  | web page, 10 MiB | 0.56 s | 0.61 s | 10 MiB, then 15 MiB |
-  | web page, 40 MiB | 2.57 s | 3.30 s | 22 MiB, then 22 MiB |
-
-- **Status**: Not scanned at the defaults; a setting decides it.
+- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture` to make: at the default of 2 GiB, a script of more than about 70 MiB of minified code, or of about 20 MiB built to need the most.
+- **What Debar does instead**: The page is matched through its other views, its other scripts among them, and the script as it is written is matched in the page without comments. With nothing detected, the file is reported not wholly scanned, naming `memory.picture` (`specs/setting-bounds.lazyspec.md`, "memory.picture Bounds The Memory Held To Normalise A Web Page's Script").
+- **Why**: A script is held whole while it is normalised, since a name's number depends on where it was declared. Without a bound, a hostile page would take more memory than a scan is promised.
+- **Status**: Not scanned past the setting; a setting decides it.
 
 ## Web pages whose normalising stops at a style's end
 

@@ -39,6 +39,7 @@ pub struct ScriptText {
     bytes: Vec<u8>,
     names: BTreeMap<Vec<u8>, NameId>,
     name_texts: Vec<TextRef>,
+    bytes_of_names: usize,
 }
 
 impl ScriptText {
@@ -47,6 +48,7 @@ impl ScriptText {
             bytes: Vec::new(),
             names: BTreeMap::new(),
             name_texts: Vec::new(),
+            bytes_of_names: 0,
         }
     }
 
@@ -57,6 +59,7 @@ impl ScriptText {
         let id = NameId(u32::try_from(self.name_texts.len()).unwrap_or(u32::MAX));
         let text = self.store(name);
         self.name_texts.push(text);
+        self.bytes_of_names = self.bytes_of_names.saturating_add(name.len());
         self.names.insert(name.to_vec(), id);
         id
     }
@@ -66,6 +69,14 @@ impl ScriptText {
             .ok()
             .and_then(|index| self.name_texts.get(index))
             .map_or(&[][..], |text| self.text(*text))
+    }
+
+    pub fn bytes_held(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    pub const fn bytes_of_names(&self) -> usize {
+        self.bytes_of_names
     }
 
     pub fn distinct_names(&self) -> usize {

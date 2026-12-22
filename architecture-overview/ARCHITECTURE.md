@@ -284,7 +284,7 @@ Not settings: the kept bound, computed from the limits; the module constants `T`
 | content decoded again instead of kept | `memory.regenerated-reading` |
 | judging a signature's trust | `memory.signature-trust` |
 | a signature program's run | `memory.program-state` |
-| a picture's decoding | `memory.picture` |
+| a picture's decoding or a web page script's normalising, never both at once | `memory.picture` |
 | extra content, held apart from all of these | `limits.extra-size` |
 | streams, once native mode scans them | the stream's buffers, a term added when streams land |
 

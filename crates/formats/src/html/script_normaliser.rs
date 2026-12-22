@@ -1,8 +1,22 @@
+use debar_platform::input::ObjectBytes as _;
+
 use crate::html::script_escapes::unescaped;
+use crate::html::script_memory::ScriptSizes;
 use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::write_tokens;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptBounds {
+    pub decoding_allowance: Option<u64>,
+    pub most_held: Option<u64>,
+}
+
+pub enum ScriptEnd {
+    Finished(FinishedScript),
+    LeftOutForItsMemory,
+}
 
 pub struct FinishedScript {
     pub written: Vec<u8>,
@@ -17,46 +31,71 @@ pub struct Script {
     pub current: ScopeId,
     pub decoding_allowance: Option<u64>,
     pub cut_by_the_decoding_allowance: bool,
+    pub most_held: Option<u64>,
+    pub left_out_for_its_memory: bool,
+    pub sizes: ScriptSizes,
 }
 
 impl Script {
-    pub fn new(decoding_allowance: Option<u64>) -> Self {
+    pub fn new(bounds: ScriptBounds) -> Self {
         Self {
             tokeniser: Tokeniser::new(),
             tokens: Vec::new(),
             text: ScriptText::new(),
             scopes: Scopes::new(),
             current: GLOBAL,
-            decoding_allowance,
+            decoding_allowance: bounds.decoding_allowance,
             cut_by_the_decoding_allowance: false,
+            most_held: bounds.most_held,
+            left_out_for_its_memory: false,
+            sizes: ScriptSizes::default(),
         }
     }
 
     pub fn read(&mut self, piece: &[u8]) {
+        if self.left_out_for_its_memory {
+            return;
+        }
         let mut tokens = std::mem::take(&mut self.tokens);
         self.tokenise(piece, &mut tokens);
         self.tokens = tokens;
+        self.leave_out_if_past_its_memory(self.most_held_to_its_end());
     }
 
-    pub fn finish(mut self, written_before: bool) -> FinishedScript {
+    pub fn leave_out_if_past_its_memory(&mut self, held: u64) {
+        if self.most_held.is_some_and(|most| held > most) {
+            self.left_out_for_its_memory = true;
+            self.tokens = Vec::new();
+            self.text = ScriptText::new();
+            self.scopes = Scopes::new();
+        }
+    }
+
+    pub fn finish(mut self, written_before: bool) -> ScriptEnd {
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
         self.close_open_parentheses();
+        self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
         self.decode();
-        FinishedScript {
+        if self.left_out_for_its_memory {
+            return ScriptEnd::LeftOutForItsMemory;
+        }
+        ScriptEnd::Finished(FinishedScript {
             written: write_tokens(&self.tokens, &self.text, &self.scopes, written_before),
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
-        }
+        })
     }
 
     pub fn tokenise(&mut self, piece: &[u8], into: &mut Vec<Token>) {
+        self.sizes.bytes_read = self.sizes.bytes_read.saturating_add(piece.length());
         let Self {
             tokeniser,
             text,
             scopes,
             current,
+            sizes,
             ..
         } = self;
         let mut recording = Recording {
@@ -64,6 +103,7 @@ impl Script {
             text,
             scopes,
             current,
+            uses_of_names: &mut sizes.uses_of_names,
         };
         tokeniser.read(piece, &mut |lexeme| recording.record(lexeme));
     }
@@ -112,6 +152,7 @@ struct Recording<'s> {
     text: &'s mut ScriptText,
     scopes: &'s mut Scopes,
     current: &'s mut ScopeId,
+    uses_of_names: &'s mut u64,
 }
 
 impl Recording<'_> {
@@ -152,6 +193,7 @@ impl Recording<'_> {
     }
 
     fn name(&mut self, name: &[u8]) -> Token {
+        *self.uses_of_names = self.uses_of_names.saturating_add(1);
         let current = *self.current;
         let Some(scope) = self.scopes.scope(current) else {
             return Token::Name(self.text.name(name));

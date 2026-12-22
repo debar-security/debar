@@ -41,44 +41,58 @@ impl Scope {
 }
 
 pub struct Scopes {
-    scopes: Vec<Scope>,
+    opened: Vec<Scope>,
     declarations: u32,
+    names_listed: usize,
 }
 
 impl Scopes {
     pub fn new() -> Self {
         Self {
-            scopes: vec![Scope::new(None, Declaring::Nothing)],
+            opened: vec![Scope::new(None, Declaring::Nothing)],
             declarations: 0,
+            names_listed: 0,
         }
     }
 
     pub fn open_function(&mut self, parent: ScopeId) -> ScopeId {
-        let id = ScopeId(u32::try_from(self.scopes.len()).unwrap_or(u32::MAX));
-        self.scopes
+        let id = ScopeId(u32::try_from(self.opened.len()).unwrap_or(u32::MAX));
+        self.opened
             .push(Scope::new(Some(parent), Declaring::FunctionName));
         id
     }
 
+    pub const fn count(&self) -> usize {
+        self.opened.len()
+    }
+
+    pub const fn names_listed(&self) -> usize {
+        self.names_listed
+    }
+
     pub fn scope(&mut self, id: ScopeId) -> Option<&mut Scope> {
-        self.scopes.get_mut(usize::try_from(id.0).ok()?)
+        self.opened.get_mut(usize::try_from(id.0).ok()?)
     }
 
     pub fn parent(&self, id: ScopeId) -> Option<ScopeId> {
-        self.scopes.get(usize::try_from(id.0).ok()?)?.parent
+        self.opened.get(usize::try_from(id.0).ok()?)?.parent
     }
 
     pub fn declare(&mut self, id: ScopeId, name: NameId) {
         let number = self.declarations;
         if let Some(scope) = self.scope(id) {
-            scope.names.insert(name, Some(number));
+            let listed_now = scope.names.insert(name, Some(number)).is_none();
             self.declarations = self.declarations.saturating_add(1);
+            self.names_listed = self.names_listed.saturating_add(usize::from(listed_now));
         }
     }
 
     pub fn use_name(&mut self, id: ScopeId, name: NameId) {
         if let Some(scope) = self.scope(id) {
+            let before = scope.names.len();
             scope.names.entry(name).or_insert(None);
+            let listed_now = scope.names.len().saturating_sub(before);
+            self.names_listed = self.names_listed.saturating_add(listed_now);
         }
     }
 
@@ -87,8 +101,8 @@ impl Scopes {
         uses: &[(ScopeId, NameId)],
         distinct_names: usize,
     ) -> Vec<Option<u32>> {
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.scopes.len()];
-        for (index, scope) in self.scopes.iter().enumerate() {
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.opened.len()];
+        for (index, scope) in self.opened.iter().enumerate() {
             if let Some(parent) = scope
                 .parent
                 .and_then(|parent| usize::try_from(parent.0).ok())
@@ -97,7 +111,7 @@ impl Scopes {
                 siblings.push(index);
             }
         }
-        let mut uses_in: Vec<Vec<usize>> = vec![Vec::new(); self.scopes.len()];
+        let mut uses_in: Vec<Vec<usize>> = vec![Vec::new(); self.opened.len()];
         for (index, (scope, _)) in uses.iter().enumerate() {
             if let Some(list) = usize::try_from(scope.0)
                 .ok()
@@ -139,7 +153,7 @@ impl Scopes {
 
     fn enter(&self, scope: usize, in_view: &mut [Vec<u32>]) {
         for (name, number) in self
-            .scopes
+            .opened
             .get(scope)
             .map(|scope| &scope.names)
             .into_iter()
@@ -153,7 +167,7 @@ impl Scopes {
 
     fn leave(&self, scope: usize, in_view: &mut [Vec<u32>]) {
         for (name, number) in self
-            .scopes
+            .opened
             .get(scope)
             .map(|scope| &scope.names)
             .into_iter()

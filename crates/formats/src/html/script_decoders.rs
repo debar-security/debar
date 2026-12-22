@@ -26,7 +26,7 @@ impl Script {
     pub fn decode(&mut self) {
         let mut tokens = TokenList::from_tokens(std::mem::take(&mut self.tokens));
         let mut at = 0usize;
-        while at < tokens.len() {
+        while at < tokens.len() && !self.left_out_for_its_memory {
             let reading = Reading {
                 tokens: &tokens,
                 text: &self.text,
@@ -54,6 +54,7 @@ impl Script {
             };
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
+                self.leave_out_if_past_its_memory(self.most_held_decoding(tokens.len()));
             }
             match tokens.get(at) {
                 Some(Token::Function(scope)) => self.current = *scope,

@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
-use crate::html::script_normaliser::Script;
+use crate::html::script_normaliser::{Script, ScriptBounds, ScriptEnd};
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -23,8 +23,9 @@ pub struct PageInChunks<'o> {
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
-    decoding_allowance: Option<u64>,
+    script_bounds: ScriptBounds,
     a_script_was_cut_by_the_decoding_allowance: bool,
+    a_script_was_left_out_for_its_memory: bool,
     finished: bool,
 }
 
@@ -39,7 +40,7 @@ impl<'o> PageInChunks<'o> {
         without_comments: Output,
         without_tags: Output,
         scripts: Output,
-        decoding_allowance: Option<u64>,
+        script_bounds: ScriptBounds,
     ) -> Self {
         Self {
             page,
@@ -50,8 +51,9 @@ impl<'o> PageInChunks<'o> {
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
-            decoding_allowance,
+            script_bounds,
             a_script_was_cut_by_the_decoding_allowance: false,
+            a_script_was_left_out_for_its_memory: false,
             finished: false,
         }
     }
@@ -77,6 +79,10 @@ impl<'o> PageInChunks<'o> {
 
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
         self.a_script_was_cut_by_the_decoding_allowance
+    }
+
+    pub const fn a_script_was_left_out_for_its_memory(&self) -> bool {
+        self.a_script_was_left_out_for_its_memory
     }
 
     pub fn left_to_read(&self) -> u64 {
@@ -174,7 +180,7 @@ impl<'o> PageInChunks<'o> {
     ) {
         if edges.opened && self.open_script.is_none() {
             self.open_script = Some(OpenScript {
-                script: Script::new(self.decoding_allowance),
+                script: Script::new(self.script_bounds),
                 text_started: false,
             });
         }
@@ -197,10 +203,14 @@ impl<'o> PageInChunks<'o> {
     fn finish_the_open_script(&mut self) {
         if let Some(open) = self.open_script.take() {
             let written_before = self.scripts.length() > 0;
-            let finished = open.script.finish(written_before);
-            self.a_script_was_cut_by_the_decoding_allowance |=
-                finished.cut_by_the_decoding_allowance;
-            self.scripts.write_all(&finished.written);
+            match open.script.finish(written_before) {
+                ScriptEnd::Finished(finished) => {
+                    self.a_script_was_cut_by_the_decoding_allowance |=
+                        finished.cut_by_the_decoding_allowance;
+                    self.scripts.write_all(&finished.written);
+                }
+                ScriptEnd::LeftOutForItsMemory => self.a_script_was_left_out_for_its_memory = true,
+            }
         }
     }
 

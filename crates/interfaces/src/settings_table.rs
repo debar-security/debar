@@ -1,9 +1,8 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE,
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
-    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE, DEFAULT_LARGEST_PROGRAM_STATE,
-    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, DEFAULT_LARGEST_TEXT_NORMALISED,
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
     DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
     DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
@@ -303,6 +302,7 @@ const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most 
 
 const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
 
+const LARGE_PAGE_SIZING: &str = "a page of 100 MiB of table rows took 3.3 s to scan through every view and held at most 23 MiB of memory of its own, and pages built to be slow stopped at `limits.scan-time` after 13 to 15 s, measured on one arm64 machine with the official databases; the views are held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and a script while it is normalised within `memory.picture`";
 const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.regenerated-reading`, `memory.signature-trust`, `memory.program-state`, `memory.picture` and `limits.extra-size`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
@@ -482,12 +482,12 @@ pub fn settings_table() -> [Setting; 89] {
             scope: Scope::Limits,
             setting: "normalised-page-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
+                default: Amount::Unbounded,
             },
-            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page normalised. At `unbounded`, its default, that is every page `limits.file-size` admits, whatever that setting is. Given a size, a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
-                sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
+                sizing: LARGE_PAGE_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -497,12 +497,12 @@ pub fn settings_table() -> [Setting; 89] {
             scope: Scope::Limits,
             setting: "page-without-tags-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
+                default: Amount::Unbounded,
             },
-            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made.",
+            does: "The largest web page matched through its page without tags. At `unbounded`, its default, that is every page `limits.normalised-page-size` lets be normalised, past which no view of a page is made. Given a size, a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
-                sizing: "matching a page of 10 to 40 MiB through its page without tags as well took 10% to 30% longer, 6 to 18 ms a MiB, measured on one arm64 machine with the official databases; the view is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
+                sizing: LARGE_PAGE_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -512,12 +512,12 @@ pub fn settings_table() -> [Setting; 89] {
             scope: Scope::Limits,
             setting: "normalised-text-size",
             kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
+                default: Amount::Unbounded,
             },
-            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned.",
+            does: "The largest plain text or script matched through its normalised text. At `unbounded`, its default, that is every text `limits.file-size` admits, whatever that setting is. Given a size, larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
-                sizing: "matching a text of 25 to 100 MiB through its normalised text as well took 1.7 to 2.7 times as long, 12 to 19 ms a MiB, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
+                sizing: "a log of 100 MiB took 1.5 s to scan, 0.9 s without its normalised text, and text built to be slow 3.0 s; the scan held at most 22 MiB of memory of its own, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it, and `limits.scan-time` bounds the work",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -989,10 +989,10 @@ pub fn settings_table() -> [Setting; 89] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PICTURE),
             },
-            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a progressive JPEG, or a baseline one whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
+            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a progressive JPEG, or a baseline one whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on. Normalising one script of a web page is held within it as well, never at the same time as a picture: the script's tokens, names and strings, and the script as it is written out. A script that would need more is left out of the page's views, `picture` is named, and the rest of the page is matched.",
             bound: Bound::Ceiling {
-                bounds: "the memory one picture's decoding holds",
-                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
+                bounds: "the memory one picture's decoding, or one web page script's normalising, holds",
+                sizing: "peak memory per scan grows by up to this amount while a picture is decoded or a script normalised, and by nothing once that is done: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, and its decoder at most what is left of this amount; a script counts as 25 to 90 times its size, about 30 for minified code, so the default holds a script of about 70 MiB and 64MiB one of about 2 MiB; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

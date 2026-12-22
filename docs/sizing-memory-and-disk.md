@@ -138,7 +138,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.files`** stops a scan once it has acted on that many objects.
 - **`limits.scan-time`** stops a scan that has spent its time.
 - **`limits.solid-blocks-kept`** stops a solid folder that does not fit.
-- **`memory.picture`** leaves an oversized picture without a fingerprint.
+- **`memory.picture`** leaves an oversized picture without a fingerprint, and an oversized script out of its web page's views.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.
 
 ## Worst case by input size
@@ -162,7 +162,7 @@ Take a site that accepts uploads up to 10 MiB, archives included, and assumes th
 - **`limits.scan-size` = U × r**: everything decoded from one upload that is scanned.
 - **`limits.file-size` = U × r**: the largest single decoded object scanned whole, such as one member. Set it to U instead to save disk, but a member decoding to more than U is then not scanned whole.
 - **`limits.solid-blocks-kept` = U × r**: a solid archive folder is at most what the upload decodes to.
-- **`memory.picture`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves only pictures that need more to decode without a fingerprint.
+- **`memory.picture`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts of more than about 2 MiB inside a web page unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
 
 From `debar settings --describe` (memory / temporary space, in bytes):
 

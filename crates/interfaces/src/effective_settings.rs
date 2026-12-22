@@ -1632,6 +1632,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::PictureMemory, Value::Amount(amount)) => {
             limits.largest_picture = amount.limit();
+            limits.most_held_for_a_script = amount.limit();
         }
         (SettingId::EmbeddedExecutableSize, Value::Amount(amount)) => {
             limits.largest_embedded_executable = amount.limit();
