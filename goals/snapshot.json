@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T21:18:24Z",
+ "generatedAt": "2026-12-22T21:25:56Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -842,7 +842,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 20,
+    "open": 25,
     "closed14d": 8,
     "active": 3,
     "waiting": 5
@@ -944,7 +944,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1100,7 +1100,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "none"
       }
@@ -1110,6 +1110,56 @@
      "number": 814,
      "title": "Rare whole files called damaged, and a cause unsaid beside another",
      "url": "https://github.com/debar-security/debar/issues/814",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 818,
+     "title": "Inno Setup and InstallShield installers do not say their payload was not opened",
+     "url": "https://github.com/debar-security/debar/issues/818",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 819,
+     "title": "Two signature programs cannot run because x86 disassembly is not built",
+     "url": "https://github.com/debar-security/debar/issues/819",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 820,
+     "title": "The files inside NSIS installers are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/820",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 821,
+     "title": "The files inside Windows help files (CHM) are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/821",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 822,
+     "title": "Signature programs attached to Windows executables cannot run because their hook points are not built",
+     "url": "https://github.com/debar-security/debar/issues/822",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
