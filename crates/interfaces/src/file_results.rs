@@ -10,6 +10,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
+use debar_platform::walk::ScansOwnDirectory;
 use debar_platform::walk::{WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
@@ -272,6 +273,7 @@ pub(crate) struct PathsWalk<'scanner> {
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
+    pub(crate) scans_own_directory: Option<ScansOwnDirectory>,
 }
 
 #[derive(Debug)]
@@ -299,13 +301,17 @@ impl std::error::Error for PathsScanError {}
 pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
-    paths_walk: &PathsWalk<'_>,
+    mut paths_walk: PathsWalk<'_>,
     scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), PathsScanError> {
-    let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
+    let paths = Mutex::new(walk(
+        paths,
+        paths_walk.deepest_level,
+        paths_walk.scans_own_directory.take(),
+    ));
     let walk_ended = AtomicBool::new(false);
     let a_located_file_met_the_stop = AtomicBool::new(false);
     let stop_requested = || paths_walk.stop.and_then(ScanStop::requested);
@@ -1006,6 +1012,7 @@ const fn skip_reason_word(reason: SkipReason) -> &'static str {
     match reason {
         SkipReason::Link => "link",
         SkipReason::NotAFile => "not-a-file",
+        SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
     }
 }
 

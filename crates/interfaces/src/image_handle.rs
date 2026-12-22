@@ -14,6 +14,7 @@ use debar_platform::threads::start_thread;
 use debar_matching::{MatchingStateUnreadable, largest_matching_state_bytes};
 
 use crate::comparison_report::ReadyImageError;
+use crate::confinement::ConfinementInForce;
 use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
 
@@ -82,6 +83,10 @@ enum ImageFailure {
         refused: Box<ImageError>,
         not_copied: ReadyImageError,
     },
+    LinkedBeyondAConfinedScansReach {
+        target: PathBuf,
+        refused: Box<ImageError>,
+    },
     CheckedTooSeldom(Box<SettingsError>),
     MatchingStateUnreadable(MatchingStateUnreadable),
     MatchingStatePastItsSetting {
@@ -133,6 +138,11 @@ impl fmt::Display for ImageError {
                 formatter,
                 "{refused}; the image in use is mapped in place from a shared folder, which removes it once update.keep-replaced-images-for has passed, and it could not be moved to a private copy: {not_copied}"
             ),
+            ImageFailure::LinkedBeyondAConfinedScansReach { target, refused } => write!(
+                formatter,
+                "{refused}; {path} is a symbolic link to {}, in another directory, and a confined scan reads only the directory the image path is in, so a newer image published at the link's target is not taken: publish images in that directory, as debar update does, or name the target as the image path",
+                target.display()
+            ),
             ImageFailure::CheckedTooSeldom(error) => {
                 write!(formatter, "cannot open the image {path}: {error}")
             }
@@ -161,6 +171,7 @@ impl std::error::Error for ImageError {
             ImageFailure::Unmappable(error) => Some(error),
             ImageFailure::Unusable(error) => Some(error),
             ImageFailure::LeftInASharedFolder { not_copied, .. } => Some(not_copied),
+            ImageFailure::LinkedBeyondAConfinedScansReach { refused, .. } => Some(refused.as_ref()),
             ImageFailure::CheckedTooSeldom(error) => Some(error.as_ref()),
             ImageFailure::MatchingStateUnreadable(error) => Some(error),
             ImageFailure::MatchingStatePastItsSetting { .. }
@@ -365,9 +376,16 @@ impl Shared {
         };
         match held_image_in(&self.place, &rules, self.largest_matching_state) {
             Ok(newer) => Checked::Opened(newer),
-            Err(refused) => after_a_refusal(&current, refused, |current| {
-                current.private_copy(self.place.path(), &rules)
-            }),
+            Err(refused) => {
+                let refused = naming_a_link_beyond_reach(
+                    refused,
+                    self.place.link_target_in_another_folder(),
+                    ConfinementInForce::of_this_process(),
+                );
+                after_a_refusal(&current, refused, |current| {
+                    current.private_copy(self.place.path(), &rules)
+                })
+            }
         }
     }
 
@@ -410,6 +428,23 @@ impl ImageState {
                 ImageCheck::Refused(refused),
             ),
         }
+    }
+}
+
+fn naming_a_link_beyond_reach(
+    refused: ImageError,
+    link_target_in_another_folder: Option<&Path>,
+    confinement: ConfinementInForce,
+) -> ImageError {
+    match (link_target_in_another_folder, confinement) {
+        (Some(target), ConfinementInForce::Confined) => ImageError {
+            path: refused.path.clone(),
+            failure: ImageFailure::LinkedBeyondAConfinedScansReach {
+                target: target.to_path_buf(),
+                refused: Box::new(refused),
+            },
+        },
+        (Some(_), ConfinementInForce::Unconfined) | (None, _) => refused,
     }
 }
 
@@ -490,6 +525,28 @@ mod tests {
             failure: ImageFailure::Unmappable(MappingError::NotARegularFile {
                 path: PathBuf::from("/shared/image"),
             }),
+        }
+    }
+
+    #[test]
+    fn a_confined_refusal_names_an_image_path_linked_into_another_directory() {
+        let target = Path::new("/elsewhere/image");
+        let confined =
+            naming_a_link_beyond_reach(refused(), Some(target), ConfinementInForce::Confined)
+                .to_string();
+        assert!(confined.starts_with(&refused().to_string()), "{confined}");
+        assert!(
+            confined.contains("/shared/image is a symbolic link to /elsewhere/image"),
+            "{confined}"
+        );
+        for (link, confinement) in [
+            (Some(target), ConfinementInForce::Unconfined),
+            (None, ConfinementInForce::Confined),
+        ] {
+            assert_eq!(
+                naming_a_link_beyond_reach(refused(), link, confinement).to_string(),
+                refused().to_string()
+            );
         }
     }
 

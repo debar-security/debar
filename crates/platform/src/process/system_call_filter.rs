@@ -67,7 +67,6 @@ enum Need {
     Signals,
     Time,
     Identity,
-    Locking,
     MakingAndRemoving,
 }
 
@@ -114,7 +113,7 @@ const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
-const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
+const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 52] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -145,7 +144,6 @@ const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
     (libc::SYS_fsync, Need::Syncing, Only::Always),
     (libc::SYS_fdatasync, Need::Syncing, Only::Always),
     (libc::SYS_unlinkat, Need::MakingAndRemoving, Only::Always),
-    (libc::SYS_flock, Need::Locking, Only::Always),
     (libc::SYS_clone, Need::Threads, Only::StartingAThread),
     (libc::SYS_set_robust_list, Need::Threads, Only::Always),
     (libc::SYS_rseq, Need::Threads, Only::Always),
@@ -566,6 +564,8 @@ mod tests {
     const READ: u32 = 0;
     const OPEN: u32 = 257;
     const SIGNAL_A_THREAD: u32 = 234;
+    const LOCK_EXCLUSIVELY: u32 = 2;
+    const LOCK_SHARED_WITHOUT_WAITING: u32 = 1 | 4;
     const NEEDED: [(u32, Only); 3] = [
         (READ, Only::Always),
         (OPEN, Only::WithoutCreatingOrTruncating),
@@ -860,6 +860,8 @@ mod tests {
             (number(libc::SYS_truncate), [0, 0, 0]),
             (number(libc::SYS_ftruncate), [0, 0, 0]),
             (number(libc::SYS_fallocate), [0, 0, 0]),
+            (number(libc::SYS_flock), [3, LOCK_EXCLUSIVELY, 0]),
+            (number(libc::SYS_flock), [3, LOCK_SHARED_WITHOUT_WAITING, 0]),
             (number(libc::SYS_mkdirat), [0, 0, 0]),
             (number(libc::SYS_renameat2), [0, 0, 0]),
             (number(libc::SYS_linkat), [0, 0, 0]),
@@ -1100,6 +1102,35 @@ mod tests {
                 verdict(&program, architecture.audit_code, refused),
                 REFUSE_AS_NOT_PERMITTED,
                 "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn only_the_confining_filters_refuse_making_a_directory() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let making_a_directory = u32::try_from(libc::SYS_mkdirat).unwrap();
+        let this_process = std::process::id();
+        for confining in [
+            SystemCallFilter::confining_a_scan(this_process),
+            SystemCallFilter::confining_a_compile(this_process),
+        ] {
+            let program = installed(&confining.unwrap());
+            assert_eq!(
+                verdict(&program, architecture.audit_code, making_a_directory),
+                REFUSE_AS_NOT_PERMITTED
+            );
+        }
+        for not_confining in [
+            SystemCallFilter::refusing_the_system_call_filter(),
+            SystemCallFilter::hiding_the_confinement_filters(),
+            SystemCallFilter::keeping_every_process_in_its_group(),
+        ] {
+            let program = installed(&not_confining.unwrap());
+            assert_eq!(
+                verdict(&program, architecture.audit_code, making_a_directory),
+                ALLOW
             );
         }
     }
