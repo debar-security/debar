@@ -2377,7 +2377,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     Ok(())
 }
 
-const DISK_IMAGE_LENGTH: usize = 80_000;
+const DISK_IMAGE_LENGTH: usize = 160 * 512;
 const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
 const SECTOR: usize = 2_048;
 const DMG_TRAILER: usize = 512;

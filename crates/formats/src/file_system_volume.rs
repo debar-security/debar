@@ -81,3 +81,92 @@ fn holds(bytes: &[u8], at: usize, mark: &[u8]) -> bool {
 fn word_at(bytes: &[u8], at: usize) -> Option<[u8; 4]> {
     bytes.get(at..)?.first_chunk().copied()
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn volume_in(bytes: &[u8]) -> Option<FileSystemVolume> {
+        file_system_volume(&Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()
+    }
+
+    fn volume_marked(parts: &[(usize, &[u8])]) -> Option<FileSystemVolume> {
+        let mut bytes = vec![0u8; 4096];
+        for (at, part) in parts {
+            bytes[*at..*at + part.len()].copy_from_slice(part);
+        }
+        volume_in(&bytes)
+    }
+
+    #[test]
+    fn an_apfs_volume_has_a_block_size_that_is_a_power_of_two_from_4096_to_65536() {
+        for (block_size, volume) in [
+            (4096u32, Some(FileSystemVolume::Apfs)),
+            (8192, Some(FileSystemVolume::Apfs)),
+            (65536, Some(FileSystemVolume::Apfs)),
+            (0, None),
+            (2048, None),
+            (131_072, None),
+            (4097, None),
+            (12288, None),
+        ] {
+            let parts: [(usize, &[u8]); 2] = [(32, b"NXSB"), (36, &block_size.to_le_bytes())];
+            assert_eq!(volume_marked(&parts), volume, "{block_size}");
+        }
+    }
+
+    #[test]
+    fn an_hfs_plus_volume_has_a_block_size_that_is_a_power_of_two_from_512() {
+        for mark in [b"H+\0\x04", b"HX\0\x05"] {
+            for (block_size, volume) in [
+                (512u32, Some(FileSystemVolume::HfsPlus)),
+                (4096, Some(FileSystemVolume::HfsPlus)),
+                (1 << 31, Some(FileSystemVolume::HfsPlus)),
+                (0, None),
+                (256, None),
+                (513, None),
+                (6144, None),
+            ] {
+                let parts: [(usize, &[u8]); 2] = [(1024, mark), (1064, &block_size.to_be_bytes())];
+                assert_eq!(volume_marked(&parts), volume, "{block_size}");
+            }
+        }
+        let version_of_the_other: [(usize, &[u8]); 2] =
+            [(1024, b"H+\0\x05"), (1064, &4096u32.to_be_bytes())];
+        assert_eq!(volume_marked(&version_of_the_other), None);
+    }
+
+    #[test]
+    fn each_mark_of_a_boot_sector_names_its_volume_and_needs_the_boot_signature() {
+        for (at, mark, volume) in [
+            (3, b"EXFAT   ", FileSystemVolume::ExFat),
+            (3, b"NTFS    ", FileSystemVolume::Ntfs),
+            (54, b"FAT12   ", FileSystemVolume::Fat),
+            (54, b"FAT16   ", FileSystemVolume::Fat),
+            (54, b"FAT     ", FileSystemVolume::Fat),
+            (82, b"FAT32   ", FileSystemVolume::Fat),
+        ] {
+            let signature: (usize, &[u8]) = (510, &[0x55, 0xaa]);
+            assert_eq!(volume_marked(&[(at, mark), signature]), Some(volume));
+            assert_eq!(volume_marked(&[(at, mark)]), None);
+            assert_eq!(volume_marked(&[(at + 1, mark), signature]), None);
+        }
+    }
+
+    #[test]
+    fn a_file_too_short_for_a_volume_s_header_is_none() {
+        let mut bytes = vec![0u8; 1068];
+        bytes[1024..1028].copy_from_slice(b"H+\0\x04");
+        bytes[1064..1068].copy_from_slice(&4096u32.to_be_bytes());
+        assert_eq!(volume_in(&bytes), Some(FileSystemVolume::HfsPlus));
+        assert_eq!(volume_in(&bytes[..1067]), None);
+    }
+}

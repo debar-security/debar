@@ -453,6 +453,12 @@ impl Candidate {
         }
     }
 
+    fn spans_a_placed_range(&self) -> bool {
+        self.found_as == FoundAs::OnItsOwn
+            && self.anchor == self.first_start
+            && self.first_start < self.last_start
+    }
+
     #[inline]
     fn reaches_beyond(&self, queued_reach: Option<u64>, object_length: u64) -> bool {
         queued_reach.is_some_and(|reach| {
@@ -2958,6 +2964,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
+        if matches!(record.outcome, RecordedOutcome::TypeFound(_))
+            && candidate.spans_a_placed_range()
+        {
+            let found = (&program, &starts, earliest_end);
+            return self.queue_a_type_mark_where_it_starts(candidate, header, found);
+        }
         if record.segment_count > 1 && self.reports_part_starts(candidate.group, record.outcome)? {
             let held_starts = self.held_starts_of(record.outcome)?;
             let chained = self.chain_trigger_part(
@@ -2999,6 +3011,39 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             RecordedOutcome::Detection(_) | RecordedOutcome::Subsignature { .. } => first_start,
         }..earliest_end;
         self.matched(candidate.group, signature, &record, order, &matched)
+    }
+
+    #[inline(never)]
+    fn queue_a_type_mark_where_it_starts(
+        &mut self,
+        range: &Candidate,
+        header: &ProgramHeader,
+        (program, starts, end): (&ProgramView<'_>, &PositionSet, u64),
+    ) -> Result<(), PatternScanError> {
+        let start = self.start_of_a_type_mark(range, header, program, starts, end)?;
+        let of_one_length = header.shortest.get() == header.longest.get();
+        let before = (!of_one_length)
+            .then(|| start.checked_sub(1))
+            .flatten()
+            .map(|last| (range.first_start, last));
+        let after = start.checked_add(1).map(|first| (first, range.last_start));
+        for (first_start, last_start) in [before, Some((start, start)), after]
+            .into_iter()
+            .flatten()
+            .filter(|(first, last)| first <= last)
+        {
+            self.work
+                .charge_candidates_within_the_budget(CandidateWork::Found { candidates: 1 })
+                .map_err(PatternScanError::Input)?;
+            self.queue_in_position_order(Candidate {
+                anchor: first_start,
+                first_start,
+                last_start,
+                ready_at: ready_at(header, last_start),
+                ..range.clone()
+            });
+        }
+        Ok(())
     }
 
     fn earliest_end_of(

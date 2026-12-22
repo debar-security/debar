@@ -3,7 +3,8 @@
     clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
-    clippy::as_conversions
+    clippy::as_conversions,
+    clippy::unreachable
 )]
 
 use debar_image::{
@@ -13,8 +14,8 @@ use debar_image::{
     TypeFinding, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings, Recording,
-    UnwantedCategories, scan_object,
+    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternSettings,
+    Recording, ScanEnd, UnwantedCategories,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -150,6 +151,94 @@ fn a_mark_looked_for_over_a_range_of_starts_is_found_where_it_starts() {
     }
 }
 
+#[test]
+fn a_mark_looked_for_over_a_range_is_found_in_its_place_among_the_others_and_each_time() {
+    let placed = Placement::FromStart {
+        distance: 0,
+        shift: 32_768,
+    };
+    let of_two_lengths = {
+        let mut mark = exactly(b"RS");
+        mark.push(PatternElement::Choice(vec![
+            b"FX".map(MaskedByte::exactly).to_vec(),
+            b"FXFX".map(MaskedByte::exactly).to_vec(),
+        ]));
+        mark
+    };
+    for ranged in [exactly(b"RSFX"), of_two_lengths] {
+        let image_bytes = image_finding_each_at(
+            &[
+                (placed, ranged, CAPPED_BY_THE_TYPING_RULES),
+                (
+                    Placement::Anywhere,
+                    exactly(b"ZSFX"),
+                    CAPPED_BY_THE_FILE_COUNT,
+                ),
+            ],
+            MOST_FOUND_AT_OFFSETS,
+        );
+        let image = Image::open(&image_bytes).unwrap();
+        for marks in [
+            vec![(100, b"ZSFX"), (32_768, b"RSFX")],
+            vec![(100, b"ZSFX"), (104, b"RSFX"), (108, b"ZSFX")],
+            vec![(32_764, b"ZSFX"), (32_768, b"RSFX"), (32_772, b"ZSFX")],
+            vec![(20_000, b"RSFX"), (32_768, b"RSFX"), (40_000, b"ZSFX")],
+            vec![(0, b"RSFX"), (4_095, b"ZSFX"), (4_099, b"RSFX")],
+            vec![(1, b"RSFX"), (5, b"RSFX"), (9, b"ZSFX"), (30_000, b"RSFX")],
+        ] {
+            let mut object = vec![0u8; 50_000];
+            for (at, mark) in &marks {
+                object[*at..*at + 4].copy_from_slice(*mark);
+            }
+            let expected: Vec<(ObjectKind, u64, Recording)> = marks
+                .iter()
+                .map(|(at, mark)| {
+                    let kind = if *mark == b"ZSFX" {
+                        CAPPED_BY_THE_FILE_COUNT
+                    } else {
+                        CAPPED_BY_THE_TYPING_RULES
+                    };
+                    (kind, *at as u64, Recording::WithinTheCount)
+                })
+                .collect();
+            assert_eq!(types_found(&image, &object), expected, "{marks:?}");
+            for fed_at_once in [1, 7, 4_096] {
+                assert_eq!(
+                    types_found_in_pieces(&image, &object, fed_at_once),
+                    expected,
+                    "{marks:?}, {fed_at_once} bytes at a time"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_longer_mark_that_starts_before_a_shorter_one_it_holds_is_found_before_it() {
+    let mut mark = exactly(b"R");
+    mark.push(PatternElement::Choice(vec![
+        b"SFX".map(MaskedByte::exactly).to_vec(),
+        b"SRSFXFX".map(MaskedByte::exactly).to_vec(),
+    ]));
+    let placed = Placement::FromStart {
+        distance: 0,
+        shift: 1_000,
+    };
+    let image_bytes = image_finding_at(
+        placed,
+        &[(mark, CAPPED_BY_THE_TYPING_RULES)],
+        MOST_FOUND_AT_OFFSETS,
+    );
+    let image = Image::open(&image_bytes).unwrap();
+    let mut object = vec![0u8; 2_000];
+    object[10..18].copy_from_slice(b"RSRSFXFX");
+
+    assert_eq!(
+        types_found(&image, &object),
+        [10, 12].map(|at| (CAPPED_BY_THE_TYPING_RULES, at, Recording::WithinTheCount))
+    );
+}
+
 fn exactly(mark: &[u8]) -> Vec<PatternElement> {
     mark.iter()
         .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
@@ -157,6 +246,14 @@ fn exactly(mark: &[u8]) -> Vec<PatternElement> {
 }
 
 fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64, Recording)> {
+    types_found_in_pieces(image, object, object.len())
+}
+
+fn types_found_in_pieces(
+    image: &Image<'_>,
+    object: &[u8],
+    fed_at_once: usize,
+) -> Vec<(ObjectKind, u64, Recording)> {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
@@ -172,8 +269,14 @@ fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64, Record
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    scan_object(image, request, || Ok(None), object)
-        .unwrap()
+    let mut scan = PatternScan::new(image, request, object, || Ok(None)).unwrap();
+    for piece in object.chunks(fed_at_once) {
+        scan.feed(piece).unwrap();
+    }
+    let ScanEnd::Complete(outcomes) = scan.finish().unwrap() else {
+        unreachable!("one pass and no bound");
+    };
+    outcomes
         .types_found
         .iter()
         .map(|found| (found.kind, found.offset, found.recording))
@@ -192,13 +295,24 @@ fn image_finding_at(
     marks: &[(Vec<PatternElement>, ObjectKind)],
     most_found_at_offsets: u32,
 ) -> Vec<u8> {
+    let marks: Vec<_> = marks
+        .iter()
+        .map(|(elements, found)| (placement, elements.clone(), *found))
+        .collect();
+    image_finding_each_at(&marks, most_found_at_offsets)
+}
+
+fn image_finding_each_at(
+    marks: &[(Placement, Vec<PatternElement>, ObjectKind)],
+    most_found_at_offsets: u32,
+) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
-    for (elements, found) in marks {
+    for (placement, elements, found) in marks {
         builder
             .add_pattern_signature(&PatternSignature {
                 group: RECOGNITION,
                 category: Category::Malware,
-                placement,
+                placement: *placement,
                 report_rank: 0,
                 pattern: &Pattern {
                     before: None,

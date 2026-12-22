@@ -389,6 +389,77 @@ impl OwnFolder {
     }
 }
 
+const UDF_MARK: &[u8] = b"\0BEA01\x01";
+const LAST_START_OF_A_UDF_MARK: usize = 32_768;
+const LENGTH_BESIDE_A_UDF_MARK: usize = 100_000;
+
+fn binary_file_holding(parts: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut file = vec![0x90u8; LENGTH_BESIDE_A_UDF_MARK];
+    file[..8].copy_from_slice(&[0, 1, 2, 3, 0, 1, 2, 3]);
+    for (at, bytes) in parts {
+        file[*at..*at + bytes.len()].copy_from_slice(bytes);
+    }
+    file
+}
+
+#[test]
+fn a_mark_looked_for_over_a_range_of_starts_types_the_file_and_hides_nothing_in_it() {
+    const REQUIREMENT: &str =
+        "A Mark Looked For Over A Range Of Starts Types The File And Hides Nothing In It";
+    let folder = own_folder("typing-udf-marks", None);
+    for (start, expected) in [
+        (8, "CL_TYPE_UDF"),
+        (1_024, "CL_TYPE_UDF"),
+        (20_000, "CL_TYPE_UDF"),
+        (LAST_START_OF_A_UDF_MARK, "CL_TYPE_UDF"),
+        (LAST_START_OF_A_UDF_MARK + 1, "CL_TYPE_BINARY_DATA"),
+    ] {
+        assert_eq!(
+            folder.type_of(&binary_file_holding(&[(start, UDF_MARK)])),
+            expected,
+            "{REQUIREMENT}: a mark at {start}"
+        );
+    }
+
+    let mut archives = files_holding(&text_holding_the_marker());
+    archives.retain(|(name, _)| ["zip.zip", "seven-zip.7z", "cabinet.cab"].contains(name));
+    archives.push((
+        "rar.rar",
+        rar_archive(
+            Format::Rar4,
+            &[rar_archive::Entry::file(
+                "a.txt",
+                &text_holding_the_marker(),
+            )],
+        ),
+    ));
+    let mark = LAST_START_OF_A_UDF_MARK;
+    for (name, archive) in &archives {
+        for (place, start) in [
+            ("before the mark", 5_000),
+            ("ending at the mark", mark - archive.len()),
+            ("starting after the mark", mark + UDF_MARK.len()),
+            ("far after the mark", 60_000),
+        ] {
+            for parts in [
+                vec![(start, archive.as_slice())],
+                vec![(start, archive.as_slice()), (mark, UDF_MARK)],
+                vec![
+                    (100, UDF_MARK),
+                    (start, archive.as_slice()),
+                    (mark, UDF_MARK),
+                ],
+            ] {
+                assert!(
+                    folder.detects_inside(name, &binary_file_holding(&parts)),
+                    "{REQUIREMENT}: {name} {place}, among {} parts",
+                    parts.len()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn files_are_typed_by_the_signature_formats_default_types_when_no_database_lists_a_file_magic() {
     const REQUIREMENT: &str = "Files Are Typed By The Signature Format's Default Types When No Database Lists A File Magic";
