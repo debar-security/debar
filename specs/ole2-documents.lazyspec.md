@@ -88,5 +88,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds
 
 - Where the reference scanner leaves a workbook's streams unscanned, native mode scans each stream of more than five bytes as an object one level below the workbook, once, whatever storages hold it.
+- One of those streams whose bytes 4 and 5 are `78 9c` is scanned as its inflated bytes too, unless it inflates to nothing.
 - Those streams are extra content (`extra-content`): one the extra-content limits leave out names its limit, and the scan is not wholly scanned.
+- Finding them, and holding them until they are scanned, takes nothing of `memory.regenerated-reading` or `limits.scan-time` from the rest of the file.
 - A comparison report neither scans nor names them, as the reference scanner does neither; `debar comparison-report --unproved-extra-content` scans them.

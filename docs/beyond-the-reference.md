@@ -86,7 +86,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## Every stream of an Excel workbook is scanned
 
-- **Debar reports**: in native mode, the detections in each stream of an Excel 97 to 2003 workbook the reference scanner opens without scanning its streams, and in what those streams hold. A stream the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
+- **Debar reports**: in native mode, the detections in each stream of an Excel 97 to 2003 workbook the reference scanner opens without scanning its streams, in what a compressed one inflates to, and in what those streams hold. A stream the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
 - **The reference scanner reports**: for such a workbook, only what the file's own bytes, its record listing and its pictures match. It scans the streams of any other workbook, as Debar does.
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the streams are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".

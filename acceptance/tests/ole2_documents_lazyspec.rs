@@ -15,6 +15,7 @@ use acceptance::ole2_document::{
 use acceptance::produced_bytes::{
     hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
 };
+use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
     dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
@@ -1872,6 +1873,160 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
         ]),
         "{REQUIREMENT}: once each, whatever storages hold it"
     );
+    assert_a_compressed_stream_is_inflated_too(REQUIREMENT);
+    assert_waiting_streams_take_nothing_from_the_rest_of_the_file(REQUIREMENT);
+    assert_streams_the_reference_scans_are_no_extra_content(REQUIREMENT);
+}
+
+struct StreamsLeftWaiting {
+    archive: Vec<u8>,
+    streams: usize,
+    last_member: Vec<u8>,
+}
+
+fn archive_of_workbooks_before_a_document() -> StreamsLeftWaiting {
+    const WORKBOOKS: usize = 60;
+    const STREAMS_IN_EACH: usize = 20;
+    let workbook = workbook_with_pictures(&png_record());
+    let members: Vec<Vec<u8>> = (0..WORKBOOKS)
+        .map(|which| {
+            let large = text_holding(b"nothing", &format!("large {which}"), 100_000);
+            let small: Vec<(String, Vec<u8>)> = (1..STREAMS_IN_EACH)
+                .map(|stream| {
+                    let name = format!("S{stream}");
+                    let body = text_holding(b"nothing", &format!("{which} {stream}"), 300);
+                    (name, body)
+                })
+                .collect();
+            let mut nodes = vec![
+                Node::stream("Workbook", &workbook),
+                Node::stream("Large", &large),
+            ];
+            nodes.extend(small.iter().map(|(name, body)| Node::stream(name, body)));
+            ole2_document(&nodes)
+        })
+        .collect();
+    let last_member = text_holding(b"the last member", "last", 60_000);
+    let last = ole2_document(&[Node::stream("Last", &last_member)]);
+    let entries: Vec<Entry> = members
+        .iter()
+        .chain([&last])
+        .enumerate()
+        .map(|(at, member)| Entry::file(&format!("{at}.doc"), member))
+        .collect();
+    StreamsLeftWaiting {
+        archive: tar_archive(&entries),
+        streams: WORKBOOKS * STREAMS_IN_EACH,
+        last_member,
+    }
+}
+
+fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &str) {
+    let waiting = archive_of_workbooks_before_a_document();
+    let hash = md5_line(&waiting.last_member, "Test.Last");
+    let (directory, compiled) = databases_with(
+        "ole2-workbook-streams-waiting",
+        &[
+            ("last.hdb", hash.as_str()),
+            (
+                "tar.ftm",
+                "0:257:7573746172:POSIX tar:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n",
+            ),
+        ],
+    );
+    let input = directory.join("archive");
+    write_file(&input, &waiting.archive).unwrap();
+    let detected = |settings: &[&str]| {
+        let result = native_scan(&compiled.image, &input, settings);
+        (
+            sorted_native_detections(&result) == ["Test.Last.UNOFFICIAL"],
+            limits_leaving_content_out(&result),
+        )
+    };
+
+    assert_eq!(
+        detected(&["--memory.regenerated-reading=64KiB"]),
+        (true, Vec::new()),
+        "{requirement}: {} streams wait",
+        waiting.streams
+    );
+
+    let (mut too_little, mut enough) = (0u32, 2_000u32);
+    while enough - too_little > 1 {
+        let tried = too_little.midpoint(enough);
+        let scan_time = format!("--limits.scan-time={tried}ms");
+        if detected(&[&scan_time, "--limits.extra-files=0"]).0 {
+            enough = tried;
+        } else {
+            too_little = tried;
+        }
+    }
+    assert!(
+        detected(&[&format!("--limits.scan-time={enough}ms")]).0,
+        "{requirement}: found in {enough}ms when no stream waits"
+    );
+}
+
+fn assert_a_compressed_stream_is_inflated_too(requirement: &str) {
+    let inflated = text_holding(MEMBER_BODY, "a compressed stream", 3000);
+    let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
+    let broken = [&[0u8, 0, 0, 0, 0x78, 0x9c][..], b"not deflate data at all"].concat();
+    let workbook = workbook_with_pictures(&png_record());
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook),
+        Node::stream("Compressed", &compressed),
+        Node::stream("Broken", &broken),
+    ]);
+    let (directory, compiled) = databases("ole2-workbook-compressed-streams");
+    let input = directory.join("workbook");
+    write_file(&input, &document).unwrap();
+
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.Member.UNOFFICIAL"],
+        "{requirement}: {result}"
+    );
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &document,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&unproved, &unproved[0]["id"])),
+        sorted(&[PNG_PICTURE, &workbook, &compressed, &inflated, &broken]),
+        "{requirement}"
+    );
+}
+
+fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
+    let stream = text_holding(b"a stream the reference scans", "scanned", 700);
+    let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
+    let hash = md5_line(&stream, "Test.Stream");
+    let (directory, compiled) = databases_with(
+        "ole2-streams-the-reference-scans",
+        &[("stream.hdb", hash.as_str())],
+    );
+    for (holding, contents) in [
+        ("WordDocument", stream.as_slice()),
+        ("Workbook", macro_sheet.as_slice()),
+        ("Another", stream.as_slice()),
+    ] {
+        let input = directory.join(holding);
+        let document = ole2_document(&[
+            Node::stream(holding, contents),
+            Node::stream("Stream", &stream),
+        ]);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        assert_eq!(
+            sorted_native_detections(&result),
+            ["Test.Stream.UNOFFICIAL"],
+            "{requirement}: {holding}: {result}"
+        );
+        assert_eq!(limits_leaving_content_out(&result), [], "{requirement}");
+    }
 }
 
 fn zip_of_one_member(contents: &[u8]) -> Vec<u8> {

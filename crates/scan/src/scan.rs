@@ -1022,7 +1022,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: &WorkMeter,
     ) -> Result<HeldWhileItWaits<'o>, ScanFailure> {
         let found = found.read_again_and_metered_by(work.clone());
-        if found.reads_straight_from_the_scanned_input() || found.is_a_whole_kept_unit() {
+        if found.waits_holding_only_its_place() || found.is_a_whole_kept_unit() {
             return Ok(HeldWhileItWaits::InPlace(found));
         }
         let length = found.length();
@@ -1359,6 +1359,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
+            ModuleOutput::Part(part) if self.waits_as_extra_content(part) => {
+                self.extra_work
+                    .meter()
+                    .charge_setup(SetupWork::ContentOutput);
+                false
+            }
             ModuleOutput::Part(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
@@ -1372,6 +1378,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
         }
+    }
+
+    fn waits_as_extra_content(&self, part: &Part<'o>) -> bool {
+        self.content == Content::Required
+            && !self.ledger.charges_signature_trust()
+            && matches!(
+                part.role,
+                PartRole::Child {
+                    found_by: FoundBy::DebarAlone,
+                    ..
+                }
+            )
     }
 
     fn every_embedded_certificate_read(
@@ -1787,6 +1805,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             context
                 .keeping_bytes_beyond_the_reference_in(self.extra_kept)
                 .metering_work_beyond_the_reference_by(self.extra_work)
+                .reading_beyond_the_reference_within(BoundedMemory::sharing(
+                    &self.held_beyond_the_reference,
+                    self.settings.limits.extra_content.most_bytes_held,
+                ))
         };
         let mut context = context
             .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())

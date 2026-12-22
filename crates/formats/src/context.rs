@@ -52,6 +52,7 @@ pub struct ModuleContext<'s> {
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
@@ -270,6 +271,7 @@ impl<'s> ModuleContext<'s> {
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
+            reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
@@ -397,6 +399,16 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store_beyond_the_reference = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.reading_beyond_the_reference = Some(memory);
+        self
+    }
+
+    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
+        self.reading_beyond_the_reference.as_ref()
     }
 
     #[must_use]
