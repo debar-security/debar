@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:15:31Z",
+ "generatedAt": "2026-12-22T05:16:19Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -846,7 +846,7 @@
    "counts": {
     "open": 21,
     "closed14d": 1,
-    "active": 1,
+    "active": 2,
     "waiting": 5
    },
    "measurement": null,
@@ -1071,8 +1071,11 @@
      "url": "https://github.com/debar-security/debar/issues/787",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "ole2-workbook-streams",
+      "stale": false
+     },
      "pr": null
     },
     {
