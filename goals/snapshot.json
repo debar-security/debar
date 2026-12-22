@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T07:35:24Z",
+ "generatedAt": "2026-12-22T07:42:02Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -104,7 +104,7 @@
    "label": "goal: Detection: office documents",
    "state": "not-started",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 1,
     "active": 0,
     "waiting": 0
@@ -155,6 +155,16 @@
      "number": 351,
      "title": "Pin four more RTF behaviours with tests: sibling object data, the alert-on refusal, first-match order, each damage source",
      "url": "https://github.com/debar-security/debar/issues/351",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 797,
+     "title": "Files attached to Office documents are not taken out of their packages",
+     "url": "https://github.com/debar-security/debar/issues/797",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2595,7 +2605,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
