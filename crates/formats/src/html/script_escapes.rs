@@ -1,7 +1,7 @@
 const DECODED_ZERO: u8 = 0x01;
 const UNREADABLE_BYTE: u8 = 0xff;
 const UNREADABLE_UNIT: u16 = 0xffff;
-const LONGEST_PERCENT_ESCAPE: usize = 6;
+const BYTES_OF_A_PERCENT_ESCAPE: usize = 6;
 
 pub fn decode_string_part(part: &[u8], into: &mut Vec<u8>) {
     let mut at = 0usize;
@@ -120,7 +120,7 @@ impl<I: Iterator<Item = u8>> Iterator for Unescaping<I> {
         if let Some(byte) = self.decoded_last_first.pop() {
             return Some(byte);
         }
-        while self.ahead.len() < LONGEST_PERCENT_ESCAPE
+        while self.ahead.len() < BYTES_OF_A_PERCENT_ESCAPE
             && let Some(byte) = self.text.next()
         {
             self.ahead.push(byte);
