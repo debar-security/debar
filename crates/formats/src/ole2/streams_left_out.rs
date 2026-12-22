@@ -6,7 +6,6 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
-use crate::object::Object;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
@@ -66,7 +65,13 @@ pub struct StreamsLeftOut<'o> {
     left_a_stream_out: bool,
     farthest_link: i32,
     lost_something: bool,
-    out_of_places: bool,
+    places: Places,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Places {
+    Left,
+    NoneLeft,
 }
 
 struct LeftToHandOver {
@@ -136,7 +141,7 @@ impl<'o> StreamsLeftOut<'o> {
             left_a_stream_out: false,
             farthest_link: 0,
             lost_something: reads_alike && read_by_the_reference.a_stream_was_not_read_whole(),
-            out_of_places: false,
+            places: Places::Left,
         }))
     }
 
@@ -173,7 +178,7 @@ impl<'o> StreamsLeftOut<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<LeftOutStep, ModuleError> {
-        if self.out_of_places {
+        if self.places == Places::NoneLeft {
             return Ok(LeftOutStep::Ended);
         }
         if let Some(storages) = &mut self.storages {
@@ -207,11 +212,7 @@ impl<'o> StreamsLeftOut<'o> {
     }
 
     fn projects_left_out(&self) -> Result<ProjectsLeftOut, InputError> {
-        let all_of_them = !self
-            .by_the_reference
-            .findings
-            .project
-            .names_a_macro_stream;
+        let all_of_them = !self.by_the_reference.findings.project.names_a_macro_stream;
         if !self.holds_a_project_directory || !(all_of_them || self.left_a_stream_out) {
             return Ok(ProjectsLeftOut::default());
         }
@@ -220,7 +221,11 @@ impl<'o> StreamsLeftOut<'o> {
         } else {
             StreamsToLookIn::FoldersNotReadWhole(&self.read_whole_by_the_reference)
         };
-        ProjectsLeftOut::found_in(&self.sectors, DirectoryInOrder::starting(&self.charge), look_in)
+        ProjectsLeftOut::found_in(
+            &self.sectors,
+            DirectoryInOrder::starting(&self.charge),
+            &look_in,
+        )
     }
 
     fn next_entry(
@@ -229,8 +234,8 @@ impl<'o> StreamsLeftOut<'o> {
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
         let Some(place) = self.directory.next_place(&self.sectors)? else {
-            self.lost_something |= self.directory.ended_broken()
-                || self.farthest_link >= self.directory.entries();
+            self.lost_something |=
+                self.directory.ended_broken() || self.farthest_link >= self.directory.entries();
             return Ok(());
         };
         let Some(raw) = raw_entry(&self.sectors, place.sector, place.slot)? else {
@@ -352,7 +357,7 @@ impl<'o> StreamsLeftOut<'o> {
             && let Some(limit) = context.no_place_beyond_the_reference()
         {
             context.reached_beyond_the_reference(limit);
-            self.out_of_places = true;
+            self.places = Places::NoneLeft;
             return Ok(());
         }
         let decoded_as = name.filter(|_| left.decoded);
@@ -367,9 +372,7 @@ impl<'o> StreamsLeftOut<'o> {
             .and_then(|_| stream.read_apart())
             .and_then(ChainedStream::into_an_object);
         self.storages = presentation
-            .map(|document: Object<'o>| {
-                Box::new(PowerPointStorages::the_reference_never_reads(document))
-            });
+            .map(|document| Box::new(PowerPointStorages::the_reference_never_reads(document)));
         let workbook = decoded_as
             .filter(|name| *name == LISTED_WORKBOOK_NAME && findings.lists_a_workbook())
             .and_then(|_| stream.read_apart());

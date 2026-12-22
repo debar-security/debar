@@ -17,8 +17,8 @@ use crate::ole2::powerpoint_storages::PowerPointStorages;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    carries_the_compressed_stream_mark, child, child_found_by, file_of_the_package, found_by_debar_alone,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    carries_the_compressed_stream_mark, child, child_found_by, file_of_the_package,
+    found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, ReadByTheReference, StreamsHandedOver, StreamsLeftOut,
