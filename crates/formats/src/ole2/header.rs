@@ -18,9 +18,23 @@ const HEADER_FAT_LIST_AT: usize = 0x4c;
 const SMALLEST_SECTOR_SHIFT: u16 = 6;
 const LARGEST_SECTOR_SHIFT: u16 = 28;
 const LARGEST_DOCUMENT: u64 = 0x7fff_ffff;
+const TABLE_ENTRY_BYTES: u64 = 4;
+const DIRECTORY_ENTRY_BYTES: u64 = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectorsHold {
+    pub table_entries: i32,
+    pub directory_entries: i32,
+}
+
+pub const AS_THE_REFERENCE_READS: SectorsHold = SectorsHold {
+    table_entries: 128,
+    directory_entries: 4,
+};
 
 #[derive(Debug, Clone)]
 pub struct Geometry {
+    pub sectors_hold: SectorsHold,
     pub sector_shift: u32,
     pub mini_sector_shift: u32,
     pub mini_stream_cutoff: u32,
@@ -79,6 +93,7 @@ pub fn header_of(document: &Object<'_>) -> Result<Header, InputError> {
         .checked_shr(mini_sector_shift)
         .unwrap_or(0);
     Ok(Header::Holds(Box::new(Geometry {
+        sectors_hold: AS_THE_REFERENCE_READS,
         sector_shift,
         mini_sector_shift,
         mini_stream_cutoff: fields.u32_at(MINI_STREAM_CUTOFF_AT),
@@ -93,6 +108,18 @@ pub fn header_of(document: &Object<'_>) -> Result<Header, InputError> {
 }
 
 impl Geometry {
+    pub fn read_by_the_format(&self) -> Self {
+        let entries_of =
+            |bytes| i32::try_from(self.sector_bytes().checked_div(bytes).unwrap_or(0)).unwrap_or(0);
+        Self {
+            sectors_hold: SectorsHold {
+                table_entries: entries_of(TABLE_ENTRY_BYTES),
+                directory_entries: entries_of(DIRECTORY_ENTRY_BYTES),
+            },
+            ..self.clone()
+        }
+    }
+
     pub const fn sector_bytes(&self) -> u64 {
         1u64 << self.sector_shift
     }

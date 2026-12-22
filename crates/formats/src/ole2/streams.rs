@@ -6,7 +6,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::released_unfinished;
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
@@ -14,15 +14,20 @@ use crate::object::{Object, Regenerable};
 use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
+use crate::ole2::extra_reading::left_out_for_want_of_work;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders, StreamsScanned};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
+use crate::ole2::powerpoint_storages::PowerPointStorages;
 use crate::ole2::project_text::{ProjectSegment, project_text};
 use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
-use crate::ole2::streams_beyond_the_reference::StreamsBeyondTheReference;
+use crate::ole2::streams_beyond_the_reference::{
+    StreamsBeyondTheReference, stream_and_what_it_inflates_to,
+};
+use crate::ole2::streams_left_behind::{NotLookedFor, StreamsLeftBehind};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflation, inflate};
 use crate::pulled::pull_into;
@@ -43,6 +48,7 @@ enum Phase<'o> {
     Opening,
     StreamsAsRead(Pass<'o>),
     Folders(FolderPass<'o>),
+    LeftBehind(Box<StreamsLeftBehind<'o>>),
     Finished,
 }
 
@@ -58,6 +64,7 @@ struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
     streams_beyond_the_reference: Option<StreamsBeyondTheReference<'o>>,
+    storages: Option<Box<PowerPointStorages<'o>>>,
     scan: FolderScan,
 }
 
@@ -113,6 +120,7 @@ impl<'o> DocumentStreams<'o> {
                     self.phase = Phase::StreamsAsRead(pass);
                 } else {
                     self.finish(pass.findings, context);
+                    self.phase = self.streams_left_behind(context)?;
                 }
             }
             Phase::Folders(mut pass) => {
@@ -120,11 +128,63 @@ impl<'o> DocumentStreams<'o> {
                     self.phase = Phase::Folders(pass);
                 } else {
                     self.finish(pass.findings, context);
+                    self.phase = self.streams_left_behind(context)?;
+                }
+            }
+            Phase::LeftBehind(mut left) => {
+                let next = left.next();
+                if left.take_reading_refused() {
+                    context.reached_beyond_the_reference(Limit::ExtraSize);
+                }
+                match next {
+                    Ok(Some(stream)) => {
+                        if stream.length() > LARGEST_OBJECT_LEFT_UNSCANNED
+                            && let Some(limit) = context.no_place_beyond_the_reference()
+                        {
+                            context.reached_beyond_the_reference(limit);
+                            return Ok(Stepped::On);
+                        }
+                        match stream_and_what_it_inflates_to(stream, context, &mut self.pending) {
+                            Ok(()) => self.phase = Phase::LeftBehind(left),
+                            Err(error) => left_out_for_want_of_work(error, context)?,
+                        }
+                    }
+                    Ok(None) if left.lost_something() => {
+                        context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    }
+                    Ok(None) => {}
+                    Err(error) => left_out_for_want_of_work(error.into(), context)?,
                 }
             }
             Phase::Finished => return Ok(Stepped::Finished),
         }
         Ok(Stepped::On)
+    }
+
+    fn streams_left_behind(&self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
+        let (true, Some(sectors), Some(work), Some(memory)) = (
+            context.content_the_reference_passes_over_is_scanned(),
+            &self.sectors,
+            context.work_beyond_the_reference(),
+            context.reading_beyond_the_reference(),
+        ) else {
+            return Ok(Phase::Finished);
+        };
+        let left = StreamsLeftBehind::after_the_reference_walk(
+            sectors,
+            &work,
+            memory,
+            most_storage_levels(context),
+        );
+        match left {
+            Ok(Ok(left)) => return Ok(Phase::LeftBehind(Box::new(left))),
+            Ok(Err(NotLookedFor::PastTheDeepestStorage)) => {}
+            Ok(Err(NotLookedFor::WithoutMemory)) => {
+                context.reached_beyond_the_reference(Limit::ExtraSize);
+            }
+            Err(error) => left_out_for_want_of_work(error.into(), context)?,
+        }
+        Ok(Phase::Finished)
     }
 
     fn open(&mut self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
@@ -153,7 +213,7 @@ impl<'o> DocumentStreams<'o> {
         first.look(context, &mut self.pending)?;
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
-            return Ok(Phase::Finished);
+            return self.streams_left_behind(context);
         }
         let findings = first.findings;
         drop(first);
@@ -285,18 +345,19 @@ impl<'o> Pass<'o> {
                 break;
             }
         }
-        let (streams_are_scanned, streams_beyond_the_reference) =
-            if self.findings.the_reference_scans_the_streams() {
-                (StreamsScanned::OnceMoreForEachStorage, None)
-            } else if let Some(streams) = StreamsBeyondTheReference::of(&self.sectors, context) {
-                (StreamsScanned::Once, Some(streams))
-            } else {
-                (StreamsScanned::Never, None)
-            };
+        let streams_beyond_the_reference = StreamsBeyondTheReference::of(&self.sectors, context);
+        let streams_are_scanned = if self.findings.the_reference_scans_the_streams() {
+            StreamsScanned::OnceMoreForEachStorage
+        } else if streams_beyond_the_reference.is_some() {
+            StreamsScanned::Once
+        } else {
+            StreamsScanned::Never
+        };
         Ok(Phase::Folders(FolderPass {
             sectors: self.sectors,
             findings: self.findings,
             streams_beyond_the_reference,
+            storages: None,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.workbook.has_macro_sheets
@@ -350,8 +411,14 @@ impl<'o> Pass<'o> {
                 return Ok(());
             };
             let compressed = Object::regenerable(Box::new(stream), context.work(), reading_charged);
-            if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
-                inflated_stream(&inflated, context, pending)?;
+            if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT)
+                && matches!(
+                    inflated_stream(&inflated, context, pending)?,
+                    Inflation::Failed
+                )
+                && let Some(mut streams) = StreamsBeyondTheReference::of(&self.sectors, context)
+            {
+                streams.scanned(chain, context, pending)?;
             }
             return Ok(());
         }
@@ -407,11 +474,19 @@ impl<'o> FolderPass<'o> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(false);
         }
+        if self.next_storage(context, pending)? {
+            return Ok(true);
+        }
         while let Some(output) = self.scan.next() {
             match output {
-                FolderOutput::Stream(chain) => {
-                    if let Some(streams) = &mut self.streams_beyond_the_reference {
-                        streams.stream(chain, context, pending)?;
+                FolderOutput::Stream {
+                    chain,
+                    scanned_before,
+                } => {
+                    if !self.findings.the_reference_scans_the_streams() {
+                        if let Some(streams) = &mut self.streams_beyond_the_reference {
+                            streams.scanned(chain, context, pending)?;
+                        }
                         if pending.is_empty() {
                             continue;
                         }
@@ -421,8 +496,22 @@ impl<'o> FolderPass<'o> {
                     else {
                         continue;
                     };
+                    let mut inflated = VecDeque::new();
+                    if let Some(streams) = &mut self.streams_beyond_the_reference
+                        && !scanned_before
+                        && !self.findings.is_hangul
+                    {
+                        streams.inflated_beside(&stream, context, &mut inflated)?;
+                    }
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+                    pending.append(&mut inflated);
                     return Ok(true);
+                }
+                FolderOutput::Presentation(chain) => {
+                    self.storages = self.presentation(chain, context)?;
+                    if self.next_storage(context, pending)? {
+                        return Ok(true);
+                    }
                 }
                 FolderOutput::Workbook(chain) => {
                     if self.workbook(chain, context, pending)? {
@@ -442,6 +531,47 @@ impl<'o> FolderPass<'o> {
                 }
             }
         }
+        Ok(false)
+    }
+
+    fn presentation(
+        &self,
+        chain: StreamChain,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Box<PowerPointStorages<'o>>>, ModuleError> {
+        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(None);
+        };
+        let Some(reading_charged) =
+            context.regenerated_reading_charged(stream.most_reading_state_bytes())
+        else {
+            return Ok(None);
+        };
+        let read_beyond_the_reference = self
+            .streams_beyond_the_reference
+            .as_ref()
+            .and_then(|streams| streams.read_apart(&stream));
+        let document = Object::regenerable(Box::new(stream), context.work(), reading_charged);
+        Ok(Some(Box::new(PowerPointStorages::of(
+            document,
+            read_beyond_the_reference,
+            context,
+        )?)))
+    }
+
+    fn next_storage(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        let Some(storages) = &mut self.storages else {
+            return Ok(false);
+        };
+        if let Some(storage) = storages.next(context)? {
+            pending.push_back(child_found_by(storage.found_by, storage.bytes));
+            return Ok(true);
+        }
+        self.storages = None;
         Ok(false)
     }
 
@@ -625,7 +755,7 @@ fn inflated_stream<'o>(
     compressed: &Object<'o>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<(), ModuleError> {
+) -> Result<Inflation, ModuleError> {
     let left = context.scan_bytes_left();
     let cut = match (context.largest_file(), left) {
         (Some(largest), Some(left)) => Some(largest.min(left)),
@@ -644,10 +774,10 @@ fn inflated_stream<'o>(
         });
     }
     match inflation {
-        Inflation::Failed => return Ok(()),
+        Inflation::Failed => released_unfinished(production),
         Inflation::Kept => pending.push_back(child(PartBytes::Kept(production.finished()))),
     }
-    Ok(())
+    Ok(inflation)
 }
 
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {

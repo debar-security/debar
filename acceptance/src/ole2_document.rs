@@ -1,9 +1,9 @@
 const SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const SECTOR_BYTES: usize = 512;
+pub const LARGE_SECTOR_BYTES: usize = 4096;
 const MINI_SECTOR_BYTES: usize = 64;
 const MINI_STREAM_CUTOFF: usize = 4096;
 const DIRECTORY_ENTRY_BYTES: usize = 128;
-const FAT_ENTRIES_PER_SECTOR: usize = SECTOR_BYTES / 4;
 const HEADER_FAT_SECTORS: usize = 109;
 const HEADER_FAT_LIST: usize = 76;
 const FREE: u32 = 0xffff_ffff;
@@ -44,6 +44,7 @@ impl Node {
 pub struct Layout {
     pub first_directory_sector: u32,
     pub first_fat_sector: u32,
+    pub sector_bytes: usize,
 }
 
 #[must_use]
@@ -53,12 +54,17 @@ pub fn ole2_document(children: &[Node]) -> Vec<u8> {
 
 #[must_use]
 pub fn ole2_document_with_layout(children: &[Node]) -> (Vec<u8>, Layout) {
+    ole2_document_in_sectors_of(SECTOR_BYTES, children)
+}
+
+#[must_use]
+pub fn ole2_document_in_sectors_of(sector_bytes: usize, children: &[Node]) -> (Vec<u8>, Layout) {
     let mut entries = vec![Entry::new(ROOT_NAME, ROOT, Vec::new())];
     let first_child = flatten(children, &mut entries);
     if let Some(root) = entries.first_mut() {
         root.child = first_child;
     }
-    let mut sectors = Sectors::default();
+    let mut sectors = Sectors::of(sector_bytes);
     let mut mini_stream = Vec::new();
     let mut mini_fat = Vec::new();
     for entry in entries.iter_mut().skip(1) {
@@ -70,23 +76,21 @@ pub fn ole2_document_with_layout(children: &[Node]) -> (Vec<u8>, Layout) {
             entry.start = place_in_mini_stream(&entry.contents, &mut mini_stream, &mut mini_fat);
         }
     }
-    let directory_bytes = directory_size(entries.len());
-    let mini_fat_bytes = padded(mini_fat.len().saturating_mul(4), SECTOR_BYTES);
-    let mini_stream_bytes = padded(mini_stream.len(), SECTOR_BYTES);
+    let directory_bytes = directory_size(entries.len(), sector_bytes);
+    let mini_fat_bytes = padded(mini_fat.len().saturating_mul(4), sector_bytes);
+    let mini_stream_bytes = padded(mini_stream.len(), sector_bytes);
     let large_streams: usize = entries
         .iter()
         .filter(|entry| entry.kind == STREAM && entry.contents.len() >= MINI_STREAM_CUTOFF)
-        .map(|entry| entry.contents.len().div_ceil(SECTOR_BYTES))
+        .map(|entry| entry.contents.len().div_ceil(sector_bytes))
         .fold(0, usize::saturating_add);
     let data_sectors = directory_bytes
         .saturating_add(mini_fat_bytes)
         .saturating_add(mini_stream_bytes)
-        .div_ceil(SECTOR_BYTES)
+        .div_ceil(sector_bytes)
         .saturating_add(large_streams);
     let mut fat_sectors: usize = 1;
-    while fat_sectors.saturating_mul(FAT_ENTRIES_PER_SECTOR)
-        < fat_sectors.saturating_add(data_sectors)
-    {
+    while fat_sectors.saturating_mul(sector_bytes / 4) < fat_sectors.saturating_add(data_sectors) {
         fat_sectors = fat_sectors.saturating_add(1);
     }
     assert!(
@@ -96,11 +100,11 @@ pub fn ole2_document_with_layout(children: &[Node]) -> (Vec<u8>, Layout) {
     for _ in 0..fat_sectors {
         sectors.push_marked(FAT_SECTOR);
     }
-    let first_directory_sector = sectors.push_chain(&directory(&entries));
+    let first_directory_sector = sectors.push_chain(&directory(&entries, sector_bytes));
     let first_mini_fat = if mini_fat.is_empty() {
         END_OF_CHAIN
     } else {
-        sectors.push_chain(&mini_fat_bytes_of(&mini_fat))
+        sectors.push_chain(&mini_fat_bytes_of(&mini_fat, sector_bytes))
     };
     let mini_stream_start = if mini_stream.is_empty() {
         END_OF_CHAIN
@@ -123,18 +127,20 @@ pub fn ole2_document_with_layout(children: &[Node]) -> (Vec<u8>, Layout) {
             }
         }
     }
-    sectors.overwrite_chain(first_directory_sector, &directory(&entries));
+    sectors.overwrite_chain(first_directory_sector, &directory(&entries, sector_bytes));
     let mut document = header(
+        sector_bytes,
         fat_sectors,
         first_directory_sector,
         first_mini_fat,
-        mini_fat_bytes.div_ceil(SECTOR_BYTES),
+        mini_fat_bytes.div_ceil(sector_bytes),
     );
     document.extend_from_slice(&sectors.fat_bytes(fat_sectors));
     document.extend_from_slice(&sectors.bytes);
     let layout = Layout {
         first_directory_sector,
         first_fat_sector: 0,
+        sector_bytes,
     };
     (document, layout)
 }
@@ -149,7 +155,10 @@ pub fn sector_offset(sector: u32) -> usize {
 
 #[must_use]
 pub fn directory_entry_offset(layout: Layout, index: usize) -> usize {
-    sector_offset(layout.first_directory_sector)
+    usize::try_from(layout.first_directory_sector)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+        .saturating_mul(layout.sector_bytes)
         .saturating_add(index.saturating_mul(DIRECTORY_ENTRY_BYTES))
 }
 
@@ -231,16 +240,16 @@ fn place_in_mini_stream(
     first
 }
 
-fn directory_size(entries: usize) -> usize {
-    padded(entries.saturating_mul(DIRECTORY_ENTRY_BYTES), SECTOR_BYTES)
+fn directory_size(entries: usize, sector_bytes: usize) -> usize {
+    padded(entries.saturating_mul(DIRECTORY_ENTRY_BYTES), sector_bytes)
 }
 
-fn directory(entries: &[Entry]) -> Vec<u8> {
+fn directory(entries: &[Entry], sector_bytes: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     for entry in entries {
         bytes.extend_from_slice(&directory_entry(entry));
     }
-    while !bytes.len().is_multiple_of(SECTOR_BYTES) {
+    while !bytes.len().is_multiple_of(sector_bytes) {
         bytes.extend_from_slice(&unused_directory_entry());
     }
     bytes
@@ -282,29 +291,41 @@ fn unused_directory_entry() -> [u8; DIRECTORY_ENTRY_BYTES] {
     bytes
 }
 
-fn mini_fat_bytes_of(mini_fat: &[u32]) -> Vec<u8> {
+fn mini_fat_bytes_of(mini_fat: &[u32], sector_bytes: usize) -> Vec<u8> {
     let mut bytes: Vec<u8> = mini_fat
         .iter()
         .flat_map(|entry| entry.to_le_bytes())
         .collect();
-    while !bytes.len().is_multiple_of(SECTOR_BYTES) {
+    while !bytes.len().is_multiple_of(sector_bytes) {
         bytes.extend_from_slice(&FREE.to_le_bytes());
     }
     bytes
 }
 
 fn header(
+    sector_bytes: usize,
     fat_sectors: usize,
     first_directory_sector: u32,
     first_mini_fat: u32,
     mini_fat_sectors: usize,
 ) -> Vec<u8> {
-    let mut bytes = vec![0u8; SECTOR_BYTES];
+    let mut bytes = vec![0u8; sector_bytes];
     put(&mut bytes, 0, &SIGNATURE);
     put(&mut bytes, 24, &0x003e_u16.to_le_bytes());
-    put(&mut bytes, 26, &3_u16.to_le_bytes());
+    let major_version: u16 = if sector_bytes == LARGE_SECTOR_BYTES {
+        4
+    } else {
+        3
+    };
+    put(&mut bytes, 26, &major_version.to_le_bytes());
     put(&mut bytes, 28, &0xfffe_u16.to_le_bytes());
-    put(&mut bytes, 30, &9_u16.to_le_bytes());
+    put(
+        &mut bytes,
+        30,
+        &u16::try_from(sector_bytes.trailing_zeros())
+            .unwrap_or(9)
+            .to_le_bytes(),
+    );
     put(&mut bytes, 32, &6_u16.to_le_bytes());
     put(
         &mut bytes,
@@ -339,14 +360,23 @@ fn header(
     bytes
 }
 
-#[derive(Default)]
 struct Sectors {
+    sector_bytes: usize,
     fat: Vec<u32>,
     bytes: Vec<u8>,
     marked: usize,
 }
 
 impl Sectors {
+    const fn of(sector_bytes: usize) -> Self {
+        Self {
+            sector_bytes,
+            fat: Vec::new(),
+            bytes: Vec::new(),
+            marked: 0,
+        }
+    }
+
     fn push_marked(&mut self, mark: u32) {
         self.fat.push(mark);
         self.marked = self.marked.saturating_add(1);
@@ -354,7 +384,7 @@ impl Sectors {
 
     fn push_chain(&mut self, contents: &[u8]) -> u32 {
         let first = u32::try_from(self.fat.len()).unwrap_or(FREE);
-        let count = contents.len().div_ceil(SECTOR_BYTES);
+        let count = contents.len().div_ceil(self.sector_bytes);
         for step in 1..=count {
             let next = if step == count {
                 END_OF_CHAIN
@@ -364,7 +394,8 @@ impl Sectors {
             self.fat.push(next);
         }
         self.bytes.extend_from_slice(contents);
-        self.bytes.resize(padded(self.bytes.len(), SECTOR_BYTES), 0);
+        self.bytes
+            .resize(padded(self.bytes.len(), self.sector_bytes), 0);
         first
     }
 
@@ -372,7 +403,7 @@ impl Sectors {
         let start = usize::try_from(first)
             .unwrap_or(usize::MAX)
             .saturating_sub(self.marked)
-            .saturating_mul(SECTOR_BYTES);
+            .saturating_mul(self.sector_bytes);
         put(&mut self.bytes, start, contents);
     }
 
@@ -382,7 +413,7 @@ impl Sectors {
             .iter()
             .flat_map(|entry| entry.to_le_bytes())
             .collect();
-        bytes.resize(fat_sectors.saturating_mul(SECTOR_BYTES), 0xff);
+        bytes.resize(fat_sectors.saturating_mul(self.sector_bytes), 0xff);
         bytes
     }
 }

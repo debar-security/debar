@@ -27,7 +27,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## A Loop In An OLE2 Directory Ends The Walk
 
 - The directory is walked entry, child, right sibling, left sibling.
-- Reaching an entry a second time ends the walk; streams not yet reached are not scanned.
+- Reaching an entry a second time ends the walk; streams not yet reached are left out of a comparison report, and scanned in native mode as extra content (`extra-content`).
 
 ## A Damaged OLE2 Stream Yields The Bytes Its Chain Still Holds
 
@@ -92,3 +92,34 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Those streams are extra content (`extra-content`): one the extra-content limits leave out names its limit, and the scan is not wholly scanned.
 - Finding them, and holding them until they are scanned, takes nothing of `memory.regenerated-reading` or `limits.scan-time` from the rest of the file.
 - A comparison report neither scans nor names them, as the reference scanner does neither; `debar comparison-report --unproved-extra-content` scans them.
+
+## Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode
+
+- In native mode each stream of such a document, an installer or a media project file for example, is an object one level below it, holding every byte its directory entry declares.
+- A stream the reference scanner does not reach, or reads only in part, is scanned as extra content (`extra-content`), beside what the reference reads of it.
+- A comparison report holds what the reference scanner reaches; `debar comparison-report --unproved-extra-content` adds the rest.
+
+## A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named
+
+- Native mode reads every entry of an OLE2 directory, whichever entries link to it, and scans each stream the links do not lead to as extra content (`extra-content`).
+- A stream whose name cannot be read is scanned; an entry marked unused is no stream, and is not named.
+- `damaged-structure` is named among the limits reached for a stream that holds fewer bytes than it declares, for an entry of an unknown kind or a second root that declares bytes, for a link past the directory's last entry, and for a directory cut short; what such a stream still holds is scanned.
+- A sector two of those streams claim is read for the first of them, and the other is named as holding fewer bytes than it declares.
+- A comparison report names none of it, as the reference scanner does not.
+
+## Work On An OLE2 Directory Grows With The File, Whatever The Directory Says
+
+- A document twice as large takes at most two and a half times the work, however its directory's entries share streams, link to one another or repeat.
+
+## The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own
+
+- Each compressed storage in a `PowerPoint Document` stream, such as an embedded workbook or a VBA project, is inflated and scanned as an object one level below the document.
+- Where the reference scanner reads none of a document's storages, or loses its place after a damaged one, native mode scans them as extra content (`extra-content`), as it does a storage held uncompressed; a comparison report leaves those out.
+- A storage that is cut short, does not inflate, or does not inflate to the length it declares names `damaged-structure` in native mode, and what it did inflate to is scanned.
+- A storage larger than the file-size limit, or than what remains of the scan-size limit, is not scanned and names that limit.
+
+## No Compressed OLE2 Stream Goes Unscanned In Native Mode
+
+- Where the reference scanner scans a stream whose bytes 4 and 5 are `78 9c` only as it is stored, native mode scans what it inflates to as well, as extra content (`extra-content`), once, whatever storages hold it.
+- Where such a stream inflates to nothing and the reference scanner so scans none of it, native mode scans it as it is stored, as extra content.
+- A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.

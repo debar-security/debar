@@ -2,13 +2,13 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::FoundBy;
-use debar_platform::input::InputError;
 
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::object::{Object, ReadingCharged};
+use crate::ole2::extra_reading::left_out_for_want_of_work;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams::{
@@ -44,7 +44,7 @@ impl<'o> StreamsBeyondTheReference<'o> {
         })
     }
 
-    pub fn stream(
+    pub fn scanned(
         &mut self,
         chain: StreamChain,
         context: &mut ModuleContext,
@@ -53,21 +53,34 @@ impl<'o> StreamsBeyondTheReference<'o> {
         if !self.looked_for {
             return Ok(());
         }
-        let found = self.stream_and_what_it_inflates_to(chain, context, pending);
-        if self.sectors.take_reading_refused() {
-            context.reached_beyond_the_reference(Limit::ExtraSize);
-        }
-        match found {
-            Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-                context.reached_beyond_the_reference(Limit::AddedScanTime);
-                self.looked_for = false;
-                Ok(())
-            }
-            found => found,
-        }
+        let found = self.found_with_a_place(chain, context, pending);
+        self.unless_out_of_work_or_room(found, context)
     }
 
-    fn stream_and_what_it_inflates_to(
+    pub fn inflated_beside(
+        &mut self,
+        scanned_by_the_reference: &ChainedStream<'o>,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<(), ModuleError> {
+        if !self.looked_for {
+            return Ok(());
+        }
+        let found = match scanned_by_the_reference.read_apart_through(&self.sectors) {
+            Some(stream) => inflated_if_compressed(&stream, context, pending),
+            None => Ok(()),
+        };
+        self.unless_out_of_work_or_room(found, context)
+    }
+
+    pub fn read_apart(&self, stream: &ChainedStream<'o>) -> Option<Object<'o>> {
+        let apart = stream.read_apart_through(&self.sectors)?;
+        let reading_charged = ReadingCharged::within(self.sectors.memory(), 0)?;
+        let work = self.sectors.document().work();
+        Some(Object::regenerable(Box::new(apart), work, reading_charged))
+    }
+
+    fn found_with_a_place(
         &mut self,
         chain: StreamChain,
         context: &mut ModuleContext,
@@ -81,65 +94,94 @@ impl<'o> StreamsBeyondTheReference<'o> {
             }
             return Ok(());
         }
-        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
-            return Ok(());
-        };
-        let compressed = if carries_the_compressed_stream_mark(&stream)? {
-            stream.read_apart()
-        } else {
-            None
-        };
-        pending.push_back(child_found_by(
-            FoundBy::DebarAlone,
-            PartBytes::Regenerable(Box::new(stream)),
-        ));
-        match compressed {
-            Some(compressed) => self.inflated(compressed, context, pending),
+        match ChainedStream::measured(Rc::clone(&self.sectors), chain)? {
+            Some(stream) => stream_and_what_it_inflates_to(stream, context, pending),
             None => Ok(()),
         }
     }
 
-    fn inflated(
-        &self,
-        compressed: ChainedStream<'o>,
+    fn unless_out_of_work_or_room(
+        &mut self,
+        found: Result<(), ModuleError>,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let Some(reading_charged) = ReadingCharged::within(self.sectors.memory(), 0) else {
-            return Ok(());
-        };
-        let work = self.sectors.document().work();
-        let Some(compressed) = Object::regenerable(Box::new(compressed), work, reading_charged)
-            .onward_from(COMPRESSED_STREAM_MARK_AT)
-        else {
-            return Ok(());
-        };
-        let mut production = match context.produce_beyond_the_reference() {
-            Ok(production) => production,
-            Err(refused) => return left_out(refused, context),
-        };
-        match inflate(&compressed, context.largest_file(), production.as_mut()) {
-            Ok((Inflation::Failed, _)) => released_unfinished(production),
-            Ok((Inflation::Kept, extent)) => {
-                if let Extent::Cut { .. } = extent {
-                    context.reached_beyond_the_reference(Limit::LargestFile);
-                }
-                pending.push_back(child_found_by(
-                    FoundBy::DebarAlone,
-                    PartBytes::Kept(production.finished()),
-                ));
-            }
-            Err(ModuleError::Store(refused)) => {
-                released_unfinished(production);
-                return left_out(refused, context);
-            }
-            Err(error) => {
-                released_unfinished(production);
-                return Err(error);
-            }
+        if self.sectors.take_reading_refused() {
+            context.reached_beyond_the_reference(Limit::ExtraSize);
+        }
+        if let Err(error) = found {
+            left_out_for_want_of_work(error, context)?;
+            self.looked_for = false;
         }
         Ok(())
     }
+}
+
+pub fn stream_and_what_it_inflates_to<'o>(
+    stream: ChainedStream<'o>,
+    context: &mut ModuleContext,
+    pending: &mut VecDeque<ModuleOutput<'o>>,
+) -> Result<(), ModuleError> {
+    let apart = stream.read_apart();
+    pending.push_back(child_found_by(
+        FoundBy::DebarAlone,
+        PartBytes::Regenerable(Box::new(stream)),
+    ));
+    match apart {
+        Some(apart) => inflated_if_compressed(&apart, context, pending),
+        None => Ok(()),
+    }
+}
+
+fn inflated_if_compressed<'o>(
+    stream: &ChainedStream<'o>,
+    context: &mut ModuleContext,
+    pending: &mut VecDeque<ModuleOutput<'o>>,
+) -> Result<(), ModuleError> {
+    if !carries_the_compressed_stream_mark(stream)? {
+        return Ok(());
+    }
+    if let Some(limit) = context.no_place_beyond_the_reference() {
+        context.reached_beyond_the_reference(limit);
+        return Ok(());
+    }
+    let sectors = stream.sectors();
+    let (Some(apart), Some(reading_charged)) = (
+        stream.read_apart(),
+        ReadingCharged::within(sectors.memory(), 0),
+    ) else {
+        return Ok(());
+    };
+    let work = sectors.document().work();
+    let Some(compressed) = Object::regenerable(Box::new(apart), work, reading_charged)
+        .onward_from(COMPRESSED_STREAM_MARK_AT)
+    else {
+        return Ok(());
+    };
+    let mut production = match context.produce_beyond_the_reference() {
+        Ok(production) => production,
+        Err(refused) => return left_out(refused, context),
+    };
+    match inflate(&compressed, context.largest_file(), production.as_mut()) {
+        Ok((Inflation::Failed, _)) => released_unfinished(production),
+        Ok((Inflation::Kept, extent)) => {
+            if let Extent::Cut { .. } = extent {
+                context.reached_beyond_the_reference(Limit::LargestFile);
+            }
+            pending.push_back(child_found_by(
+                FoundBy::DebarAlone,
+                PartBytes::Kept(production.finished()),
+            ));
+        }
+        Err(ModuleError::Store(refused)) => {
+            released_unfinished(production);
+            return left_out(refused, context);
+        }
+        Err(error) => {
+            released_unfinished(production);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn left_out(refused: StoreError, context: &mut ModuleContext) -> Result<(), ModuleError> {

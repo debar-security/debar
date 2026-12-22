@@ -12,6 +12,7 @@ const DECODED_WINDOW_BYTES: usize = 64 * 1024;
 
 const OUTPUT_BUFFER_BYTES: u64 = 8192;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inflation {
     Failed,
     Kept,
