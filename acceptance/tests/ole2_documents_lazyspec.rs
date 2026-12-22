@@ -2005,8 +2005,10 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
     let numbers: Vec<String> = (0u32..3000)
         .map(|at| (at * 7919 % 100_003).to_string())
         .collect();
-    let inflated = [MEMBER_BODY, numbers.join(" ").as_bytes()].concat();
-    let whole = zlib(&inflated);
+    let numbers = numbers.join(" ");
+    let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
+    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *damaged_at_its_end.last_mut().unwrap() ^= 1;
     let cut_part_way = &whole[..whole.len() / 2];
     let mut damaged_at_its_start = whole.clone();
     damaged_at_its_start[2] = 0x07;
@@ -2025,6 +2027,12 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
         ),
         (
             cut_part_way,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_end,
             "detected",
             &["Test.Member.UNOFFICIAL"],
             std::slice::from_ref(&damage),

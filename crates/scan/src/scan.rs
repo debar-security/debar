@@ -3,9 +3,9 @@ use debar_formats::{
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged,
-    Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
     fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
     recognised_picture, run_program_charged, starts_with_an_arj_main_header,
@@ -2027,11 +2027,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         members.sort_unstable();
         members.dedup();
-        let fragments = part.fragments_in_its_container(&members)?;
-        self.current_mut()
-            .fragments_of_what_its_parts_scanned
-            .extend(fragments);
-        Ok(())
+        let apart = ReadApart {
+            work: self.work_beyond_the_reference(),
+            memory: BoundedMemory::sharing(
+                &self.held_beyond_the_reference,
+                self.settings.limits.extra_content.most_bytes_held,
+            ),
+        };
+        match part.fragments_in_its_container(&members, &apart) {
+            Ok(fragments) => {
+                self.current_mut()
+                    .fragments_of_what_its_parts_scanned
+                    .extend(fragments);
+                Ok(())
+            }
+            Err(InputError::WorkSpent) => Ok(()),
+            Err(failure) => Err(failure),
+        }
     }
 
     fn embedding_of(&self, find: &EmbeddedFind) -> Embedding {

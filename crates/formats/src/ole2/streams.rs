@@ -25,7 +25,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams_beyond_the_reference::StreamsBeyondTheReference;
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::inflate;
+use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
 use crate::pulled::{Reading, pull_into};
 
 pub const COMPRESSED_STREAM_MARK_AT: u64 = 4;
@@ -642,7 +642,12 @@ fn inflated_stream<'o>(
         (largest, left) => largest.or(left),
     };
     let mut production = context.produce()?;
-    let (inflation, extent) = inflate(compressed, cut, production.as_mut())?;
+    let (inflation, extent) = inflate(
+        compressed,
+        cut,
+        HeldAtTheDamage::LeftOut,
+        production.as_mut(),
+    )?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent

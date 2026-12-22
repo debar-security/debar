@@ -108,7 +108,7 @@ pub use module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, ReadingCharged, Regenerable, ReleasedLater};
+pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

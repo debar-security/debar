@@ -10,14 +10,23 @@ pub trait Regenerable: ObjectBytes {
 
     fn most_reading_state_bytes(&self) -> u64;
 
-    fn fragments_in_its_container(&self, sorted_starts: &[u64]) -> Result<Vec<u64>, InputError> {
-        let _ = sorted_starts;
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
+        let _ = (sorted_starts, apart);
         Ok(Vec::new())
     }
 
     fn waits_holding_only_its_place(&self) -> bool {
         false
     }
+}
+
+pub struct ReadApart {
+    pub work: WorkMeter,
+    pub memory: BoundedMemory,
 }
 
 #[derive(Clone)]
@@ -309,11 +318,15 @@ impl Regenerable for Object<'_> {
             .map_or(0, |producer| producer.most_reading_state_bytes())
     }
 
-    fn fragments_in_its_container(&self, sorted_starts: &[u64]) -> Result<Vec<u64>, InputError> {
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
         self.its_own_producer
             .as_ref()
             .map_or(Ok(Vec::new()), |producer| {
-                producer.fragments_in_its_container(sorted_starts)
+                producer.fragments_in_its_container(sorted_starts, apart)
             })
     }
 }

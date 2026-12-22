@@ -4,7 +4,6 @@ use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
-const LOCAL_HEADER_MAGIC_LENGTH: u64 = 4;
 const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
 const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
@@ -96,13 +95,12 @@ pub fn local_record_at(
     central_sizes: Option<DeclaredSizes>,
     position: u64,
 ) -> Result<LocalParse, InputError> {
-    let magic = read_within(object, offset, LOCAL_HEADER_MAGIC_LENGTH)?;
-    if magic.as_deref() != Some(LOCAL_HEADER_MAGIC.as_slice()) {
-        return Ok(LocalParse::NoHeader);
-    }
     let Some(fixed) = read_within(object, offset, LOCAL_HEADER_LENGTH)? else {
         return Ok(LocalParse::HeaderCutShort);
     };
+    if fixed.get(..LOCAL_HEADER_MAGIC.len()) != Some(LOCAL_HEADER_MAGIC.as_slice()) {
+        return Ok(LocalParse::NoHeader);
+    }
     let fields = Fields::of(&fixed);
     let name_length = u64::from(fields.u16_at(26));
     let extra_length = u64::from(fields.u16_at(28));
