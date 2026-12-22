@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T08:33:32Z",
+ "generatedAt": "2026-12-22T08:47:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -840,7 +840,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 23,
+    "open": 24,
     "closed14d": 2,
     "active": 3,
     "waiting": 8
@@ -1141,6 +1141,16 @@
      "pr": null
     },
     {
+     "number": 799,
+     "title": "Kinds promised to be incomplete are not all checked with files real programs made",
+     "url": "https://github.com/debar-security/debar/issues/799",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 755,
      "title": "A page or text larger than a view-size setting is reported clean, though that view is never matched",
      "url": "https://github.com/debar-security/debar/issues/755",
@@ -1167,7 +1177,7 @@
      "title": "Scan every part of a mail message, or report it as not wholly scanned",
      "url": "https://github.com/debar-security/debar/pull/776",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "pending",
