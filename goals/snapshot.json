@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:55:24Z",
+ "generatedAt": "2026-12-22T05:59:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -653,7 +653,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "waiting",
    "counts": {
-    "open": 13,
+    "open": 14,
     "closed14d": 0,
     "active": 0,
     "waiting": 1
@@ -800,6 +800,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 791,
+     "title": "Some switches in a database's .cfg file have no effect",
+     "url": "https://github.com/debar-security/debar/issues/791",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": []
@@ -820,7 +830,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 21,
+    "open": 22,
     "closed14d": 1,
     "active": 1,
     "waiting": 6
@@ -1065,6 +1075,16 @@
      "pr": null
     },
     {
+     "number": 789,
+     "title": "A real UDF disk image is reported clean",
+     "url": "https://github.com/debar-security/debar/issues/789",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 755,
      "title": "A page or text larger than a view-size setting is reported clean, though that view is never matched",
      "url": "https://github.com/debar-security/debar/issues/755",
@@ -1117,7 +1137,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 34,
+    "open": 35,
     "closed14d": 1,
     "active": 9,
     "waiting": 3
@@ -1479,6 +1499,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 790,
+     "title": "Matching many signatures that begin alike is charged far less than it costs",
+     "url": "https://github.com/debar-security/debar/issues/790",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 672,
