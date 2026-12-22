@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T10:57:05Z",
+ "generatedAt": "2026-12-22T11:00:22Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -842,7 +842,7 @@
    "counts": {
     "open": 24,
     "closed14d": 2,
-    "active": 2,
+    "active": 3,
     "waiting": 9
    },
    "measurement": null,
@@ -1100,8 +1100,11 @@
      "url": "https://github.com/debar-security/debar/issues/788",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/788-inflater-refuses-what-zlib-refuses",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1557,7 +1560,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1578,7 +1581,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
