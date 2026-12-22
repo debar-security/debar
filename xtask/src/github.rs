@@ -426,6 +426,36 @@ pub fn add_issue_label(repository: &Repository, number: u64, label: &str) -> Res
     Ok(())
 }
 
+#[must_use]
+pub fn percent_encoded(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+pub fn remove_issue_label(
+    repository: &Repository,
+    number: u64,
+    label: &str,
+) -> Result<(), TaskError> {
+    let path = format!(
+        "{}/labels/{}",
+        repository.issue_path(number),
+        percent_encoded(label)
+    );
+    match gh(&["api", "--method", "DELETE", &path], None) {
+        Ok(_) => Ok(()),
+        Err(failure) if failure.is_not_found() => Ok(()),
+        Err(failure) => Err(failure.into()),
+    }
+}
+
 pub fn pull_request_files(
     repository: &Repository,
     number: u64,
