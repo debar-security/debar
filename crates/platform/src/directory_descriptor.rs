@@ -6,6 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::directory_listing::DirectoryListing;
+
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
 #[cfg(not(miri))]
@@ -81,19 +83,36 @@ impl DirectoryDescriptor {
         })
     }
 
+    pub(crate) fn listing(&self) -> io::Result<DirectoryListing> {
+        self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(DirectoryListing::of)
+    }
+
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
-        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
-        std::fs::read_dir(through_the_descriptor)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
+        self.listing()?.collect()
     }
 
     pub(crate) fn first_names(&self, most: usize) -> io::Result<Vec<OsString>> {
-        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
-        std::fs::read_dir(through_the_descriptor)?
-            .take(most)
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
+        self.listing()?.take(most).collect()
+    }
+
+    pub(crate) fn pin(path: &Path) -> io::Result<Self> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)?;
+        Ok(Self { opened })
+    }
+
+    pub(crate) fn pin_child_following(&self, name: &OsStr) -> io::Result<Self> {
+        let opened = self.open_at(name, libc::O_PATH)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
+    pub(crate) fn into_held(self) -> File {
+        self.opened
     }
 
     pub(crate) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
@@ -173,13 +192,12 @@ impl DirectoryDescriptor {
         PathBuf::from(format!("/proc/self/fd/{}", self.opened.as_raw_fd()))
     }
 
-    pub(crate) fn open_child_without_waiting(&self, name: &OsStr) -> io::Result<File> {
-        self.open_at(name, libc::O_RDONLY | NOT_WAITING_ON_A_PIPE)
-            .map(File::from)
+    pub(crate) fn reach_child(&self, name: &OsStr) -> io::Result<File> {
+        self.open_at(name, libc::O_PATH).map(File::from)
     }
 
     pub(crate) fn identity_of_child_reached(&self, name: &OsStr) -> io::Result<Metadata> {
-        File::from(self.open_at(name, libc::O_PATH)?).metadata()
+        self.reach_child(name)?.metadata()
     }
 
     pub(crate) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
@@ -275,6 +293,13 @@ fn has_no_unnamed_files(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
     )
+}
+
+pub(crate) fn reopened_for_reading(reached: &File) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | NOT_WAITING_ON_A_PIPE)
+        .open(format!("/proc/self/fd/{}", reached.as_raw_fd()))
 }
 
 #[cfg(test)]

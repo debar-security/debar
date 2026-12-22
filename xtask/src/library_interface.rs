@@ -14,7 +14,7 @@ pub struct HiddenForTheCratesOwnTests {
 pub const HIDDEN_FOR_THE_CRATES_OWN_TESTS: [HiddenForTheCratesOwnTests; 3] = [
     HiddenForTheCratesOwnTests {
         path: "debar::for_the_crates_own_tests",
-        why: "the crate's married tests feed scan reports from hand-built images, and comparison reports, into the record writers; no program outside crates/interfaces/tests uses it",
+        why: "the crate's married tests feed scan reports from hand-built images, and comparison reports, into the record writers; and the image-swap acceptance tests and swap-cost hold the older image through a stream scan that takes its image before reading; no program outside crates/interfaces/tests, acceptance/tests and acceptance/src/bin/swap-cost.rs uses it",
     },
     HiddenForTheCratesOwnTests {
         path: "debar::effective_settings::EffectiveSettings::scan_settings",

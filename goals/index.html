@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Debar First-Release Goals</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #f6f7f5; --surface: #ffffff; --fg: #1b2420; --muted: #5d6a64; --line: #dde3df;
+  --accent: #1f6f5c; --accent-soft: #e2efe9;
+  --done: #2f7d4f; --done-bg: #e3f2e8;
+  --active: #2a5f9e; --active-bg: #e3ecf7;
+  --waiting: #7a5a10; --waiting-bg: #f6ecd2;
+  --none: #a5441b; --none-bg: #f8e4d9;
+  --later: #6b6f7a; --later-bg: #eceef1;
+  --fail: #b42318; --pass: #2f7d4f; --pending: #7a5a10;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121715; --surface: #1a211e; --fg: #e4ebe7; --muted: #9aa8a1; --line: #2c3531;
+  --accent: #6cc3a8; --accent-soft: #1f2f29;
+  --done: #7fd09c; --done-bg: #1d3125; --active: #8db6ec; --active-bg: #1c2a3b;
+  --waiting: #e6c36a; --waiting-bg: #352c14; --none: #f0a07c; --none-bg: #3a2219;
+  --later: #a8adb8; --later-bg: #262a30; --fail: #ff8a7a; --pass: #7fd09c; --pending: #e6c36a; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121715; --surface: #1a211e; --fg: #e4ebe7; --muted: #9aa8a1; --line: #2c3531;
+  --accent: #6cc3a8; --accent-soft: #1f2f29;
+  --done: #7fd09c; --done-bg: #1d3125; --active: #8db6ec; --active-bg: #1c2a3b;
+  --waiting: #e6c36a; --waiting-bg: #352c14; --none: #f0a07c; --none-bg: #3a2219;
+  --later: #a8adb8; --later-bg: #262a30; --fail: #ff8a7a; --pass: #7fd09c; --pending: #e6c36a; color-scheme: dark }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5; margin: 0;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 48px; }
+.wrap { max-width: 1100px; margin: 0 auto; display: grid; gap: 24px; }
+header h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(26px, 4vw, 36px); margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+header p { margin: 6px 0 0; color: var(--muted); max-width: 72ch; }
+.meta { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-top: 10px; }
+.ledger { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 2px; }
+.tile .n { font-family: var(--font-display); font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .l { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.tile.alert { border-color: var(--none); }
+.legend { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.legend b { font-weight: 600; color: var(--fg); }
+.warn { background: var(--none-bg); border: 1px solid var(--none); border-radius: 10px; padding: 12px 16px; display: grid; gap: 6px; }
+.warn h2 { margin: 0; font-family: var(--font-display); font-size: 16px; color: var(--none); }
+.warn details summary { cursor: pointer; }
+.area { display: grid; gap: 10px; }
+.area > h2 { font-family: var(--font-display); font-size: 18px; font-weight: 600; margin: 0; display: flex; align-items: baseline; gap: 10px; }
+.area > h2 small { font-family: var(--font-body); font-weight: 400; font-size: 13px; color: var(--muted); }
+.goals { display: grid; gap: 8px; }
+details.goal { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+details.goal summary { list-style: none; cursor: pointer; padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+details.goal summary::-webkit-details-marker { display: none; }
+details.goal summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gt { font-weight: 600; min-width: 0; }
+.gt .sub { display: block; font-weight: 400; color: var(--muted); font-size: 13px; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+.s-done { color: var(--done); background: var(--done-bg); }
+.s-active { color: var(--active); background: var(--active-bg); }
+.s-waiting { color: var(--waiting); background: var(--waiting-bg); }
+.s-not-started { color: var(--none); background: var(--none-bg); }
+.s-later { color: var(--later); background: var(--later-bg); }
+.body { padding: 0 16px 16px; display: grid; gap: 12px; }
+.done-when { color: var(--muted); font-size: 14px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+.body ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+.measure { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
+.measure > * { min-width: 0; }
+.measure .scroll { overflow-x: auto; }
+.measure .headline { font-weight: 600; }
+.measure table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.measure th, .measure td { text-align: right; padding: 2px 10px; border-top: 1px solid var(--line); white-space: nowrap; }
+.measure th:first-child, .measure td:first-child { text-align: left; font-family: var(--font-mono); font-size: 12px; }
+.measure td.short { color: var(--fail); font-weight: 600; }
+.issues { display: grid; gap: 4px; overflow-x: auto; }
+.issue { display: grid; grid-template-columns: 4.2em minmax(0, 1fr) auto; gap: 10px; align-items: baseline; font-size: 13.5px; padding: 4px 0; border-top: 1px solid var(--line); }
+.issue:first-child { border-top: 0; }
+.issue a { color: var(--accent); font-family: var(--font-mono); font-size: 12px; text-decoration: none; }
+.issue a:hover { text-decoration: underline; }
+.issue .t { min-width: 0; }
+.issue.closed .t { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.chip { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; background: var(--later-bg); color: var(--later); white-space: nowrap; text-decoration: none; }
+.chip.c-pass { color: var(--pass); background: var(--done-bg); }
+.chip.c-fail { color: var(--fail); background: var(--none-bg); }
+.chip.c-pending { color: var(--pending); background: var(--waiting-bg); }
+.chip.c-active { color: var(--active); background: var(--active-bg); }
+.chip.c-done { color: var(--done); background: var(--done-bg); }
+.notice { background: var(--waiting-bg); color: var(--waiting); border: 1px solid var(--waiting); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+.notice.stale { background: var(--none-bg); color: var(--none); border-color: var(--none); font-weight: 600; }
+.empty { color: var(--muted); padding: 24px; text-align: center; background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; }
+.found ul { columns: 2 260px; padding-left: 18px; margin: 0; }
+.found li { break-inside: avoid; margin-bottom: 4px; }
+@media (max-width: 640px) {
+  .issue { grid-template-columns: 3.6em minmax(0, 1fr); row-gap: 4px; }
+  .issue .chips { grid-column: 1 / -1; justify-content: flex-start; }
+  details.goal summary { padding: 12px; }
+  .body { padding: 0 12px 14px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Debar First-Release Goals</h1>
+    <p>Each goal the first release must meet, with its issues and pull requests. Issues carry their goal as a label; status is computed from GitHub and the repository's own records, never typed by hand.</p>
+    <div class="meta" id="meta">Loading…</div>
+  </header>
+  <section class="ledger" id="ledger" aria-label="Release goals by state"></section>
+  <div class="legend">
+    <span><b>Active</b> a pull request is being written</span>
+    <span><b>Waiting</b> a ready pull request awaits its gates or the merge</span>
+    <span><b>Not started</b> open issues or gaps, nothing in flight</span>
+    <span><b>Gates</b> CI (required checks), review and harness</span>
+  </div>
+  <section class="warn" id="problems" hidden></section>
+  <section class="warn" id="nogoal" hidden></section>
+  <div id="areas" style="display:grid;gap:26px"><div class="empty">Goals appear here once the snapshot loads.</div></div>
+  <details class="goal found" id="foundations"><summary><span class="gt">Foundations in place<span class="sub" id="found-n"></span></span><span class="pill s-done">Done</span></summary><div class="body"><ul id="found-list"></ul></div></details>
+</div>
+
+<script>
+const REFRESH_MILLISECONDS = 5 * 60 * 1000;
+const STATE = { done: ["Done", "s-done"], active: ["Active", "s-active"], waiting: ["Waiting", "s-waiting"], "not-started": ["Not started", "s-not-started"] };
+const AREA_ORDER = ["Same detections as the reference", "Safety", "Performance", "How people run it", "Release", "Not a release goal"];
+const GATE_CLASS = { pass: "c-pass", fail: "c-fail", pending: "c-pending", "pass-merges": "c-pending", stale: "c-fail" };
+const GATE_WORD = { pass: "passed", fail: "failed", pending: "pending", none: "none", "pass-merges": "passed; only merge commits since", stale: "passed before the latest push" };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const https = (u) => (typeof u === "string" && u.startsWith("https://")) ? u : null;
+const age = (iso) => {
+  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (seconds < 3600) return Math.max(1, Math.round(seconds / 60)) + " min";
+  if (seconds < 86400) return Math.round(seconds / 3600) + " h";
+  return Math.round(seconds / 86400) + " days";
+};
+const times = (v) => v.toFixed(v < 10 ? 2 : 1) + "×";
+
+function gateChip(name, gate) {
+  return el("span", "chip " + (GATE_CLASS[gate] || ""), name + " " + (GATE_WORD[gate] || "none"));
+}
+
+function pullRequestChips(pr) {
+  const chips = [];
+  const p = el("a", "chip c-active", "PR #" + pr.number + (pr.draft ? " draft" : "") + (pr.conflicts ? " · conflicts" : ""));
+  const pu = https(pr.url); if (pu) { p.href = pu; p.target = "_blank"; p.rel = "noopener"; }
+  chips.push(p, gateChip("CI", pr.gates?.ci), gateChip("review", pr.gates?.review), gateChip("harness", pr.gates?.harness));
+  return chips;
+}
+
+function issueRow(i) {
+  const row = el("div", "issue" + (i.state === "closed" ? " closed" : ""));
+  const a = el("a", null, "#" + i.number); const u = https(i.url); if (u) { a.href = u; a.target = "_blank"; a.rel = "noopener"; }
+  row.append(a, el("span", "t", i.title || ""));
+  const chips = el("span", "chips");
+  if (i.state === "closed") chips.append(el("span", "chip c-done", "closed"));
+  else {
+    const b = i.progress || "Open";
+    chips.append(el("span", "chip" + (b === "In Progress" ? " c-active" : b === "In Review" ? " c-pending" : ""), b));
+    if (i.claim) chips.append(el("span", "chip " + (i.claim.stale ? "c-fail" : "c-active"), i.claim.stale ? "stale claim" + (i.claim.branch ? ": " + i.claim.branch : "") : "claimed: " + i.claim.branch));
+    if (i.pr) chips.append(...pullRequestChips(i.pr));
+  }
+  row.append(chips); return row;
+}
+
+function pullRequestRow(pr) {
+  const row = el("div", "issue");
+  const a = el("a", null, "#" + pr.number); const u = https(pr.url); if (u) { a.href = u; a.target = "_blank"; a.rel = "noopener"; }
+  const chips = el("span", "chips"); chips.append(...pullRequestChips(pr));
+  row.append(a, el("span", "t", pr.title || ""), chips); return row;
+}
+
+function table(headers, rows, shortCell) {
+  const t = el("table"); const head = el("tr"); headers.forEach(h => head.append(el("th", null, h))); t.append(head);
+  for (const r of rows) { const tr = el("tr"); r.forEach((c, k) => tr.append(el("td", shortCell && shortCell(r, k) ? "short" : null, c))); t.append(tr); }
+  const wrap = el("div", "scroll"); wrap.append(t);
+  return wrap;
+}
+
+function measurementBlock(m) {
+  const box = el("div", "measure");
+  if (m.kind === "scan-speed") {
+    const w = m.weakest;
+    box.append(el("div", "headline", m.met
+      ? `Target met: every kind scans at least ${times(m.target)} the reference's speed on both architectures (weakest: ${w.kind} on ${w.architecture}, ${times(w.value)}).`
+      : `Target not met by ${m.shortfallPercent.toFixed(0)}%: ${w.kind} on ${w.architecture} scans ${times(w.value)} the reference's speed, ${times(m.target)} required.`));
+    box.append(table(["Kind", "x86_64", "aarch64"], m.cells.map(c => [c.kind, times(c.x86_64), times(c.aarch64)]),
+      (r, k) => k > 0 && parseFloat(r[k]) < m.target));
+  } else if (m.kind === "budget-tests") {
+    const behind = m.commit && m.commit.commitsBehindMain > 0;
+    box.append(el("div", "headline", m.met
+      ? (behind ? "Target met on the last main commit whose checks finished, not yet confirmed for main's current head." : "Target met: the budgets are proved on every change, and main's required checks passed.")
+      : "Target not met: a required check on main has not passed, or a budget requirement is missing."));
+    const ul = el("ul"); m.requirements.forEach(r => ul.append(el("li", null, r))); box.append(ul);
+    if (m.missingRequirements?.length) box.append(el("div", "headline", "Missing from the specification: " + m.missingRequirements.join("; ")));
+    const c = m.commit;
+    if (!c) box.append(el("div", "notice stale", "No recent main commit has finished its required checks, so there is no result to show."));
+    else if (c.commitsBehindMain > 0) box.append(el("div", "notice stale", `Not main's current head: this result is from commit ${c.sha.slice(0, 7)}, committed ${age(c.committedAt)} ago and ${c.commitsBehindMain} commit${c.commitsBehindMain === 1 ? "" : "s"} behind main's head ${c.mainHead.slice(0, 7)}, whose required checks have not all finished.`));
+    else box.append(el("div", "notice", `From main's current head, commit ${c.sha.slice(0, 7)}, committed ${age(c.committedAt)} ago.`));
+    const checked = Object.entries(m.checks || {});
+    if (checked.length) box.append(table(["Required check on main" + (c ? " (" + c.sha.slice(0, 7) + ")" : ""), "Result"], checked.map(([n, c]) => [n, c || "pending"]), (r, k) => k === 1 && r[1] !== "success"));
+  }
+  return box;
+}
+
+function goalCard(g) {
+  const d = el("details", "goal"); d.id = "goal-" + g.id;
+  const s = el("summary");
+  const st = g.release ? (STATE[g.state] || STATE["not-started"]) : ["Not release", "s-later"];
+  const c = g.counts || {};
+  const t = el("span", "gt", g.name);
+  t.append(el("span", "sub", `${c.open ?? 0} open · ${c.active ?? 0} active · ${c.waiting ?? 0} waiting · ${c.closed14d ?? 0} closed in 14 days` + ((g.gaps || []).length ? ` · ${g.gaps.length} without an issue` : "")));
+  const pills = el("span", "pills");
+  if (g.measurement && !g.measurement.met) pills.append(el("span", "pill s-not-started", "Target not met"));
+  pills.append(el("span", "pill " + st[1], st[0]));
+  s.append(t, pills); d.append(s);
+  const b = el("div", "body");
+  if (g.doneWhen) { const p = el("div", "done-when"); p.append(el("strong", null, "Done when: "), document.createTextNode(g.doneWhen)); b.append(p); }
+  if (g.measurement) b.append(measurementBlock(g.measurement));
+  const two = el("div", "two");
+  if (g.have?.length) { const x = el("div"); x.append(el("h3", null, "In place")); const ul = el("ul"); g.have.forEach(h => ul.append(el("li", null, h))); x.append(ul); two.append(x); }
+  if (g.gaps?.length) { const x = el("div"); x.append(el("h3", null, "Known gaps with no issue yet")); const ul = el("ul"); g.gaps.forEach(h => ul.append(el("li", null, h))); x.append(ul); two.append(x); }
+  if (two.childElementCount) b.append(two);
+  if (g.issues?.length || g.pullRequests?.length) {
+    const x = el("div"); x.append(el("h3", null, "Issues and pull requests"));
+    const box = el("div", "issues");
+    const rank = i => i.state === "closed" ? 3 : i.progress === "In Progress" ? 0 : i.progress === "In Review" ? 1 : 2;
+    (g.pullRequests || []).forEach(pr => box.append(pullRequestRow(pr)));
+    [...(g.issues || [])].sort((p, q) => rank(p) - rank(q) || p.number - q.number).forEach(i => box.append(issueRow(i)));
+    x.append(box); b.append(x);
+  }
+  d.append(b); return d;
+}
+
+function renderWarnings(snap) {
+  const problems = document.getElementById("problems"); problems.replaceChildren();
+  const list = snap.problems || [];
+  problems.hidden = !list.length;
+  if (list.length) { problems.append(el("h2", null, "The snapshot found problems")); list.forEach(p => problems.append(el("div", null, p))); }
+
+  const w = document.getElementById("nogoal"); w.replaceChildren();
+  const issues = snap.issuesWithoutGoal || [], prs = snap.pullRequestsWithoutGoal || [];
+  w.hidden = !(issues.length || prs.length);
+  if (w.hidden) return;
+  const claimed = issues.filter(i => i.progress !== "Open");
+  const parts = [];
+  if (issues.length) parts.push(`${issues.length} open issue${issues.length === 1 ? "" : "s"}`);
+  if (prs.length) parts.push(`${prs.length} pull request${prs.length === 1 ? "" : "s"} that close${prs.length === 1 ? "s" : ""} no issue with a goal`);
+  w.append(el("h2", null, parts.join(" and ") + (issues.length ? " with no goal" : "")));
+  if (issues.length) w.append(el("div", null, "Label each issue `goal: <name>` (cargo xtask classify-work <issue> --goal \"<name>\"), or use \"Tooling and process\" or \"After the first release\" for work that serves no release goal."));
+  if (claimed.length) { const box = el("div", "issues"); claimed.forEach(i => box.append(issueRow(i))); w.append(box); }
+  const rest = issues.filter(i => i.progress === "Open");
+  if (rest.length) { const det = el("details"); det.append(el("summary", null, `${rest.length} unclaimed issue${rest.length === 1 ? "" : "s"} with no goal`)); const box = el("div", "issues"); rest.forEach(i => box.append(issueRow(i))); det.append(box); w.append(det); }
+  if (prs.length) { const det = el("details"); det.append(el("summary", null, `${prs.length} pull request${prs.length === 1 ? "" : "s"} with no goal of their own or through an issue`)); const box = el("div", "issues"); prs.forEach(pr => box.append(pullRequestRow(pr))); det.append(box); w.append(det); }
+}
+
+function render(snap) {
+  const goals = snap.goals || [];
+  const rel = goals.filter(g => g.release);
+  const n = k => rel.filter(g => g.state === k).length;
+  const ledger = document.getElementById("ledger"); ledger.replaceChildren();
+  const tiles = [[`${n("done")}/${rel.length}`, "Release goals done"], [n("active"), "Active"], [n("waiting"), "Waiting"], [n("not-started"), "Not started", true]];
+  for (const [v, l, alert] of tiles) { const t = el("div", "tile" + (alert && v ? " alert" : "")); t.append(el("span", "n", String(v)), el("span", "l", l)); ledger.append(t); }
+  renderWarnings(snap);
+  const root = document.getElementById("areas");
+  const open = new Set([...root.querySelectorAll("details[open]")].map(x => x.id));
+  root.replaceChildren();
+  const rank = a => { const k = AREA_ORDER.indexOf(a); return k < 0 ? AREA_ORDER.length : k; };
+  const areas = [...new Set(goals.map(g => g.area))].sort((a, b) => rank(a) - rank(b));
+  for (const a of areas) {
+    const items = goals.filter(g => g.area === a);
+    const sec = el("section", "area"); const h = el("h2", null, a);
+    h.append(el("small", null, `${items.filter(g => g.state === "done").length} of ${items.length} done`));
+    const box = el("div", "goals"); items.forEach(g => { const c = goalCard(g); if (open.has(c.id)) c.open = true; box.append(c); });
+    sec.append(h, box); root.append(sec);
+  }
+  const fl = document.getElementById("found-list"); fl.replaceChildren(); (snap.done || []).forEach(x => fl.append(el("li", null, x)));
+  document.getElementById("found-n").textContent = `${(snap.done || []).length} goals already met`;
+  document.getElementById("meta").textContent = "Computed from GitHub at " + (snap.generatedAt || "—") + ", and republished whenever it changes";
+}
+
+async function load() {
+  const meta = document.getElementById("meta");
+  try {
+    const response = await fetch("snapshot.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    render(await response.json());
+  } catch (error) {
+    meta.textContent = "The snapshot could not be loaded (" + error.message + "). Reopen the page to try again.";
+  }
+}
+
+load();
+setInterval(load, REFRESH_MILLISECONDS);
+</script>
+</body>
+</html>

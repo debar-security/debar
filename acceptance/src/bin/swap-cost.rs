@@ -9,7 +9,8 @@ use std::sync::mpsc;
 use std::thread;
 
 use acceptance::{Failure, Outcome};
-use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
+use debar::for_the_crates_own_tests::scan_stream_holding_its_image_while_the_stream_is_read;
+use debar::{EffectiveSettings, FileResult, GivenSettings, Image, ImageCheck, Scanner};
 
 const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] [--per-scan-allocation BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, written in a mapping of their own, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second. --per-scan-allocation holds BYTES of heap while each batch of scans runs,\n  as a per-scan allocation that grew by that much would.";
 
@@ -110,6 +111,7 @@ fn switch_while_a_scan_holds_the_older(
 ) -> Outcome<()> {
     let mut proc_files = ProcFiles::new();
     let (image, scanner) = opened(served)?;
+    let mapped_in_place = image_is_mapped_in_place(&mut proc_files, served)?;
     let contents = corpus_contents(corpus)?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let per_scan = &per_scan;
@@ -117,7 +119,8 @@ fn switch_while_a_scan_holds_the_older(
         let (started, has_started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holding = scope.spawn(move || {
-            per_scan.scan_stream(
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
                 &mut HeldUntilReleased {
                     started,
                     released,
@@ -167,6 +170,15 @@ fn switch_while_a_scan_holds_the_older(
         {
             println!("{}", printed_reservation(span, first, second));
         }
+        publish(newer, served)?;
+        match open_the_newer_image(&image) {
+            ImageCheck::WaitingForScans => {}
+            other => {
+                return Err(Failure(format!(
+                    "no scan held the older image while two were measured: {other:?}"
+                )));
+            }
+        }
         drop(retained_heap);
         drop(reserved);
         drop(stop_the_retained_thread);
@@ -181,6 +193,14 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
         Ok((one_image, two_images))
     })?;
+    println!(
+        "image placement: {}",
+        if mapped_in_place {
+            "in place"
+        } else {
+            "copied"
+        }
+    );
     println!("{}", printed("one image", &one_image));
     println!("{}", printed("two images", &two_images));
     Ok(())
@@ -570,11 +590,26 @@ fn opened(served: &Path) -> Outcome<(Image, Scanner)> {
     let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
-        command_line: vec![("image.check-interval".to_owned(), "unbounded".to_owned())],
+        command_line: vec![
+            ("image.check-interval".to_owned(), "unbounded".to_owned()),
+            ("threads.scans".to_owned(), "2".to_owned()),
+        ],
     })?;
     let image = Image::open(served, &settings)?;
     let scanner = Scanner::new(&image, settings)?;
     Ok((image, scanner))
+}
+
+fn image_is_mapped_in_place(files: &mut ProcFiles, served: &Path) -> Outcome<bool> {
+    let served = fs::canonicalize(served)?;
+    let served = served
+        .to_str()
+        .ok_or_else(|| Failure(format!("{} is not UTF-8", served.display())))?;
+    Ok(files.text("/proc/self/maps")?.lines().any(|mapping| {
+        mapping
+            .split_once('/')
+            .is_some_and(|(_, path)| format!("/{path}") == served)
+    }))
 }
 
 fn corpus_contents(corpus: &[PathBuf]) -> Outcome<Vec<(PathBuf, Vec<u8>)>> {
@@ -592,7 +627,13 @@ fn scan_everything(
     let _held_for_the_scans = std::hint::black_box(vec![1_u8; per_scan_allocation_bytes]);
     let per_scan = scanner.per_scan_settings(&[])?;
     for (path, bytes) in contents {
-        let (_result, _provenance) = per_scan.scan_stream(&mut bytes.as_slice(), path.clone());
+        let (result, _provenance) = per_scan.scan_stream(&mut bytes.as_slice(), path.clone());
+        if !matches!(result, FileResult::Scanned { .. }) {
+            return Err(Failure(format!(
+                "the scan of the corpus file {} did not complete: {result:?}",
+                path.display()
+            )));
+        }
     }
     Ok(())
 }

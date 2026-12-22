@@ -863,8 +863,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(refused);
         }
         let of = self.current().id;
+        let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes);
         self.current_mut().kind = Some(matched_as);
+        self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
         let flow = match self.pass(
             GroupSelection::ForKind(matched_as),
@@ -1108,12 +1110,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
-            let flow = self.raw_only_pass()?;
-            if flow == Flow::Continue {
-                self.record_triggerless_hooks_left_unrun(kind);
-            }
-            return Ok(flow);
+            return self.raw_only_pass();
         }
+        self.current_mut().hooks_reached_as = Some(kind);
         self.note_a_kind_left_unopened(kind)?;
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -1142,7 +1141,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.current().trusted_by_its_signature {
             return Ok(Flow::Continue);
         }
-        self.record_triggerless_hooks_left_unrun(kind);
+        self.record_triggerless_hooks_left_unrun();
         if self.extra_pass(kind, matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -2588,7 +2587,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, true),
             LogicalOutcome::HookTriggered(program) => {
                 let program = self.indexed_program(program)?;
-                if !program.kind.hooks_into(self.current().kind) {
+                if !self.scan_reaches_the_hook_of(program) {
                     return Ok(TriggerAsks::Nothing);
                 }
                 (program, false)
@@ -2730,7 +2729,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )?)
     }
 
-    fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
+    fn scan_reaches_the_hook_of(&self, program: &IndexedProgram<'_>) -> bool {
+        self.current()
+            .hooks_reached_as
+            .is_some_and(|kind| program.kind.hooks_into(kind))
+    }
+
+    fn record_triggerless_hooks_left_unrun(&mut self) {
         if !self.content_left_unscanned_matters() {
             return;
         }
@@ -2738,9 +2743,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(index) = image.program_index() else {
             return;
         };
-        let kind = self.current().kind;
         for program in index.triggerless_hooks_not_proven_inert() {
-            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+            if self.scan_reaches_the_hook_of(program) {
                 let cause = self
                     .switch_holding_off(program)
                     .map_or(NotScannedCause::NotBuilt, NotScannedCause::SwitchedOff);

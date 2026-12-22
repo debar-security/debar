@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 146] = [
+pub const LEDGER: [RecordedBound; 148] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -203,6 +203,20 @@ pub const LEDGER: [RecordedBound; 146] = [
     RecordedBound {
         path: "crates/formats/src/ole2/project_text.rs",
         name: "LONGEST_HELP_FILE_PATH",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/biff_records.rs",
+        name: "LONGEST_RECORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/biff_records.rs",
+        name: "LARGEST_DRAWING_GROUP",
         basis: Basis::Observed {
             note: "knowledge/format-modules-vba-xlm.md",
         },

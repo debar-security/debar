@@ -8,8 +8,8 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError,
-    StoreFault, ZIP_ARCHIVES,
+    OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartRole,
+    ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
@@ -455,6 +455,130 @@ fn a_zip_whose_central_records_fit_the_regenerated_reading_memory_lists_every_me
         walked.outputs >= members,
         "{} outputs for {members} members",
         walked.outputs
+    );
+    Ok(())
+}
+
+fn pdf_of_objects(objects: usize) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=objects {
+        pdf.extend_from_slice(format!("{number} 0 obj<</Filter[/AHx/AHx]>>endobj\n").as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+#[test]
+fn a_pdf_whose_object_table_does_not_fit_the_regenerated_reading_memory_names_it() -> Outcome {
+    let objects = 50_000;
+    let room = 64 * KIBIBYTE;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+
+    let walked = walked(&PDF_DOCUMENTS, pdf_of_objects(objects), &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= room + WORKING_STATE_BYTES,
+        "{} bytes held at once finding {objects} objects",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pdf_whose_object_table_fits_the_regenerated_reading_memory_names_no_limit() -> Outcome {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(64 * KIBIBYTE)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+
+    let walked = walked(&PDF_DOCUMENTS, pdf_of_objects(100), &settings)?;
+
+    assert!(
+        !walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    Ok(())
+}
+
+fn run_length_encoded(data: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for run in data.chunks(128) {
+        encoded.push(u8::try_from(run.len() - 1).unwrap_or(0));
+        encoded.extend_from_slice(run);
+    }
+    encoded.push(128);
+    encoded
+}
+
+fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let mut stream = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        stream = run_length_encoded(&stream);
+    }
+    let mut stream: Vec<u8> = stream
+        .iter()
+        .flat_map(|byte| format!("{byte:02X}").into_bytes())
+        .collect();
+    stream.push(b'>');
+    let filters = format!("/AHx{}", "/RL".repeat(62));
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=streams {
+        pdf.extend_from_slice(
+            format!(
+                "{number} 0 obj<</Type/ObjStm/N 1/First 4/Length {}/Filter[{filters}/JPXDecode]>>stream\n",
+                stream.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream endobj\n");
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+#[test]
+fn a_pdf_whose_object_streams_decoded_again_do_not_fit_the_regenerated_reading_memory_names_it()
+-> Outcome {
+    let streams = 20_000;
+    let room = MEBIBYTE;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+    let bounded = walked(
+        &PDF_DOCUMENTS,
+        pdf_of_object_streams_decoded_again(streams),
+        &settings,
+    )?;
+    let unbounded = walked(
+        &PDF_DOCUMENTS,
+        pdf_of_object_streams_decoded_again(streams),
+        &Settings::unbounded(ObjectKind::Pdf),
+    )?;
+    let walked = bounded;
+
+    assert!(
+        !unbounded.named(Limit::RegeneratedReadingMemory)
+            && walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= room + PDF_STREAM_DECODING_HELD_BYTES + WORKING_STATE_BYTES
+            && walked.most_held_at_once + 16 * MEBIBYTE < unbounded.most_held_at_once,
+        "{} bytes held at once within the allowance, {} without one, for {streams} object streams",
+        walked.most_held_at_once,
+        unbounded.most_held_at_once
     );
     Ok(())
 }

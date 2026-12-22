@@ -169,6 +169,11 @@ pub enum SettingId {
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
+    WalkEntries,
+    WalkOneFilesystem,
+    WalkFollowFileLinks,
+    WalkFollowDirectoryLinks,
+    WalkExclude,
     SpillDirectory,
     SpillSpace,
     SpillMode,
@@ -286,6 +291,8 @@ fn environment_word(word: &str) -> String {
 
 pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
+pub const DEFAULT_WALK_ENTRIES: u64 = 10_000_000;
+
 const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
@@ -296,13 +303,13 @@ const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most 
 
 const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
 
-const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`, the walk state a format holds there while what it extracts is scanned, at most about 36 MiB, which a PDF's table of 64Ki objects and chain of 64 filters reach, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.regenerated-reading`, `memory.signature-trust`, `memory.program-state`, `memory.picture` and `limits.extra-size`. Processor and disk: none";
+const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.regenerated-reading`, `memory.signature-trust`, `memory.program-state`, `memory.picture` and `limits.extra-size`. Processor and disk: none";
 
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 84] {
+pub fn settings_table() -> [Setting; 89] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -775,7 +782,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             },
-            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document. It also holds what a container keeps to find such content in itself: an OLE2 document's sector tables and chains, a bit for each directory entry its walk can reach, the entries and folders its walk keeps, each stream it keeps for its own findings or its VBA project, and a bit for each sector of a stream while its length is measured, a ZIP archive's list of members until they are extracted, and a mail message's plan of its parts until they are scanned. Sector tables and chains that do not fit are read again from the document each time they are needed instead of being kept; content whose reading does not fit, the streams of an OLE2 document past where its walk stops fitting, the members of a ZIP archive past those its list fits, and the parts of a mail message past those its plan fits, are not scanned, the limit is named and the scan is not wholly scanned",
+            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document. It also holds what a container keeps to find such content in itself: an OLE2 document's sector tables and chains, a bit for each directory entry its walk can reach, the entries and folders its walk keeps, each stream it keeps for its own findings or its VBA project, and a bit for each sector of a stream while its length is measured, a ZIP archive's list of members until they are extracted, a mail message's plan of its parts until they are scanned, a PDF's table of the objects it finds and list of its object streams for as long as it is scanned, and the readings a PDF object stream decoded again keeps between its objects. Sector tables and chains that do not fit are read again from the document each time they are needed instead of being kept, and a PDF object stream's reading that does not fit is decoded again from the stream's start for each read; content whose reading does not fit, the streams of an OLE2 document past where its walk stops fitting, the members of a ZIP archive past those its list fits, the parts of a mail message past those its plan fits, and the objects of a PDF past those its table and list fit, are not scanned, the limit is named and the scan is not wholly scanned",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to read content decoded again instead of kept",
                 sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`",
@@ -982,10 +989,10 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PICTURE),
             },
-            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows), with what its decoder holds beside it. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
+            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows) or its decoder gives no rows (a progressive JPEG, or a baseline one whose components arrive in separate scans), with what its decoder holds beside it. A baseline JPEG of one scan is decoded a row of its blocks at a time. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
             bound: Bound::Ceiling {
                 bounds: "the memory one picture's decoding holds",
-                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
+                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a baseline JPEG of one scan about 100 and three times its file, a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1009,10 +1016,8 @@ pub fn settings_table() -> [Setting; 84] {
             id: SettingId::MemoryBudget,
             scope: Scope::Memory,
             setting: "budget",
-            kind: Kind::Size {
-                default: Amount::Unbounded,
-            },
-            does: "The most memory all the scans one process runs at once may hold together. A scan is admitted, in arrival order, only once its peak memory fits what the scans already running leave of this amount; its peak is computed from its effective settings. Start refuses an amount below one scan's peak, and refuses any amount while a setting the peak counts is `unbounded`, since such a scan's peak is unbounded. At `unbounded`, scans are admitted by `threads.scans` alone.",
+            kind: Kind::MemoryBudget,
+            does: "The most memory all the scans one process runs at once may hold together. A scan is admitted, in arrival order, only once its peak memory fits what the scans already running leave of this amount; its peak is computed from its effective settings. Start refuses an amount below one scan's peak, and refuses any amount while a setting the peak counts is `unbounded`, since such a scan's peak is unbounded. At `unbounded`, scans are admitted by `threads.scans` alone. `auto`, the default, is resolved once at start, from the memory this process may use: the least of its control groups' limits and the machine's memory. It takes 7/8 of what remains of that memory after 64MiB for the ready process, and the eighth left over is for what one scan's peak does not count, such as the image pages a scan touches. It is never less than one scan's peak, so scans then run one at a time, and it is `unbounded` while that peak is. Where it is raised to one scan's peak past 7/8 of that memory, `debar settings` and `debar scan` warn, naming the peak and the memory. `debar settings` prints the bytes it resolved to and where they came from. If that memory cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason.",
             bound: Bound::Ceiling {
                 bounds: "the peak memory of all the scans one process runs at once",
                 sizing: SCAN_PEAK_SIZING,
@@ -1069,7 +1074,66 @@ pub fn settings_table() -> [Setting; 84] {
             does: "How many levels of directories below a path named `debar scan` walks into; a directory deeper than this is not walked, and gets an error record naming this setting.",
             bound: Bound::Ceiling {
                 bounds: "the directories a walk holds open at once, one for each level",
-                sizing: "each level holds two open file descriptors and a directory buffer of a few KiB",
+                sizing: "each level holds two open file descriptors and a directory buffer of 32KiB",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkEntries,
+            scope: Scope::Walk,
+            setting: "entries",
+            kind: Kind::Count {
+                unit: "entries",
+                default: Amount::Bounded(DEFAULT_WALK_ENTRIES),
+            },
+            does: "The most directory entries one walk lists, counting every entry of every directory it reads, skipped ones included; once it has, each directory it is inside and each path named and not yet walked gets an error record naming this setting, and the walk ends.",
+            bound: Bound::Ceiling {
+                bounds: "the entries one walk lists, so no directory holding millions of entries, and no tree of them, keeps a walk going without end",
+                sizing: "each entry costs a few system calls, and a record when it is skipped; memory does not grow with it, as a walk holds one entry of each open directory at a time",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkOneFilesystem,
+            scope: Scope::Walk,
+            setting: "one-filesystem",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk stays on the filesystem of the path named; when true, a file or directory on another filesystem, such as one mounted inside the tree, is neither opened nor entered, and gets a skipped record with the reason `other-filesystem`. A filesystem is told apart by the device number the system reports for it, so each btrfs subvolume counts as a filesystem of its own, and a FUSE or overlay filesystem can report numbers that mislead it.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowFileLinks,
+            scope: Scope::Walk,
+            setting: "follow-file-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a file, and scans that file under the link's path; when false, the link gets a skipped record with the reason `link`. A link named on the command line is always followed. A confined scan reads the file only where it lies beneath a path named or in the image's directory, and gives the link an error record otherwise; name the file's own path too to scan it. Leave this false for a tree others can write in: a link there chooses which file is scanned, any this user may read when unconfined.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowDirectoryLinks,
+            scope: Scope::Walk,
+            setting: "follow-directory-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a directory, and walks it under the link's path; when false, the link gets a skipped record with the reason `link`. A directory the walk is already inside, reached through a link or a bind mount, is never entered again, and gets a skipped record with the reason `loop`. A link named on the command line is always followed. A confined scan reads the directory only where it lies beneath a path named or in the image's directory, and gives the link an error record otherwise; name the directory's own path too to scan it. Leave this false for a tree others can write in: a link there chooses which directory is scanned, any this user may read when unconfined.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkExclude,
+            scope: Scope::Walk,
+            setting: "exclude",
+            kind: Kind::ExcludedPaths,
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            bound: Bound::Ceiling {
+                bounds: "the paths a walk reaches",
+                sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1081,7 +1145,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Directory {
                 default: DEFAULT_SPILL_DIRECTORY,
             },
-            does: "The directory in which Debar makes its private spill directory, under a random name only this user may enter, for the produced bytes a scan cannot hold in memory. Nothing is made there until a scan first spills. `/var/tmp` is kept on disk, where `/tmp` is often memory.",
+            does: "The directory in which Debar makes its private spill directory, under a random name only this user may enter, for the produced bytes a scan cannot hold in memory. `debar scan` makes it before it confines itself, so that a confined scan can spill; elsewhere nothing is made there until a scan first spills. A walk over a path that holds it passes it over. `/var/tmp` is kept on disk, where `/tmp` is often memory.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the bytes scans spill",
                 sizing: "that filesystem needs room for what scans spill at once; where it is kept in memory, the spill is memory beside the scans' own",
@@ -1094,10 +1158,10 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Spill,
             setting: "space",
             kind: Kind::SpillSpace,
-            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, so it never refuses content. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled.",
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the scans `threads.scans` runs at once, in whole steps. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can take `threads.scans` times it together.",
             bound: Bound::Ceiling {
                 bounds: "the disk one scan's spill takes",
-                sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
+                sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; each scan running at once has its own, so the disk for all of them is `threads.scans` times it; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1120,7 +1184,7 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Spill,
             setting: "check-at-start",
             kind: Kind::Switch { default: false },
-            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1147,7 +1211,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Directory {
                 default: DEFAULT_UPDATE_DIRECTORY,
             },
-            does: "Where `debar update` keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other.",
+            does: "Where `debar update` keeps each generation (an image with the verified databases and the own databases it was built from) and its lock. It must be owned by this user and writable by no other. A generation built without a container the current image records (a database the source no longer serves, or an own container taken out of `update.own-databases`) is refused by every running scanner, and so is each later image, until the scanner is restarted.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem holding every generation",
                 sizing: "each generation holds its image and the databases that changed; an update refuses to start without room for its downloads and for the image and account it compiles, each as large as `update.image-size`",
@@ -1160,7 +1224,7 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Update,
             setting: "own-databases",
             kind: Kind::OptionalDirectory,
-            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other.",
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database's place in the comparison.",
             bound: Bound::Ceiling {
                 bounds: "the operator's own files compiled into each image",
                 sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",
@@ -1367,7 +1431,7 @@ pub fn settings_table() -> [Setting; 84] {
                 unit: "generations",
                 default: DEFAULT_KEEP_PREVIOUS,
             },
-            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update, restarting its scanners, which never move back to older or fewer databases on their own; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
@@ -1444,7 +1508,7 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Confinement,
             setting: "required",
             kind: Kind::Switch { default: true },
-            does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off. `debar scan` confines itself once its image is mapped, so it can start no program, open no socket and reach no file but those under the image's directory and the paths named, read only, and its own private directory in `spill.directory`, and refuses to start where the system lacks the filters (Landlock and seccomp on Linux; every other system lacks them), since a parser a crafted file exploits could otherwise reach anything this user can. `debar update` refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, each runs unconfined: the scan writes a log line naming what the system lacks and each result says `unconfined`, and the update says the compile ran unconfined.",
+            does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off. `debar scan` confines itself once its image is mapped, so it can start no program, open no socket and reach no file but those under the image's directory and the paths named, read only, and its own private directory in `spill.directory`, takes no lock on a file, and refuses to start where the system lacks the filters (Landlock and seccomp on Linux; every other system lacks them), since a parser a crafted file exploits could otherwise reach anything this user can. `debar update` refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, each still confines itself wherever the system can, and goes on only where it cannot confine itself whole: there the scan writes a log line naming what the system lacks and each result says `unconfined`, and the update says the compile ran unconfined.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1456,10 +1520,10 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Directory {
                 default: DEFAULT_IMAGE_COPY_DIRECTORY,
             },
-            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it. Two settings map an image in place instead, each on the operator's word: `image.map-overlay-in-place` for an image on overlay, and `image.shared-folder-written-only-by-updater` for one on NFS, CephFS or Lustre.",
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it. Two settings map an image in place instead, each on the operator's word: `image.map-overlay-in-place` for an image on overlay, and `image.shared-folder-written-only-by-updater` for one on NFS, CephFS or Lustre. It may be the same directory as `spill.directory`, as by default: a confined `debar scan` writes nothing there but its own private spill directory, so it takes no newer image that would need a copy and keeps scanning with the image in use.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
-                sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+                sizing: "that filesystem needs room for two copies of the image for each Debar process using one: the copy in use, and the copy of a newer image taken while scans still hold the older one; an image on a listed filesystem is never copied",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1475,7 +1539,7 @@ pub fn settings_table() -> [Setting; 84] {
             does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
-                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
+                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, twice that while it takes a newer image and scans still hold the older one, and copying takes time in proportion to the image's size",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1497,7 +1561,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS),
             },
-            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
+            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. It refuses, and reports, a newer image recording any database at a lower version than the image in use records it, or leaving out a database the image in use records, so a running scanner never moves back to older or fewer signatures; restart it to use such an image on purpose. A scan takes its image only once it holds the file it scans, a stream once it has received all of it, and lets it go when it gives its result, so a client sending a stream slowly or not at all never keeps an older image in use. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
             bound: Bound::Ceiling {
                 bounds: "how long a running scanner goes on with an older image after a newer one is published",
                 sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",
@@ -1510,7 +1574,7 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Image,
             setting: "shared-folder-written-only-by-updater",
             kind: Kind::Switch { default: false },
-            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, CephFS or Lustre; an image on SMB is still copied, since its permission bits may come from the mount's options and not the server) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`. Since users differ between hosts, the image's owner need not be the scanner's user, but must own the image's folder, which must give no other user or group write permission; the image must still give no one write permission. As on any filesystem, its header and section directory are checked against their checksum as it is opened, and every section was checked against its own by `debar update` before it was published. Debar refuses to start unless `image.check-interval` is at most a tenth of `update.keep-replaced-images-for`, and a scanner whose newer image is refused moves the image it uses to a private copy in `image.copy-directory`. While the network or its server is out, a scan reading the image waits, or on a soft mount ends with a bus error. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
+            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, CephFS or Lustre; an image on SMB is still copied, since its permission bits may come from the mount's options and not the server) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`. Since users differ between hosts, the image's owner need not be the scanner's user, but must own the image's folder, which must give no other user or group write permission; the image must still give no one write permission. As on any filesystem, its header and section directory are checked against their checksum as it is opened, and every section was checked against its own by `debar update` before it was published. Debar refuses to start unless `image.check-interval` is at most a tenth of `update.keep-replaced-images-for`, and a scanner whose newer image is refused moves the image it uses to a private copy in `image.copy-directory`. A refused rollback, such as an older or smaller image put back at `image.path`, so leaves each running scanner on its own private copy until it is restarted. While the network or its server is out, a scan reading the image waits, or on a soft mount ends with a bus error. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

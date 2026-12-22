@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
+use crate::ole2::findings::LISTED_WORKBOOK_NAME;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
@@ -32,11 +33,13 @@ pub struct Folders {
 pub enum FolderOutput {
     Stream(StreamChain),
     ProjectText { dir: StreamChain, folder: FolderId },
+    Workbook(StreamChain),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FolderSteps {
     pub projects_are_read: bool,
+    pub workbooks_are_listed: bool,
     pub streams_are_scanned: bool,
 }
 
@@ -165,6 +168,8 @@ enum Task {
     Process(FolderId),
     Projects(FolderId),
     Project { dir: StreamChain, folder: FolderId },
+    Workbooks(FolderId),
+    Workbook(StreamChain),
     Scan { folder: FolderId, item: usize },
 }
 
@@ -200,6 +205,9 @@ impl Iterator for FolderScan {
                     if self.steps.streams_are_scanned {
                         self.tasks.push(Task::Scan { folder, item: 0 });
                     }
+                    if self.steps.workbooks_are_listed {
+                        self.tasks.push(Task::Workbooks(folder));
+                    }
                     if self.steps.projects_are_read {
                         self.tasks.push(Task::Projects(folder));
                     }
@@ -215,6 +223,11 @@ impl Iterator for FolderScan {
                 Task::Project { dir, folder } => {
                     return Some(FolderOutput::ProjectText { dir, folder });
                 }
+                Task::Workbooks(folder) => {
+                    let workbooks = self.streams_named(folder, LISTED_WORKBOOK_NAME);
+                    self.tasks.extend(workbooks.into_iter().map(Task::Workbook));
+                }
+                Task::Workbook(chain) => return Some(FolderOutput::Workbook(chain)),
                 Task::Scan { folder, item } => {
                     let Some(found) = self.folders.items_of(folder).get(item) else {
                         continue;

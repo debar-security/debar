@@ -18,7 +18,7 @@ mod pictures;
 mod tiffs;
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::zip_archive::{Member, zip_archive};
@@ -89,7 +89,10 @@ fn signature_for(fingerprint: &str) -> String {
     format!("Test.Fingerprint.{fingerprint}.UNOFFICIAL")
 }
 
-fn databases_with(test: &str, fingerprints: Option<&str>) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    fingerprints: Option<&str>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -102,7 +105,7 @@ fn databases_with(test: &str, fingerprints: Option<&str>) -> (PathBuf, CompiledI
     (directory, compiled)
 }
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, Some(&fingerprint_signatures(5)))
 }
 
@@ -843,12 +846,16 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
 }
 
 #[test]
-fn a_baseline_jpeg_of_one_scan_holds_memory_for_its_picture_not_its_coefficients() {
+fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture() {
     const REQUIREMENT: &str =
-        "A Baseline JPEG Of One Scan Holds Memory For Its Picture, Not Its Coefficients";
-    const MEMORY: &str = "--memory.picture=7MiB";
-    let grey = jpegs::grey(2048, 2048);
-    let colour = jpegs::colour(1024, 1024, (1, 1));
+        "A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture";
+    const MEMORY: &str = "--memory.picture=12MiB";
+    const MEMORY_BYTES: usize = 12 << 20;
+    let grey = jpegs::grey(4096, 4096);
+    let colour = jpegs::colour(2560, 2048, (2, 2));
+    let four_components = jpegs::four_components(2560, 2048, Some(2));
+    const { assert!(4096 * 4096 > MEMORY_BYTES) };
+    const { assert!(2560 * 2048 * 3 > MEMORY_BYTES) };
     let (directory, compiled) = databases("picture-fingerprint-jpeg-scans");
     for (name, one_scan, held) in [
         (
@@ -860,6 +867,23 @@ fn a_baseline_jpeg_of_one_scan_holds_memory_for_its_picture_not_its_coefficients
             "colour, a scan for each component",
             colour.encoded(),
             colour.clone().scan_per_component().encoded(),
+        ),
+        (
+            "four components, progressive",
+            four_components.encoded(),
+            four_components.clone().progressive(0).encoded(),
+        ),
+        (
+            "grey at the reference's bound, progressive",
+            jpegs::grey(23_000, 23_000).headers_only(),
+            jpegs::grey(23_000, 23_000).progressive(0).headers_only(),
+        ),
+        (
+            "colour at the reference's bound, a scan for each component",
+            jpegs::colour(13_000, 13_000, (2, 2)).headers_only(),
+            jpegs::colour(13_000, 13_000, (2, 2))
+                .scan_per_component()
+                .headers_only(),
         ),
     ] {
         let fingerprinted = native(&compiled.image, &directory, &one_scan, &[MEMORY]);
@@ -1062,7 +1086,7 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
 fn decoding_a_picture_never_costs_more_than_it_is_charged() {
     const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
     let (directory, fingerprinting) = databases("picture-fingerprint-cost");
-    let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
+    let (_scratch, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
     let mut overspent = Vec::new();
     for (name, file) in cost_cases() {
         let input = directory.join("cost-input");

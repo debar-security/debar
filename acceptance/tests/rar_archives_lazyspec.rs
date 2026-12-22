@@ -25,7 +25,7 @@ mod rar5_compression;
 mod rar_archive;
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::produced_bytes::seen_by_signatures_with;
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
@@ -65,11 +65,14 @@ const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
 const MARKER_LENGTH: usize = 7;
 const THE_LAST_MARKER_START_READ: usize = 2_097_136;
 
-fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    container_signatures: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_holding(test, container_signatures, &[])
 }
 
-fn databases_trusting(test: &str, trusted: &[u8]) -> (PathBuf, CompiledImage) {
+fn databases_trusting(test: &str, trusted: &[u8]) -> (acceptance::ScratchDirectory, CompiledImage) {
     let false_positive = format!(
         "{}:{}:Test.Trusted\n",
         lowercase_hex(&Md5::digest(trusted)),
@@ -82,7 +85,7 @@ fn databases_holding(
     test: &str,
     container_signatures: &str,
     more: &[(&str, &str)],
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

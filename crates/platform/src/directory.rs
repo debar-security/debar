@@ -1,11 +1,11 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions, ReadDir};
+use std::fs::Metadata;
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use crate::directory_descriptor::DirectoryDescriptor;
+use crate::directory_descriptor::{DirectoryDescriptor, reopened_for_reading};
+use crate::directory_listing::DirectoryListing;
 use crate::filesystem::FileIdentity;
 
 pub struct Directory {
@@ -54,7 +54,7 @@ pub enum OpenEntryError {
 
 pub struct Entries<'directory> {
     directory: &'directory Directory,
-    names: ReadDir,
+    names: DirectoryListing,
 }
 
 impl Directory {
@@ -70,7 +70,7 @@ impl Directory {
     }
 
     pub fn entries(&self) -> io::Result<Entries<'_>> {
-        let names = std::fs::read_dir(self.descriptor.through_proc())?;
+        let names = self.descriptor.listing()?;
         Ok(Entries {
             directory: self,
             names,
@@ -131,18 +131,11 @@ impl Iterator for Entries<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let name = match self.names.next()? {
-            Ok(entry) => entry.file_name(),
+            Ok(name) => name,
             Err(reason) => return Some(Err(reason)),
         };
         Some(self.directory.entry_named(name))
     }
-}
-
-fn reopened_for_reading(place: &File) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(format!("/proc/self/fd/{}", place.as_raw_fd()))
 }
 
 fn kind_of(metadata: &Metadata) -> EntryKind {

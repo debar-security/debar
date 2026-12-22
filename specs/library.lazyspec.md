@@ -79,6 +79,8 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A listed entry is opened only while what has its name has the file identity it was listed with; a file, directory, pipe or device put in its place since is refused without being opened for reading.
 - An entry that is not a regular file when it is opened as a file, or not a directory when it is opened as a directory, is refused without being opened for reading, whatever kind it was listed as.
 - A file opened through the gate gets the result its path gets when handed in opened.
+- A file identity names the filesystem it is on, so a program walking with the gate can keep to the filesystem of the directory it started from.
+- Entries are listed one at a time without `/proc`, so a directory of any size is listed holding one entry; how many entries a walk takes is the program's to bound.
 
 ## Every debar Command Is Built On The Library Alone
 

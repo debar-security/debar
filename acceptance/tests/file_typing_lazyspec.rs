@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report, compile, detections, lowercase_hex, official_image,
@@ -20,7 +20,10 @@ const FILE_TYPES: &str = "\
 1:*:255044462d??2e:PDF:CL_TYPE_ANY:CL_TYPE_PDF:55
 ";
 
-fn databases_with(test: &str, files: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    files: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

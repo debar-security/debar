@@ -242,6 +242,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             Some(not_built("zip-member-compression-method"))
         }
         Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
+        Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
+            Some(not_built("excel-4-macro-sheet"))
+        }
         Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
         Fact::Unsupported(Unsupported::CompressedFlashFile) => {
             Some(not_built("compressed-flash-file"))
@@ -275,8 +278,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
-        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(not_built("excel-4-macro-sheet")),
-        Fact::Macros(MacroLanguage::VisualBasic)
+        Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
         | Fact::DocumentAction(_)
