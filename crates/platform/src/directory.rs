@@ -1,11 +1,10 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions, ReadDir};
+use std::fs::{Metadata, ReadDir};
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use crate::directory_descriptor::DirectoryDescriptor;
+use crate::directory_descriptor::{DirectoryDescriptor, reopened_for_reading};
 use crate::filesystem::FileIdentity;
 
 pub struct Directory {
@@ -136,13 +135,6 @@ impl Iterator for Entries<'_> {
         };
         Some(self.directory.entry_named(name))
     }
-}
-
-fn reopened_for_reading(place: &File) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(format!("/proc/self/fd/{}", place.as_raw_fd()))
 }
 
 fn kind_of(metadata: &Metadata) -> EntryKind {

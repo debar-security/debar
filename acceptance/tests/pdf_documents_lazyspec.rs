@@ -5,12 +5,13 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
+    native_verdict, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -30,7 +31,7 @@ const CONTAINED_BODY: &[u8] = b"CONTAINEDBODY";
 const CONTAINED_TEXT: &[u8] = b"contained text";
 const OBFUSCATED_NAME: &str = "Heuristics.PDF.ObfuscatedNameObject";
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -626,5 +627,80 @@ fn without_a_trailer_read_nothing_is_deciphered(
             decoded_found,
             "{requirement}: {stored:?} with no %%EOF"
         );
+    }
+}
+
+#[test]
+fn an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_little_is_held() {
+    const MEMBERS: usize = 12;
+    const LINES_OF_A_MEMBER: usize = 10_000;
+    let directory = scratch_directory("pdf-encrypted-read-again").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut members = String::new();
+    let mut offsets = String::new();
+    let mut hashes = String::new();
+    for member in 0..MEMBERS {
+        let padding: String = (0..LINES_OF_A_MEMBER).fold(String::new(), |mut lines, line| {
+            write!(lines, "{member} {line};").unwrap();
+            lines
+        });
+        let body = format!("<</OpenAction [{} 0 R] /Note ({padding})>>\n", 500 + member);
+        write!(offsets, "{} {} ", 1_000 + member, members.len()).unwrap();
+        writeln!(
+            hashes,
+            "{}:{}:Test.Member{member:02}",
+            sha256(body.as_bytes()),
+            body.len()
+        )
+        .unwrap();
+        members.push_str(&body);
+    }
+    write!(offsets, "{} {} ", 1_000 + MEMBERS, members.len()).unwrap();
+    members.push_str("<</Type /Filler>>");
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("members.hsb"), hashes.as_bytes()).unwrap();
+    let image = compile(&databases, &directory, "loose").unwrap().image;
+    let every_member: Vec<String> = (0..MEMBERS)
+        .map(|member| format!("Test.Member{member:02}.UNOFFICIAL"))
+        .collect();
+    let plain = format!("{offsets}{members}").into_bytes();
+    let unfiltered = format!("/Type/ObjStm /N {} /First {}", MEMBERS + 1, offsets.len());
+    let partly_decoded = format!("{unfiltered} /Filter [/FlateDecode /JPXDecode]");
+    let flated = zlib(&plain);
+    let input = directory.join("input.pdf");
+
+    for handler in [
+        Handler::Rc4OfRevision3,
+        Handler::AesOfRevision4,
+        Handler::AesOfRevision6,
+    ] {
+        for (dictionary, data) in [(&unfiltered, &plain), (&partly_decoded, &flated)] {
+            let pdf = encrypted_pdf(handler, b"", &[Part::Stream { dictionary, data }]);
+            write_file(&input, &pdf).unwrap();
+            for (produced, reading) in [("unbounded", "unbounded"), ("0B", "64KiB")] {
+                let scanned = native_scan(
+                    &image,
+                    &[
+                        "--matching.every-match=true",
+                        &format!("--memory.produced-bytes={produced}"),
+                        &format!("--memory.regenerated-reading={reading}"),
+                    ],
+                    &input,
+                )
+                .unwrap();
+                let mut found: Vec<String> = scanned["detections"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|detection| detection["name"].as_str().unwrap().to_owned())
+                    .collect();
+                found.sort();
+                assert_eq!(
+                    found, every_member,
+                    "{handler:?}, {dictionary}, holding {produced} and {reading}: {scanned}"
+                );
+            }
+        }
     }
 }

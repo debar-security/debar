@@ -5,7 +5,7 @@ use crate::pdf::ciphers::{Decryption, Method};
 use crate::pdf::file_key::{KeyMaterial, Revision, file_key_of_the_empty_password};
 use crate::pdf::objects::{ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::string_values::string_value;
+use crate::pdf::string_values::{StringStart, string_start};
 use crate::pdf::tokens::{dictionary_int, dictionary_value, is_c_space, is_digit, read_count};
 
 const TRAILER_WINDOW: u64 = 2048;
@@ -35,6 +35,8 @@ const MOST_RC4_KEY_BITS: i32 = 128;
 const BITS_PER_BYTE: i32 = 8;
 const HASHES_BYTES_BEFORE_REVISION_5: usize = 32;
 const HASHES_BYTES_FROM_REVISION_5: usize = 48;
+const WRAPPED_KEY_BYTES: usize = 32;
+const NAME_BYTES_SEARCHED_FOR: u64 = 128;
 
 pub fn decryption<T: Searchable + ?Sized>(
     document: &T,
@@ -54,7 +56,14 @@ pub fn decryption<T: Searchable + ?Sized>(
     let Some(encrypt_id) = encrypt_reference(trailer_window, 0, window_end) else {
         return Ok(None);
     };
-    let Some(document_id) = string_value(trailer_window, 0, window_end, DOCUMENT_ID_KEY) else {
+    let Some(document_id) = string_start(
+        trailer_window,
+        0,
+        window_end,
+        DOCUMENT_ID_KEY,
+        trailer_window.len(),
+    )
+    .map(|id| id.bytes) else {
         return Ok(None);
     };
     let Some(handler) = table
@@ -228,14 +237,14 @@ impl Dictionary {
             }
             Revision::Five | Revision::Six => HASHES_BYTES_FROM_REVISION_5,
         };
-        let owner = hashes(self.string(document, OWNER_KEY)?, hashes_bytes)?;
-        let user = hashes(self.string(document, USER_KEY)?, hashes_bytes)?;
+        let owner = self.hashes(document, OWNER_KEY, hashes_bytes)?;
+        let user = self.hashes(document, USER_KEY, hashes_bytes)?;
         let wrapped_keys_read = matches!(revision, Revision::Five | Revision::Six);
         let owner_key = wrapped_keys_read
-            .then(|| self.string(document, OWNER_KEY_WRAPPED_KEY))
+            .then(|| self.wrapped_key(document, OWNER_KEY_WRAPPED_KEY))
             .flatten();
         let user_key = wrapped_keys_read
-            .then(|| self.string(document, USER_KEY_WRAPPED_KEY))
+            .then(|| self.wrapped_key(document, USER_KEY_WRAPPED_KEY))
             .flatten();
         Some(HandlerFields {
             revision,
@@ -296,11 +305,34 @@ impl Dictionary {
         !holds_at(document, value.at, FALSE)
     }
 
-    fn string<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Vec<u8>> {
-        string_value(document, self.start, self.length(), key)
+    fn string<T: Searchable + ?Sized>(
+        &self,
+        document: &T,
+        key: &[u8],
+        kept: usize,
+    ) -> Option<StringStart> {
+        string_start(document, self.start, self.length(), key, kept)
     }
 
-    fn name<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Vec<u8>> {
+    fn hashes<T: Searchable + ?Sized>(
+        &self,
+        document: &T,
+        key: &[u8],
+        wanted: usize,
+    ) -> Option<Vec<u8>> {
+        self.string(document, key, wanted)
+            .filter(|value| value.bytes.len() == wanted && value.only_zeros_follow)
+            .map(|value| value.bytes)
+    }
+
+    fn wrapped_key<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Vec<u8>> {
+        let whole = u64::try_from(WRAPPED_KEY_BYTES).ok()?;
+        self.string(document, key, WRAPPED_KEY_BYTES)
+            .filter(|value| value.length == whole)
+            .map(|value| value.bytes)
+    }
+
+    fn name<T: Searchable + ?Sized>(&self, document: &T, key: &[u8]) -> Option<Name> {
         name_value(document, self.start, self.end, key)
     }
 
@@ -308,7 +340,9 @@ impl Dictionary {
         let Some(name) = self.name(document, key) else {
             return Method::Identity;
         };
-        if name == IDENTITY_FILTER {
+        if name.length == Searchable::length(IDENTITY_FILTER)
+            && holds_at(document, name.at, IDENTITY_FILTER)
+        {
             return Method::Identity;
         }
         let Some(filters) = dictionary_value(
@@ -319,17 +353,17 @@ impl Dictionary {
         ) else {
             return Method::Identity;
         };
-        let Some(named) = document.find(&name, filters.at, self.end) else {
+        let Some(named) = name.found_again(document, filters.at, self.end) else {
             return Method::Identity;
         };
         let Some(method) = name_value(document, named, self.end, CRYPT_FILTER_METHOD_KEY) else {
             return Method::Refused;
         };
-        if method.starts_with(b"V2") {
+        if method.starts_with(document, b"V2") {
             Method::Rc4
-        } else if method.starts_with(b"AESV2") {
+        } else if method.starts_with(document, b"AESV2") {
             Method::AesWithAnObjectKey
-        } else if method.starts_with(b"AESV3") {
+        } else if method.starts_with(document, b"AESV3") {
             Method::AesWithTheFileKey
         } else {
             Method::Refused
@@ -337,12 +371,45 @@ impl Dictionary {
     }
 }
 
-fn hashes(mut value: Vec<u8>, wanted: usize) -> Option<Vec<u8>> {
-    if value.len() < wanted || value.get(wanted..)?.iter().any(|byte| *byte != 0) {
-        return None;
+struct Name {
+    at: u64,
+    length: u64,
+}
+
+impl Name {
+    fn starts_with<T: Searchable + ?Sized>(&self, document: &T, wanted: &[u8]) -> bool {
+        self.length >= Searchable::length(wanted) && holds_at(document, self.at, wanted)
     }
-    value.truncate(wanted);
-    Some(value)
+
+    fn found_again<T: Searchable + ?Sized>(
+        &self,
+        document: &T,
+        from: u64,
+        end: u64,
+    ) -> Option<u64> {
+        let mut start = Vec::new();
+        document.copy(
+            self.at,
+            self.length.min(NAME_BYTES_SEARCHED_FOR),
+            &mut start,
+        );
+        let mut at = from;
+        while let Some(found) = document.find(&start, at, end) {
+            if found.saturating_add(self.length) > end {
+                return None;
+            }
+            let the_rest_is_there =
+                (Searchable::length(start.as_slice())..self.length).all(|within| {
+                    let named = document.byte(self.at.saturating_add(within));
+                    named.is_some() && named == document.byte(found.saturating_add(within))
+                });
+            if the_rest_is_there {
+                return Some(found);
+            }
+            at = found.saturating_add(1);
+        }
+        None
+    }
 }
 
 fn name_value<T: Searchable + ?Sized>(
@@ -350,7 +417,7 @@ fn name_value<T: Searchable + ?Sized>(
     from: u64,
     end: u64,
     key: &[u8],
-) -> Option<Vec<u8>> {
+) -> Option<Name> {
     let value = dictionary_value(
         document,
         from,
@@ -360,17 +427,15 @@ fn name_value<T: Searchable + ?Sized>(
     if document.byte(value.at)? != b'/' {
         return None;
     }
-    let mut name = Vec::new();
-    let mut at = value.at.saturating_add(1);
-    while at < end {
-        let byte = document.byte(at)?;
-        if ends_a_name(byte) {
-            break;
-        }
-        name.push(byte);
+    let start = value.at.saturating_add(1);
+    let mut at = start;
+    while at < end && !ends_a_name(document.byte(at)?) {
         at = at.saturating_add(1);
     }
-    Some(name)
+    Some(Name {
+        at: start,
+        length: at.saturating_sub(start),
+    })
 }
 
 const fn ends_a_name(byte: u8) -> bool {

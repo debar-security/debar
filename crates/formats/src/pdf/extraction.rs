@@ -119,31 +119,8 @@ impl<'o> Extraction<'_, 'o> {
                 Extracted::Nothing
             }
             Content::Raw => {
-                if let Some(layout) = layout
-                    && window.is_deciphered()
-                {
-                    let deciphered = deciphered_length(&window)?;
-                    self.streams.add_decoded_again(
-                        DecodedAgain::new(window.clone(), &[], deciphered),
-                        layout,
-                        &mut FoundObjects {
-                            table: self.table,
-                            signs: self.signs,
-                            work: context.work(),
-                        },
-                    )?;
-                } else if let Some(layout) = layout {
-                    self.streams.add_in_the_document(
-                        self.document.object(),
-                        window.offset,
-                        window.length,
-                        layout,
-                        &mut FoundObjects {
-                            table: self.table,
-                            signs: self.signs,
-                            work: context.work(),
-                        },
-                    )?;
+                if let Some(layout) = layout {
+                    self.raw_object_stream(&window, layout, context)?;
                 }
                 if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
@@ -187,6 +164,41 @@ impl<'o> Extraction<'_, 'o> {
         })
     }
 
+    fn raw_object_stream(
+        &mut self,
+        window: &StreamWindow<'o>,
+        layout: ObjectStreamLayout,
+        context: &ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let mut found = FoundObjects {
+            table: self.table,
+            signs: self.signs,
+            work: context.work(),
+        };
+        if window.is_deciphered() {
+            let deciphered = deciphered_length(window)?;
+            self.streams.add_decoded_again(
+                DecodedAgain::new(
+                    window.clone(),
+                    &[],
+                    deciphered,
+                    context.regenerated_reading(),
+                ),
+                layout,
+                &mut found,
+            )?;
+        } else {
+            self.streams.add_in_the_document(
+                self.document.object(),
+                window.offset,
+                window.length,
+                layout,
+                &mut found,
+            )?;
+        }
+        Ok(())
+    }
+
     fn object_stream_decoded(
         &mut self,
         decoded: &DecodedObjectStream<'_, 'o>,
@@ -215,6 +227,7 @@ impl<'o> Extraction<'_, 'o> {
                         decoded.window.clone(),
                         decoded.through_filters,
                         decoded.length,
+                        context.regenerated_reading(),
                     ),
                     decoded.layout,
                     &mut found,

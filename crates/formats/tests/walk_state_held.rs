@@ -8,12 +8,18 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError,
-    StoreFault, ZIP_ARCHIVES,
+    OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartRole,
+    ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+
+#[path = "../../../acceptance/tests/builders/encrypted_pdf.rs"]
+#[allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing)]
+mod encrypted_pdf;
+
+use encrypted_pdf::{Handler, Part, encrypted_pdf};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -164,6 +170,11 @@ fn walked(
     let held = ProducedBytesHeld::default();
     let object = Object::held(file, settings.work.clone());
     let work_before = settings.work.spent();
+    let raising_what_is_held_to_the_most_held_so_far = Vec::<u8>::with_capacity(
+        ALLOCATOR
+            .max_allocated()
+            .saturating_sub(ALLOCATOR.allocated()),
+    );
     let before = ALLOCATOR.allocated();
     let mut refusals = Vec::new();
     let mut opening = settings.context(&held);
@@ -192,8 +203,10 @@ fn walked(
         }
     }
     drop(parts);
+    let most_held_at_once = ALLOCATOR.max_allocated().saturating_sub(before);
+    drop(raising_what_is_held_to_the_most_held_so_far);
     Ok(Walked {
-        most_held_at_once: ALLOCATOR.max_allocated().saturating_sub(before),
+        most_held_at_once,
         outputs,
         views,
         parts: parts_scanned,
@@ -459,6 +472,231 @@ fn a_zip_whose_central_records_fit_the_regenerated_reading_memory_lists_every_me
     Ok(())
 }
 
+fn pdf_of_objects(objects: usize) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=objects {
+        pdf.extend_from_slice(format!("{number} 0 obj<</Filter[/AHx/AHx]>>endobj\n").as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+#[test]
+fn a_pdf_whose_object_table_does_not_fit_the_regenerated_reading_memory_names_it() -> Outcome {
+    let objects = 50_000;
+    let room = 64 * KIBIBYTE;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+
+    let walked = walked(&PDF_DOCUMENTS, pdf_of_objects(objects), &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= room + WORKING_STATE_BYTES,
+        "{} bytes held at once finding {objects} objects",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pdf_whose_object_table_fits_the_regenerated_reading_memory_names_no_limit() -> Outcome {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(64 * KIBIBYTE)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+
+    let walked = walked(&PDF_DOCUMENTS, pdf_of_objects(100), &settings)?;
+
+    assert!(
+        !walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    Ok(())
+}
+
+fn run_length_encoded(data: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for run in data.chunks(128) {
+        encoded.push(u8::try_from(run.len() - 1).unwrap_or(0));
+        encoded.extend_from_slice(run);
+    }
+    encoded.push(128);
+    encoded
+}
+
+fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let mut stream = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        stream = run_length_encoded(&stream);
+    }
+    let mut stream: Vec<u8> = stream
+        .iter()
+        .flat_map(|byte| format!("{byte:02X}").into_bytes())
+        .collect();
+    stream.push(b'>');
+    let filters = format!("/AHx{}", "/RL".repeat(62));
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=streams {
+        pdf.extend_from_slice(
+            format!(
+                "{number} 0 obj<</Type/ObjStm/N 1/First 4/Length {}/Filter[{filters}/JPXDecode]>>stream\n",
+                stream.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream endobj\n");
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+#[test]
+fn a_pdf_whose_object_streams_decoded_again_do_not_fit_the_regenerated_reading_memory_names_it()
+-> Outcome {
+    let streams = 20_000;
+    let room = MEBIBYTE;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+        ..Settings::unbounded(ObjectKind::Pdf)
+    };
+    let bounded = walked(
+        &PDF_DOCUMENTS,
+        pdf_of_object_streams_decoded_again(streams),
+        &settings,
+    )?;
+    let unbounded = walked(
+        &PDF_DOCUMENTS,
+        pdf_of_object_streams_decoded_again(streams),
+        &Settings::unbounded(ObjectKind::Pdf),
+    )?;
+    let walked = bounded;
+
+    assert!(
+        !unbounded.named(Limit::RegeneratedReadingMemory)
+            && walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= room + PDF_STREAM_DECODING_HELD_BYTES + WORKING_STATE_BYTES
+            && walked.most_held_at_once + 16 * MEBIBYTE < unbounded.most_held_at_once,
+        "{} bytes held at once within the allowance, {} without one, for {streams} object streams",
+        walked.most_held_at_once,
+        unbounded.most_held_at_once
+    );
+    Ok(())
+}
+
+const LARGE_STRING_BYTES: usize = 16 * MEBIBYTE;
+const EVERY_CIPHER: [Handler; 3] = [
+    Handler::Rc4OfRevision3,
+    Handler::AesOfRevision4,
+    Handler::AesOfRevision6,
+];
+
+#[test]
+fn an_encrypted_pdfs_script_is_deciphered_in_pieces_and_never_held_whole() -> Outcome {
+    let script = vec![b'x'; LARGE_STRING_BYTES];
+    for handler in EVERY_CIPHER {
+        for part in [Part::Script(&script), Part::LiteralScript(&script)] {
+            let pdf = encrypted_pdf(handler, b"", &[part]);
+
+            let walked = walked(&PDF_DOCUMENTS, pdf, &Settings::unbounded(ObjectKind::Pdf))?;
+
+            assert_eq!(walked.parts, 1, "{handler:?}");
+            assert!(
+                walked.most_held_at_once <= WORKING_STATE_BYTES + 256 * KIBIBYTE,
+                "{handler:?}: {} bytes held at once for a script of {LARGE_STRING_BYTES}",
+                walked.most_held_at_once
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_security_handlers_strings_and_names_are_never_held_whole() -> Outcome {
+    let zeros = "00".repeat(LARGE_STRING_BYTES);
+    let name = "N".repeat(LARGE_STRING_BYTES);
+    let hashes = "55".repeat(32);
+    for handler in [
+        format!("/R 3 /Length 128 /P -4 /O <{hashes}{zeros}> /U <{hashes}{zeros}>"),
+        format!(
+            "/R 6 /P -4 /O <{hashes}{hashes}> /U <{hashes}{hashes}> /OE <{zeros}> /UE <{zeros}>"
+        ),
+        format!(
+            "/R 4 /P -4 /O <{hashes}> /U <{hashes}> /StmF /{name} /CF <</{name} <</CFM /{name}>>>>"
+        ),
+    ] {
+        let mut pdf = b"%PDF-1.7\n1 0 obj\n<</Filter /Standard ".to_vec();
+        pdf.extend_from_slice(handler.as_bytes());
+        pdf.extend_from_slice(
+            b">>\nendobj\ntrailer\n<</Encrypt 1 0 R /ID [<41> <41>]>>\nstartxref\n0\n%%EOF\n",
+        );
+
+        let walked = walked(&PDF_DOCUMENTS, pdf, &Settings::unbounded(ObjectKind::Pdf))?;
+
+        assert!(
+            walked.most_held_at_once <= WORKING_STATE_BYTES + 256 * KIBIBYTE,
+            "{} bytes held at once for a handler of {LARGE_STRING_BYTES}-byte values",
+            walked.most_held_at_once
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_encrypted_pdfs_object_streams_decoded_again_hold_what_their_readings_are_counted_at()
+-> Outcome {
+    let room = MEBIBYTE;
+    let mut decoded = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        decoded = run_length_encoded(&decoded);
+    }
+    let mut stream: Vec<u8> = decoded
+        .iter()
+        .flat_map(|byte| format!("{byte:02X}").into_bytes())
+        .collect();
+    stream.push(b'>');
+    let dictionary = format!(
+        "/Type/ObjStm/N 1/First 4/Filter[/AHx{}/JPXDecode]",
+        "/RL".repeat(62)
+    );
+    for handler in EVERY_CIPHER {
+        let streams: Vec<Part<'_>> = (0..2_000)
+            .map(|_| Part::Stream {
+                dictionary: &dictionary,
+                data: &stream,
+            })
+            .collect();
+        let settings = Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+            ..Settings::unbounded(ObjectKind::Pdf)
+        };
+
+        let walked = walked(
+            &PDF_DOCUMENTS,
+            encrypted_pdf(handler, b"", &streams),
+            &settings,
+        )?;
+
+        assert!(
+            walked.most_held_at_once <= room + PDF_STREAM_DECODING_HELD_BYTES + WORKING_STATE_BYTES,
+            "{handler:?}: {} bytes held at once",
+            walked.most_held_at_once
+        );
+    }
+    Ok(())
+}
 const VBA_CHUNK_BYTES: usize = 4096;
 const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
 const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;

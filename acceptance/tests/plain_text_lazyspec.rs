@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -28,7 +28,7 @@ const LONGEST_TEXT_PART: usize = 16;
 const TEXT_PIECE: usize = 131_072 + LONGEST_TEXT_PART;
 const LARGEST_NORMALISED: usize = 20 * 1024 * 1024;
 
-fn databases(test: &str, extra: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn databases(test: &str, extra: &[(&str, &str)]) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

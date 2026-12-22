@@ -33,7 +33,7 @@ const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\n";
 const DEFAULT_LARGEST_FILE: usize = 100 * 1024 * 1024;
 
-fn loose_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn loose_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -115,7 +115,7 @@ const MOST_WORK_THE_TRIGGERS_ADD: u64 = 17 * 1024 * 1024;
 const LAST_BYTES: &[u8] = b"LASTBYTE";
 const LAST_BYTES_BODY: &str = "Test.Last:0:EOF-8:4c41535442595445\n";
 
-fn triggered_only_in_mail(test: &str) -> (PathBuf, CompiledImage) {
+fn triggered_only_in_mail(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -266,7 +266,7 @@ const TOP_LEVEL_BODY: &str = "Test.Top:0:0:706c61696e2074657874\n";
 const INSIDE_BODY: &str =
     "Test.Inside;Engine:51-255,Target:0,Container:CL_TYPE_TEXT_ASCII;0;415243484956454d41524b\n";
 
-fn nested_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn nested_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -504,7 +504,7 @@ fn at_most_one_limit_alert_is_reported_and_only_when_asked_for() {
 
 const OLE2_FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n";
 
-fn ole2_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn ole2_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -537,7 +537,7 @@ const MARKED_LENGTH: usize = 16 * 1024 * 1024;
 const SCAN_TIME_REACHED_IN_THE_MIDDLE: &str = "100";
 const BUSY_THREADS: usize = 8;
 
-fn marked_at_both_ends(test: &str) -> (PathBuf, CompiledImage, PathBuf) {
+fn marked_at_both_ends(test: &str) -> (acceptance::ScratchDirectory, CompiledImage, PathBuf) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -807,7 +807,7 @@ const MOST_CONTENT_HEADERS: usize = 1024;
 const MOST_CONTENT_TYPE_ARGUMENTS: usize = 255;
 const MOST_MIME_PARTS_KEPT: usize = 1024;
 
-fn every_kind_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn every_kind_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1247,7 +1247,10 @@ const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_READ_FOR_A_WORK_UNIT: u64 = 1024;
 const ONE_MILLISECOND_OF_WORK: &str = "1";
 
-fn gzip_databases(test: &str, hashes: Option<String>) -> (PathBuf, CompiledImage) {
+fn gzip_databases(
+    test: &str,
+    hashes: Option<String>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1270,7 +1273,10 @@ fn empty_stored_blocks(length: usize) -> Vec<u8> {
     data
 }
 
-fn pdf_with_one_flate_stream(test: &str, data: &[u8]) -> (PathBuf, CompiledImage) {
+fn pdf_with_one_flate_stream(
+    test: &str,
+    data: &[u8],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1284,9 +1290,8 @@ fn pdf_with_one_flate_stream(test: &str, data: &[u8]) -> (PathBuf, CompiledImage
     .into_bytes();
     document.extend_from_slice(data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let input = directory.join("input.pdf");
-    write_file(&input, &document).unwrap();
-    (input, compiled)
+    write_file(&directory.join("input.pdf"), &document).unwrap();
+    (directory, compiled)
 }
 
 fn gzip_of(contents: &[u8]) -> Vec<u8> {
@@ -1393,7 +1398,7 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
         "every-stage-counts-digests",
         Some(digest_line(decoded.len())),
     );
-    let (_, not_hashing) = gzip_databases(
+    let (_scratch, not_hashing) = gzip_databases(
         "every-stage-counts-no-digests",
         Some(digest_line(decoded.len() + 1)),
     );
@@ -1409,8 +1414,9 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
     );
 
     let decodes_to_nothing = empty_stored_blocks(READ_TO_DECODE_NOTHING);
-    let (input, pdf) =
+    let (pdf_directory, pdf) =
         pdf_with_one_flate_stream("every-stage-counts-pdf-filters", &decodes_to_nothing);
+    let input = pdf_directory.join("input.pdf");
     let read_by_the_filter = bytes_as_u64(decodes_to_nothing.len());
     let filter_work = work_units_to_scan(&pdf.image, &input);
     assert!(

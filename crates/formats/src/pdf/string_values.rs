@@ -2,13 +2,46 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{dictionary_value, hex_value};
 
 const OCTAL_ESCAPE_DIGITS: usize = 3;
+const BYTES_AN_ESCAPE_SPANS: usize = 1 + OCTAL_ESCAPE_DIGITS;
+const READ_IN_PIECES_OF: u64 = 4 * 1024;
 
-pub fn string_value<T: Searchable + ?Sized>(
+pub struct StringStart {
+    pub bytes: Vec<u8>,
+    pub length: u64,
+    pub only_zeros_follow: bool,
+}
+
+pub fn string_start<T: Searchable + ?Sized>(
     text: &T,
     from: u64,
     length: u64,
     key: &[u8],
-) -> Option<Vec<u8>> {
+    kept: usize,
+) -> Option<StringStart> {
+    let mut start = StringStart {
+        bytes: Vec::with_capacity(kept),
+        length: 0,
+        only_zeros_follow: true,
+    };
+    string_read(text, from, length, key, &mut |piece| {
+        let room = kept.saturating_sub(start.bytes.len()).min(piece.len());
+        let (within, after) = piece.split_at_checked(room).unwrap_or((piece, &[]));
+        start.bytes.extend_from_slice(within);
+        start.length = start
+            .length
+            .saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+        start.only_zeros_follow &= after.iter().all(|byte| *byte == 0);
+    })?;
+    Some(start)
+}
+
+fn string_read<T: Searchable + ?Sized>(
+    text: &T,
+    from: u64,
+    length: u64,
+    key: &[u8],
+    piece_read: &mut dyn FnMut(&[u8]),
+) -> Option<()> {
     let value = dictionary_value(text, from, i64::try_from(length).ok()?, key)?;
     let end = value
         .at
@@ -17,16 +50,35 @@ pub fn string_value<T: Searchable + ?Sized>(
     match text.byte(value.at)? {
         b'(' => {
             let close = literal_close(text, value.at, end)?;
-            let mut content = Vec::new();
-            text.copy(
-                value.at.saturating_add(1),
-                close.saturating_sub(value.at.saturating_add(1)),
-                &mut content,
-            );
-            Some(unescaped(&content))
+            literal_string(text, value.at.saturating_add(1), close, piece_read);
+            Some(())
         }
-        b'<' => hex_string(text, value.at, end),
+        b'<' => hex_string(text, value.at, end, piece_read),
         _ => None,
+    }
+}
+
+fn literal_string<T: Searchable + ?Sized>(
+    text: &T,
+    from: u64,
+    close: u64,
+    piece_read: &mut dyn FnMut(&[u8]),
+) {
+    let mut at = from;
+    let mut escaped = Vec::new();
+    let mut piece = Vec::new();
+    while at < close {
+        let wanted = close.saturating_sub(at).min(READ_IN_PIECES_OF);
+        escaped.clear();
+        text.copy(at, wanted, &mut escaped);
+        let last = escaped.as_slice().length() < wanted || at.saturating_add(wanted) >= close;
+        piece.clear();
+        let consumed = unescaped_into(&escaped, last, &mut piece);
+        piece_read(&piece);
+        if last {
+            return;
+        }
+        at = at.saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
     }
 }
 
@@ -50,10 +102,13 @@ pub fn literal_close<T: Searchable + ?Sized>(text: &T, open: u64, end: u64) -> O
     None
 }
 
-pub fn unescaped(content: &[u8]) -> Vec<u8> {
-    let mut value = Vec::with_capacity(content.len());
+pub fn unescaped_into(content: &[u8], last: bool, value: &mut Vec<u8>) -> usize {
+    value.reserve_exact(content.len());
     let mut at = 0usize;
     while let Some(&byte) = content.get(at) {
+        if !last && content.len().saturating_sub(at) < BYTES_AN_ESCAPE_SPANS {
+            break;
+        }
         at = at.saturating_add(1);
         if byte != b'\\' {
             value.push(byte);
@@ -89,7 +144,7 @@ pub fn unescaped(content: &[u8]) -> Vec<u8> {
             _ => value.extend_from_slice(&[byte, escaped]),
         }
     }
-    value
+    at
 }
 
 fn octal_value(first: u8, second: u8, third: u8) -> u8 {
@@ -101,26 +156,78 @@ fn octal_value(first: u8, second: u8, third: u8) -> u8 {
     value.to_le_bytes().first().copied().unwrap_or(0)
 }
 
-fn hex_string<T: Searchable + ?Sized>(text: &T, open: u64, end: u64) -> Option<Vec<u8>> {
+fn hex_string<T: Searchable + ?Sized>(
+    text: &T,
+    open: u64,
+    end: u64,
+    piece_read: &mut dyn FnMut(&[u8]),
+) -> Option<()> {
     let mut at = open.checked_add(1)?;
     while at < end && text.byte(at)? == b'\n' {
         at = at.saturating_add(1);
     }
     let close = text.find_byte(b'>', at, end)?;
-    let mut value = Vec::new();
+    let mut piece = Vec::new();
     while at < close {
         let high = hex_value(text.byte(at)?)?;
         let next = at.checked_add(1).filter(|next| *next < close)?;
         let low = hex_value(text.byte(next)?)?;
-        value.push(high.checked_mul(16)?.checked_add(low)?);
+        piece.push(high.checked_mul(16)?.checked_add(low)?);
         at = next.saturating_add(1);
+        if piece.as_slice().length() >= READ_IN_PIECES_OF {
+            piece_read(&piece);
+            piece.clear();
+        }
     }
-    Some(value)
+    piece_read(&piece);
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
     use super::*;
+
+    fn unescaped(content: &[u8]) -> Vec<u8> {
+        let mut whole = Vec::new();
+        assert_eq!(unescaped_into(content, true, &mut whole), content.len());
+        for piece in 4..=content.len() {
+            let mut in_pieces = Vec::new();
+            let mut at = 0;
+            while at < content.len() {
+                let end = content.len().min(at + piece);
+                at += unescaped_into(&content[at..end], end == content.len(), &mut in_pieces);
+            }
+            assert_eq!(in_pieces, whole, "in pieces of {piece}");
+        }
+        whole
+    }
+
+    fn string_value(text: &[u8], length: u64, key: &[u8]) -> Option<Vec<u8>> {
+        string_start(text, 0, length, key, 64).map(|start| start.bytes)
+    }
+
+    #[test]
+    fn a_string_longer_than_is_kept_tells_its_length_and_whether_zeros_follow() {
+        for (string, only_zeros_follow) in [
+            (format!("(ab{})", "\\000".repeat(5_000)), true),
+            (format!("(ab{}c)", "\\000".repeat(5_000)), false),
+            (format!("<6162{}>", "00".repeat(5_000)), true),
+            (format!("<6162{}63>", "00".repeat(5_000)), false),
+        ] {
+            let text = format!("<< /O {string} >>").into_bytes();
+            let length = u64::try_from(text.len()).unwrap();
+            let start = string_start(text.as_slice(), 0, length, b"/O", 2).unwrap();
+            assert_eq!(start.bytes, b"ab");
+            assert_eq!(start.length, if only_zeros_follow { 5_002 } else { 5_003 });
+            assert_eq!(start.only_zeros_follow, only_zeros_follow);
+        }
+    }
 
     #[test]
     fn simple_escapes_become_their_characters() {
@@ -156,13 +263,10 @@ mod tests {
     fn a_string_value_is_read_literal_or_hex() {
         let text: &[u8] = b"<< /O (a\\)b(c)) /U <4142\n> /I <41> /H < 41> /P <414>>>";
         let length = u64::try_from(text.len()).unwrap_or(0);
-        assert_eq!(
-            string_value(text, 0, length, b"/O"),
-            Some(b"a)b(c)".to_vec())
-        );
-        assert_eq!(string_value(text, 0, length, b"/U"), None);
-        assert_eq!(string_value(text, 0, length, b"/I"), Some(b"A".to_vec()));
-        assert_eq!(string_value(text, 0, length, b"/H"), None);
-        assert_eq!(string_value(text, 0, length, b"/P"), None);
+        assert_eq!(string_value(text, length, b"/O"), Some(b"a)b(c)".to_vec()));
+        assert_eq!(string_value(text, length, b"/U"), None);
+        assert_eq!(string_value(text, length, b"/I"), Some(b"A".to_vec()));
+        assert_eq!(string_value(text, length, b"/H"), None);
+        assert_eq!(string_value(text, length, b"/P"), None);
     }
 }
