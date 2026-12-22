@@ -90,6 +90,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A symbolic link named on the command line is followed.
 - A symbolic link met inside a directory is followed to a file only with `walk.follow-file-links` true, and to a directory only with `walk.follow-directory-links` true; both are false by default.
+- A confined scan reads what a followed link reaches only where that lies in what it may read, such as beneath a path named; anything else gets an error record, never a verdict.
 - A link not followed gets a record with its `path` and `skipped` holding the `reason` `link`.
 - An entry inside a directory that is neither a regular file nor a directory, or a followed link that reaches one, is not opened, and gets a `skipped` record with the `reason` `not-a-file`.
 - A skipped record has no `verdict`.
@@ -114,6 +115,12 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A walk lists at most `walk.entries` directory entries in all, 10,000,000 by default.
 - Once it has, each directory it is inside and each path named and not yet walked gets an error record naming `walk.entries`, the walk ends, and `debar scan` exits 3.
+
+## A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result
+
+- An entry met inside a directory is judged in this order: `walk.entries`; `walk.exclude`; a link not followed; the scan's own private directory in `spill.directory`; `walk.one-filesystem`; an entry that is neither a file nor a directory; a directory the walk is already inside; `walk.depth`.
+- `walk.exclude` is matched against the entry's own path; every rule after the link's judges what a followed link reaches.
+- Every entry a directory lists counts towards `walk.entries`, whether it is scanned, skipped or refused; a path named on the command line does not.
 
 ## A Walk Lists A Directory Without /proc <!-- no-test: needs a process without /proc mounted, which the test environment cannot make -->
 

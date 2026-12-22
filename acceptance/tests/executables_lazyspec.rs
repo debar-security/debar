@@ -213,11 +213,14 @@ Test.ElfVersionPattern;Engine:51-255,Target:6;0;VI:454c46454e545259
 
 const MACH_O_PARSING_OFF: &[u8] = b"MACHO:0x0\n";
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_switched(test, None)
 }
 
-fn databases_switched(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+fn databases_switched(
+    test: &str,
+    switch_lines: Option<&[u8]>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -648,7 +651,10 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
     );
 }
 
-fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {
+fn section_hash_databases(
+    test: &str,
+    executable: &[u8],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -714,7 +720,10 @@ fn with_long_sections_then_a_listed_one(long_sections: u32) -> Vec<u8> {
     contents
 }
 
-fn long_section_databases(executable: &[u8], long_sections: u32) -> (PathBuf, CompiledImage) {
+fn long_section_databases(
+    executable: &[u8],
+    long_sections: u32,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory =
         scratch_directory(&format!("executable-long-sections-{long_sections}")).unwrap();
     let databases = directory.join("databases");
@@ -1026,7 +1035,10 @@ fn with_version_resources(resources: &[VersionResource<'_>]) -> Vec<u8> {
     bytes
 }
 
-fn version_databases(test: &str, placed: &[(&str, &str, Vec<u8>)]) -> (PathBuf, CompiledImage) {
+fn version_databases(
+    test: &str,
+    placed: &[(&str, &str, Vec<u8>)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1230,7 +1242,10 @@ fn icon_group_names_are_compared_byte_for_byte(requirement: &str) {
     );
 }
 
-fn icon_databases(test: &str, switch_lines: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+fn icon_databases(
+    test: &str,
+    switch_lines: Option<&[u8]>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

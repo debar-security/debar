@@ -70,6 +70,14 @@ pub enum Kind {
     OptionalWebAddress,
     DiskSpace,
     ExcludedPaths,
+    MemoryBudget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryBudget {
+    FromTheEnvironment,
+    Bounded(u64),
+    Unbounded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +178,7 @@ pub enum Value {
     WebAddress(WebAddress),
     DiskSpace(DiskSpace),
     ExcludedPaths(ExcludedPaths),
+    MemoryBudget(MemoryBudget),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,6 +312,7 @@ impl Kind {
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
             Self::WebAddresses => Value::WebAddresses(Vec::new()),
             Self::DiskSpace => Value::DiskSpace(DiskSpace::Reckoned),
+            Self::MemoryBudget => Value::MemoryBudget(MemoryBudget::FromTheEnvironment),
         }
     }
 
@@ -313,7 +323,8 @@ impl Kind {
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace => "size",
+            | Self::DiskSpace
+            | Self::MemoryBudget => "size",
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
@@ -346,6 +357,9 @@ impl Kind {
             }
             Self::DiskSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
+            }
+            Self::MemoryBudget => {
+                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for 7/8 of the memory this process may use beyond 64MiB"
             }
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -497,6 +511,7 @@ impl Kind {
                         reason: refused.reason,
                     })
             }
+            Self::MemoryBudget => self.memory_budget(text),
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
@@ -583,6 +598,23 @@ impl Kind {
         }
     }
 
+    fn memory_budget(self, text: &str) -> Result<Value, ValueNotTaken> {
+        match text {
+            AUTO => return Ok(Value::MemoryBudget(MemoryBudget::FromTheEnvironment)),
+            UNBOUNDED => return Ok(Value::MemoryBudget(MemoryBudget::Unbounded)),
+            _ => {}
+        }
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(0) | Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+            Number::Read(budget) => Ok(Value::MemoryBudget(MemoryBudget::Bounded(budget))),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+        }
+    }
+
     fn disk_space(self, text: &str) -> Result<Value, ValueNotTaken> {
         match text {
             AUTO => return Ok(Value::DiskSpace(DiskSpace::Reckoned)),
@@ -606,7 +638,8 @@ impl Kind {
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace => &SIZE_UNITS,
+            | Self::DiskSpace
+            | Self::MemoryBudget => &SIZE_UNITS,
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
@@ -659,7 +692,7 @@ impl Kind {
                 with_largest_whole_unit(least, &SIZE_UNITS),
                 with_largest_whole_unit(largest, &SIZE_UNITS)
             ),
-            Self::SpillSpace | Self::DiskSpace => {
+            Self::SpillSpace | Self::DiskSpace | Self::MemoryBudget => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
@@ -712,13 +745,19 @@ impl Kind {
             Value::SpillMode(mode) => return WrittenValue::Text(mode.name().to_owned()),
             Value::Threads(Threads::Auto)
             | Value::SpillSpace(SpillSpace::OneScansWorstCase)
-            | Value::DiskSpace(DiskSpace::Reckoned) => return WrittenValue::Text(AUTO.to_owned()),
+            | Value::DiskSpace(DiskSpace::Reckoned)
+            | Value::MemoryBudget(MemoryBudget::FromTheEnvironment) => {
+                return WrittenValue::Text(AUTO.to_owned());
+            }
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
-            Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
+            Value::SpillSpace(SpillSpace::Unbounded)
+            | Value::DiskSpace(DiskSpace::Unbounded)
+            | Value::MemoryBudget(MemoryBudget::Unbounded) => {
                 return WrittenValue::Text(UNBOUNDED.to_owned());
             }
             Value::SpillSpace(SpillSpace::Bounded(space))
-            | Value::DiskSpace(DiskSpace::Bounded(space)) => space,
+            | Value::DiskSpace(DiskSpace::Bounded(space))
+            | Value::MemoryBudget(MemoryBudget::Bounded(space)) => space,
             Value::WebAddress(address) => return WrittenValue::Text(address.to_string()),
             Value::WebAddresses(addresses) => {
                 return WrittenValue::Text(if addresses.is_empty() {
@@ -763,6 +802,7 @@ impl Kind {
             | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace
+            | Self::MemoryBudget
             | Self::Duration { .. }
             | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }

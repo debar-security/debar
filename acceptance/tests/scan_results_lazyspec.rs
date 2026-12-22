@@ -47,7 +47,10 @@ const UNBOUNDED_SCAN: [&str; 3] = [
     "--limits.scan-time=unbounded",
 ];
 
-fn images(test: &str, false_positive: Option<&[u8]>) -> Checked<(PathBuf, CompiledImage)> {
+fn images(
+    test: &str,
+    false_positive: Option<&[u8]>,
+) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
@@ -63,9 +66,8 @@ fn images(test: &str, false_positive: Option<&[u8]>) -> Checked<(PathBuf, Compil
         write_file(&databases.join("local.fp"), listed.as_bytes())?;
     }
     let compiled = compile(&databases, &directory, "loose")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    std::fs::create_dir(directory.join("files"))?;
+    Ok((directory, compiled))
 }
 
 fn detected_contents() -> Vec<u8> {
@@ -266,7 +268,8 @@ fn is_lowercase_digest(value: &Value) -> bool {
 #[test]
 fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Writes One Result Per File As That File Finishes";
-    let (files, compiled) = images("scan-results-one-per-file", None)?;
+    let (scratch, compiled) = images("scan-results-one-per-file", None)?;
+    let files = scratch.join("files");
     let named = files.join("named");
     let tree = files.join("tree");
     std::fs::create_dir_all(tree.join("inner"))?;
@@ -343,8 +346,9 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> 
 fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and_the_settings()
 -> Checked<()> {
     const REQUIREMENT: &str = "A Result Names The File, Its Verdict, Its Detections, Its Findings, The Image And The Settings";
-    let (files, compiled) = images("scan-results-record", None)?;
-    let (_, other) = images("scan-results-record-other", Some(b"anything at all"))?;
+    let (scratch, compiled) = images("scan-results-record", None)?;
+    let files = scratch.join("files");
+    let (_scratch, other) = images("scan-results-record-other", Some(b"anything at all"))?;
     let detected = files.join("detected");
     write_file(&detected, &detected_contents())?;
 
@@ -428,7 +432,8 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         contents.extend_from_slice(b" but listed as a false positive");
         contents
     };
-    let (files, compiled) = images("scan-results-verdicts", Some(&trusted_contents))?;
+    let (scratch, compiled) = images("scan-results-verdicts", Some(&trusted_contents))?;
+    let files = scratch.join("files");
     let clean = files.join("clean");
     let detected = files.join("detected");
     let trusted = files.join("trusted");
@@ -550,7 +555,8 @@ fn a_small_file_is_incomplete_only_over_the_file_size(
 fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Checked<()> {
     const REQUIREMENT: &str =
         "A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean";
-    let (files, compiled) = images("scan-results-error-record", None)?;
+    let (scratch, compiled) = images("scan-results-error-record", None)?;
+    let files = scratch.join("files");
     let missing = files.join("missing");
     let detected = files.join("detected");
     let fifo = files.join("fifo");
@@ -589,7 +595,8 @@ fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Ch
 #[test]
 fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Exits With The Worst Outcome Of Its Files";
-    let (files, compiled) = images("scan-results-exit-codes", None)?;
+    let (scratch, compiled) = images("scan-results-exit-codes", None)?;
+    let files = scratch.join("files");
     let clean = files.join("clean");
     let detected = files.join("detected");
     let missing = files.join("missing");
@@ -676,7 +683,8 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
 #[test]
 fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() -> Checked<()> {
     const REQUIREMENT: &str = "A Name In A Result Cannot End It, Forge Another Or Reach A Terminal";
-    let (files, compiled) = images("scan-results-names", None)?;
+    let (scratch, compiled) = images("scan-results-names", None)?;
+    let files = scratch.join("files");
     let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}\u{2028}\u{2029}b");
     let missing = files.join("missing\nforged\x1b[31m\u{202e}\u{9b}\u{2028}");
     let byte_names =
@@ -768,7 +776,8 @@ fn a_detection_s_name_is_written_escaped() -> Checked<()> {
 fn a_walk_follows_a_link_named_and_a_link_inside_a_directory_only_as_the_follow_settings_allow()
 -> Checked<()> {
     const REQUIREMENT: &str = "A Walk Follows A Link Named, And A Link Inside A Directory Only As walk.follow-file-links And walk.follow-directory-links Allow";
-    let (files, compiled) = images("scan-results-links", None)?;
+    let (scratch, compiled) = images("scan-results-links", None)?;
+    let files = scratch.join("files");
     let outside = files.join("outside");
     let tree = files.join("tree");
     std::fs::create_dir_all(outside.join("directory"))?;
@@ -840,6 +849,11 @@ fn a_walk_follows_a_link_named_and_a_link_inside_a_directory_only_as_the_follow_
         "{REQUIREMENT}: {records:?}"
     );
 
+    a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+        &compiled,
+        REQUIREMENT,
+    )?;
+
     let named_file = tree.join("file-link");
     let named_directory = tree.join("directory-link");
     let (_, records) = scanned(
@@ -860,10 +874,59 @@ fn a_walk_follows_a_link_named_and_a_link_inside_a_directory_only_as_the_follow_
     Ok(())
 }
 
+fn a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+    compiled: &CompiledImage,
+    requirement: &str,
+) -> Checked<()> {
+    let linking = scratch_directory("scan-results-links-out")?;
+    let elsewhere = scratch_directory("scan-results-links-elsewhere")?;
+    write_file(&elsewhere.join("detected"), &detected_contents())?;
+    let file_link = linking.join("file-link");
+    let directory_link = linking.join("directory-link");
+    std::os::unix::fs::symlink(elsewhere.join("detected"), &file_link)?;
+    std::os::unix::fs::symlink(&*elsewhere, &directory_link)?;
+    let following = |named: &[&Path]| -> Checked<(Option<i32>, Vec<Value>)> {
+        scanned(
+            debar_scan(&compiled.image)?
+                .arg("--walk.follow-file-links=true")
+                .arg("--walk.follow-directory-links=true")
+                .args(named),
+        )
+    };
+
+    let (code, records) = following(&[&linking])?;
+    assert_eq!(code, Some(3), "{requirement}: {records:?}");
+    for (link, kind) in [
+        (&file_link, "unopenable"),
+        (&directory_link, "unreadable-directory"),
+    ] {
+        let refused = record_for(&records, link)?;
+        assert_eq!(
+            refused.pointer("/error/kind").and_then(Value::as_str),
+            Some(kind),
+            "{requirement}: {refused}"
+        );
+        assert!(refused.get("verdict").is_none(), "{requirement}: {refused}");
+    }
+
+    let (_, records) = following(&[&linking, &elsewhere])?;
+    for reached in [&file_link, &directory_link.join("detected")] {
+        assert_eq!(
+            record_for(&records, reached)?
+                .get("verdict")
+                .and_then(Value::as_str),
+            Some("detected"),
+            "{requirement}: {records:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_walk_never_enters_a_directory_it_is_already_inside() -> Checked<()> {
     const REQUIREMENT: &str = "A Walk Never Enters A Directory It Is Already Inside";
-    let (files, compiled) = images("scan-results-loop", None)?;
+    let (scratch, compiled) = images("scan-results-loop", None)?;
+    let files = scratch.join("files");
     let tree = files.join("tree");
     let inner = tree.join("inner");
     std::fs::create_dir_all(&inner)?;
@@ -898,7 +961,7 @@ fn a_walk_never_enters_a_directory_it_is_already_inside() -> Checked<()> {
 fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Checked<()> {
     const REQUIREMENT: &str =
         "walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named";
-    let (_, compiled) = images("scan-results-one-filesystem", None)?;
+    let (_scratch, compiled) = images("scan-results-one-filesystem", None)?;
     let named = Path::new("/dev");
     let named_filesystem = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(named)?);
     let mut mounted_inside = Vec::new();
@@ -945,7 +1008,8 @@ fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Che
 #[test]
 fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
     const REQUIREMENT: &str = "walk.exclude Keeps A Walk Out Of The Paths It Matches";
-    let (files, compiled) = images("scan-results-exclude", None)?;
+    let (scratch, compiled) = images("scan-results-exclude", None)?;
+    let files = scratch.join("files");
     let tree = files.join("tree");
     std::fs::create_dir_all(tree.join("kept-out"))?;
     write_file(
@@ -1002,7 +1066,8 @@ fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
 #[test]
 fn walk_entries_bounds_how_many_entries_a_walk_lists() -> Checked<()> {
     const REQUIREMENT: &str = "walk.entries Bounds How Many Entries A Walk Lists";
-    let (files, compiled) = images("scan-results-walk-entries", None)?;
+    let (scratch, compiled) = images("scan-results-walk-entries", None)?;
+    let files = scratch.join("files");
     let tree = files.join("tree");
     let inner = tree.join("inner");
     std::fs::create_dir_all(&inner)?;
@@ -1042,9 +1107,93 @@ fn walk_entries_bounds_how_many_entries_a_walk_lists() -> Checked<()> {
 }
 
 #[test]
+fn a_walk_judges_an_entry_by_its_rules_in_one_order_and_the_first_that_holds_names_the_result()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result";
+    let (scratch, compiled) = images("scan-results-walk-order", None)?;
+    let tree = scratch.join("files").join("tree");
+    let spill = tree.join("spill");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&spill)?;
+    std::fs::create_dir(&inner)?;
+    std::os::unix::fs::symlink(&tree, inner.join("back"))?;
+    let spill_setting = format!("--spill.directory={}", spill.display());
+    let reason_of = |options: &[&str], name: &str| -> Checked<Value> {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(&spill_setting)
+                .args(options)
+                .arg(&tree),
+        )?;
+        records
+            .iter()
+            .find(|record| {
+                record["path"]
+                    .as_str()
+                    .is_some_and(|path| path.contains(name))
+            })
+            .map(|record| record["skipped"]["reason"].clone())
+            .ok_or_else(|| format!("{REQUIREMENT}: no {name}: {records:?}").into())
+    };
+    for (options, name, reason) in [
+        (
+            &["--walk.exclude=debar-spill-"][..],
+            "debar-spill-",
+            "excluded",
+        ),
+        (
+            &["--walk.one-filesystem=true"],
+            "debar-spill-",
+            "own-spill-directory",
+        ),
+        (&["--walk.exclude=back$"], "back", "excluded"),
+        (&["--walk.depth=1"], "back", "link"),
+        (
+            &["--walk.depth=1", "--walk.follow-directory-links=true"],
+            "back",
+            "loop",
+        ),
+    ] {
+        assert_eq!(
+            reason_of(options, name)?,
+            reason,
+            "{REQUIREMENT}: {options:?}"
+        );
+    }
+
+    let counted = scratch.join("files").join("counted");
+    std::fs::create_dir(&counted)?;
+    for index in 0..4 {
+        write_file(&counted.join(format!("file-{index}")), &clean_contents())?;
+    }
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=file-")
+            .arg("--walk.entries=3")
+            .arg(&counted),
+    )?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["skipped"]["reason"] == "excluded")
+            .count(),
+        3,
+        "{REQUIREMENT}: {records:?}"
+    );
+    assert_eq!(
+        record_for(&records, &counted)?["error"]["kind"],
+        "more-than-walk-entries",
+        "{REQUIREMENT}: {records:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn walk_depth_bounds_how_deep_a_walk_goes() -> Checked<()> {
     const REQUIREMENT: &str = "walk.depth Bounds How Deep A Walk Goes";
-    let (files, compiled) = images("scan-results-walk-depth", None)?;
+    let (scratch, compiled) = images("scan-results-walk-depth", None)?;
+    let files = scratch.join("files");
     let first = files.join("first");
     let second = first.join("second");
     std::fs::create_dir_all(&second)?;
@@ -1101,7 +1250,8 @@ fn walk_depth_bounds_how_deep_a_walk_goes() -> Checked<()> {
 #[test]
 fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Gives Each File The Same Result At Any threads.scans";
-    let (files, compiled) = images("scan-results-threads", None)?;
+    let (scratch, compiled) = images("scan-results-threads", None)?;
+    let files = scratch.join("files");
     for index in 0..12 {
         let contents = if index % 3 == 0 {
             detected_contents()
@@ -1139,16 +1289,15 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
 const XZ_FILE_TYPE: &str = "0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
 const DECODED_PAST_A_MEBIBYTE: usize = 2 << 20;
 
-fn xz_images(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+fn xz_images(test: &str) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), XZ_FILE_TYPE.as_bytes())?;
     let compiled = compile(&databases, &directory, "xz")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    std::fs::create_dir(directory.join("files"))?;
+    Ok((directory, compiled))
 }
 
 const SPILL_REQUIREMENT: &str =
@@ -1235,7 +1384,8 @@ fn a_low_memory_lock_limit_scans_the_files_whose_keys_fit(
 fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_never_clean()
 -> Checked<()> {
     const REQUIREMENT: &str = SPILL_REQUIREMENT;
-    let (files, compiled) = xz_images("scan-results-spill")?;
+    let (scratch, compiled) = xz_images("scan-results-spill")?;
+    let files = scratch.join("files");
     let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
         .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
         .collect();

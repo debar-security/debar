@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+mod auto_from_the_environment;
 mod comparison_report;
 pub mod confinement;
+mod database_versions;
 pub mod directory;
 mod effective_settings;
 mod file_results;
@@ -35,6 +37,11 @@ pub mod command_line {
     }
 }
 
+pub use auto_from_the_environment::{
+    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, FreeSpaceUnread,
+    MemoryThisProcessMayUse, READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare,
+    SpillShareBelowOneStep, ThisProcess,
+};
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,
     SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
@@ -44,12 +51,12 @@ pub use file_results::{
     Content, FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan,
     Outcome, PathsScanError, Provenance, WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
-pub use image_handle::{Image, ImageCheck, ImageError};
+pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
-    Amount, ExcludedPaths, Kind, Level, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace,
-    Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
+    Amount, ExcludedPaths, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch,
+    SpillMode, SpillSpace, Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{
@@ -69,4 +76,5 @@ pub mod for_the_debar_program {
 pub mod for_the_crates_own_tests {
     pub use crate::comparison_report::{ComparisonReportError, write_comparison_report};
     pub use crate::file_results::file_result;
+    pub use crate::scanner::scan_stream_holding_its_image_while_the_stream_is_read;
 }

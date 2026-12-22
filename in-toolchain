@@ -81,4 +81,4 @@ if [ -t 0 ] && [ -t 1 ]; then
     set -- --tty "$@"
 fi
 
-exec docker run --rm --interactive "$@"
+exec docker run --rm --interactive --shm-size 2g "$@"

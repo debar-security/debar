@@ -53,7 +53,7 @@ The first release is the self-contained engine in native mode, for Linux on amd6
 
 After the first release:
 
-- **The daemon** and everything built on it: native steps 4 to 7 as they concern a daemon, which are slices G (the listener gate, built but for its follow-ups in #385), D, D2, H, J, E and P1 to P4 of [native-interfaces.md](./native-interfaces.md) (#356), and so the deployments for uploads in web applications and for containers and Kubernetes.
+- **The daemon** and everything built on it: native steps 4 to 7 as they concern a daemon, which are slices G (the listener gate, built but for its follow-ups in #385), D, D2, H, J, E and P1 to P4 of [native-interfaces.md](./native-interfaces.md) (#356), a stream scan that takes its image only once the stream is read (#733), and so the deployments for uploads in web applications and for containers and Kubernetes.
 - **The compatibility package** for the first format's scanner, slices C1 to C3, and with it the mail-gateway deployment.
 - Pieces 10 to 12.
 
@@ -61,7 +61,7 @@ The first release waits on:
 
 - **The same detections** (Constitution §1, §2): piece 6 done, the formats and parts its line lists as not yet built among them; piece 7 done (#377, #407, #413, #438); and no difference on `main` the comparison harness does not already know (#425).
 - **Nothing unscanned reported as nothing found:** the byte store's steps 2 to 6, its records step among them (#92, #95, #103, #444), and the content still matched or reported short of what PRODUCT.md promises (#144's findings beside the verdict, #170, #269, #323, #325).
-- **`debar update`:** updater.md's build steps 3 to 5, fetching from a mirror among them (#436), but for step 5's daemon recipes, and the swap's follow-ups (#384).
+- **`debar update`:** updater.md's build steps 3 to 5, fetching from a mirror among them (#436), but for step 5's daemon recipes, and the decision on who may write the image's folder (#732).
 - **The library and `debar scan`:** native-interfaces.md's slices L, with the library's stable interface (#403, #410, #430), K (self-confinement, #408), W, S (streamed input, `debar scan -`) and F (the serverless deployment, #163), and native step 8, the documentation site for what the release contains.
 - **The release itself:** `cargo xtask release-check`, #99, no open `security` issue, a deep security review of every piece the release contains and a full audit, the C and assembly `ring` compiles for the network gate's TLS among it (its entry in `unsafe-reviews.toml` reviews only the Rust side), the cargo-vet audit set, and the builds checked reproducible ("Checks to build").
 

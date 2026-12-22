@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::ole2_document::{
@@ -38,11 +38,14 @@ const DIRECTORY_RIGHT_FIELD: usize = 72;
 const SECTOR_SHIFT_FIELD: usize = 0x1e;
 const FIRST_FAT_SECTOR_OFFSET: usize = 512;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, &[])
 }
 
-fn databases_with(test: &str, more: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    more: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

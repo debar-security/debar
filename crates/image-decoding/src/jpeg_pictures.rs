@@ -8,7 +8,9 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::pixel_colours::{PixelLayout, grey_in_place};
+use crate::jpeg_baseline_rows::BaselineFrame;
+use crate::jpeg_segments::Corrupt;
+use crate::pixel_colours::{PixelLayout, grey_in_place, grey_row};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
 
@@ -67,6 +69,10 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
     }
 
+    if let Some(frame) = BaselineFrame::of(&object).filter(|frame| header.is_read_alike_by(frame)) {
+        return fingerprint_by_mcu_rows(&object, &header, frame, memory, held_object, pay);
+    }
+
     let plan = ShrinkingPlan::new(header.frame.size, false);
     let need = header
         .frame
@@ -88,6 +94,38 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     drop(object);
     let plane = grey_in_place(header.layout, picture);
     Ok(fingerprint_of(&plan.shrink_held_picture(plane)))
+}
+
+fn fingerprint_by_mcu_rows<E>(
+    object: &[u8],
+    header: &Header,
+    frame: BaselineFrame,
+    memory: Option<u64>,
+    held_object: u64,
+    mut pay: impl FnMut(PictureWork) -> Result<(), E>,
+) -> Result<u64, NoFingerprint<E>> {
+    let size = header.frame.size;
+    let plan = ShrinkingPlan::new(size, true);
+    let grey_row_bytes = u64::from(size.width);
+    let need = frame
+        .held_bytes()
+        .saturating_add(grey_row_bytes)
+        .saturating_add(held_object)
+        .saturating_add(plan.working_bytes())
+        .saturating_add(DECODER_FIXED_BYTES);
+    allowance_after(memory, need)?;
+    paid(&mut pay, header.work(object, &plan))?;
+
+    let layout = frame.output();
+    let mut grey = vec![0_u8; usize_of(grey_row_bytes)];
+    let mut shrinking = plan.start();
+    frame
+        .decode(object, |row| {
+            grey_row(layout, row, &mut grey);
+            shrinking.take_row(&grey);
+        })
+        .map_err(|Corrupt| refusal_of_a_damaged_picture(object))?;
+    Ok(fingerprint_of(&shrinking.finish()))
 }
 
 pub(crate) struct FrameBound {
@@ -204,6 +242,10 @@ impl Header {
             output,
             layout,
         })
+    }
+
+    fn is_read_alike_by(&self, frame: &BaselineFrame) -> bool {
+        frame.output() == self.layout && frame.size() == self.frame.size
     }
 
     fn layout_bytes(&self) -> u64 {
@@ -433,9 +475,15 @@ pub(crate) fn names_a_side_past_the_decoders_limit(message: &str) -> bool {
 }
 
 fn refusal_of<E>(error: &DecodeErrors, object: &[u8]) -> NoFingerprint<E> {
-    match (error, first_frame_declared(object)) {
-        (DecodeErrors::Unsupported(_), _) => NoFingerprint::Refused(Refusal::VariantNotRead),
-        (_, Some(frame)) if frame.is_a_variant_not_read() => {
+    match error {
+        DecodeErrors::Unsupported(_) => NoFingerprint::Refused(Refusal::VariantNotRead),
+        _ => refusal_of_a_damaged_picture(object),
+    }
+}
+
+fn refusal_of_a_damaged_picture<E>(object: &[u8]) -> NoFingerprint<E> {
+    match first_frame_declared(object) {
+        Some(frame) if frame.is_a_variant_not_read() => {
             NoFingerprint::Refused(Refusal::VariantNotRead)
         }
         _ => NoFingerprint::Damaged,

@@ -16,6 +16,7 @@ pub enum SkipReason {
     Excluded,
     OtherFilesystem,
     Loop,
+    TheScansOwnSpillDirectory,
 }
 
 #[derive(Debug)]
@@ -38,6 +39,7 @@ impl SkipReason {
             walk::SkipReason::Excluded => Self::Excluded,
             walk::SkipReason::OtherFilesystem => Self::OtherFilesystem,
             walk::SkipReason::Loop => Self::Loop,
+            walk::SkipReason::TheScansOwnSpillDirectory => Self::TheScansOwnSpillDirectory,
         }
     }
 }

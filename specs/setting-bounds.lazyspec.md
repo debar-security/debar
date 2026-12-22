@@ -227,6 +227,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - A mail message's plan of its parts is held within `memory.regenerated-reading` until its parts are scanned.
 - A multipart mail message whose plan does not fit scans the parts that fit, and `regenerated-reading` is named among the limits reached.
+- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.regenerated-reading` for as long as the document is scanned.
+- A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

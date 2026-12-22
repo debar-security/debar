@@ -24,7 +24,7 @@ mod upx_packed;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ fn databases(
     test: &str,
     whole_images: &[ReferenceChild],
     switches: Option<&[u8]>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, whole_images, switches, &[])
 }
 
@@ -92,7 +92,7 @@ fn databases_with(
     whole_images: &[ReferenceChild],
     switches: Option<&[u8]>,
     more_bodies: &[(&str, &[u8])],
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -972,7 +972,7 @@ fn a_pespin_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_byte
     const REQUIREMENT: &str =
         "A PESpin-Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone";
     let (directory, compiled) = databases("pespin-not-unpacked", &[], None);
-    let (_, matching_the_packed_bytes) = databases_with(
+    let (_scratch, matching_the_packed_bytes) = databases_with(
         "pespin-not-unpacked-packed-bytes",
         &[],
         None,

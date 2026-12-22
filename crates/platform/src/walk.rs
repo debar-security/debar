@@ -166,6 +166,7 @@ pub enum SkipReason {
     Link,
     NotAFile,
     Excluded,
+    TheScansOwnSpillDirectory,
     OtherFilesystem,
     Loop,
 }
@@ -181,9 +182,25 @@ pub struct Walk {
     open_directories: Vec<OpenDirectory>,
     inside: HashSet<FileIdentity>,
     rules: WalkRules,
+    scans_own_directory: Option<ScansOwnDirectory>,
     entries_listed: u64,
     entries_spent: Option<u64>,
     named_filesystem: Option<FilesystemIdentity>,
+}
+
+pub struct ScansOwnDirectory {
+    _held_so_its_identity_stays_its_own: File,
+    identity: FileIdentity,
+}
+
+impl ScansOwnDirectory {
+    pub(crate) fn held(held: File) -> io::Result<Self> {
+        let identity = FileIdentity::of(&held.metadata()?);
+        Ok(Self {
+            _held_so_its_identity_stays_its_own: held,
+            identity,
+        })
+    }
 }
 
 struct OpenDirectory {
@@ -207,12 +224,17 @@ enum Reached {
 }
 
 #[must_use]
-pub fn walk(named: Vec<PathBuf>, rules: WalkRules) -> Walk {
+pub fn walk(
+    named: Vec<PathBuf>,
+    rules: WalkRules,
+    scans_own_directory: Option<ScansOwnDirectory>,
+) -> Walk {
     Walk {
         named: named.into_iter(),
         open_directories: Vec::new(),
         inside: HashSet::new(),
         rules,
+        scans_own_directory,
         entries_listed: 0,
         entries_spent: None,
         named_filesystem: None,
@@ -273,6 +295,7 @@ impl Iterator for Walk {
                 &self.rules,
                 &self.inside,
                 self.named_filesystem,
+                self.scans_own_directory.as_ref(),
             );
             match reached {
                 Reached::Walked(walked) => return Some(walked),
@@ -303,6 +326,7 @@ fn reached(
     rules: &WalkRules,
     inside: &HashSet<FileIdentity>,
     named_filesystem: Option<FilesystemIdentity>,
+    scans_own_directory: Option<&ScansOwnDirectory>,
 ) -> Reached {
     let path = directory.path.join(name);
     let level = directory.level.saturating_add(1);
@@ -327,6 +351,9 @@ fn reached(
         (pinned, metadata)
     };
     let identity = FileIdentity::of(&metadata);
+    if scans_own_directory.is_some_and(|own| own.identity == identity) {
+        return skipped(path, SkipReason::TheScansOwnSpillDirectory);
+    }
     if rules.one_filesystem && Some(identity.filesystem()) != named_filesystem {
         return skipped(path, SkipReason::OtherFilesystem);
     }
@@ -476,13 +503,17 @@ mod tests {
         unwalked: Vec<PathBuf>,
     }
 
-    fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
+    fn reached_passing_over(
+        named: Vec<PathBuf>,
+        walk_rules: WalkRules,
+        passed_over: Option<ScansOwnDirectory>,
+    ) -> Reached {
         let mut reached = Reached {
             files: Vec::new(),
             skipped: Vec::new(),
             unwalked: Vec::new(),
         };
-        for walked in walk(named, rules(deepest_level)) {
+        for walked in walk(named, walk_rules, passed_over) {
             match walked {
                 Walked::File(file) => reached.files.push(file.path),
                 Walked::Skipped { path, reason } => reached.skipped.push((path, reason)),
@@ -493,6 +524,85 @@ mod tests {
         reached.skipped.sort_by(|left, right| left.0.cmp(&right.0));
         reached.unwalked.sort();
         reached
+    }
+
+    fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
+        reached_passing_over(named, rules(deepest_level), None)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_walk_skips_the_scan_s_own_directory_at_every_depth_and_says_so() {
+        let root = scratch("own-directory");
+        std::fs::create_dir_all(root.join("tree/spill/own")).unwrap();
+        std::fs::create_dir_all(root.join("tree/spill/another")).unwrap();
+        std::fs::write(root.join("tree/spill/own/lock"), b"").unwrap();
+        std::fs::write(root.join("tree/spill/another/lock"), b"").unwrap();
+        std::fs::write(root.join("tree/a"), b"a").unwrap();
+        let own = || {
+            Some(ScansOwnDirectory::held(File::open(root.join("tree/spill/own")).unwrap()).unwrap())
+        };
+        let skipped_own = [(
+            root.join("tree/spill/own"),
+            SkipReason::TheScansOwnSpillDirectory,
+        )];
+
+        let at_the_default = reached_passing_over(vec![root.join("tree")], rules(8), own());
+        assert_eq!(
+            at_the_default.files,
+            [root.join("tree/a"), root.join("tree/spill/another/lock")]
+        );
+        assert_eq!(at_the_default.skipped, skipped_own);
+        assert_eq!(at_the_default.unwalked, Vec::<PathBuf>::new());
+
+        let named_itself = reached_passing_over(vec![root.join("tree/spill")], rules(0), own());
+        assert_eq!(named_itself.files, Vec::<PathBuf>::new());
+        assert_eq!(named_itself.skipped, skipped_own);
+        assert_eq!(named_itself.unwalked, [root.join("tree/spill/another")]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_scan_s_own_directory_is_told_after_exclusions_and_before_other_filesystems() {
+        let root = scratch("own-directory-order");
+        let on_shared_memory =
+            Path::new("/dev/shm").join(format!("debar-walk-own-{}", std::process::id()));
+        std::fs::create_dir_all(&on_shared_memory).unwrap();
+        let link = root.join("own");
+        std::os::unix::fs::symlink(&on_shared_memory, &link).unwrap();
+        let filesystem_of =
+            |path: &Path| FileIdentity::of(&std::fs::metadata(path).unwrap()).filesystem();
+        assert_ne!(filesystem_of(&root), filesystem_of(&on_shared_memory));
+        let own = || Some(ScansOwnDirectory::held(File::open(&on_shared_memory).unwrap()).unwrap());
+        let across_a_link_on_one_filesystem = WalkRules {
+            one_filesystem: true,
+            follow_directory_links: true,
+            ..rules(8)
+        };
+        let excluding_it = WalkRules {
+            excluded: Some(ExcludedPaths::new("/own$").unwrap()),
+            ..across_a_link_on_one_filesystem.clone()
+        };
+
+        let skipped = |walk_rules: WalkRules, own: Option<ScansOwnDirectory>| {
+            reached_passing_over(vec![root.clone()], walk_rules, own).skipped
+        };
+        let own_elsewhere = skipped(across_a_link_on_one_filesystem.clone(), own());
+        let another_elsewhere = skipped(across_a_link_on_one_filesystem, None);
+        let own_excluded = skipped(excluding_it, own());
+        let own_behind_a_link_not_followed = skipped(rules(8), own());
+        std::fs::remove_dir_all(&on_shared_memory).unwrap();
+
+        assert_eq!(
+            own_elsewhere,
+            [(link.clone(), SkipReason::TheScansOwnSpillDirectory)]
+        );
+        assert_eq!(
+            another_elsewhere,
+            [(link.clone(), SkipReason::OtherFilesystem)]
+        );
+        assert_eq!(own_excluded, [(link.clone(), SkipReason::Excluded)]);
+        assert_eq!(own_behind_a_link_not_followed, [(link, SkipReason::Link)]);
     }
 
     #[test]
@@ -531,7 +641,7 @@ mod tests {
         std::fs::write(root.join("secret"), b"secret").unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], rules(8));
+        let mut walking = walk(vec![root.join("tree")], rules(8), None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -576,7 +686,7 @@ mod tests {
         let socket = root.join("socket");
         let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
 
-        let walked: Vec<Walked> = walk(vec![socket.clone()], rules(8)).collect();
+        let walked: Vec<Walked> = walk(vec![socket.clone()], rules(8), None).collect();
 
         assert!(matches!(
             walked.as_slice(),
@@ -591,7 +701,7 @@ mod tests {
         std::fs::create_dir_all(root.join("tree")).unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], rules(8));
+        let mut walking = walk(vec![root.join("tree")], rules(8), None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -627,7 +737,7 @@ mod tests {
             .unwrap();
         assert!(made.success());
 
-        let walked: Vec<Walked> = walk(vec![fifo.clone()], rules(8)).collect();
+        let walked: Vec<Walked> = walk(vec![fifo.clone()], rules(8), None).collect();
 
         assert!(matches!(
             walked.as_slice(),
