@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T03:42:58Z",
+ "generatedAt": "2026-12-22T03:48:05Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -804,7 +804,7 @@
       "title": "Give up waiting candidates at the same stream positions however an object is fed",
       "url": "https://github.com/debar-security/debar/pull/730",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -831,7 +831,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 19,
     "closed14d": 1,
     "active": 1,
     "waiting": 5
@@ -1036,6 +1036,16 @@
      "number": 775,
      "title": "Large logs and web pages are not matched in full at the default settings",
      "url": "https://github.com/debar-security/debar/issues/775",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 780,
+     "title": "The scan core cannot tell that a format module left part of a file out",
+     "url": "https://github.com/debar-security/debar/issues/780",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1338,7 +1348,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1359,7 +1369,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1954,7 +1964,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1969,10 +1979,7 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": {
-      "branch": "scan-peak-fits-serverless",
-      "stale": true
-     },
+     "claim": null,
      "pr": null
     },
     {
@@ -1982,10 +1989,7 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": {
-      "branch": "t3/tighten-spill-space-bound",
-      "stale": true
-     },
+     "claim": null,
      "pr": null
     },
     {
@@ -2046,7 +2050,7 @@
      "title": "Scan an object streamed on standard input with debar scan -",
      "url": "https://github.com/debar-security/debar/pull/699",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "pass",
@@ -2559,21 +2563,7 @@
    "pullRequests": []
   }
  ],
- "issuesWithoutGoal": [
-  {
-   "number": 780,
-   "title": "The scan core cannot tell that a format module left part of a file out",
-   "url": "https://github.com/debar-security/debar/issues/780",
-   "state": "open",
-   "closedAt": null,
-   "progress": "Open",
-   "claim": null,
-   "pr": null
-  }
- ],
+ "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
- "problems": [
-  "#708 is labelled claimed but its branch t3/tighten-spill-space-bound no longer exists, so it reads as unclaimed",
-  "#694 is labelled claimed but its branch scan-peak-fits-serverless no longer exists, so it reads as unclaimed"
- ]
+ "problems": []
 }
