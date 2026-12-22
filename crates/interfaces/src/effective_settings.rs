@@ -102,7 +102,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             command.walk_rules.follow_directory_links = on;
         }
         (SettingId::WalkExclude, Value::ExcludedPaths(excluded)) => {
-            command.walk_rules.excluded = Some(excluded);
+            command.walk_rules.excluded = Some(excluded.for_the_walk());
         }
         (SettingId::WalkExclude, Value::Absent) => command.walk_rules.excluded = None,
         (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,

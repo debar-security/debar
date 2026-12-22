@@ -84,7 +84,8 @@ impl DirectoryDescriptor {
     }
 
     pub(crate) fn listing(&self) -> io::Result<DirectoryListing> {
-        DirectoryListing::of(self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)?)
+        self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(DirectoryListing::of)
     }
 
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {

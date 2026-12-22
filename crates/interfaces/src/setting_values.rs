@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use debar_image::CivilTime;
 use debar_platform::network;
-use debar_platform::walk::ExcludedPaths;
+use debar_platform::walk;
 use debar_scan::DeepestLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +98,20 @@ pub struct SecondsSinceTheEpoch(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebAddress(network::WebAddress);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedPaths(walk::ExcludedPaths);
+
+impl ExcludedPaths {
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        self.0.pattern()
+    }
+
+    pub(crate) fn for_the_walk(self) -> walk::ExcludedPaths {
+        self.0
+    }
+}
 
 impl SpillSpace {
     pub(crate) const fn for_the_scan(self) -> debar_scan::SpillSpace {
@@ -477,8 +491,8 @@ impl Kind {
                 if text == NONE {
                     return Ok(Value::Absent);
                 }
-                ExcludedPaths::new(text)
-                    .map(Value::ExcludedPaths)
+                walk::ExcludedPaths::new(text)
+                    .map(|excluded| Value::ExcludedPaths(ExcludedPaths(excluded)))
                     .map_err(|refused| ValueNotTaken::NotARegularExpression {
                         reason: refused.reason,
                     })

@@ -1,74 +1,32 @@
-use std::ffi::{CStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::io;
-use std::os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd};
+use std::iter::FusedIterator;
+use std::ops::Range;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::ptr::NonNull;
+
+const RECORDS_BUFFER_BYTES: usize = 32 * 1024;
+const RECORD_LENGTH_AT: Range<usize> = 16..18;
+const NAME_AT: usize = 19;
 
 pub(crate) struct DirectoryListing {
-    open: Option<OpenStream>,
+    reading: Option<RecordReader>,
 }
 
-struct OpenStream(NonNull<libc::DIR>);
-
-// SAFETY: the stream is owned by this value alone, and the C library lets a
-// directory stream be read and closed from a thread other than the one that
-// opened it; Sync is not claimed, so it is never used from two threads at once.
-unsafe impl Send for OpenStream {}
+struct RecordReader {
+    directory: OwnedFd,
+    records: Box<[u8]>,
+    unread: Range<usize>,
+}
 
 impl DirectoryListing {
-    pub(crate) fn of(opened_for_reading: OwnedFd) -> io::Result<Self> {
-        let descriptor = opened_for_reading.into_raw_fd();
-        // SAFETY: descriptor is an open directory descriptor this function owns;
-        // on success the stream takes it over, and on failure it stays ours.
-        let stream = unsafe { libc::fdopendir(descriptor) };
-        if let Some(stream) = NonNull::new(stream) {
-            return Ok(Self {
-                open: Some(OpenStream(stream)),
-            });
-        }
-        let reason = io::Error::last_os_error();
-        // SAFETY: fdopendir failed, so the descriptor is still open and
-        // owned by nothing else; this OwnedFd closes it once.
-        drop(unsafe { OwnedFd::from_raw_fd(descriptor) });
-        Err(reason)
-    }
-
-    pub(crate) fn next_name(&mut self) -> Option<io::Result<OsString>> {
-        let read = self.open.as_mut()?.next_name();
-        if !matches!(read, Some(Ok(_))) {
-            self.open = None;
-        }
-        read
-    }
-}
-
-impl OpenStream {
-    fn next_name(&mut self) -> Option<io::Result<OsString>> {
-        loop {
-            // SAFETY: __errno_location only returns where this thread's errno lives.
-            let errno = unsafe { libc::__errno_location() };
-            // SAFETY: errno is this thread's own, valid to write for its whole life.
-            unsafe { *errno = 0 };
-            // SAFETY: the stream is open for as long as self and used by no one else.
-            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
-            let Some(entry) = NonNull::new(entry) else {
-                let reason = io::Error::last_os_error();
-                return match reason.raw_os_error() {
-                    Some(0) | None => None,
-                    Some(_) => Some(Err(reason)),
-                };
-            };
-            // SAFETY: readdir returned an entry that stays valid until the next
-            // call on this stream; only the address of its name is taken.
-            let name_at = unsafe { std::ptr::addr_of!((*entry.as_ptr()).d_name) };
-            // SAFETY: the entry's d_name is a NUL-terminated name inside the
-            // entry, valid until the next call on this stream, which comes
-            // only after the name is copied out below.
-            let name = unsafe { CStr::from_ptr(name_at.cast()) };
-            let name = std::ffi::OsStr::from_bytes(name.to_bytes());
-            if name != "." && name != ".." {
-                return Some(Ok(name.to_os_string()));
-            }
+    pub(crate) fn of(opened_for_reading: OwnedFd) -> Self {
+        Self {
+            reading: Some(RecordReader {
+                directory: opened_for_reading,
+                records: vec![0; RECORDS_BUFFER_BYTES].into_boxed_slice(),
+                unread: 0..0,
+            }),
         }
     }
 }
@@ -77,69 +35,174 @@ impl Iterator for DirectoryListing {
     type Item = io::Result<OsString>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_name()
+        let read = self.reading.as_mut()?.next_name().transpose();
+        if !matches!(read, Some(Ok(_))) {
+            self.reading = None;
+        }
+        read
     }
 }
 
-impl std::iter::FusedIterator for DirectoryListing {}
+impl FusedIterator for DirectoryListing {}
 
-impl Drop for OpenStream {
-    fn drop(&mut self) {
-        // SAFETY: the stream was opened by fdopendir, is closed only here, once,
-        // and nothing uses it after.
-        unsafe { libc::closedir(self.0.as_ptr()) };
+impl RecordReader {
+    fn next_name(&mut self) -> io::Result<Option<OsString>> {
+        loop {
+            if self.unread.is_empty() {
+                let filled = self.fill()?;
+                if filled == 0 {
+                    return Ok(None);
+                }
+                self.unread = 0..filled;
+            }
+            let (name, record_length) = self
+                .records
+                .get(self.unread.clone())
+                .and_then(first_record)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            self.unread.start = self.unread.start.saturating_add(record_length);
+            if name != "." && name != ".." {
+                return Ok(Some(name.to_os_string()));
+            }
+        }
     }
+
+    fn fill(&mut self) -> io::Result<usize> {
+        // SAFETY: getdents64 writes at most the length passed, and that is the
+        // length of the buffer passed with it, which self owns and borrows
+        // mutably for the whole call; every byte it may write is a plain u8.
+        let filled = unsafe {
+            libc::syscall(
+                libc::SYS_getdents64,
+                self.directory.as_raw_fd(),
+                self.records.as_mut_ptr(),
+                self.records.len(),
+            )
+        };
+        usize::try_from(filled).or_else(|_| {
+            let reason = io::Error::last_os_error();
+            if reason.raw_os_error() == Some(libc::ENOENT) {
+                Ok(0)
+            } else {
+                Err(reason)
+            }
+        })
+    }
+}
+
+fn first_record(unread: &[u8]) -> Option<(&OsStr, usize)> {
+    let length = unread.get(RECORD_LENGTH_AT)?.try_into().ok()?;
+    let length = usize::from(u16::from_ne_bytes(length));
+    let name = unread.get(..length)?.get(NAME_AT..)?;
+    let name = CStr::from_bytes_until_nul(name).ok()?;
+    Some((OsStr::from_bytes(name.to_bytes()), length))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::OpenOptions;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::fs::File;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("debar-listing-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn listing_of(path: &std::path::Path) -> DirectoryListing {
+        DirectoryListing::of(OwnedFd::from(File::open(path).unwrap()))
+    }
+
+    fn record(name: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(name.len().checked_add(NAME_AT + 1).unwrap()).unwrap();
+        let mut record = vec![0; 16];
+        record.extend(length.to_ne_bytes());
+        record.push(0);
+        record.extend(name);
+        record.push(0);
+        record
+    }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri does not list directories through a descriptor")]
-    fn every_name_but_the_directory_and_its_parent_is_listed_once() {
-        let directory = std::env::temp_dir().join(format!("debar-listing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(directory.join("inner")).unwrap();
-        for index in 0..300 {
-            std::fs::write(directory.join(format!("file-{index}")), b"").unwrap();
+    #[cfg_attr(miri, ignore = "Miri does not run getdents64")]
+    fn every_name_but_the_directory_and_its_parent_is_listed_once_across_buffers() {
+        let directory = scratch("many");
+        let mut expected: Vec<OsString> = (0..1000)
+            .map(|index| OsString::from(format!("{index:0>200}")))
+            .collect();
+        expected.push(OsStr::from_bytes(b"not-\xff-utf-8").to_os_string());
+        for name in &expected {
+            std::fs::write(directory.join(name), b"").unwrap();
         }
-        let opened = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(&directory)
-            .unwrap();
 
-        let mut names: Vec<OsString> = DirectoryListing::of(OwnedFd::from(opened))
-            .unwrap()
-            .collect::<io::Result<_>>()
-            .unwrap();
+        let mut names: Vec<OsString> = listing_of(&directory).collect::<io::Result<_>>().unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
 
         names.sort();
-        let mut expected: Vec<OsString> = (0..300)
-            .map(|index| OsString::from(format!("file-{index}")))
-            .chain([OsString::from("inner")])
-            .collect();
         expected.sort();
+        assert!(expected.len().saturating_mul(200) > RECORDS_BUFFER_BYTES);
         assert_eq!(names, expected);
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri does not list directories through a descriptor")]
-    fn a_descriptor_that_is_not_a_directory_is_refused() {
-        let file = std::env::temp_dir().join(format!("debar-listing-file-{}", std::process::id()));
+    #[cfg_attr(miri, ignore = "Miri does not run getdents64")]
+    fn a_listing_whose_reads_keep_failing_ends_after_its_first_error() {
+        let directory = scratch("failing");
+        let file = directory.join("file");
         std::fs::write(&file, b"").unwrap();
-        let opened = std::fs::File::open(&file).unwrap();
+        let mut listing = listing_of(&file);
+        std::fs::remove_dir_all(&directory).unwrap();
 
-        let refused = DirectoryListing::of(OwnedFd::from(opened)).map(drop);
-        std::fs::remove_file(&file).unwrap();
+        let first = listing.next().unwrap().unwrap_err();
+
+        assert_eq!(first.raw_os_error(), Some(libc::ENOTDIR));
+        assert!(listing.next().is_none());
+        assert!(listing.next().is_none());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not run getdents64")]
+    fn a_directory_removed_while_it_is_listed_ends_the_listing() {
+        let directory = scratch("removed");
+        let mut listing = listing_of(&directory);
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(listing.next().is_none());
+    }
+
+    #[test]
+    fn a_record_is_read_only_within_its_own_length() {
+        let mut records = record(b"first");
+        let first_length = records.len();
+        records.extend(record(b"second"));
 
         assert_eq!(
-            refused.map_err(|error| error.raw_os_error()),
-            Err(Some(libc::ENOTDIR))
+            first_record(&records),
+            Some((OsStr::new("first"), first_length))
         );
+        assert_eq!(
+            first_record(records.get(first_length..).unwrap()).map(|(name, _)| name),
+            Some(OsStr::new("second"))
+        );
+    }
+
+    #[test]
+    fn a_record_cut_short_empty_or_without_an_end_to_its_name_is_refused() {
+        let whole = record(b"name");
+        for cut in 0..whole.len() {
+            assert_eq!(first_record(whole.get(..cut).unwrap()), None, "{cut}");
+        }
+        let mut empty = whole.clone();
+        empty
+            .get_mut(RECORD_LENGTH_AT)
+            .unwrap()
+            .copy_from_slice(&0_u16.to_ne_bytes());
+        assert_eq!(first_record(&empty), None);
+        let mut endless = whole;
+        *endless.last_mut().unwrap() = b'!';
+        assert_eq!(first_record(&endless), None);
     }
 }
