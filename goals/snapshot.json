@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T15:46:13Z",
+ "generatedAt": "2026-12-22T15:58:39Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1193,7 +1193,7 @@
      "title": "Scan every part of a mail message, or report it as not wholly scanned",
      "url": "https://github.com/debar-security/debar/pull/776",
      "draft": false,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "fail",
       "review": "pending",
