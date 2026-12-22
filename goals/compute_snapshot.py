@@ -11,6 +11,9 @@ GOAL_LABEL_PREFIX = "goal: "
 REVIEW_LABELS = {"review: passed": "pass", "review: needed": "pending"}
 HARNESS_LABELS = {"harness: passed": "pass", "harness: needed": "pending"}
 CLAIMED_LABEL = "claimed"
+TRUSTED_AUTHOR_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+COMMITS_READ_PER_PULL_REQUEST = 10
+TIMELINE_EVENTS_READ_PER_PULL_REQUEST = 60
 CLAIM_MARKER = re.compile(r"<!-- debar-claim: (.+) -->$")
 RECENTLY_CLOSED_DAYS = 14
 MAIN_COMMITS_TRIED = 10
@@ -29,11 +32,20 @@ query($owner: String!, $name: String!, $after: String) {
         number title url isDraft headRefName mergeable
         labels(first: 30) { nodes { name } }
         closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } }
-        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        commits(last: 10) { nodes { commit {
+          committedDate
+          parents { totalCount }
+          statusCheckRollup { contexts(first: 100) { nodes {
+            __typename
+            ... on CheckRun { name status conclusion }
+            ... on StatusContext { context state }
+          } } }
+        } } }
+        timelineItems(last: 60, itemTypes: [LABELED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) { nodes {
           __typename
-          ... on CheckRun { name status conclusion }
-          ... on StatusContext { context state }
-        } } } } } }
+          ... on LabeledEvent { createdAt label { name } }
+          ... on HeadRefForcePushedEvent { createdAt }
+        } }
       }
     }
   }
@@ -200,10 +212,41 @@ def ci_gate(contexts, required):
     return "pass"
 
 
-def label_gate(label_names, gate_labels):
+def label_applied_at(timeline, label_name):
+    times = [
+        event["createdAt"]
+        for event in timeline
+        if event["__typename"] == "LabeledEvent" and event["label"]["name"] == label_name
+    ]
+    return max(times, default=None)
+
+
+def last_force_push_at(timeline):
+    return max((event["createdAt"] for event in timeline if event["__typename"] == "HeadRefForcePushedEvent"), default=None)
+
+
+def passed_gate(applied_at, commits, force_pushed_at):
+    if applied_at is None or not commits:
+        return "stale"
+    head_committed_at = commits[-1]["committedDate"]
+    last_push_at = max(head_committed_at, force_pushed_at or "")
+    if applied_at >= last_push_at:
+        return "pass"
+    later = [commit for commit in commits if commit["committedDate"] > applied_at]
+    only_merges_since = (
+        later
+        and not (force_pushed_at and force_pushed_at > applied_at)
+        and all(commit["parents"]["totalCount"] > 1 for commit in later)
+    )
+    return "pass-merges" if only_merges_since else "stale"
+
+
+def label_gate(label_names, gate_labels, timeline, commits):
     for label, gate in gate_labels.items():
         if label in label_names:
-            return gate
+            if gate != "pass":
+                return gate
+            return passed_gate(label_applied_at(timeline, label), commits, last_force_push_at(timeline))
     return "none"
 
 
@@ -220,7 +263,9 @@ def open_pull_requests(repository, required):
         connection = page["data"]["repository"]["pullRequests"]
         for node in connection["nodes"]:
             labels = {label["name"] for label in node["labels"]["nodes"]}
-            rollup = node["commits"]["nodes"][0]["commit"]["statusCheckRollup"] if node["commits"]["nodes"] else None
+            commits = [entry["commit"] for entry in node["commits"]["nodes"]]
+            timeline = node["timelineItems"]["nodes"]
+            rollup = commits[-1]["statusCheckRollup"] if commits else None
             pull_requests.append({
                 "number": node["number"],
                 "title": node["title"],
@@ -236,8 +281,8 @@ def open_pull_requests(repository, required):
                 ],
                 "gates": {
                     "ci": ci_gate(rollup["contexts"]["nodes"] if rollup else [], required),
-                    "review": label_gate(labels, REVIEW_LABELS),
-                    "harness": label_gate(labels, HARNESS_LABELS),
+                    "review": label_gate(labels, REVIEW_LABELS, timeline, commits),
+                    "harness": label_gate(labels, HARNESS_LABELS, timeline, commits),
                 },
             })
         if not connection["pageInfo"]["hasNextPage"]:
@@ -264,7 +309,11 @@ def read_claims(repository, claimed_numbers):
     live_branches = {branch["name"] for branch in github_pages(f"repos/{repository}/branches?per_page=100")}
     return {
         number: claim_state(
-            [comment["body"] for comment in github_pages(f"repos/{repository}/issues/{number}/comments?per_page=100")],
+            [
+                comment["body"]
+                for comment in github_pages(f"repos/{repository}/issues/{number}/comments?per_page=100")
+                if comment["author_association"] in TRUSTED_AUTHOR_ASSOCIATIONS
+            ],
             live_branches,
         )
         for number in claimed_numbers

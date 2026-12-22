@@ -95,13 +95,20 @@ pub fn goal_options(goals: &[Goal]) -> String {
     lines.join("\n")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct GoalLabelChange {
+    pub add: Option<String>,
+    pub remove: Vec<String>,
+}
+
 #[must_use]
-pub fn labels_naming_goal(current: &[String], goal_label: &str) -> Vec<String> {
-    let mut labels: Vec<String> = current
-        .iter()
-        .filter(|label| !label.starts_with(GOAL_LABEL_PREFIX))
-        .cloned()
-        .collect();
-    labels.push(goal_label.to_owned());
-    labels
+pub fn goal_label_change(current: &[String], goal_label: &str) -> GoalLabelChange {
+    GoalLabelChange {
+        add: (!current.iter().any(|label| label == goal_label)).then(|| goal_label.to_owned()),
+        remove: current
+            .iter()
+            .filter(|label| label.starts_with(GOAL_LABEL_PREFIX) && label.as_str() != goal_label)
+            .cloned()
+            .collect(),
+    }
 }

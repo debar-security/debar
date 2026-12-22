@@ -31,6 +31,31 @@ jobs:
             echo "::error::The repository variable COMPARISON_HARNESS_REPOSITORY must name the comparison harness's repository"
             exit 1
           fi
+          goal_label_for() {
+            if grep -qiE 'scan speed|slower|slowdown|throughput|times the reference|instructions per' <<< "$1"; then
+              printf '%s' "$SPEED_GOAL_LABEL"
+            else
+              printf '%s' "$PARITY_GOAL_LABEL"
+            fi
+          }
+          label_exists() {
+            gh api "repos/$DEBAR/labels/$(jq --null-input --raw-output --arg label "$1" '$label | @uri')" > /dev/null 2>&1
+          }
+          ensure_goal_label() {
+            label="$(goal_label_for "$2")"
+            if ! label_exists "$label"; then
+              echo "::warning title=Goal label missing::The label \"$label\" does not exist in $DEBAR, so mirror #$1 has no goal label yet; create the label and the next run adds it."
+              return 0
+            fi
+            current="$(gh api "repos/$DEBAR/issues/$1" --jq '[.labels[].name]' < /dev/null)"
+            if ! jq --exit-status --arg label "$label" 'index($label) != null' <<< "$current" > /dev/null; then
+              gh issue edit "$1" --repo "$DEBAR" --add-label "$label" < /dev/null
+            fi
+            jq --raw-output --arg label "$label" '.[] | select(startswith("goal: ") and . != $label)' <<< "$current" \
+              | while read -r other; do
+                gh issue edit "$1" --repo "$DEBAR" --remove-label "$other" < /dev/null
+              done
+          }
           mirrors="$(gh api --paginate "repos/$DEBAR/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
             | jq --slurp 'add // [] | map(select(.pull_request == null))')"
           gh api --paginate "repos/$HARNESS/issues?state=all&labels=debar&per_page=100" \
@@ -38,29 +63,35 @@ jobs:
             | while read -r issue; do
               url="$(jq --raw-output .html_url <<< "$issue")"
               state="$(jq --raw-output .state <<< "$issue")"
+              title="$(jq --raw-output .title <<< "$issue")"
               marker="<!-- comparison-issue: $url -->"
               mirror="$(jq --raw-output --arg marker "$marker" \
                 'map(select((.body // "") | contains($marker)))[0] | if . == null then "" else "\(.number) \(.state)" end' <<< "$mirrors")"
               case "$state ${mirror#* }" in
                 "open ")
-                  title="$(jq --raw-output .title <<< "$issue")"
                   body="$(jq --raw-output '.body // ""' <<< "$issue")"
                   printf '%s\n\n%s\n\n%s\n' \
                     "Mirrored from $url, where the comparison harness judges Debar's main. This issue follows that one: it closes when a later judgement passes there. Closing it here is reported there (a closing commit has main judged again; a close with no commit asks a person to decide), and it is reopened while that issue is open." \
                     "$body" "$marker" > mirror-body.md
-                  goal_label="$PARITY_GOAL_LABEL"
-                  if printf '%s\n' "$title" | grep -qiE 'scan speed|slower|slowdown|throughput|times the reference|instructions per'; then
-                    goal_label="$SPEED_GOAL_LABEL"
+                  goal_label="$(goal_label_for "$title")"
+                  if label_exists "$goal_label"; then
+                    gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md --label "$goal_label" < /dev/null
+                  else
+                    echo "::warning title=Goal label missing::The label \"$goal_label\" does not exist in $DEBAR; the mirror of $url is created without it and gets it once the label exists."
+                    gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md < /dev/null
                   fi
-                  gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md --label "$goal_label"
                   ;;
                 "open closed")
                   gh issue reopen "${mirror%% *}" --repo "$DEBAR" \
-                    --comment "Reopened: $url is still open. It closes only when a judgement of Debar's main passes there; this close was reported there."
+                    --comment "Reopened: $url is still open. It closes only when a judgement of Debar's main passes there; this close was reported there." < /dev/null
+                  ensure_goal_label "${mirror%% *}" "$title"
+                  ;;
+                "open open")
+                  ensure_goal_label "${mirror%% *}" "$title"
                   ;;
                 "closed open")
                   gh issue close "${mirror%% *}" --repo "$DEBAR" --reason completed \
-                    --comment "Closed: $url closed, because a judgement of Debar's main passes there."
+                    --comment "Closed: $url closed, because a judgement of Debar's main passes there." < /dev/null
                   ;;
                 *) ;;
               esac

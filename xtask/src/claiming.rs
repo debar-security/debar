@@ -8,18 +8,19 @@ use crate::board_items::{Board, FieldType, require_field};
 use crate::claim_label::mark_claimed;
 use crate::claims::{ClaimCheck, IssueState, check_before_claim, settle_after_claim, work_status};
 use crate::github::{
-    Repository, assign_only_claimant, branch_exists, branch_pull_request, current_branch, git,
-    mark_ready_for_review, publish_branch, pull_request_files, read_content, read_issue,
-    replace_issue_labels,
+    Repository, add_issue_label, assign_only_claimant, branch_exists, branch_pull_request,
+    current_branch, git, mark_ready_for_review, publish_branch, pull_request_files, read_content,
+    read_issue, remove_issue_label,
 };
 use crate::pull_request_size::{pull_request_size, size_updates};
 use crate::release_goals::{
-    Goal, RELEASE_GOALS_FILE, goal_label, goal_options, goals_in, labels_naming_goal,
+    Goal, RELEASE_GOALS_FILE, goal_label, goal_label_change, goal_options, goals_in,
 };
 use crate::task_arguments::TaskArguments;
 use crate::task_outcome::{TaskError, TaskExit, TaskReport, issue_numbers};
 use crate::work_classification::{
-    AREA_FIELD, Classification, area_options_adding, classification_options, classification_updates,
+    AREA_FIELD, Classification, area_options_adding, classification_options, classification_plan,
+    classification_updates,
 };
 
 struct IssueRead {
@@ -250,15 +251,7 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
     };
     let repository = Repository::current()?;
     let content = read_content(&repository, number)?;
-    if !classification.is_empty() {
-        let OpenBoard { board, fields } = find_board(&repository)?;
-        let updates = classification_updates(&fields, &classification)?;
-        set_fields(&board, item_id(&repository, &board, number)?, &updates)?;
-    }
-    if let Some(label) = &label {
-        let labels = labels_naming_goal(&read_issue(&repository, number)?.labels, label);
-        replace_issue_labels(&repository, number, &labels)?;
-    }
+    apply_classification(&repository, number, &classification, label.as_deref())?;
     let classified = json!({
         "item": content.url,
         "theme": classification.theme,
@@ -269,6 +262,36 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
         "why": classification.why,
     });
     Ok(TaskReport::json(TaskExit::Done, &classified))
+}
+
+fn apply_classification(
+    repository: &Repository,
+    number: u64,
+    classification: &Classification,
+    label: Option<&str>,
+) -> Result<(), TaskError> {
+    let plan = classification_plan(classification, label.is_some());
+    if plan.put_on_board {
+        let OpenBoard { board, fields } = find_board(repository)?;
+        let item = item_id(repository, &board, number)?;
+        if plan.write_board_fields {
+            set_fields(
+                &board,
+                item,
+                &classification_updates(&fields, classification)?,
+            )?;
+        }
+    }
+    if let Some(label) = label.filter(|_| plan.set_goal_label) {
+        let change = goal_label_change(&read_issue(repository, number)?.labels, label);
+        if let Some(added) = &change.add {
+            add_issue_label(repository, number, added)?;
+        }
+        for removed in &change.remove {
+            remove_issue_label(repository, number, removed)?;
+        }
+    }
+    Ok(())
 }
 
 fn release_goals() -> Result<Vec<Goal>, TaskError> {

@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use xtask::release_goals::{
-    GOAL_LABEL_PREFIX, Goal, GoalError, RELEASE_GOALS_FILE, goal_label, goal_options, goals_in,
-    labels_naming_goal,
+    GOAL_LABEL_PREFIX, Goal, GoalError, GoalLabelChange, RELEASE_GOALS_FILE, goal_label,
+    goal_label_change, goal_options, goals_in,
 };
 
 fn goals() -> Vec<Goal> {
@@ -83,14 +83,41 @@ fn the_options_list_each_goal_with_what_done_looks_like() {
 }
 
 #[test]
-fn naming_a_goal_replaces_any_other_goal_label_and_keeps_every_other_label() {
-    let current = strings(&["bug", "goal: Tooling and process", "needs-decision"]);
+fn naming_a_goal_adds_it_and_removes_only_other_goal_labels() {
+    let current = strings(&[
+        "bug",
+        "goal: Tooling and process",
+        "needs-decision",
+        "claimed",
+    ]);
     assert_eq!(
-        labels_naming_goal(&current, "goal: At least 2x the reference's speed"),
-        strings(&[
-            "bug",
-            "needs-decision",
-            "goal: At least 2x the reference's speed"
-        ])
+        goal_label_change(&current, "goal: At least 2x the reference's speed"),
+        GoalLabelChange {
+            add: Some("goal: At least 2x the reference's speed".to_owned()),
+            remove: strings(&["goal: Tooling and process"]),
+        }
+    );
+}
+
+#[test]
+fn naming_the_goal_already_set_changes_nothing() {
+    let current = strings(&["claimed", "goal: Tooling and process", "agent-blocked"]);
+    assert_eq!(
+        goal_label_change(&current, "goal: Tooling and process"),
+        GoalLabelChange {
+            add: None,
+            remove: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn naming_a_goal_on_an_issue_with_no_labels_only_adds() {
+    assert_eq!(
+        goal_label_change(&[], "goal: Tooling and process"),
+        GoalLabelChange {
+            add: Some("goal: Tooling and process".to_owned()),
+            remove: Vec::new(),
+        }
     );
 }

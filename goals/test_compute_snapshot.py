@@ -86,6 +86,57 @@ class ScanSpeed(unittest.TestCase):
                 snapshot.measure_scan_speed(root)
 
 
+def labeled(name, created_at):
+    return {"__typename": "LabeledEvent", "createdAt": created_at, "label": {"name": name}}
+
+
+def force_push(created_at):
+    return {"__typename": "HeadRefForcePushedEvent", "createdAt": created_at}
+
+
+def commit(committed_at, merge=False):
+    return {"committedDate": committed_at, "parents": {"totalCount": 2 if merge else 1}}
+
+
+class PassedGatesGoStale(unittest.TestCase):
+    def test_a_label_applied_after_the_last_commit_is_fresh(self):
+        commits = [commit("2026-12-20T08:00:00Z"), commit("2026-12-20T09:00:00Z")]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, None), "pass")
+
+    def test_a_commit_after_the_label_makes_it_passed_before_the_latest_push(self):
+        commits = [commit("2026-12-20T08:00:00Z"), commit("2026-12-20T11:00:00Z")]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, None), "stale")
+
+    def test_only_merge_commits_after_the_label_say_so(self):
+        commits = [commit("2026-12-20T08:00:00Z"), commit("2026-12-20T11:00:00Z", merge=True), commit("2026-12-20T12:00:00Z", merge=True)]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, None), "pass-merges")
+
+    def test_a_real_commit_among_merges_after_the_label_is_stale(self):
+        commits = [commit("2026-12-20T11:00:00Z", merge=True), commit("2026-12-20T12:00:00Z")]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, None), "stale")
+
+    def test_a_force_push_after_the_label_is_stale_even_when_the_head_commit_is_older(self):
+        commits = [commit("2026-12-20T08:00:00Z")]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, "2026-12-20T11:00:00Z"), "stale")
+
+    def test_a_force_push_before_the_label_does_not_matter(self):
+        commits = [commit("2026-12-20T08:00:00Z")]
+        self.assertEqual(snapshot.passed_gate("2026-12-20T10:00:00Z", commits, "2026-12-20T09:00:00Z"), "pass")
+
+    def test_a_label_with_no_recorded_application_time_is_never_fresh(self):
+        self.assertEqual(snapshot.passed_gate(None, [commit("2026-12-20T08:00:00Z")], None), "stale")
+
+    def test_the_latest_application_of_a_label_counts(self):
+        timeline = [labeled("review: passed", "2026-12-19T10:00:00Z"), labeled("bug", "2026-12-21T10:00:00Z"), labeled("review: passed", "2026-12-20T10:00:00Z")]
+        self.assertEqual(snapshot.label_applied_at(timeline, "review: passed"), "2026-12-20T10:00:00Z")
+        self.assertIsNone(snapshot.label_applied_at(timeline, "harness: passed"))
+
+    def test_a_label_gate_reads_the_timeline_of_the_pull_request(self):
+        timeline = [labeled("review: passed", "2026-12-20T10:00:00Z"), force_push("2026-12-20T12:00:00Z")]
+        commits = [commit("2026-12-20T08:00:00Z")]
+        self.assertEqual(snapshot.label_gate({"review: passed"}, snapshot.REVIEW_LABELS, timeline, commits), "stale")
+
+
 class Gates(unittest.TestCase):
     required = ["checks one", "checks two"]
 
@@ -107,10 +158,12 @@ class Gates(unittest.TestCase):
         self.assertEqual(snapshot.ci_gate([], self.required), "none")
 
     def test_the_review_and_harness_gates_follow_their_labels(self):
-        self.assertEqual(snapshot.label_gate({"review: passed"}, snapshot.REVIEW_LABELS), "pass")
-        self.assertEqual(snapshot.label_gate({"review: needed"}, snapshot.REVIEW_LABELS), "pending")
-        self.assertEqual(snapshot.label_gate({"bug"}, snapshot.REVIEW_LABELS), "none")
-        self.assertEqual(snapshot.label_gate({"harness: passed"}, snapshot.HARNESS_LABELS), "pass")
+        timeline = [labeled("review: passed", "2026-12-20T10:00:00Z"), labeled("harness: passed", "2026-12-20T10:00:00Z")]
+        commits = [commit("2026-12-20T09:00:00Z")]
+        self.assertEqual(snapshot.label_gate({"review: passed"}, snapshot.REVIEW_LABELS, timeline, commits), "pass")
+        self.assertEqual(snapshot.label_gate({"review: needed"}, snapshot.REVIEW_LABELS, timeline, commits), "pending")
+        self.assertEqual(snapshot.label_gate({"bug"}, snapshot.REVIEW_LABELS, timeline, commits), "none")
+        self.assertEqual(snapshot.label_gate({"harness: passed"}, snapshot.HARNESS_LABELS, timeline, commits), "pass")
 
 
 class GoalStates(unittest.TestCase):
@@ -197,12 +250,31 @@ class Claims(unittest.TestCase):
     def test_a_claim_reads_the_live_branches_once_and_each_issues_comments(self):
         listings = {
             "repos/o/r/branches?per_page=100": [{"name": "t3/live"}],
-            "repos/o/r/issues/5/comments?per_page=100": [{"body": "<!-- debar-claim: t3/live -->"}],
-            "repos/o/r/issues/6/comments?per_page=100": [{"body": "<!-- debar-claim: t3/gone -->"}],
+            "repos/o/r/issues/5/comments?per_page=100": [{"body": "<!-- debar-claim: t3/live -->", "author_association": "MEMBER"}],
+            "repos/o/r/issues/6/comments?per_page=100": [{"body": "<!-- debar-claim: t3/gone -->", "author_association": "MEMBER"}],
         }
         with mock.patch.object(snapshot, "github_pages", side_effect=lambda path: listings[path]):
             claims = snapshot.read_claims("o/r", [5, 6])
         self.assertEqual((claims[5]["stale"], claims[6]["stale"]), (False, True))
+
+    def test_a_claim_comment_from_someone_outside_the_repository_is_ignored(self):
+        listings = {
+            "repos/o/r/branches?per_page=100": [{"name": "t3/live"}],
+            "repos/o/r/issues/5/comments?per_page=100": [
+                {"body": "<!-- debar-claim: t3/live -->", "author_association": "NONE"},
+                {"body": "<!-- debar-claim: t3/live -->", "author_association": "CONTRIBUTOR"},
+            ],
+            "repos/o/r/issues/6/comments?per_page=100": [
+                {"body": "<!-- debar-claim: t3/live -->", "author_association": "NONE"},
+                {"body": "<!-- debar-claim: t3/live -->", "author_association": "MEMBER"},
+            ],
+            "repos/o/r/issues/7/comments?per_page=100": [{"body": "<!-- debar-claim: t3/live -->", "author_association": "COLLABORATOR"}],
+            "repos/o/r/issues/8/comments?per_page=100": [{"body": "<!-- debar-claim: t3/live -->", "author_association": "OWNER"}],
+        }
+        with mock.patch.object(snapshot, "github_pages", side_effect=lambda path: listings[path]):
+            claims = snapshot.read_claims("o/r", [5, 6, 7, 8])
+        self.assertEqual(claims[5], {"branch": None, "stale": True})
+        self.assertEqual([claims[n]["stale"] for n in (6, 7, 8)], [False, False, False])
 
     def test_no_claimed_issue_reads_nothing(self):
         with mock.patch.object(snapshot, "github_pages", side_effect=AssertionError):

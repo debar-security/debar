@@ -131,8 +131,8 @@ details.goal summary:focus-visible { outline: 2px solid var(--accent); outline-o
 const REFRESH_MILLISECONDS = 5 * 60 * 1000;
 const STATE = { done: ["Done", "s-done"], active: ["Active", "s-active"], waiting: ["Waiting", "s-waiting"], "not-started": ["Not started", "s-not-started"] };
 const AREA_ORDER = ["Same detections as the reference", "Safety", "Performance", "How people run it", "Release", "Not a release goal"];
-const GATE_CLASS = { pass: "c-pass", fail: "c-fail", pending: "c-pending" };
-const GATE_WORD = { pass: "passed", fail: "failed", pending: "pending", none: "none" };
+const GATE_CLASS = { pass: "c-pass", fail: "c-fail", pending: "c-pending", "pass-merges": "c-pending", stale: "c-fail" };
+const GATE_WORD = { pass: "passed", fail: "failed", pending: "pending", none: "none", "pass-merges": "passed; only merge commits since", stale: "passed before the latest push" };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const https = (u) => (typeof u === "string" && u.startsWith("https://")) ? u : null;
 const age = (iso) => {

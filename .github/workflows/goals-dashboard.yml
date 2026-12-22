@@ -64,6 +64,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # pushes only the goals/ folder of the gh-pages branch, never force
+      pages: write # requests the Pages build that a push made with GITHUB_TOKEN does not trigger
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,3 +79,8 @@ jobs:
           DEPLOY_TOKEN: ${{ github.token }}
           DEPLOY_MESSAGE: Publish the release goals from ${{ github.sha }}
         run: goals/publish-to-pages-branch.sh goals-site
+      - name: Build and check the Pages site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: .github/scripts/request-pages-build.sh
