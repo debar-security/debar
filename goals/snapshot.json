@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T19:50:16Z",
+ "generatedAt": "2026-12-22T19:56:28Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -842,55 +842,13 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 24,
-    "closed14d": 5,
+    "open": 20,
+    "closed14d": 8,
     "active": 1,
-    "waiting": 9
+    "waiting": 6
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 92,
-     "title": "Format modules decide for themselves whether produced bytes are held or dropped",
-     "url": "https://github.com/debar-security/debar/issues/92",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 764,
-      "title": "Report content left out for damage or want of room as not wholly scanned",
-      "url": "https://github.com/debar-security/debar/pull/764",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 95,
-     "title": "Content Debar does not hand to matching is not reported",
-     "url": "https://github.com/debar-security/debar/issues/95",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 764,
-      "title": "Report content left out for damage or want of room as not wholly scanned",
-      "url": "https://github.com/debar-security/debar/pull/764",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 138,
      "title": "A first-match stop after a trust check that crossed the time limit reports a complete scan",
@@ -972,35 +930,25 @@
      "pr": null
     },
     {
-     "number": 759,
-     "title": "Content left out for want of room, or because it does not decode, is not always named",
-     "url": "https://github.com/debar-security/debar/issues/759",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 764,
-      "title": "Report content left out for damage or want of room as not wholly scanned",
-      "url": "https://github.com/debar-security/debar/pull/764",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 766,
      "title": "Every part of a mail message is scanned or reported as not scanned",
      "url": "https://github.com/debar-security/debar/issues/766",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 776,
+      "title": "Scan every part of a mail message, or report it as not wholly scanned",
+      "url": "https://github.com/debar-security/debar/pull/776",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "fail",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 775,
@@ -1015,7 +963,7 @@
       "title": "Match text and web pages of any size limits.file-size admits through every view",
       "url": "https://github.com/debar-security/debar/pull/800",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1029,9 +977,20 @@
      "url": "https://github.com/debar-security/debar/issues/780",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 786,
+      "title": "Let the scan core tell when part of a container was left out unsaid",
+      "url": "https://github.com/debar-security/debar/pull/786",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "pass",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 788,
@@ -1090,7 +1049,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "stale"
       }
@@ -1137,11 +1096,51 @@
      "pr": null
     },
     {
+     "number": 814,
+     "title": "Rare whole files called damaged, and a cause unsaid beside another",
+     "url": "https://github.com/debar-security/debar/issues/814",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 92,
+     "title": "Format modules decide for themselves whether produced bytes are held or dropped",
+     "url": "https://github.com/debar-security/debar/issues/92",
+     "state": "closed",
+     "closedAt": "2026-12-22T19:55:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 95,
+     "title": "Content Debar does not hand to matching is not reported",
+     "url": "https://github.com/debar-security/debar/issues/95",
+     "state": "closed",
+     "closedAt": "2026-12-22T19:55:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 755,
      "title": "A page or text larger than a view-size setting is reported clean, though that view is never matched",
      "url": "https://github.com/debar-security/debar/issues/755",
      "state": "closed",
      "closedAt": "2026-12-22T03:41:31Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 759,
+     "title": "Content left out for want of room, or because it does not decode, is not always named",
+     "url": "https://github.com/debar-security/debar/issues/759",
+     "state": "closed",
+     "closedAt": "2026-12-22T19:55:45Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1188,30 +1187,6 @@
     }
    ],
    "pullRequests": [
-    {
-     "number": 776,
-     "title": "Scan every part of a mail message, or report it as not wholly scanned",
-     "url": "https://github.com/debar-security/debar/pull/776",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 786,
-     "title": "Let the scan core tell when part of a container was left out unsaid",
-     "url": "https://github.com/debar-security/debar/pull/786",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "none",
-      "harness": "none"
-     }
-    },
     {
      "number": 806,
      "title": "Scan the files packaged in Word, Excel and PowerPoint documents",
@@ -1484,7 +1459,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1505,7 +1480,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2080,10 +2055,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "6a6486265d1043a82f412ed94ab911edea43fa8e",
-     "committedAt": "2026-12-22T14:29:07Z",
-     "commitsBehindMain": 0,
-     "mainHead": "6a6486265d1043a82f412ed94ab911edea43fa8e"
+     "sha": "28488deaf4052f00a1ab49ec12130e4be0ae4b46",
+     "committedAt": "2026-12-22T17:33:46Z",
+     "commitsBehindMain": 1,
+     "mainHead": "c500429f8ba15cc827d86ce47ae8e68f5883fec3"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2151,7 +2126,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2192,7 +2167,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
