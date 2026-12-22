@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T18:05:30Z",
+ "generatedAt": "2026-12-22T18:15:19Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1017,7 +1017,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -2108,9 +2108,9 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 2,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -2251,7 +2251,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 813,
+     "title": "Normalise a script within about six times its size, unpacking included",
+     "url": "https://github.com/debar-security/debar/pull/813",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "update-swap",
