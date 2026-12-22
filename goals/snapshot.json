@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T04:13:26Z",
+ "generatedAt": "2026-12-22T04:37:53Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -189,10 +189,10 @@
    "label": "goal: Detection: PDF",
    "state": "waiting",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 0,
     "active": 0,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -243,7 +243,7 @@
       "gates": {
        "ci": "pass",
        "review": "pass",
-       "harness": "pending"
+       "harness": "pass"
       }
      }
     },
@@ -258,7 +258,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 784,
+     "title": "Scan encrypted PDFs that open without a password, and objects streamed on standard input",
+     "url": "https://github.com/debar-security/debar/pull/784",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass",
+      "harness": "pass"
+     }
+    }
+   ]
   },
   {
    "id": "detect-archives",
@@ -996,7 +1009,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
