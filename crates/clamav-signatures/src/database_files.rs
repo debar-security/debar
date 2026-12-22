@@ -16,6 +16,7 @@ use crate::certificate_lines::{
 };
 use crate::container::{self, ContainerError, ContainerKind, Member};
 use crate::container_lines::{self, MalformedContainerLine, ReadContainerLine};
+use crate::default_file_types::default_file_types;
 use crate::engine_alert_names::name_engine_alerts;
 use crate::engine_switches::{
     CERTIFICATES, EngineSwitches, MalformedSwitchLine, PHISHING_ENGINE, ReadSwitchLine,
@@ -41,6 +42,7 @@ use crate::url_lines::{
     self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
 };
 
+const DEFAULT_FILE_TYPES: &str = "the signature format's default file types";
 const UNOFFICIAL_SUFFIX: &str = ".UNOFFICIAL";
 const LICENCE_MEMBER: &str = "COPYING";
 const SCAN_WINDOW_LENGTH: u32 = 131_072;
@@ -95,6 +97,10 @@ pub enum DatabaseError {
         member: Option<String>,
     },
     EmptyDatabaseFile {
+        file: String,
+        member: Option<String>,
+    },
+    NoFileTypeLoaded {
         file: String,
         member: Option<String>,
     },
@@ -180,6 +186,11 @@ impl fmt::Display for DatabaseError {
             Self::EmptyHashFile { file, member } | Self::EmptyDatabaseFile { file, member } => {
                 write!(formatter, "{} is empty", place(file, member))
             }
+            Self::NoFileTypeLoaded { file, member } => write!(
+                formatter,
+                "{} holds no file type that loads",
+                place(file, member)
+            ),
             Self::MalformedSwitchLine {
                 file,
                 member,
@@ -508,6 +519,7 @@ struct LinePlace {
 impl Loader<'_> {
     fn finish(mut self) -> Result<Account, DatabaseError> {
         self.withdraw_unreported_duplicates()?;
+        self.use_the_default_file_types_unless_a_file_magic_is_listed()?;
         self.recognise_kinds_beyond_the_reference()?;
         for magic in self.magic.iter().rev() {
             let table = match magic.target {
@@ -962,6 +974,7 @@ impl Loader<'_> {
         contents: &[u8],
     ) -> Result<(), DatabaseError> {
         let mut outcomes = Vec::new();
+        let mut loads_a_type = false;
         for (index, line) in lines(contents).enumerate() {
             let read = file_type_lines::read_line(without_line_ending(line)).map_err(|reason| {
                 DatabaseError::MalformedFileTypeLine {
@@ -971,42 +984,74 @@ impl Loader<'_> {
                     reason,
                 }
             })?;
-            outcomes.push(match read {
-                ReadFileTypeLine::Comment => LineOutcome::Comment,
-                ReadFileTypeLine::OutsideFunctionalityLevel => {
-                    LineOutcome::OutsideFunctionalityLevel
-                }
-                ReadFileTypeLine::OtherMode => LineOutcome::NotASignature,
-                ReadFileTypeLine::NeverReports { longest_part } => {
-                    self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
-                    LineOutcome::NeverReports
-                }
-                ReadFileTypeLine::BodyNotYetCompiled { longest_part, .. } => {
-                    self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
-                    LineOutcome::NotYetCompiled
-                }
-                ReadFileTypeLine::Magic(magic) => {
-                    self.magic.push(magic);
-                    LineOutcome::Compiled
-                }
-                ReadFileTypeLine::Recognition(recognition) => {
-                    self.lengthen(TYPE_RECOGNITION_GROUP, recognition.longest_part);
-                    self.add_pattern(
-                        TYPE_RECOGNITION_GROUP,
-                        Category::Malware,
-                        recognition.placement,
-                        &recognition.pattern,
-                        recognition.plain_bytes,
-                        PatternOutcome::TypeFound(TypeFinding {
-                            found: recognition.found,
-                            required: recognition.required,
-                        }),
-                    )?;
-                    LineOutcome::Compiled
-                }
+            loads_a_type |= read.loads_a_type();
+            outcomes.push(self.compile_file_type(read)?);
+        }
+        if !loads_a_type {
+            return Err(DatabaseError::NoFileTypeLoaded {
+                file: source.file_name(),
+                member: source.member_name(),
             });
         }
         self.record(source, kind_description(kind), outcomes);
+        Ok(())
+    }
+
+    fn compile_file_type(&mut self, read: ReadFileTypeLine) -> Result<LineOutcome, DatabaseError> {
+        Ok(match read {
+            ReadFileTypeLine::Comment => LineOutcome::Comment,
+            ReadFileTypeLine::OutsideFunctionalityLevel => LineOutcome::OutsideFunctionalityLevel,
+            ReadFileTypeLine::OtherMode => LineOutcome::NotASignature,
+            ReadFileTypeLine::NeverReports { longest_part } => {
+                self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
+                LineOutcome::NeverReports
+            }
+            ReadFileTypeLine::BodyNotYetCompiled { longest_part, .. } => {
+                self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
+                LineOutcome::NotYetCompiled
+            }
+            ReadFileTypeLine::Magic(magic) => {
+                self.magic.push(magic);
+                LineOutcome::Compiled
+            }
+            ReadFileTypeLine::Recognition(recognition) => {
+                self.lengthen(TYPE_RECOGNITION_GROUP, recognition.longest_part);
+                self.add_pattern(
+                    TYPE_RECOGNITION_GROUP,
+                    Category::Malware,
+                    recognition.placement,
+                    &recognition.pattern,
+                    recognition.plain_bytes,
+                    PatternOutcome::TypeFound(TypeFinding {
+                        found: recognition.found,
+                        required: recognition.required,
+                    }),
+                )?;
+                LineOutcome::Compiled
+            }
+        })
+    }
+
+    fn use_the_default_file_types_unless_a_file_magic_is_listed(
+        &mut self,
+    ) -> Result<(), DatabaseError> {
+        if self
+            .magic
+            .iter()
+            .any(|magic| magic.target == MagicTarget::File)
+        {
+            return Ok(());
+        }
+        for (index, file_type) in default_file_types().enumerate() {
+            let read = file_type.map_err(|reason| DatabaseError::MalformedFileTypeLine {
+                file: DEFAULT_FILE_TYPES.to_owned(),
+                member: None,
+                line: index.saturating_add(1),
+                reason,
+            })?;
+            let outcome = self.compile_file_type(read)?;
+            self.account.default_file_types.push(outcome);
+        }
         Ok(())
     }
 

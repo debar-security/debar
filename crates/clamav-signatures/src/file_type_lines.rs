@@ -89,6 +89,18 @@ pub struct RecognitionLine {
     pub found: ObjectKind,
 }
 
+impl ReadFileTypeLine {
+    pub const fn loads_a_type(&self) -> bool {
+        match self {
+            Self::Comment | Self::OutsideFunctionalityLevel | Self::OtherMode => false,
+            Self::BodyNotYetCompiled { .. }
+            | Self::NeverReports { .. }
+            | Self::Magic(_)
+            | Self::Recognition(_) => true,
+        }
+    }
+}
+
 pub fn read_line(line_without_ending: &[u8]) -> Result<ReadFileTypeLine, MalformedFileTypeLine> {
     if line_without_ending.first() == Some(&COMMENT_MARK) {
         return Ok(ReadFileTypeLine::Comment);
@@ -135,12 +147,21 @@ pub fn read_line(line_without_ending: &[u8]) -> Result<ReadFileTypeLine, Malform
         return Ok(ReadFileTypeLine::OtherMode);
     }
     let offset = read_offset(offset, GENERIC_TARGET).map_err(MalformedFileTypeLine::Offset)?;
+    read_recognition(&offset, body, required, found)
+}
+
+pub fn read_recognition(
+    offset: &Offset,
+    body: &[u8],
+    required: Option<ObjectKind>,
+    found: ObjectKind,
+) -> Result<ReadFileTypeLine, MalformedFileTypeLine> {
     match read_type_recognition_body(body).map_err(MalformedFileTypeLine::Body)? {
         ReadBody::Pattern {
             pattern,
             plain_bytes,
             longest_part,
-        } => Ok(match offset {
+        } => Ok(match *offset {
             Offset::Placed(placement) => ReadFileTypeLine::Recognition(RecognitionLine {
                 placement,
                 pattern,

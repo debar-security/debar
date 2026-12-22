@@ -141,6 +141,11 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             );
+            if compilation.account.uses_the_default_file_types() {
+                eprintln!(
+                    "debar-compiler: no database lists a file magic, so the signature format's default types are used"
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(error) if error.is_larger_than_allowed() => {

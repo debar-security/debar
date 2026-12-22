@@ -35,6 +35,11 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - Every loaded line is compiled.
 - The image holds one type magic for each compiled magic line and one type recognition signature for each compiled recognition line.
 
+## A File-Type Database None Of Whose Entries Loads Fails The Compile
+
+- A file-type database that is empty, or holds only comments, entries outside the functionality level or entries of a kind the signature format does not use, fails the compile, naming the file.
+- No image is written.
+
 ## A Malformed Extended Signature Line Fails The Compile
 
 - A line with too few or too many fields, an empty name, a malformed level, target, offset or body fails the compile, naming the file and line.

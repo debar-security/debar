@@ -295,6 +295,37 @@ fn every_file_type_line_in_the_pinned_databases_is_accounted_for_in_the_image() 
 }
 
 #[test]
+fn a_file_type_database_none_of_whose_entries_loads_fails_the_compile() {
+    const REQUIREMENT: &str = "A File-Type Database None Of Whose Entries Loads Fails The Compile";
+    let directory = scratch_directory("file-type-database-loading-nothing").unwrap();
+    for (case, file_types) in [
+        ("empty", ""),
+        ("comments", "#nothing\n"),
+        (
+            "outside-the-level",
+            "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:999\n0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:1:2\n",
+        ),
+        ("unused-kind", "3:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n"),
+    ] {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("own.ndb"), b"Own.Marker:0:*:41424344\n").unwrap();
+        write_file(&databases.join("own.ftm"), file_types.as_bytes()).unwrap();
+
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+
+        assert!(
+            refused.contains("own.ftm"),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+#[test]
 fn a_malformed_extended_signature_line_fails_the_compile() {
     const REQUIREMENT: &str = "A Malformed Extended Signature Line Fails The Compile";
     let directory = scratch_directory("malformed-extended").unwrap();
