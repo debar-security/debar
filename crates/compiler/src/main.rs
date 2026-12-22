@@ -23,6 +23,8 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
                      [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
+  Where no database lists a file magic, files are typed by the signature format's default types, and\n\
+  it says so; a file-type database none of whose entries loads is refused.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
   refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
@@ -145,6 +147,11 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             ));
+            if compilation.account.uses_the_default_file_types() {
+                say(
+                    &"no database lists a file magic, so the signature format's default types are used",
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(error) if error.is_larger_than_allowed() => {

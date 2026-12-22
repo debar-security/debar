@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
 use acceptance::{
@@ -292,6 +296,197 @@ fn every_file_type_line_in_the_pinned_databases_is_accounted_for_in_the_image() 
         compiled_lines,
         "{REQUIREMENT}: one image entry per compiled line"
     );
+}
+
+#[test]
+fn a_file_type_database_none_of_whose_entries_loads_fails_the_compile() {
+    const REQUIREMENT: &str = "A File-Type Database None Of Whose Entries Loads Fails The Compile";
+    let directory = scratch_directory("file-type-database-loading-nothing").unwrap();
+    for (case, file_types) in [
+        ("empty", ""),
+        ("comments", "#nothing\n"),
+        (
+            "outside-the-level",
+            "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:999\n0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:1:2\n",
+        ),
+        ("unused-kind", "3:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n"),
+    ] {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("own.ndb"), b"Own.Marker:0:*:41424344\n").unwrap();
+        write_file(&databases.join("own.ftm"), file_types.as_bytes()).unwrap();
+
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+
+        assert!(
+            refused.contains("own.ftm"),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+const CONTENT_FOR_NUMBERS: &[u8] = b"0123456789OWN-MARKER and a tail\n";
+const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
+    ("own.ndb", "Own.Number:{target}:*:4f574e2d4d41524b4552", 0),
+    ("own.ndb", "Own.Number:0:{offset}:4f574e2d4d41524b4552", 10),
+    ("own.ndb", "Own.Number:0:5,{shift}:4f574e2d4d41524b4552", 5),
+    (
+        "own.ndb",
+        "Own.Number:0:EOF-{before the end}:4f574e2d4d41524b4552",
+        22,
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:*:4f574e2d4d41524b4552:{lowest level}",
+        100,
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:*:4f574e2d4d41524b4552:1:{highest level}",
+        250,
+    ),
+    (
+        "own.ftm",
+        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        0,
+    ),
+    (
+        "own.ftm",
+        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        10,
+    ),
+    (
+        "own.ftm",
+        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED:{lowest level}",
+        100,
+    ),
+];
+
+fn names_detected_with(
+    directory: &std::path::Path,
+    file: &str,
+    line: &str,
+) -> Result<BTreeSet<String>, String> {
+    static FOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let case = format!(
+        "case-{}",
+        FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let databases = directory.join(&case);
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("other.ndb"),
+        b"Own.Tail:0:*:616e642061207461696c\n",
+    )
+    .unwrap();
+    write_file(&databases.join(file), format!("{line}\n").as_bytes()).unwrap();
+    let input = directory.join("input");
+    write_file(&input, CONTENT_FOR_NUMBERS).unwrap();
+    compile(&databases, directory, &case)
+        .map(|compiled| {
+            let options = ["--every-match"];
+            let report =
+                comparison_report_with(&compiled.image, &options, &input, directory).unwrap();
+            detections(&report).into_iter().collect()
+        })
+        .map_err(|failure| failure.0)
+}
+
+#[test]
+fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str =
+        "A Number In A Database Line Is Read As The Signature Format Reads It";
+    let directory = scratch_directory("numbers-in-database-lines").unwrap();
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    for (file, line, number) in NUMBER_FIELDS {
+        let (before, rest) = line.split_once('{').unwrap();
+        let (_, after) = rest.split_once('}').unwrap();
+        let with = |written: &str| {
+            names_detected_with(&directory, file, &format!("{before}{written}{after}"))
+        };
+        let expected = Ok(if file == "own.ftm" {
+            names(&[])
+        } else {
+            names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
+        });
+        let mut same = vec![
+            number.to_string(),
+            format!("00{number}"),
+            (number + (1 << 32)).to_string(),
+        ];
+        if number == 0 {
+            same.push(String::new());
+        }
+        for written in same {
+            assert_eq!(
+                with(&written),
+                expected,
+                "{REQUIREMENT}: {line} as {written:?}"
+            );
+        }
+        for written in ["+", "-", " "].map(|sign| format!("{sign}{number}")) {
+            let refused = with(&written).unwrap_err();
+            assert!(
+                refused.contains(&format!("{file} line 1")),
+                "{REQUIREMENT}: {line} as {written:?}: {refused}"
+            );
+        }
+        assert!(
+            with(&format!("{number}x")).is_err(),
+            "{REQUIREMENT}: {line} with a letter after the number"
+        );
+    }
+
+    for (file, line) in [
+        ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
+        (
+            "own.ndb",
+            "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
+        ),
+        ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+        ),
+    ] {
+        assert_eq!(
+            names_detected_with(&directory, file, line),
+            Ok(names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: {line}"
+        );
+    }
+
+    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+        assert_eq!(
+            names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
+            Ok(names(&["Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: a switch of {value}"
+        );
+    }
+    let refused = names_detected_with(&directory, "daily.cfg", "OTHER:1").unwrap_err();
+    assert!(refused.contains("daily.cfg"), "{REQUIREMENT}: {refused}");
 }
 
 #[test]

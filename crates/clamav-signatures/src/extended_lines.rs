@@ -2,10 +2,10 @@ use std::fmt;
 
 use debar_image::{Category, ExecutableAnchor, Indicator, Pattern, Placement};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_body};
 use crate::ignore_list::IgnoreList;
 use crate::name_classes::indicator_named;
+use crate::numbers::{outside_the_functionality_level, scanned_number, whole_number};
 
 const FIELD_SEPARATOR: u8 = b':';
 const FEWEST_FIELDS: usize = 4;
@@ -20,6 +20,7 @@ const ANYWHERE: &[u8] = b"*";
 const BEFORE_END: &[u8] = b"EOF-";
 const LONGEST_OFFSET: usize = 64;
 const MACRO_MARK: u8 = b'$';
+const OFFSET_STANDING_FOR_ANYWHERE: u32 = u32::MAX;
 const MACRO_GROUPS: u32 = 32;
 const EXECUTABLE_OFFSET_PREFIXES: [&[u8]; 2] = [b"EP+", b"EP-"];
 const LARGEST_OBJECT_WITH_WHOLE_SECTION_PLACEMENT: u32 = 262_144;
@@ -216,42 +217,21 @@ pub fn read_line<'a>(
 }
 
 fn outside_functionality_level(levels: &[&[u8]]) -> Result<bool, MalformedExtendedLine> {
-    let loaded = u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(0);
-    if let Some(lowest) = levels.first()
-        && level(lowest)? > loaded
-    {
-        return Ok(true);
-    }
-    if let Some(highest) = levels.get(1)
-        && level(highest)? < loaded
-    {
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-fn level(field: &[u8]) -> Result<u64, MalformedExtendedLine> {
-    decimal_or_zero(field).ok_or(MalformedExtendedLine::LevelNotDigits)
-}
-
-fn decimal_or_zero(field: &[u8]) -> Option<u64> {
-    if !field.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(field.iter().fold(0u64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit.saturating_sub(b'0')))
-    }))
+    let level = |field: Option<&&[u8]>| {
+        field
+            .map(|field| whole_number(field).ok_or(MalformedExtendedLine::LevelNotDigits))
+            .transpose()
+    };
+    let lowest = level(levels.first())?;
+    Ok(outside_the_functionality_level(lowest, None)
+        || outside_the_functionality_level(None, level(levels.get(1))?))
 }
 
 fn read_target(field: &[u8]) -> Result<u32, MalformedExtendedLine> {
     if field == ANY_TARGET {
         return Ok(GENERIC_TARGET);
     }
-    decimal_or_zero(field)
-        .map(|target| u32::try_from(target).unwrap_or(u32::MAX))
-        .ok_or(MalformedExtendedLine::TargetNotANumber)
+    whole_number(field).ok_or(MalformedExtendedLine::TargetNotANumber)
 }
 
 pub fn read_offset(field: &[u8], target: u32) -> Result<Offset, MalformedExtendedLine> {
@@ -268,17 +248,15 @@ pub fn read_offset(field: &[u8], target: u32) -> Result<Offset, MalformedExtende
             Err(MalformedExtendedLine::ExecutableOffsetOnTarget { target })
         };
     }
-    if let Some(group) = field
-        .strip_prefix(&[MACRO_MARK])
-        .and_then(|rest| rest.strip_suffix(&[MACRO_MARK]))
-        .filter(|group| !group.is_empty())
-    {
-        return match decimal_or_zero(group) {
-            Some(group) if group < u64::from(MACRO_GROUPS) => Ok(Offset::MacroGroup),
-            _ => Err(MalformedExtendedLine::OffsetMalformed),
-        };
-    }
     let (position, shift) = split_shift(field)?;
+    if position.contains(&MACRO_MARK) {
+        return position
+            .strip_prefix(&[MACRO_MARK])
+            .and_then(scanned_number)
+            .filter(|(group, _ignored_by_the_format)| *group < MACRO_GROUPS)
+            .map(|_| Offset::MacroGroup)
+            .ok_or(MalformedExtendedLine::OffsetMalformed);
+    }
     if let Some(distance) = position.strip_prefix(BEFORE_END) {
         let distance = offset_number(distance)?;
         return Ok(Offset::Placed(
@@ -292,9 +270,9 @@ pub fn read_offset(field: &[u8], target: u32) -> Result<Offset, MalformedExtende
             },
         ));
     }
-    Ok(Offset::Placed(Placement::FromStart {
-        distance: offset_number(position)?,
-        shift,
+    Ok(Offset::Placed(match offset_number(position)? {
+        OFFSET_STANDING_FOR_ANYWHERE => Placement::Anywhere,
+        distance => Placement::FromStart { distance, shift },
     }))
 }
 
@@ -309,9 +287,7 @@ fn split_shift(field: &[u8]) -> Result<(&[u8], u32), MalformedExtendedLine> {
 }
 
 fn offset_number(digits: &[u8]) -> Result<u32, MalformedExtendedLine> {
-    decimal_or_zero(digits)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or(MalformedExtendedLine::OffsetMalformed)
+    whole_number(digits).ok_or(MalformedExtendedLine::OffsetMalformed)
 }
 
 fn read_executable_offset(field: &[u8]) -> Result<Placement, MalformedExtendedLine> {
@@ -340,25 +316,17 @@ fn read_executable_offset(field: &[u8]) -> Result<Placement, MalformedExtendedLi
             distance: offset_number(distance)?,
         }
     } else if let Some(rest) = position.strip_prefix(SECTION) {
-        let (section, rest) = leading_number(rest)?;
+        let malformed = MalformedExtendedLine::OffsetMalformed;
+        let (section, rest) = scanned_number(rest).ok_or(malformed.clone())?;
         let rest = rest
             .strip_prefix(&[SECTION_DISTANCE_MARK])
             .ok_or(MalformedExtendedLine::OffsetMalformed)?;
-        let (distance, _ignored_by_the_format) = leading_number(rest)?;
+        let (distance, _ignored_by_the_format) = scanned_number(rest).ok_or(malformed)?;
         ExecutableAnchor::SectionStart { section, distance }
     } else {
         return Err(MalformedExtendedLine::OffsetMalformed);
     };
     Ok(Placement::InExecutable { anchor, shift })
-}
-
-fn leading_number(text: &[u8]) -> Result<(u32, &[u8]), MalformedExtendedLine> {
-    let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    if digits == 0 {
-        return Err(MalformedExtendedLine::OffsetMalformed);
-    }
-    let number = offset_number(text.get(..digits).unwrap_or_default())?;
-    Ok((number, text.get(digits..).unwrap_or_default()))
 }
 
 fn is_executable_offset(field: &[u8]) -> bool {
@@ -374,4 +342,31 @@ pub fn without_trailer(name: &[u8]) -> &[u8] {
         .position(|window| window == NAME_TRAILER)
         .and_then(|position| name.get(..position))
         .unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_macro_group_is_below_32_whatever_follows_its_number() {
+        for (field, is_a_group) in [
+            (&b"$0$"[..], true),
+            (b"$31$", true),
+            (b"$1x$", true),
+            (b"$ +1$", true),
+            (b"$4294967327$", true),
+            (b"$32$", false),
+            (b"$-1$", false),
+            (b"$$", false),
+            (b"$x$", false),
+        ] {
+            assert_eq!(
+                read_offset(field, GENERIC_TARGET) == Ok(Offset::MacroGroup),
+                is_a_group,
+                "{}",
+                field.escape_ascii()
+            );
+        }
+    }
 }
