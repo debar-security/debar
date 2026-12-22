@@ -15,7 +15,7 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 
 ```
 # What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure.
-# one scan's peak memory: 2819184772 bytes
+# one scan's peak memory: 2819186820 bytes
 # one scan's kept content, in memory and its spill together: 4082106368 bytes
 # one scan's temporary space, its spill: 4092788736 bytes
 ```
@@ -80,11 +80,11 @@ The biggest terms at the defaults, from `debar settings --describe`:
 
 | Change from the defaults | Peak memory | Change |
 | --- | --- | --- |
-| none | 2,819,184,772 | |
-| `memory.picture=64MiB` | 738,809,988 | −2,080,374,784 (exactly the 2 GiB − 64 MiB lowered) |
-| `limits.depth=8` (from 16), with `memory.picture=64MiB` and the upload limits below | 584,044,932 | −154,335,232, that is 19,291,904 a level |
-| the serverless profile (below) | 521,883,012 | |
-| `memory.produced-bytes=10GiB` | 13,539,825,796 | the spill is then 0 bytes: everything is held in memory |
+| none | 2,819,186,820 | |
+| `memory.picture=64MiB` | 738,812,036 | −2,080,374,784 (exactly the 2 GiB − 64 MiB lowered) |
+| `limits.depth=8` (from 16), with `memory.picture=64MiB` and the upload limits below | 584,046,980 | −154,335,232, that is 19,291,904 a level |
+| the serverless profile (below) | 521,885,060 | |
+| `memory.produced-bytes=10GiB` | 13,539,827,844 | the spill is then 0 bytes: everything is held in memory |
 
 The peak is an upper bound. Measured peak resident memory, including the image pages a scan touches, was at most 33,864 KiB for every crafted file below, at every profile on this page.
 
@@ -108,7 +108,7 @@ The spill takes what the kept bound has beyond `memory.produced-bytes`, in whole
 
 ⌈ max(0, ⌈kept bound ÷ 131,072⌉ − ⌊`memory.produced-bytes` ÷ 131,072⌋) ÷ 128 ⌉ × 16,842,752
 
-At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (13,539,825,796 bytes at 10 GiB) or `unbounded`.
+At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (13,539,827,844 bytes at 10 GiB) or `unbounded`.
 
 Because the steps are whole, lowering a limit by less than a step leaves the figure as it was: `limits.scan-size=399MiB` lowers the kept bound by 2 MiB (`limits.scan-size` counts twice) and the temporary space not at all. `limits.file-size` counts once for each of its 9 views at the default depth, so 1 MiB off it takes 9 MiB off the kept bound.
 
@@ -147,11 +147,11 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 
 | Input | Defaults: memory / temporary space | Serverless profile: memory / temporary space |
 | --- | --- | --- |
-| 1 MB | 2,819,184,772 / 4,092,788,736 | 521,883,012 / 960,036,864 |
-| 10 MB | 2,819,184,772 / 4,092,788,736 | 521,883,012 / 960,036,864 |
-| 50 MB | 2,819,184,772 / 4,092,788,736 | 521,883,012 / 960,036,864 (50 MiB is its `limits.file-size`) |
-| 100 MB | 2,819,184,772 / 4,092,788,736 | not scanned, `limits.file-size` named |
-| `limits.file-size` (defaults 100 MiB, serverless 50 MiB) | 2,819,184,772 / 4,092,788,736 | 521,883,012 / 960,036,864 |
+| 1 MB | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 |
+| 10 MB | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 |
+| 50 MB | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 (50 MiB is its `limits.file-size`) |
+| 100 MB | 2,819,186,820 / 4,092,788,736 | not scanned, `limits.file-size` named |
+| `limits.file-size` (defaults 100 MiB, serverless 50 MiB) | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 |
 
 The serverless profile is `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.files=1000`, `limits.extra-files=1000`, `limits.solid-blocks-kept=128MiB`, `memory.picture=64MiB` and `memory.type-finds=16384`, the settings [serverless.md](./serverless.md) gives.
 
@@ -168,12 +168,12 @@ From `debar settings --describe` (memory / temporary space, in bytes):
 
 | Upload cap U | All three limits at U × 10 | `scan-size` and `solid-blocks-kept` at U × 10, `file-size` at U, `memory.picture=64MiB` |
 | --- | --- | --- |
-| 1 MiB | 2,818,720,388 / 269,484,032 | 738,335,236 / 185,270,272 |
-| 10 MiB | 2,818,858,628 / 1,414,791,168 | 738,380,164 / 555,810,816 |
-| 50 MiB | 2,819,473,028 / 6,467,616,768 | 738,579,844 / 2,189,557,760 |
-| 100 MiB | 2,820,241,028 / 12,783,648,768 | 738,829,444 / 4,244,373,504 |
+| 1 MiB | 2,818,722,436 / 269,484,032 | 738,337,284 / 185,270,272 |
+| 10 MiB | 2,818,860,676 / 1,414,791,168 | 738,382,212 / 555,810,816 |
+| 50 MiB | 2,819,475,076 / 6,467,616,768 | 738,581,892 / 2,189,557,760 |
+| 100 MiB | 2,820,243,076 / 12,783,648,768 | 738,831,492 / 4,244,373,504 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,483,844 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,044,932, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,485,892 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,046,980, at the cost of nesting deeper than 8 levels.
 
 `limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 
