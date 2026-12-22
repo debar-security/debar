@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T14:14:21Z",
+ "generatedAt": "2026-12-22T14:29:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -664,12 +664,12 @@
     "Large real-file corpus comparison"
    ],
    "label": "goal: Same detections proven by the harness",
-   "state": "waiting",
+   "state": "not-started",
    "counts": {
-    "open": 15,
-    "closed14d": 0,
+    "open": 14,
+    "closed14d": 1,
     "active": 0,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -794,27 +794,6 @@
      "pr": null
     },
     {
-     "number": 722,
-     "title": "A signature's detection under a tight waiting-candidates bound depends on how the object is fed",
-     "url": "https://github.com/debar-security/debar/issues/722",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 730,
-      "title": "Give up waiting candidates at the same stream positions however an object is fed",
-      "url": "https://github.com/debar-security/debar/pull/730",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pass-merges"
-      }
-     }
-    },
-    {
      "number": 791,
      "title": "Some switches in a database's .cfg file have no effect",
      "url": "https://github.com/debar-security/debar/issues/791",
@@ -831,6 +810,16 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 722,
+     "title": "A signature's detection under a tight waiting-candidates bound depends on how the object is fed",
+     "url": "https://github.com/debar-security/debar/issues/722",
+     "state": "closed",
+     "closedAt": "2026-12-22T14:29:09Z",
+     "progress": "Done",
      "claim": null,
      "pr": null
     }
@@ -853,10 +842,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 26,
-    "closed14d": 4,
-    "active": 2,
-    "waiting": 10
+    "open": 24,
+    "closed14d": 5,
+    "active": 1,
+    "waiting": 9
    },
    "measurement": null,
    "issues": [
@@ -1045,27 +1034,6 @@
      "pr": null
     },
     {
-     "number": 787,
-     "title": "Some Excel workbooks' streams are not scanned, and the result does not say so",
-     "url": "https://github.com/debar-security/debar/issues/787",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 792,
-      "title": "Scan every stream of an Excel workbook in native mode",
-      "url": "https://github.com/debar-security/debar/pull/792",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "stale"
-      }
-     }
-    },
-    {
      "number": 788,
      "title": "Damage in compressed data can go unnamed where zlib would refuse it",
      "url": "https://github.com/debar-security/debar/issues/788",
@@ -1099,7 +1067,7 @@
       "title": "Name every disk image and whole-file volume as not opened, wherever its mark lies",
       "url": "https://github.com/debar-security/debar/pull/798",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1113,12 +1081,20 @@
      "url": "https://github.com/debar-security/debar/issues/793",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "ole2-reachable-streams",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 802,
+      "title": "Scan every stream an OLE2 document holds, and name what cannot be read",
+      "url": "https://github.com/debar-security/debar/pull/802",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pending",
+       "harness": "pass"
+      }
+     }
     },
     {
      "number": 796,
@@ -1199,6 +1175,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 787,
+     "title": "Some Excel workbooks' streams are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/787",
+     "state": "closed",
+     "closedAt": "2026-12-22T14:29:09Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1209,7 +1195,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
@@ -1224,18 +1210,6 @@
       "ci": "pass",
       "review": "none",
       "harness": "none"
-     }
-    },
-    {
-     "number": 802,
-     "title": "Scan every stream an OLE2 document holds, and name what cannot be read",
-     "url": "https://github.com/debar-security/debar/pull/802",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pending",
-      "harness": "pass"
      }
     },
     {
@@ -1267,10 +1241,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 37,
-    "closed14d": 1,
+    "open": 34,
+    "closed14d": 3,
     "active": 9,
-    "waiting": 5
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -1510,7 +1484,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1531,7 +1505,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1589,48 +1563,6 @@
      "pr": null
     },
     {
-     "number": 770,
-     "title": "The produced-bytes fuzz oracle refuses two runs that both stop on the scan time limit when neither fits a wider one",
-     "url": "https://github.com/debar-security/debar/issues/770",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 783,
-      "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
-      "url": "https://github.com/debar-security/debar/pull/783",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pass"
-      }
-     }
-    },
-    {
-     "number": 782,
-     "title": "Work to find a PDF's scripts grows faster than the document",
-     "url": "https://github.com/debar-security/debar/issues/782",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 783,
-      "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
-      "url": "https://github.com/debar-security/debar/pull/783",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pass"
-      }
-     }
-    },
-    {
      "number": 790,
      "title": "Matching many signatures that begin alike is charged far less than it costs",
      "url": "https://github.com/debar-security/debar/issues/790",
@@ -1655,7 +1587,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -1667,6 +1599,26 @@
      "url": "https://github.com/debar-security/debar/issues/672",
      "state": "closed",
      "closedAt": "2026-12-22T01:46:03Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 770,
+     "title": "The produced-bytes fuzz oracle refuses two runs that both stop on the scan time limit when neither fits a wider one",
+     "url": "https://github.com/debar-security/debar/issues/770",
+     "state": "closed",
+     "closedAt": "2026-12-22T14:29:10Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 782,
+     "title": "Work to find a PDF's scripts grows faster than the document",
+     "url": "https://github.com/debar-security/debar/issues/782",
+     "state": "closed",
+     "closedAt": "2026-12-22T14:29:10Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1719,18 +1671,6 @@
       "ci": "fail",
       "review": "none",
       "harness": "none"
-     }
-    },
-    {
-     "number": 811,
-     "title": "Results that never depend on feeding, PDF script work in proportion to the document, and every workbook stream scanned",
-     "url": "https://github.com/debar-security/debar/pull/811",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pass-merges",
-      "harness": "pass-merges"
      }
     }
    ]
@@ -2130,10 +2070,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "2e0a0777e0d248a3d8b0b441d09342351f9e0bf9",
-     "committedAt": "2026-12-22T13:37:57Z",
-     "commitsBehindMain": 0,
-     "mainHead": "2e0a0777e0d248a3d8b0b441d09342351f9e0bf9"
+     "sha": "248c8825c1aa373522629927e8a3b494eacb3038",
+     "committedAt": "2026-12-22T13:45:51Z",
+     "commitsBehindMain": 1,
+     "mainHead": "6a6486265d1043a82f412ed94ab911edea43fa8e"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2201,7 +2141,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2242,7 +2182,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2493,7 +2433,7 @@
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
