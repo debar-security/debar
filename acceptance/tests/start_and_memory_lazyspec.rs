@@ -7,8 +7,8 @@ use acceptance::largest_file::{
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::produced_bytes::{
-    NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
-    hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
+    BYTES_NO_TEXT_HOLDS, NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete,
+    first_difference, hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
 use acceptance::read_ahead_memory::{
@@ -438,6 +438,7 @@ fn a_bzip2_tar_member_of_22_mib(scratch: &str) -> SpilledMember {
     .unwrap();
     let compiled = compile(&databases, &directory, "read-ahead").unwrap();
     let mut member = b"MARK\n".to_vec();
+    member.extend_from_slice(&BYTES_NO_TEXT_HOLDS);
     let mut line = 0u32;
     while member.len() < 22 * MEBIBYTE {
         member.extend_from_slice(format!("member line {line} of filler words\n").as_bytes());
@@ -783,10 +784,10 @@ fn file_interleaving_type_marks(directory: &Path) -> PathBuf {
 }
 
 fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
-    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+    let mut contents: Vec<u8> = BYTES_NO_TEXT_HOLDS
         .iter()
+        .chain(REPEATED_TYPE_MARK.iter().cycle())
         .copied()
-        .cycle()
         .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
         .collect();
     contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
@@ -802,7 +803,7 @@ const AT_THE_SECTION_END: &[u8] = b"SECTIONEND";
 const COUNTED_IN_THE_WHOLE_SECTION: &str = "Counted.In.The.Whole.Section";
 const COUNTED_MORE_THAN: u32 = 5;
 const REPEATED_IN_THE_SECTION: &[u8] = &[0x31, 0x04, 0x24];
-const PLAIN_BYTE: u8 = b'z';
+const PLAIN_BYTE: u8 = 0;
 const WINDOWS_EXECUTABLE_TYPE: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const SECTION_STARTS_AT: usize = 0x400;
 

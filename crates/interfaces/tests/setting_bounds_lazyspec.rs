@@ -254,25 +254,72 @@ fn bytes(length: usize) -> String {
     format!("{length}B")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ViewsMatched {
+    detections: Vec<String>,
+    limits: Vec<Limit>,
+}
+
+fn views_matched(image: &[u8], object: &[u8], given: &[(&str, String)]) -> ViewsMatched {
+    let image = Image::open(image).unwrap();
+    let report = scan(&image, &Held(object), &settings(given), &mut Unobserved);
+    let mut limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+    limits.dedup();
+    let completion_agrees = if limits.is_empty() {
+        matches!(report.completion, Completion::Complete)
+    } else {
+        matches!(report.completion, Completion::LimitReached)
+    };
+    assert!(
+        completion_agrees,
+        "{:?}, limits reached {limits:?}",
+        report.completion
+    );
+    let mut detections: Vec<String> = report
+        .reported
+        .into_iter()
+        .map(|reported| reported.name)
+        .collect();
+    detections.sort();
+    detections.dedup();
+    ViewsMatched { detections, limits }
+}
+
+fn expected(detections: &[&str], limits: &[Limit]) -> ViewsMatched {
+    ViewsMatched {
+        detections: detections.iter().map(|name| (*name).to_owned()).collect(),
+        limits: limits.to_vec(),
+    }
+}
+
 #[test]
 fn limits_normalised_page_size_bounds_the_web_pages_that_are_normalised() {
     const REQUIREMENT: &str =
         "limits.normalised-page-size Bounds The Web Pages That Are Normalised";
     let image = page_image();
     let setting = "limits.normalised-page-size";
-    for (value, expected) in [
-        (bytes(PAGE.len()), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
-        (bytes(PAGE.len() - 1), vec![]),
-        ("unbounded".to_owned(), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
+    for (value, wanted) in [
+        (
+            bytes(PAGE.len()),
+            expected(&[WITHOUT_COMMENTS, WITHOUT_TAGS], &[]),
+        ),
+        (
+            bytes(PAGE.len() - 1),
+            expected(&[], &[Limit::LargestNormalisedPage]),
+        ),
+        (
+            "unbounded".to_owned(),
+            expected(&[WITHOUT_COMMENTS, WITHOUT_TAGS], &[]),
+        ),
     ] {
         assert_eq!(
-            detections(&image, PAGE, &[(setting, value.clone())]),
-            expected,
+            views_matched(&image, PAGE, &[(setting, value.clone())]),
+            wanted,
             "{REQUIREMENT}: {value}"
         );
     }
     assert_eq!(
-        detections(
+        views_matched(
             &image,
             PAGE,
             &[
@@ -280,7 +327,7 @@ fn limits_normalised_page_size_bounds_the_web_pages_that_are_normalised() {
                 ("limits.page-without-tags-size", bytes(PAGE.len() - 1)),
             ]
         ),
-        vec![WITHOUT_COMMENTS],
+        expected(&[WITHOUT_COMMENTS], &[Limit::LargestPageWithoutTags]),
         "{REQUIREMENT}: a page of exactly it, past limits.page-without-tags-size"
     );
 }
@@ -290,19 +337,25 @@ fn limits_page_without_tags_size_bounds_the_web_pages_matched_through_their_page
     const REQUIREMENT: &str = "limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags";
     let image = page_image();
     let setting = "limits.page-without-tags-size";
-    for (value, expected) in [
-        (bytes(PAGE.len()), vec![WITHOUT_COMMENTS, WITHOUT_TAGS]),
-        (bytes(PAGE.len() - 1), vec![WITHOUT_COMMENTS]),
+    for (value, wanted) in [
+        (
+            bytes(PAGE.len()),
+            expected(&[WITHOUT_COMMENTS, WITHOUT_TAGS], &[]),
+        ),
+        (
+            bytes(PAGE.len() - 1),
+            expected(&[WITHOUT_COMMENTS], &[Limit::LargestPageWithoutTags]),
+        ),
     ] {
         assert_eq!(
-            detections(&image, PAGE, &[(setting, value.clone())]),
-            expected,
+            views_matched(&image, PAGE, &[(setting, value.clone())]),
+            wanted,
             "{REQUIREMENT}: {value}"
         );
     }
     for value in [bytes(PAGE.len()), bytes(PAGE.len() - 1)] {
         assert_eq!(
-            detections(
+            views_matched(
                 &image,
                 PAGE,
                 &[
@@ -310,7 +363,7 @@ fn limits_page_without_tags_size_bounds_the_web_pages_matched_through_their_page
                     ("limits.normalised-page-size", bytes(PAGE.len() - 1)),
                 ]
             ),
-            Vec::<&str>::new(),
+            expected(&[], &[Limit::LargestNormalisedPage]),
             "{REQUIREMENT}: {value}, past limits.normalised-page-size"
         );
     }
@@ -322,13 +375,19 @@ fn limits_normalised_text_size_bounds_the_text_matched_through_its_normalised_te
         "limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text";
     let image = text_image();
     let setting = "limits.normalised-text-size";
-    for (value, expected) in [
-        (bytes(TEXT.len()), vec![IN_NORMALISED_TEXT, IN_OWN_BYTES]),
-        (bytes(TEXT.len() - 1), vec![IN_OWN_BYTES]),
+    for (value, wanted) in [
+        (
+            bytes(TEXT.len()),
+            expected(&[IN_NORMALISED_TEXT, IN_OWN_BYTES], &[]),
+        ),
+        (
+            bytes(TEXT.len() - 1),
+            expected(&[IN_OWN_BYTES], &[Limit::LargestNormalisedText]),
+        ),
     ] {
         assert_eq!(
-            detections(&image, TEXT, &[(setting, value.clone())]),
-            expected,
+            views_matched(&image, TEXT, &[(setting, value.clone())]),
+            wanted,
             "{REQUIREMENT}: {value}"
         );
     }

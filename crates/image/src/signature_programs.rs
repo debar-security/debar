@@ -22,7 +22,7 @@ pub enum ProgramKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookObjects {
-    OfKind(ObjectKind),
+    OfKinds(&'static [ObjectKind]),
     Every,
     None,
 }
@@ -32,22 +32,24 @@ impl ProgramKind {
     pub const fn hook_objects(self) -> HookObjects {
         match self {
             Self::ExecutableUnpacker | Self::EveryExecutable => {
-                HookObjects::OfKind(ObjectKind::WindowsExecutable)
+                HookObjects::OfKinds(&[ObjectKind::WindowsExecutable])
             }
-            Self::Pdf => HookObjects::OfKind(ObjectKind::Pdf),
-            Self::ElfUnpacker => HookObjects::OfKind(ObjectKind::Elf),
-            Self::MachOUnpacker => HookObjects::OfKind(ObjectKind::MachO),
+            Self::Pdf => HookObjects::OfKinds(&[ObjectKind::Pdf]),
+            Self::ElfUnpacker => HookObjects::OfKinds(&[ObjectKind::Elf]),
+            Self::MachOUnpacker => {
+                HookObjects::OfKinds(&[ObjectKind::MachO, ObjectKind::MachOUniversal])
+            }
             Self::BeforeClassification => HookObjects::Every,
             Self::Logical | Self::Startup => HookObjects::None,
         }
     }
 
     #[must_use]
-    pub fn hooks_into(self, kind: Option<ObjectKind>) -> bool {
-        match (self.hook_objects(), kind) {
-            (HookObjects::Every, _) => true,
-            (HookObjects::OfKind(wanted), Some(kind)) => wanted == kind,
-            (HookObjects::OfKind(_), None) | (HookObjects::None, _) => false,
+    pub fn hooks_into(self, kind: ObjectKind) -> bool {
+        match self.hook_objects() {
+            HookObjects::Every => true,
+            HookObjects::OfKinds(kinds) => kinds.contains(&kind),
+            HookObjects::None => false,
         }
     }
 

@@ -23,7 +23,7 @@ use debar_image::ObjectKind;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
@@ -57,10 +57,22 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if exceeds(object.length(), context.largest_page_normalised()) {
+        if context
+            .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
+            .is_err()
+        {
             return Ok(Box::new(PageViews::Finished));
         }
-        Ok(Box::new(PageViews::WithoutCommentsNext(object)))
+        let without_tags = match context
+            .admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, object.length())
+        {
+            Ok(()) => WithoutTags::Matched,
+            Err(_) => WithoutTags::BeyondItsBound,
+        };
+        Ok(Box::new(PageViews::WithoutCommentsNext(
+            object,
+            without_tags,
+        )))
     }
 }
 
@@ -90,12 +102,14 @@ fn next_style_image<'o>(
     })
 }
 
-fn exceeds(length: u64, largest: Option<u64>) -> bool {
-    largest.is_some_and(|largest| length > largest)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WithoutTags {
+    Matched,
+    BeyondItsBound,
 }
 
 enum PageViews<'o> {
-    WithoutCommentsNext(Object<'o>),
+    WithoutCommentsNext(Object<'o>, WithoutTags),
     StyleImagesNext(
         Object<'o>,
         Rc<dyn ObjectBytes>,
@@ -111,7 +125,7 @@ enum PageViews<'o> {
 }
 
 struct LaterViews {
-    without_tags: LaterView,
+    without_tags: Option<LaterView>,
     scripts: LaterView,
     data_uris: DataUrisFound,
 }
@@ -143,8 +157,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
-            PageViews::WithoutCommentsNext(page) => {
-                let FirstView { kept, later, style } = kept_first_view(&page, context)?;
+            PageViews::WithoutCommentsNext(page, without_tags) => {
+                let FirstView { kept, later, style } =
+                    kept_first_view(&page, without_tags, context)?;
                 let Some(kept) = kept else {
                     return Ok(None);
                 };
@@ -181,10 +196,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     scripts,
                     data_uris,
                 } = later;
-                if exceeds(page.length(), context.largest_page_without_tags()) {
+                let Some(without_tags) = without_tags else {
                     *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
                     return self.next(context);
-                }
+                };
                 let scripts = if without_tags.held.is_none() {
                     LaterView {
                         length: scripts.length,
@@ -269,15 +284,15 @@ enum StyleDataUris {
 
 fn kept_first_view(
     page: &Object<'_>,
+    without_tags_bound: WithoutTags,
     context: &mut ModuleContext,
 ) -> Result<FirstView, ModuleError> {
     let mut production = context.produce()?;
-    let without_tags_matched = !exceeds(page.length(), context.largest_page_without_tags());
     let produced = produce_a_view(
         page,
         View::WithoutComments,
         Normalising::First {
-            hold_without_tags: without_tags_matched,
+            hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
         context.most_decoded_script_bytes(),
         production.as_mut(),
@@ -303,7 +318,7 @@ fn kept_first_view(
     Ok(FirstView {
         kept,
         later: LaterViews {
-            without_tags,
+            without_tags: (without_tags_bound == WithoutTags::Matched).then_some(without_tags),
             scripts,
             data_uris: DataUrisFound::counted(produced.data_uris),
         },

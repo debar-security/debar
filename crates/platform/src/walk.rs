@@ -1,13 +1,86 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{DirEntry, File, Metadata, OpenOptions, ReadDir};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirEntryExt as _, OpenOptionsExt as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::filesystem::FileIdentity;
+use regex_automata::meta::Regex;
+
+use crate::directory_descriptor::DirectoryDescriptor;
+use crate::directory_listing::DirectoryListing;
+use crate::filesystem::{FileIdentity, FilesystemIdentity};
 
 const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
+
+#[derive(Clone)]
+pub struct ExcludedPaths {
+    pattern: String,
+    matcher: Regex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedPathsError {
+    pub reason: String,
+}
+
+impl fmt::Display for ExcludedPathsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "it is not a regular expression: {}", self.reason)
+    }
+}
+
+impl ExcludedPaths {
+    pub fn new(pattern: &str) -> Result<Self, ExcludedPathsError> {
+        Regex::new(pattern)
+            .map(|matcher| Self {
+                pattern: pattern.to_owned(),
+                matcher,
+            })
+            .map_err(|error| ExcludedPathsError {
+                reason: error.to_string(),
+            })
+    }
+
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    fn excludes(&self, path: &Path) -> bool {
+        self.matcher.is_match(path.as_os_str().as_bytes())
+    }
+}
+
+impl PartialEq for ExcludedPaths {
+    fn eq(&self, other: &Self) -> bool {
+        self.pattern == other.pattern
+    }
+}
+
+impl Eq for ExcludedPaths {}
+
+impl fmt::Debug for ExcludedPaths {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("ExcludedPaths")
+            .field(&self.pattern)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkRules {
+    pub deepest_level: u64,
+    pub most_entries: Option<u64>,
+    pub one_filesystem: bool,
+    pub follow_file_links: bool,
+    pub follow_directory_links: bool,
+    pub excluded: Option<ExcludedPaths>,
+}
 
 pub struct OpenedFile {
     pub(crate) file: File,
@@ -55,6 +128,7 @@ pub enum WalkFailure {
     Unopenable(io::Error),
     UnreadableDirectory(io::Error),
     DeeperThanAllowed { deepest_level: u64 },
+    MoreEntriesThanAllowed { most_entries: u64 },
     NotAFile,
 }
 
@@ -73,6 +147,10 @@ impl fmt::Display for WalkFailure {
                 formatter,
                 "it lies more than {deepest_level} levels below the path named, so it is not walked"
             ),
+            Self::MoreEntriesThanAllowed { most_entries } => write!(
+                formatter,
+                "the walk listed its most entries, {most_entries}, before it was walked in full, so what is left of it is not walked"
+            ),
         }
     }
 }
@@ -87,7 +165,10 @@ pub struct Unwalked {
 pub enum SkipReason {
     Link,
     NotAFile,
+    Excluded,
     TheScansOwnSpillDirectory,
+    OtherFilesystem,
+    Loop,
 }
 
 pub enum Walked {
@@ -99,8 +180,12 @@ pub enum Walked {
 pub struct Walk {
     named: std::vec::IntoIter<PathBuf>,
     open_directories: Vec<OpenDirectory>,
-    deepest_level: u64,
+    inside: HashSet<FileIdentity>,
+    rules: WalkRules,
     scans_own_directory: Option<ScansOwnDirectory>,
+    entries_listed: u64,
+    entries_spent: Option<u64>,
+    named_filesystem: Option<FilesystemIdentity>,
 }
 
 pub struct ScansOwnDirectory {
@@ -116,33 +201,43 @@ impl ScansOwnDirectory {
             identity,
         })
     }
-
-    fn is(&self, entry: &DirEntry) -> bool {
-        entry.ino() == self.identity.file()
-            && entry
-                .metadata()
-                .is_ok_and(|found| FileIdentity::of(&found) == self.identity)
-    }
 }
 
 struct OpenDirectory {
-    handle: File,
-    entries: ReadDir,
+    descriptor: DirectoryDescriptor,
+    listing: DirectoryListing,
+    identity: FileIdentity,
     path: PathBuf,
     level: u64,
+}
+
+struct DirectoryToEnter {
+    descriptor: DirectoryDescriptor,
+    identity: FileIdentity,
+    path: PathBuf,
+    level: u64,
+}
+
+enum Reached {
+    Walked(Walked),
+    Directory(DirectoryToEnter),
 }
 
 #[must_use]
 pub fn walk(
     named: Vec<PathBuf>,
-    deepest_level: u64,
+    rules: WalkRules,
     scans_own_directory: Option<ScansOwnDirectory>,
 ) -> Walk {
     Walk {
         named: named.into_iter(),
         open_directories: Vec::new(),
-        deepest_level,
+        inside: HashSet::new(),
+        rules,
         scans_own_directory,
+        entries_listed: 0,
+        entries_spent: None,
+        named_filesystem: None,
     }
 }
 
@@ -150,11 +245,22 @@ fn unwalked(path: PathBuf, failure: WalkFailure) -> Walked {
     Walked::Unwalked(Unwalked { path, failure })
 }
 
+fn skipped(path: PathBuf, reason: SkipReason) -> Reached {
+    Reached::Walked(Walked::Skipped { path, reason })
+}
+
+fn unopenable(path: PathBuf, reason: io::Error) -> Reached {
+    Reached::Walked(unwalked(path, WalkFailure::Unopenable(reason)))
+}
+
 impl Iterator for Walk {
     type Item = Walked;
 
     fn next(&mut self) -> Option<Walked> {
         loop {
+            if let Some(most_entries) = self.entries_spent {
+                return self.next_left_unwalked(most_entries);
+            }
             let Some(directory) = self.open_directories.last_mut() else {
                 let path = self.named.next()?;
                 if let Some(walked) = self.enter_named(path) {
@@ -162,83 +268,138 @@ impl Iterator for Walk {
                 }
                 continue;
             };
-            let Some(entry) = directory.entries.next() else {
-                self.open_directories.pop();
-                continue;
-            };
-            let level = directory.level.saturating_add(1);
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(reason) => {
+            let name = match directory.listing.next() {
+                None => {
+                    self.leave_directory();
+                    continue;
+                }
+                Some(Err(reason)) => {
                     let path = directory.path.clone();
-                    self.open_directories.pop();
+                    self.leave_directory();
                     return Some(unwalked(path, WalkFailure::UnreadableDirectory(reason)));
                 }
+                Some(Ok(name)) => name,
             };
-            let path = directory.path.join(entry.file_name());
-            let kind = match entry.file_type() {
-                Ok(kind) => kind,
-                Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
-            };
-            if kind.is_symlink() {
-                return Some(Walked::Skipped {
-                    path,
-                    reason: SkipReason::Link,
-                });
-            }
-            if !kind.is_file() && !kind.is_dir() {
-                return Some(Walked::Skipped {
-                    path,
-                    reason: SkipReason::NotAFile,
-                });
-            }
-            if kind.is_dir()
-                && self
-                    .scans_own_directory
-                    .as_ref()
-                    .is_some_and(|own| own.is(&entry))
+            self.entries_listed = self.entries_listed.saturating_add(1);
+            if let Some(most_entries) = self
+                .rules
+                .most_entries
+                .filter(|most_entries| self.entries_listed > *most_entries)
             {
-                return Some(Walked::Skipped {
-                    path,
-                    reason: SkipReason::TheScansOwnSpillDirectory,
-                });
+                self.entries_spent = Some(most_entries);
+                continue;
             }
-            if kind.is_dir() && level > self.deepest_level {
-                return Some(self.too_deep(path));
-            }
-            let through_handle =
-                PathBuf::from(handle_path(&directory.handle)).join(entry.file_name());
-            let (located, metadata) = match locate_not_following(&through_handle) {
-                Ok(located) => located,
-                Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
-            };
-            let kind = metadata.file_type();
-            if kind.is_symlink() {
-                return Some(Walked::Skipped {
-                    path,
-                    reason: SkipReason::Link,
-                });
-            }
-            if kind.is_file() {
-                return Some(Walked::File(LocatedFile { located, path }));
-            }
-            if !kind.is_dir() {
-                return Some(Walked::Skipped {
-                    path,
-                    reason: SkipReason::NotAFile,
-                });
-            }
-            if level > self.deepest_level {
-                return Some(self.too_deep(path));
-            }
-            if let Err(failure) = self.enter_directory(located, path, level) {
-                return Some(Walked::Unwalked(failure));
+            let reached = reached(
+                directory,
+                &name,
+                &self.rules,
+                &self.inside,
+                self.named_filesystem,
+                self.scans_own_directory.as_ref(),
+            );
+            match reached {
+                Reached::Walked(walked) => return Some(walked),
+                Reached::Directory(directory) => {
+                    if let Some(failed) = self.enter_directory(directory) {
+                        return Some(failed);
+                    }
+                }
             }
         }
     }
 }
 
 impl Walk {
+    fn next_left_unwalked(&mut self, most_entries: u64) -> Option<Walked> {
+        let failure = WalkFailure::MoreEntriesThanAllowed { most_entries };
+        if let Some(directory) = self.open_directories.pop() {
+            self.inside.remove(&directory.identity);
+            return Some(unwalked(directory.path, failure));
+        }
+        self.named.next().map(|path| unwalked(path, failure))
+    }
+}
+
+fn reached(
+    directory: &OpenDirectory,
+    name: &OsString,
+    rules: &WalkRules,
+    inside: &HashSet<FileIdentity>,
+    named_filesystem: Option<FilesystemIdentity>,
+    scans_own_directory: Option<&ScansOwnDirectory>,
+) -> Reached {
+    let path = directory.path.join(name);
+    let level = directory.level.saturating_add(1);
+    if rules
+        .excluded
+        .as_ref()
+        .is_some_and(|excluded| excluded.excludes(&path))
+    {
+        return skipped(path, SkipReason::Excluded);
+    }
+    let (pinned, metadata) = match pinned_with_metadata(directory.descriptor.pin_child(name)) {
+        Ok(pinned) => pinned,
+        Err(reason) => return unopenable(path, reason),
+    };
+    let (pinned, metadata) = if metadata.file_type().is_symlink() {
+        match rules.followed(&directory.descriptor, name) {
+            Ok(Some(followed)) => followed,
+            Ok(None) => return skipped(path, SkipReason::Link),
+            Err(reason) => return unopenable(path, reason),
+        }
+    } else {
+        (pinned, metadata)
+    };
+    let identity = FileIdentity::of(&metadata);
+    if scans_own_directory.is_some_and(|own| own.identity == identity) {
+        return skipped(path, SkipReason::TheScansOwnSpillDirectory);
+    }
+    if rules.one_filesystem && Some(identity.filesystem()) != named_filesystem {
+        return skipped(path, SkipReason::OtherFilesystem);
+    }
+    if metadata.is_file() {
+        return Reached::Walked(Walked::File(LocatedFile {
+            located: pinned.into_held(),
+            path,
+        }));
+    }
+    if !metadata.is_dir() {
+        return skipped(path, SkipReason::NotAFile);
+    }
+    if inside.contains(&identity) {
+        return skipped(path, SkipReason::Loop);
+    }
+    if level > rules.deepest_level {
+        return Reached::Walked(rules.too_deep(path));
+    }
+    Reached::Directory(DirectoryToEnter {
+        descriptor: pinned,
+        identity,
+        path,
+        level,
+    })
+}
+
+impl WalkRules {
+    fn followed(
+        &self,
+        directory: &DirectoryDescriptor,
+        name: &OsString,
+    ) -> io::Result<Option<(DirectoryDescriptor, Metadata)>> {
+        if !self.follow_file_links && !self.follow_directory_links {
+            return Ok(None);
+        }
+        let (target, metadata) = pinned_with_metadata(directory.pin_child_following(name))?;
+        let followed = if metadata.is_file() {
+            self.follow_file_links
+        } else if metadata.is_dir() {
+            self.follow_directory_links
+        } else {
+            true
+        };
+        Ok(followed.then_some((target, metadata)))
+    }
+
     fn too_deep(&self, path: PathBuf) -> Walked {
         unwalked(
             path,
@@ -247,67 +408,86 @@ impl Walk {
             },
         )
     }
+}
 
+impl Walk {
     fn enter_named(&mut self, path: PathBuf) -> Option<Walked> {
-        let (located, metadata) = match locate_following(&path) {
-            Ok(located) => located,
+        let (pinned, metadata) = match pinned_with_metadata(DirectoryDescriptor::pin(&path)) {
+            Ok(pinned) => pinned,
             Err(reason) => return Some(unwalked(path, WalkFailure::Unopenable(reason))),
         };
+        let identity = FileIdentity::of(&metadata);
+        self.named_filesystem = Some(identity.filesystem());
         if metadata.is_dir() {
-            return self
-                .enter_directory(located, path, 0)
-                .err()
-                .map(Walked::Unwalked);
+            return self.enter_directory(DirectoryToEnter {
+                descriptor: pinned,
+                identity,
+                path,
+                level: 0,
+            });
         }
         if metadata.is_file() {
-            return Some(Walked::File(LocatedFile { located, path }));
+            return Some(Walked::File(LocatedFile {
+                located: pinned.into_held(),
+                path,
+            }));
         }
         Some(unwalked(path, WalkFailure::NotAFile))
     }
 
-    fn enter_directory(&mut self, handle: File, path: PathBuf, level: u64) -> Result<(), Unwalked> {
-        match std::fs::read_dir(handle_path(&handle)) {
-            Ok(entries) => {
+    fn enter_directory(&mut self, directory: DirectoryToEnter) -> Option<Walked> {
+        match directory.descriptor.listing() {
+            Ok(listing) => {
+                self.inside.insert(directory.identity);
                 self.open_directories.push(OpenDirectory {
-                    handle,
-                    entries,
-                    path,
-                    level,
+                    descriptor: directory.descriptor,
+                    listing,
+                    identity: directory.identity,
+                    path: directory.path,
+                    level: directory.level,
                 });
-                Ok(())
+                None
             }
-            Err(reason) => Err(Unwalked {
-                path,
-                failure: WalkFailure::UnreadableDirectory(reason),
-            }),
+            Err(reason) => Some(unwalked(
+                directory.path,
+                WalkFailure::UnreadableDirectory(reason),
+            )),
         }
     }
+
+    fn leave_directory(&mut self) {
+        if let Some(directory) = self.open_directories.pop() {
+            self.inside.remove(&directory.identity);
+        }
+    }
+}
+
+fn pinned_with_metadata(
+    pinned: io::Result<DirectoryDescriptor>,
+) -> io::Result<(DirectoryDescriptor, Metadata)> {
+    let pinned = pinned?;
+    let metadata = pinned.metadata()?;
+    Ok((pinned, metadata))
 }
 
 fn handle_path(handle: &File) -> String {
     format!("{OPEN_DESCRIPTORS}/{}", handle.as_raw_fd())
 }
 
-fn locate_following(path: &Path) -> io::Result<(File, Metadata)> {
-    located_with(path, libc::O_PATH)
-}
-
-fn locate_not_following(path: &Path) -> io::Result<(File, Metadata)> {
-    located_with(path, libc::O_PATH | libc::O_NOFOLLOW)
-}
-
-fn located_with(path: &Path, flags: libc::c_int) -> io::Result<(File, Metadata)> {
-    let located = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(path)?;
-    let metadata = located.metadata()?;
-    Ok((located, metadata))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rules(deepest_level: u64) -> WalkRules {
+        WalkRules {
+            deepest_level,
+            most_entries: None,
+            one_filesystem: false,
+            follow_file_links: false,
+            follow_directory_links: false,
+            excluded: None,
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let directory =
@@ -325,7 +505,7 @@ mod tests {
 
     fn reached_passing_over(
         named: Vec<PathBuf>,
-        deepest_level: u64,
+        walk_rules: WalkRules,
         passed_over: Option<ScansOwnDirectory>,
     ) -> Reached {
         let mut reached = Reached {
@@ -333,7 +513,7 @@ mod tests {
             skipped: Vec::new(),
             unwalked: Vec::new(),
         };
-        for walked in walk(named, deepest_level, passed_over) {
+        for walked in walk(named, walk_rules, passed_over) {
             match walked {
                 Walked::File(file) => reached.files.push(file.path),
                 Walked::Skipped { path, reason } => reached.skipped.push((path, reason)),
@@ -347,7 +527,7 @@ mod tests {
     }
 
     fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
-        reached_passing_over(named, deepest_level, None)
+        reached_passing_over(named, rules(deepest_level), None)
     }
 
     #[test]
@@ -367,7 +547,7 @@ mod tests {
             SkipReason::TheScansOwnSpillDirectory,
         )];
 
-        let at_the_default = reached_passing_over(vec![root.join("tree")], 8, own());
+        let at_the_default = reached_passing_over(vec![root.join("tree")], rules(8), own());
         assert_eq!(
             at_the_default.files,
             [root.join("tree/a"), root.join("tree/spill/another/lock")]
@@ -375,10 +555,54 @@ mod tests {
         assert_eq!(at_the_default.skipped, skipped_own);
         assert_eq!(at_the_default.unwalked, Vec::<PathBuf>::new());
 
-        let named_itself = reached_passing_over(vec![root.join("tree/spill")], 0, own());
+        let named_itself = reached_passing_over(vec![root.join("tree/spill")], rules(0), own());
         assert_eq!(named_itself.files, Vec::<PathBuf>::new());
         assert_eq!(named_itself.skipped, skipped_own);
         assert_eq!(named_itself.unwalked, [root.join("tree/spill/another")]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_scan_s_own_directory_is_told_after_exclusions_and_before_other_filesystems() {
+        let root = scratch("own-directory-order");
+        let on_shared_memory =
+            Path::new("/dev/shm").join(format!("debar-walk-own-{}", std::process::id()));
+        std::fs::create_dir_all(&on_shared_memory).unwrap();
+        let link = root.join("own");
+        std::os::unix::fs::symlink(&on_shared_memory, &link).unwrap();
+        let filesystem_of =
+            |path: &Path| FileIdentity::of(&std::fs::metadata(path).unwrap()).filesystem();
+        assert_ne!(filesystem_of(&root), filesystem_of(&on_shared_memory));
+        let own = || Some(ScansOwnDirectory::held(File::open(&on_shared_memory).unwrap()).unwrap());
+        let across_a_link_on_one_filesystem = WalkRules {
+            one_filesystem: true,
+            follow_directory_links: true,
+            ..rules(8)
+        };
+        let excluding_it = WalkRules {
+            excluded: Some(ExcludedPaths::new("/own$").unwrap()),
+            ..across_a_link_on_one_filesystem.clone()
+        };
+
+        let skipped = |walk_rules: WalkRules, own: Option<ScansOwnDirectory>| {
+            reached_passing_over(vec![root.clone()], walk_rules, own).skipped
+        };
+        let own_elsewhere = skipped(across_a_link_on_one_filesystem.clone(), own());
+        let another_elsewhere = skipped(across_a_link_on_one_filesystem, None);
+        let own_excluded = skipped(excluding_it, own());
+        let own_behind_a_link_not_followed = skipped(rules(8), own());
+        std::fs::remove_dir_all(&on_shared_memory).unwrap();
+
+        assert_eq!(
+            own_elsewhere,
+            [(link.clone(), SkipReason::TheScansOwnSpillDirectory)]
+        );
+        assert_eq!(
+            another_elsewhere,
+            [(link.clone(), SkipReason::OtherFilesystem)]
+        );
+        assert_eq!(own_excluded, [(link.clone(), SkipReason::Excluded)]);
+        assert_eq!(own_behind_a_link_not_followed, [(link, SkipReason::Link)]);
     }
 
     #[test]
@@ -417,7 +641,7 @@ mod tests {
         std::fs::write(root.join("secret"), b"secret").unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], 8, None);
+        let mut walking = walk(vec![root.join("tree")], rules(8), None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -462,7 +686,7 @@ mod tests {
         let socket = root.join("socket");
         let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
 
-        let walked: Vec<Walked> = walk(vec![socket.clone()], 8, None).collect();
+        let walked: Vec<Walked> = walk(vec![socket.clone()], rules(8), None).collect();
 
         assert!(matches!(
             walked.as_slice(),
@@ -477,7 +701,7 @@ mod tests {
         std::fs::create_dir_all(root.join("tree")).unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], 8, None);
+        let mut walking = walk(vec![root.join("tree")], rules(8), None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -513,7 +737,7 @@ mod tests {
             .unwrap();
         assert!(made.success());
 
-        let walked: Vec<Walked> = walk(vec![fifo.clone()], 8, None).collect();
+        let walked: Vec<Walked> = walk(vec![fifo.clone()], rules(8), None).collect();
 
         assert!(matches!(
             walked.as_slice(),

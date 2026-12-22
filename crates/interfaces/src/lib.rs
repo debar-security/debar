@@ -55,8 +55,8 @@ pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
-    Amount, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace,
-    Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
+    Amount, ExcludedPaths, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch,
+    SpillMode, SpillSpace, Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{

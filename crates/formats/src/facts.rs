@@ -53,6 +53,7 @@ pub enum DocumentAction {
 pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
+    MacroSheetInABookStream,
     RtfContentOutsideObjectData,
     RtfDocument,
     UpxPackedImage,

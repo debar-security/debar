@@ -370,6 +370,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
                 | Value::DiskSpace(_)
+                | Value::ExcludedPaths(_)
                 | Value::MemoryBudget(_) => None,
             }
         }

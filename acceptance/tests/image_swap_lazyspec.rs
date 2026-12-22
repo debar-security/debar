@@ -23,6 +23,7 @@ const GAMMA: &str = "Test.Gamma.UNOFFICIAL";
 const EVERY_SIGNATURE: &[u8] = b"a file holding ALPH and BETA and GAMM among other bytes";
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
 const NEVER_DUE: (&str, &str) = ("image.check-interval", "unbounded");
+const ONE_SCAN_WHILE_ANOTHER_HOLDS_ITS_IMAGE: (&str, &str) = ("threads.scans", "2");
 const ALWAYS_DUE: (&str, &str) = ("image.check-interval", "0s");
 
 struct Images {
@@ -72,8 +73,9 @@ fn settings(command_line: &[(&str, &str)]) -> Checked<EffectiveSettings> {
     Ok(EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
-        command_line: command_line
+        command_line: [ONE_SCAN_WHILE_ANOTHER_HOLDS_ITS_IMAGE]
             .iter()
+            .chain(command_line)
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect(),
     })?)

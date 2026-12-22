@@ -21,7 +21,7 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 - A path `/dev/fd/N` is scanned only when its descriptor is a regular file opened only for reading; any other, a pipe among them, is refused, naming the path, whether or not `confinement.required` is on.
 - A newer image that would need a copy into `image.copy-directory` is not taken, and the image in use stays in use.
 - A newer image refused because the image path is a symbolic link into another directory is reported naming the link and its target.
-- The scan's own private directory in `spill.directory`, met by the walk at any `walk.depth`, is not walked and gets a `skipped` record with the `reason` `own-spill-directory`.
+- The scan's own private directory in `spill.directory`, met by the walk at any `walk.depth`, is not walked and gets a `skipped` record with the `reason` `own-spill-directory`, or `excluded` where `walk.exclude` matches its path.
 - Where `spill.directory` and `image.copy-directory` are one directory, as they are by default, the rules for `spill.directory` hold for it.
 - Reads reach only the image's directory, the paths named and everything beneath them, including a spill or copy directory that lies beneath a path named.
 - The image's directory is the one the image was mapped from; a directory put at its path afterwards is not reached.
