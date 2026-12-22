@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 use zerocopy::FromBytes;
 
 use crate::builder::provenance_code;
-use crate::certificate_rules::CertificateRules;
+use crate::certificate_rules::{CertificateRules, CertificateTrust};
 use crate::container_signatures::ContainerSignatures;
 use crate::engine_alerts::{EngineAlert, EngineAlerts};
 use crate::engine_features::EngineFeatures;
@@ -21,7 +21,7 @@ use crate::layout::{
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
-use crate::model::UnwantedCategory;
+use crate::model::{Category, HashPurpose, UnwantedCategory};
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
@@ -34,6 +34,7 @@ use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
 use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
+use crate::signatures_left_out::{self, SignaturesLeftOut};
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -126,7 +127,7 @@ impl fmt::Display for ImageError {
             Self::NotAnImage => write!(formatter, "the file is not a Debar image"),
             Self::UnsupportedLayout { found } => write!(
                 formatter,
-                "the image has layout version {found}; this build reads version {LAYOUT_VERSION}; compile the databases again"
+                "the image has layout version {found}; this build reads version {LAYOUT_VERSION}; run `debar update`, or debar-compiler on a folder of your own, to compile the databases again"
             ),
             Self::ForeignByteOrder => write!(formatter, "the image's byte-order mark is wrong"),
             Self::LengthDisagrees { recorded, actual } => write!(
@@ -535,6 +536,120 @@ impl<'m> Image<'m> {
             .map(SignaturePrograms::read)
             .transpose()
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn signatures_left_out(&self) -> Result<Vec<SignaturesLeftOut>, ImageError> {
+        let kind = SectionKind::SignaturesLeftOut;
+        self.optional_section_bytes(kind, 0)
+            .map_or_else(|| Ok(Vec::new()), signatures_left_out::read)
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn holds_a_signature(&self) -> Result<bool, ImageError> {
+        Ok(self.holds_a_listed_detection()?
+            || self.holds_a_hash_no_other_cancels()?
+            || self.blocks_a_certificate()?
+            || self.runs_a_signature_program()?)
+    }
+
+    fn holds_a_listed_detection(&self) -> Result<bool, ImageError> {
+        for section in &self.sections {
+            let group = SignatureGroup(section.qualifier);
+            let detects = match section.kind {
+                SectionKind::PatternGroup => match self.pattern_group(group)? {
+                    Some(patterns) => patterns
+                        .holds_a_detection()
+                        .map_err(|reason| ImageError::PatternGroupMalformed { group, reason })?,
+                    None => false,
+                },
+                SectionKind::LogicalGroup => match self.logical_group(group)? {
+                    Some(logical) => logical
+                        .holds_a_detection()
+                        .map_err(|reason| ImageError::LogicalGroupMalformed { group, reason })?,
+                    None => false,
+                },
+                SectionKind::ContainerSignatures => section.item_count > 0,
+                SectionKind::Databases
+                | SectionKind::HashSizes
+                | SectionKind::HashFilter
+                | SectionKind::HashEntries
+                | SectionKind::Names
+                | SectionKind::ObjectKinds
+                | SectionKind::TypeMagic
+                | SectionKind::UnwantedCategories
+                | SectionKind::SelectionFilters
+                | SectionKind::PlugInSubsignatures
+                | SectionKind::EngineFeatures
+                | SectionKind::CertificateRules
+                | SectionKind::IconSignatures
+                | SectionKind::UrlRules
+                | SectionKind::SignaturePrograms
+                | SectionKind::EngineAlerts
+                | SectionKind::SignaturesLeftOut => false,
+            };
+            if detects {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn holds_a_hash_no_other_cancels(&self) -> Result<bool, ImageError> {
+        for key in PartitionKey::all_with(HashPurpose::ExecutableSectionDetection) {
+            if let Some(partition) = self.hash_partition(key)?
+                && partition.entries().next().is_some()
+            {
+                return Ok(true);
+            }
+        }
+        for key in PartitionKey::all_with(HashPurpose::WholeObjectDetection) {
+            let malformed = |reason| ImageError::HashPartitionMalformed { key, reason };
+            let Some(partition) = self.hash_partition(key)? else {
+                continue;
+            };
+            let trusting = PartitionKey {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                ..key
+            };
+            let Some(trusted) = self.hash_partition(trusting)? else {
+                return Ok(true);
+            };
+            for entry in partition.entries() {
+                let (size, digest) = entry.map_err(malformed)?;
+                if !trusted.holds(size, digest).map_err(malformed)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn blocks_a_certificate(&self) -> Result<bool, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules);
+        let Some(rules) = self.certificate_rules()? else {
+            return Ok(false);
+        };
+        for rule in rules.rules() {
+            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn runs_a_signature_program(&self) -> Result<bool, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms);
+        let Some(programs) = self.signature_programs()? else {
+            return Ok(false);
+        };
+        for program in programs.programs() {
+            let program = program.map_err(malformed)?;
+            if program.body.is_some() && !program.proven_inert {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {

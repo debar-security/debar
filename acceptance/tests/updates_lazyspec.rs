@@ -228,13 +228,13 @@ fn compiler_that_remembers(compiler: &Path, remembered: &Path) -> String {
          --account) account=$argument ;;\n\
          --most-memory|--most-file-bytes|--program-proof-*) settings=\"$settings $previous=$argument\" ;;\n\
          esac\n\
-         case \"$argument\" in --confinement-required) settings=\"$settings $argument\" ;; esac\n\
+         case \"$argument\" in --confinement-required|--skip-unsupported-signatures) settings=\"$settings $argument\" ;; esac\n\
          previous=$argument\n\
          done\n\
          key=$({{\n\
          sha256sum \"$real\"\n\
          echo \"$settings\"\n\
-         for folder in $folders; do (cd \"$folder\" && find . -type f | LC_ALL=C sort | xargs sha256sum); done\n\
+         for folder in $folders; do (cd \"$folder\" && find . -type f -exec sha256sum {{}} + | LC_ALL=C sort); done\n\
          }} | sha256sum | cut -d' ' -f1)\n\
          found=\"$remembered/$key\"\n\
          if [ -f \"$found/done\" ]; then\n\
@@ -931,6 +931,155 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
 }
 
 #[test]
+fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting_is_on() {
+    const REQUIREMENT: &str = "An Own Signature Debar Does Not Support Refuses The Update Unless update.skip-unsupported-signatures Is On";
+    let deployment = Deployment::new("unsupported-own-signature", &SMALLEST_SIGNED_SET);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let digest = acceptance::lowercase_hex(&Md5::digest(OWN_OBJECT));
+    fs::write(
+        own.join("own.hdb"),
+        format!("{digest}:{}:{OWN_SIGNATURE_NAME}\n", OWN_OBJECT.len()),
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    fs::write(
+        own.join("own.yara"),
+        "rule Own { strings: $a = \"OWN\" condition: $a }\n",
+    )
+    .unwrap();
+
+    let refused = deployment.update(&[&own_setting]);
+
+    assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("own.yara (YARA rules, 1 line)")
+            && text(&refused.stderr).contains("update.skip-unsupported-signatures"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+
+    let accepted = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {accepted:?}"
+    );
+    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+    for (object, code) in [(OWN_OBJECT, DETECTED), (&b"nothing in it\n"[..], 0)] {
+        let scanned = deployment.scan(object);
+        assert_eq!(
+            scanned.status.code(),
+            Some(code),
+            "{REQUIREMENT}: {scanned:?}"
+        );
+        assert!(
+            text(&scanned.stdout)
+                .contains(r#""first":[{"file":"own.yara","holds":"YARA rules","lines":1}]"#),
+            "{REQUIREMENT}: {scanned:?}"
+        );
+    }
+
+    let kept = deployment.published();
+    let again = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert!(
+        text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    let turned_off = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &turned_off, kept, REQUIREMENT);
+    let said = text(&turned_off.stderr);
+    assert!(
+        said.contains("own.yara (YARA rules, 1 line)")
+            && !said.contains("unfinished")
+            && !said.contains("\\u{")
+            && said.lines().count() == 1,
+        "{REQUIREMENT}: {said}"
+    );
+
+    rewrite_in_place(&deployment.image_path, with_an_older_layout_version);
+    let old = deployment.published();
+    let refused = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &refused, old, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("own.yara (YARA rules, 1 line)"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+}
+
+#[test]
+fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_left_unread_is_named()
+{
+    const REQUIREMENT: &str = "An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-misnamed",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let signature = "Own.Marker:0:*:41424344\n";
+    fs::write(own.join("own.ndb"), signature).unwrap();
+    fs::write(own.join("README.txt"), "notes\n").unwrap();
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    assert!(
+        text(&published.stdout).contains(
+            "not read from update.own-databases, since their names are no database's: README.txt\n"
+        ),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let before = deployment.published();
+
+    for name in ["other.ndb.txt", "other.ndb "] {
+        let misnamed = own.join(name);
+        fs::write(&misnamed, signature).unwrap();
+        let refused = deployment.update(&[&own_setting]);
+        fs::remove_file(&misnamed).unwrap();
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        assert!(
+            text(&refused.stderr).contains(name),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_link_or_a_folder_in_update_own_databases_refuses_the_update() {
+    const REQUIREMENT: &str = "A Link Or A Folder In update.own-databases Refuses The Update";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-linked",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    let elsewhere = deployment.root.join("elsewhere.ndb");
+    fs::write(&elsewhere, "Own.Marker:0:*:41424344\n").unwrap();
+    let entry = own.join("own.ndb");
+
+    std::os::unix::fs::symlink(&elsewhere, &entry).unwrap();
+    let linked = deployment.update(&[&own_setting]);
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    let nested = deployment.update(&[&own_setting]);
+
+    for refused in [linked, nested] {
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        assert!(
+            text(&refused.stderr).contains("own.ndb is not a regular file or a pipe"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
+}
+
+#[test]
 fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
     const REQUIREMENT: &str = "A Change To update.own-databases Alone Publishes A New Generation";
     let deployment = Deployment::new("own-databases", &SMALLEST_SIGNED_SET);
@@ -1004,6 +1153,12 @@ fn an_update_rebuilds_an_image_this_scanner_cannot_read_from_the_databases_it_ho
             Some(DETECTED),
             "{REQUIREMENT}: {case}: {refused:?}"
         );
+        if case == "older layout" {
+            assert!(
+                text(&refused.stderr).contains("run `debar update`"),
+                "{REQUIREMENT}: {refused:?}"
+            );
+        }
 
         let rebuilt = deployment.update(&[&own_setting]);
         assert_eq!(
@@ -1388,6 +1543,7 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
         }
         child.kill().unwrap();
         child.wait().unwrap();
+        assert_no_compile_is_left(&deployment);
         fs::write(milestones.join(format!("{milestone}.stop")), b"").unwrap();
         assert_eq!(
             deployment.published(),
@@ -1437,6 +1593,25 @@ fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
     }
     let _ = child.kill();
     child.wait().unwrap();
+    assert_no_compile_is_left(deployment);
+}
+
+fn assert_no_compile_is_left(deployment: &Deployment) {
+    let root = deployment.root.as_os_str().as_encoded_bytes();
+    let left_running = || {
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|process| fs::read(process.ok()?.path().join("cmdline")).ok())
+            .any(|command| command.windows(root.len()).any(|bytes| bytes == root))
+    };
+    let killed = Instant::now();
+    while left_running() {
+        assert!(
+            killed.elapsed() < Duration::from_secs(10),
+            "a compile outlived the update that started it"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

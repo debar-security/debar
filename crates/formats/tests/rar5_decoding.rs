@@ -19,7 +19,7 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, ScannedFor, StoreError, StoreFault,
     UnprovedExtraContent,
 };
 
@@ -193,7 +193,7 @@ fn walked_scanning_unproved_extra_content_within(
     let history = DecoderHistoryHeld::default();
     let walking = || {
         let scanning = context(&held, &history, largest_decoder_history)
-            .treating_unproved_extra_content(UnprovedExtraContent::Scanned);
+            .scanned_for(ScannedFor::AComparisonReport(UnprovedExtraContent::Scanned));
         if extra_kept {
             scanning.keeping_bytes_beyond_the_reference_in(&InMemory)
         } else {

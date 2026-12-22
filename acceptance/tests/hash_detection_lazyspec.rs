@@ -115,6 +115,10 @@ fn a_listed_false_positive_hash_suppresses_the_detection() {
         &[
             ("listed.hdb", format!("{md5}:{size}:Debar.Test.Md5\n")),
             ("trusted.fp", format!("{md5}:{size}:Debar.Test.Trusted\n")),
+            (
+                "other.hdb",
+                format!("{}:{size}:Debar.Test.Other\n", "0".repeat(32)),
+            ),
         ],
     );
 

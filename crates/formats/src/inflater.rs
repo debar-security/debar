@@ -91,6 +91,10 @@ impl Inflater {
         self.window_held != 0
     }
 
+    pub fn hand_out_what_came_before_the_damage(&mut self, output: &mut [u8]) -> usize {
+        self.hand_out_held(output)
+    }
+
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8]) -> Inflated {
         let (in_before, out_before) = (self.total_in, self.total_out);
         let outcome = self.inflated_whatever_it_moved(input, output);

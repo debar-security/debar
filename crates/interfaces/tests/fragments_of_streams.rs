@@ -1,0 +1,169 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "../../../acceptance/src/ole2_document.rs"]
+#[allow(dead_code)]
+mod ole2_document;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
+
+use debar::{EffectiveSettings, GivenSettings};
+use debar_image::{
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
+    KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup,
+    TypeFinding, TypingRules,
+};
+use debar_platform::input::{InputError, ObjectBytes};
+use debar_scan::{Completion, FinishedObject, ObjectObserver, scan};
+use ole2_document::{Node, ole2_document_whose_first_stream_has_two_sectors_exchanged};
+use zip_archive::Member;
+
+const GENERIC: SignatureGroup = SignatureGroup(0);
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const OLE2_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+const SECTOR_BYTES: usize = 512;
+const NAME_FILLING_A_SECTOR: usize = SECTOR_BYTES - 30;
+
+struct Held(Vec<u8>);
+
+impl ObjectBytes for Held {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.0.as_slice())
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
+fn matched(recognising_types: bool) -> KindDescription {
+    KindDescription {
+        format_name: "kind".to_owned(),
+        groups: vec![GENERIC],
+        recognition: RecognitionRank::default(),
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types,
+        },
+        matched_again_as: None,
+        found_in_full_scan_retypes: Vec::new(),
+        found_at_an_offset: None,
+        executable: false,
+    }
+}
+
+fn image_finding_zips() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    builder.describe_object_kind(ObjectKind::Zip, matched(false));
+    for kind in [ObjectKind::Ole2, ObjectKind::Text, ObjectKind::BinaryData] {
+        builder.describe_object_kind(kind, matched(true));
+    }
+    builder.describe_object_kind(
+        ObjectKind::ZipSelfExtracting,
+        KindDescription {
+            recognition: RecognitionRank {
+                left_for_the_full_scan: true,
+                ..RecognitionRank::default()
+            },
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::Zip,
+                    starts_before_the_match: 0,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::Zip]),
+            }),
+            ..matched(false)
+        },
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: ZIP_MAGIC
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            },
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::ZipSelfExtracting,
+                required: None,
+            }),
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn document_holding_a_zip_across_exchanged_sectors() -> Vec<u8> {
+    let member = Member::deflated(&"n".repeat(NAME_FILLING_A_SECTOR), &vec![b'a'; 40_000]);
+    let mut stream = vec![b' '; SECTOR_BYTES];
+    stream.extend(member.local_record());
+    stream.resize(9 * SECTOR_BYTES, b' ');
+    stream.extend_from_slice(&[0xff; SECTOR_BYTES]);
+    ole2_document_whose_first_stream_has_two_sectors_exchanged(
+        &[Node::stream("Data", &stream)],
+        [2, 9],
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct ZipsFinished(Vec<bool>);
+
+impl ObjectObserver for ZipsFinished {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.kind == Some(ObjectKind::Zip) {
+            self.0.push(object.cacheable);
+        }
+    }
+}
+
+#[test]
+fn a_fragment_whose_damage_is_not_named_is_never_reused_for_the_same_bytes_elsewhere() {
+    let compiled = image_finding_zips();
+    let image = Image::open(&compiled).unwrap();
+    let settings = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: Vec::new(),
+    })
+    .unwrap();
+    let document = Held(document_holding_a_zip_across_exchanged_sectors());
+    let mut finished = ZipsFinished::default();
+
+    let report = scan(&image, &document, &settings.scan_settings(), &mut finished);
+
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.limits
+    );
+    assert_eq!(
+        finished.0,
+        [true, false],
+        "the member in its stream, then its fragment in the document"
+    );
+}

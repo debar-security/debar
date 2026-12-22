@@ -11,7 +11,7 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
-use crate::pdf::javascript::{ScriptStrings, scripts_written};
+use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
@@ -294,10 +294,7 @@ impl<'o> Extraction<'_, 'o> {
     fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
         self.decryption
             .map_or(ScriptStrings::AsStored, |decryption| {
-                ScriptStrings::Decrypted(
-                    decryption.of_a_string(object.id),
-                    self.document.object().work(),
-                )
+                ScriptStrings::Decrypted(decryption.of_a_string(object.id))
             })
     }
 
@@ -350,59 +347,35 @@ impl<'o> Extraction<'_, 'o> {
         let most_written = context.most_written_before_admission();
         let work = context.work();
         let strings = self.script_strings(object);
-        let mut admitting = |so_far: u64| context.admit(so_far).is_ok();
+        let mut scripts = ScriptsWriter {
+            admitted: &mut |so_far: u64| context.admit(so_far).is_ok(),
+            production: production.as_mut(),
+            most_written,
+            strings: &strings,
+            work: &work,
+        };
         let length = match object.home {
-            Home::Document => scripts_written(
-                self.document,
-                object.start,
-                object.size,
-                &mut admitting,
-                production.as_mut(),
-                most_written,
-                &strings,
-            )?,
+            Home::Document => scripts.write_from(self.document, object.start, object.size)?,
             Home::ObjectStream(stream) => {
                 match self
                     .streams
                     .text_of(stream, object.start, object.size, work.clone())
                 {
                     None => 0,
-                    Some(MemberText::InTheDocument { offset, length }) => scripts_written(
-                        self.document,
-                        offset,
-                        length,
-                        &mut admitting,
-                        production.as_mut(),
-                        most_written,
-                        &strings,
-                    )?,
+                    Some(MemberText::InTheDocument { offset, length }) => {
+                        scripts.write_from(self.document, offset, length)?
+                    }
                     Some(MemberText::DecodedAgain(member)) => {
                         let member_length = member.length();
                         let text = DocumentBytes::new(member);
-                        let written = scripts_written(
-                            &text,
-                            0,
-                            member_length,
-                            &mut admitting,
-                            production.as_mut(),
-                            most_written,
-                            &strings,
-                        )?;
+                        let written = scripts.write_from(&text, 0, member_length)?;
                         text.take_failure()?;
                         written
                     }
                     Some(MemberText::Kept(member)) => {
                         let member_length = member.length();
                         let text = DocumentBytes::new(Object::kept(member, work.clone()));
-                        let written = scripts_written(
-                            &text,
-                            0,
-                            member_length,
-                            &mut admitting,
-                            production.as_mut(),
-                            most_written,
-                            &strings,
-                        )?;
+                        let written = scripts.write_from(&text, 0, member_length)?;
                         text.take_failure()?;
                         written
                     }

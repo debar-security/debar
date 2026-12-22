@@ -17,6 +17,7 @@ mod project_text_reading;
 mod sectors;
 mod stream_bytes;
 mod streams;
+mod streams_beyond_the_reference;
 mod utf16_text;
 mod visited;
 mod walk;

@@ -128,6 +128,9 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
+    MemberHandedOnFrom {
+        starts_at: u64,
+    },
 }
 
 pub trait TrustJudgement<'o> {

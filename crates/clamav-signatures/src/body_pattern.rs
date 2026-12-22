@@ -112,6 +112,16 @@ pub enum ReadBody {
     },
 }
 
+impl ReadBody {
+    pub const fn longest_part(&self) -> u32 {
+        match self {
+            Self::Pattern { longest_part, .. } | Self::Unsupported { longest_part, .. } => {
+                *longest_part
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClassName {
     Boundary,
