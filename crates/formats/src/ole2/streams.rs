@@ -16,18 +16,19 @@ use crate::ole2::compressed_container::{
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::findings::Findings;
-use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
+use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders, StreamsScanned};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::project_text::{ProjectSegment, ProjectUnread, project_text};
 use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
+use crate::ole2::streams_beyond_the_reference::StreamsBeyondTheReference;
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflation, inflate};
 use crate::pulled::{Reading, pull_into};
 
-const COMPRESSED_STREAM_MARK_AT: u64 = 4;
+pub const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
 
 pub struct DocumentStreams<'o> {
@@ -57,6 +58,7 @@ struct Pass<'o> {
 struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
+    streams_beyond_the_reference: Option<StreamsBeyondTheReference<'o>>,
     scan: FolderScan,
 }
 
@@ -284,14 +286,23 @@ impl<'o> Pass<'o> {
                 break;
             }
         }
+        let (streams_are_scanned, streams_beyond_the_reference) =
+            if self.findings.the_reference_scans_the_streams() {
+                (StreamsScanned::OnceMoreForEachStorage, None)
+            } else if let Some(streams) = StreamsBeyondTheReference::of(&self.sectors, context) {
+                (StreamsScanned::Once, Some(streams))
+            } else {
+                (StreamsScanned::Never, None)
+            };
         Ok(Phase::Folders(FolderPass {
             sectors: self.sectors,
             findings: self.findings,
+            streams_beyond_the_reference,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.workbook.has_macro_sheets
                     || self.findings.workbook.has_drawing_group,
-                streams_are_scanned: self.findings.folder_is_scanned(),
+                streams_are_scanned,
             }),
         }))
     }
@@ -400,6 +411,13 @@ impl<'o> FolderPass<'o> {
         while let Some(output) = self.scan.next() {
             match output {
                 FolderOutput::Stream(chain) => {
+                    if let Some(streams) = &mut self.streams_beyond_the_reference {
+                        streams.stream(chain, context, pending)?;
+                        if pending.is_empty() {
+                            continue;
+                        }
+                        return Ok(true);
+                    }
                     let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)?
                     else {
                         continue;
@@ -603,7 +621,7 @@ fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<Modul
     }
 }
 
-fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
+pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
     let mark_end = COMPRESSED_STREAM_MARK_AT.saturating_add(COMPRESSED_STREAM_MARK.length());
     if stream.length() < mark_end {
         return Ok(false);
@@ -648,11 +666,15 @@ fn inflated_stream<'o>(
 }
 
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
+    child_found_by(FoundBy::TheReference, bytes)
+}
+
+pub const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
         role: PartRole::Child {
             kind: None,
-            found_by: FoundBy::TheReference,
+            found_by,
         },
     })
 }
