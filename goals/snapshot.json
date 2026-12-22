@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T05:59:43Z",
+ "generatedAt": "2026-12-22T06:05:15Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -830,10 +830,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 22,
+    "open": 23,
     "closed14d": 1,
     "active": 1,
-    "waiting": 6
+    "waiting": 7
    },
    "measurement": null,
    "issues": [
@@ -1057,12 +1057,20 @@
      "url": "https://github.com/debar-security/debar/issues/787",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "ole2-workbook-streams",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 792,
+      "title": "Scan every stream of an Excel workbook in native mode",
+      "url": "https://github.com/debar-security/debar/pull/792",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 788,
@@ -1082,6 +1090,19 @@
      "closedAt": null,
      "progress": "Open",
      "claim": null,
+     "pr": null
+    },
+    {
+     "number": 793,
+     "title": "Some OLE2 documents lose streams, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/793",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "ole2-reachable-streams",
+      "stale": false
+     },
      "pr": null
     },
     {
