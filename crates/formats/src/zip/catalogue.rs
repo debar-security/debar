@@ -18,6 +18,7 @@ use crate::zip::members_left_out::named_as_left_out;
 const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
 const END_RECORD_LENGTH: u64 = 22;
 const END_RECORD_READ: u64 = 20;
+const COMMENT_LENGTH_BYTES: u64 = 2;
 const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
 const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
@@ -39,7 +40,32 @@ pub struct Catalogue {
     memory: BoundedMemory,
     listed: usize,
     central_records_cut: bool,
+    beside_the_members: BesideTheMembers,
     retained: Option<Retained>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BesideTheMembers {
+    central_records: Span,
+    end_record_comment: Span,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Span {
+    start: u64,
+    end: u64,
+}
+
+impl Span {
+    const fn holds(self, at: u64) -> bool {
+        self.start <= at && at < self.end
+    }
+}
+
+impl BesideTheMembers {
+    const fn hold(self, at: u64) -> bool {
+        self.central_records.holds(at) || self.end_record_comment.holds(at)
+    }
 }
 
 struct Retained {
@@ -79,6 +105,7 @@ impl Catalogue {
             memory: memory.clone(),
             listed: 0,
             central_records_cut: false,
+            beside_the_members: BesideTheMembers::default(),
             retained: None,
         }
     }
@@ -94,8 +121,15 @@ impl Catalogue {
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
-                    self.phase = match central_directory_offset(object)? {
-                        Some(at) => Phase::WalkingTheCentralDirectory { at },
+                    self.phase = match end_record(object)? {
+                        Some(end_record) => {
+                            let at = end_record.central_directory_offset;
+                            self.beside_the_members = BesideTheMembers {
+                                central_records: Span { start: at, end: at },
+                                end_record_comment: end_record.comment,
+                            };
+                            Phase::WalkingTheCentralDirectory { at }
+                        }
                         None => Phase::SearchingGaps(Gaps::FIRST),
                     };
                 }
@@ -140,6 +174,7 @@ impl Catalogue {
                     length,
                 } => (entry, local_header_offset, sizes, length),
             };
+        self.beside_the_members.central_records.end = at.saturating_add(length);
         self.pending.push_back(Indexed::Entry(entry));
         let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
             LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
@@ -269,16 +304,21 @@ impl Catalogue {
         };
         let position = self.counted.saturating_add(1);
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
+        let a_mark_in_names_and_comments = self.beside_the_members.hold(candidate);
         let resume_at = match local_record_at(object, candidate, lent, position)? {
             LocalParse::NoHeader => candidate.saturating_add(1),
             LocalParse::HeaderCutShort => {
-                context.reached_silently(Limit::DamagedStructure);
+                if !a_mark_in_names_and_comments {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
                 candidate.saturating_add(1)
             }
             LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
-                self.pending
-                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                if !a_mark_in_names_and_comments {
+                    self.pending
+                        .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                }
                 candidate.saturating_add(1)
             }
             LocalParse::Accepted { entry, record } => {
@@ -372,6 +412,15 @@ fn ordering_of(records: &[Record]) -> Ordered {
 }
 
 pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
+    Ok(end_record(object)?.map(|end_record| end_record.central_directory_offset))
+}
+
+struct EndRecord {
+    central_directory_offset: u64,
+    comment: Span,
+}
+
+fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
     let length = object.length();
     let Some(last_start) = length.checked_sub(END_RECORD_LENGTH) else {
         return Ok(None);
@@ -397,7 +446,10 @@ pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>,
             };
             let offset = u64::from(Fields::of(&fixed).u32_at(CENTRAL_DIRECTORY_OFFSET_AT));
             if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
-                return Ok(Some(offset));
+                return Ok(Some(EndRecord {
+                    central_directory_offset: offset,
+                    comment: comment_of_the_end_record_at(object, start)?,
+                }));
             }
         }
         let overlap = u64::try_from(END_RECORD_MAGIC.len())
@@ -409,6 +461,20 @@ pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>,
         }
     }
     Ok(None)
+}
+
+fn comment_of_the_end_record_at(object: &dyn ObjectBytes, at: u64) -> Result<Span, InputError> {
+    let start = at.saturating_add(END_RECORD_LENGTH);
+    let length = read_within(
+        object,
+        at.saturating_add(END_RECORD_READ),
+        COMMENT_LENGTH_BYTES,
+    )?
+    .map_or(0, |field| Fields::of(&field).u16_at(0));
+    Ok(Span {
+        start,
+        end: start.saturating_add(u64::from(length)),
+    })
 }
 
 fn next_local_magic(

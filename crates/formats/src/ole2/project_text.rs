@@ -109,6 +109,11 @@ impl<'d> Records<'d> {
         self.u16_at(self.at)
     }
 
+    fn holds_next_a_whole(&self, id: u16) -> bool {
+        let mut ahead = Records { ..*self };
+        ahead.next().is_some_and(|record| record.id == id)
+    }
+
     fn next(&mut self) -> Option<Record<'d>> {
         if self.remaining() < RECORD_HEADER_BYTES {
             return None;
@@ -308,7 +313,7 @@ impl<'d> Writer<'d> {
     fn module(&mut self, name: &'d [u8]) -> bool {
         self.text.extend_from_slice(b"\n\nREM MODULENAME: ");
         let name_text = self.converted(name, self.codepage);
-        if self.records.peek_id() == Some(MODULE_STREAM_NAME) {
+        if self.records.holds_next_a_whole(MODULE_STREAM_NAME) {
             self.unread = ProjectUnread::WithoutUnicodeModuleNames;
             return false;
         }

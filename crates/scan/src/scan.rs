@@ -1962,7 +1962,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = self.part_scanned(part);
         let last_part = self.last_part_scanned.take();
         let child = child?;
-        if child == Child::Scanned
+        if matches!(child, Child::Scanned | Child::Trusted)
             && let Some(LastPart {
                 searched,
                 scanned_in_it,
@@ -1970,7 +1970,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             let noted = self
                 .note_the_fragments_of(scanned_in_it, searched.search.searched_as)
-                .and_then(|()| self.carried_by_a_part(&carried, &searched));
+                .and_then(|()| match child {
+                    Child::Scanned => self.carried_by_a_part(&carried, &searched),
+                    Child::Trusted
+                    | Child::Refused(_)
+                    | Child::Queued
+                    | Child::FailedOnItsOwn
+                    | Child::Aborted => Ok(()),
+                });
             match noted {
                 Ok(()) => {}
                 Err(InputError::WorkSpent) => {

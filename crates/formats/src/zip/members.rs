@@ -210,9 +210,16 @@ impl<'o> Members<'o> {
                 name_the_damage_of(record, context);
                 return Ok(false);
             }
-            Decoded::CutShort { length } if length == record.real_size => length,
             Decoded::CutShort { length } => {
-                name_the_damage_of(record, context);
+                let decoded = match extent {
+                    Extent::Whole => length,
+                    Extent::Cut {
+                        dropped_bytes_end_at,
+                    } => dropped_bytes_end_at,
+                };
+                if decoded != record.real_size {
+                    name_the_damage_of(record, context);
+                }
                 length
             }
             Decoded::Whole { length } => length,

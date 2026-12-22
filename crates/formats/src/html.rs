@@ -231,8 +231,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
-                let content_left = data_uris == DataUrisFound::Some;
-                if let Some(ended) = ended_by_the_last_view(context, content_left) {
+                let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
+                if let Some(ended) =
+                    ended_by_the_last_view(context, left_beside_the_same_bytes_as_text)
+                {
                     return Ok(ended.record());
                 }
                 *self = data_uris_next(page, data_uris, context);
