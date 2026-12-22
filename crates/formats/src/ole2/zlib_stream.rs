@@ -1,9 +1,11 @@
+use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
+use crate::context::ModuleContext;
 use crate::decoded_window::DecodedWindow;
 use crate::inflater::{Inflated, InflatedFormat, Inflater};
-use crate::limits::Extent;
+use crate::limits::{Extent, Limit};
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -16,6 +18,24 @@ pub enum Inflation {
     Failed,
     InPart,
     Whole,
+}
+
+impl Inflation {
+    pub fn left_something_once_its_damage_is_named(
+        &self,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> bool {
+        let (damaged, left_something) = match self {
+            Self::Failed => (true, false),
+            Self::InPart => (true, true),
+            Self::Whole => (false, true),
+        };
+        if damaged {
+            context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+        }
+        left_something
+    }
 }
 
 pub fn inflate(

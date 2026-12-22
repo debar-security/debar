@@ -25,7 +25,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams_beyond_the_reference::StreamsBeyondTheReference;
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::{Inflation, inflate};
+use crate::ole2::zlib_stream::inflate;
 use crate::pulled::{Reading, pull_into};
 
 pub const COMPRESSED_STREAM_MARK_AT: u64 = 4;
@@ -653,15 +653,9 @@ fn inflated_stream<'o>(
             Limit::LargestFile
         });
     }
-    match inflation {
-        Inflation::Failed => {
-            context.reached_silently(Limit::DamagedStructure);
-            return Ok(());
-        }
-        Inflation::InPart => context.reached_silently(Limit::DamagedStructure),
-        Inflation::Whole => {}
+    if inflation.left_something_once_its_damage_is_named(FoundBy::TheReference, context) {
+        pending.push_back(child(PartBytes::Kept(production.finished())));
     }
-    pending.push_back(child(PartBytes::Kept(production.finished())));
     Ok(())
 }
 

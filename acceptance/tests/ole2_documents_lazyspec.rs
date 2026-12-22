@@ -1874,6 +1874,7 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
         "{REQUIREMENT}: once each, whatever storages hold it"
     );
     assert_a_compressed_stream_is_inflated_too(REQUIREMENT);
+    assert_damage_in_a_compressed_stream_is_named(REQUIREMENT);
     assert_waiting_streams_take_nothing_from_the_rest_of_the_file(REQUIREMENT);
     assert_streams_the_reference_scans_are_no_extra_content(REQUIREMENT);
 }
@@ -1998,6 +1999,64 @@ fn assert_a_compressed_stream_is_inflated_too(requirement: &str) {
         sorted(&[PNG_PICTURE, &workbook, &compressed, &inflated, &broken]),
         "{requirement}"
     );
+}
+
+fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
+    let numbers: Vec<String> = (0u32..3000)
+        .map(|at| (at * 7919 % 100_003).to_string())
+        .collect();
+    let inflated = [MEMBER_BODY, numbers.join(" ").as_bytes()].concat();
+    let whole = zlib(&inflated);
+    let cut_part_way = &whole[..whole.len() / 2];
+    let mut damaged_at_its_start = whole.clone();
+    damaged_at_its_start[2] = 0x07;
+    let (directory, compiled) = databases("ole2-workbook-damaged-compressed-streams");
+    let input = directory.join("workbook");
+    let damage = ("extra-not-scanned".to_owned(), "damaged-structure".to_owned());
+    for (compressed, verdict, detections, left_out) in [
+        (
+            whole.as_slice(),
+            "detected",
+            ["Test.Member.UNOFFICIAL"].as_slice(),
+            [].as_slice(),
+        ),
+        (
+            cut_part_way,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_start,
+            "incomplete",
+            &[],
+            std::slice::from_ref(&damage),
+        ),
+    ] {
+        let document = ole2_document(&[
+            Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+            Node::stream("Compressed", &[&[0u8; 4][..], compressed].concat()),
+        ]);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--matching.every-match=true"]);
+        assert_eq!(result["verdict"], verdict, "{requirement}: {result}");
+        assert_eq!(
+            sorted_native_detections(&result),
+            detections,
+            "{requirement}: {result}"
+        );
+        assert_eq!(
+            limits_leaving_content_out(&result),
+            left_out,
+            "{requirement}: {result}"
+        );
+        let reported = objects(&directory, &compiled.image, &document, &[]);
+        assert_eq!(
+            reported[0]["limits"],
+            serde_json::json!([]),
+            "{requirement}: a comparison report names nothing the reference does not reach"
+        );
+    }
 }
 
 fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
