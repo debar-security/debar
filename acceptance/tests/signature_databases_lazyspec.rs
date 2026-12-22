@@ -458,6 +458,18 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             "own.ldb",
             "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
         ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+        ),
     ] {
         assert_eq!(
             names_detected_with(&directory, file, line),
@@ -465,6 +477,16 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             "{REQUIREMENT}: {line}"
         );
     }
+
+    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+        assert_eq!(
+            names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
+            Ok(names(&["Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: a switch of {value}"
+        );
+    }
+    let refused = names_detected_with(&directory, "daily.cfg", "OTHER:1").unwrap_err();
+    assert!(refused.contains("daily.cfg"), "{REQUIREMENT}: {refused}");
 }
 
 #[test]

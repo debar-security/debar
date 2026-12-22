@@ -79,24 +79,45 @@ pub fn scanned_number(text: &[u8]) -> Option<(u32, &[u8])> {
 
 #[must_use]
 pub fn scanned_wide_number(text: &[u8]) -> Option<(u64, &[u8])> {
-    let text = skip_c_space(text);
-    let (negative, unsigned) = match text.split_first() {
+    let (negative, unsigned) = sign_of(skip_c_space(text));
+    scanned_digits(negative, unsigned, 10)
+}
+
+#[must_use]
+pub fn scanned_hexadecimal(text: &[u8]) -> Option<u32> {
+    let (negative, unsigned) = sign_of(skip_c_space(text));
+    let digits = unsigned
+        .strip_prefix(b"0x")
+        .or_else(|| unsigned.strip_prefix(b"0X"));
+    let value = match digits {
+        Some(digits) => scanned_digits(negative, digits, 16).map_or(0, |(value, _)| value),
+        None => scanned_digits(negative, unsigned, 16)?.0,
+    };
+    let [first, second, third, fourth, ..] = value.to_le_bytes();
+    Some(u32::from_le_bytes([first, second, third, fourth]))
+}
+
+fn sign_of(text: &[u8]) -> (bool, &[u8]) {
+    match text.split_first() {
         Some((b'-', rest)) => (true, rest),
         Some((b'+', rest)) => (false, rest),
         _ => (false, text),
-    };
-    let digits = unsigned
+    }
+}
+
+fn scanned_digits(negative: bool, text: &[u8], base: u32) -> Option<(u64, &[u8])> {
+    let digits = text
         .iter()
-        .take_while(|byte| byte.is_ascii_digit())
+        .take_while(|byte| char::from(**byte).is_digit(base))
         .count();
-    let (digits, rest) = unsigned.split_at_checked(digits)?;
+    let (digits, rest) = text.split_at_checked(digits)?;
     if digits.is_empty() {
         return None;
     }
     let magnitude = digits.iter().try_fold(0u64, |value, digit| {
         value
-            .checked_mul(10)?
-            .checked_add(u64::from(digit.saturating_sub(b'0')))
+            .checked_mul(u64::from(base))?
+            .checked_add(u64::from(char::from(*digit).to_digit(base)?))
     });
     let value = match magnitude {
         None => u64::MAX,

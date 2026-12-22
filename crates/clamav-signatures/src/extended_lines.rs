@@ -343,3 +343,30 @@ pub fn without_trailer(name: &[u8]) -> &[u8] {
         .and_then(|position| name.get(..position))
         .unwrap_or(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_macro_group_is_below_32_whatever_follows_its_number() {
+        for (field, is_a_group) in [
+            (&b"$0$"[..], true),
+            (b"$31$", true),
+            (b"$1x$", true),
+            (b"$ +1$", true),
+            (b"$4294967327$", true),
+            (b"$32$", false),
+            (b"$-1$", false),
+            (b"$$", false),
+            (b"$x$", false),
+        ] {
+            assert_eq!(
+                read_offset(field, GENERIC_TARGET) == Ok(Offset::MacroGroup),
+                is_a_group,
+                "{}",
+                field.escape_ascii()
+            );
+        }
+    }
+}
