@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T12:17:13Z",
+ "generatedAt": "2026-12-22T12:20:53Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -843,10 +843,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 25,
+    "open": 27,
     "closed14d": 2,
     "active": 2,
-    "waiting": 11
+    "waiting": 12
    },
    "measurement": null,
    "issues": [
@@ -1173,6 +1173,16 @@
      "pr": null
     },
     {
+     "number": 807,
+     "title": "Ordinary installers are never scanned whole at the default settings",
+     "url": "https://github.com/debar-security/debar/issues/807",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 755,
      "title": "A page or text larger than a view-size setting is reported clean, though that view is never matched",
      "url": "https://github.com/debar-security/debar/issues/755",
@@ -1228,6 +1238,18 @@
       "ci": "pass",
       "review": "pending",
       "harness": "pass"
+     }
+    },
+    {
+     "number": 806,
+     "title": "Scan the files packaged in Word, Excel and PowerPoint documents",
+     "url": "https://github.com/debar-security/debar/pull/806",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
