@@ -198,6 +198,7 @@ pub enum SettingId {
     ProgramProofValues,
     ProgramProofSteps,
     ProgramProofDatabaseSteps,
+    SkipUnsupportedSignatures,
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
@@ -309,7 +310,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 89] {
+pub fn settings_table() -> [Setting; 90] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1224,7 +1225,7 @@ pub fn settings_table() -> [Setting; 89] {
             scope: Scope::Update,
             setting: "own-databases",
             kind: Kind::OptionalDirectory,
-            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database's place in the comparison.",
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. A file-type database (`.ftm`) of theirs is refused when none of its entries loads; when no database lists a file magic, files are typed by the signature format's default types. It must be owned by this user and writable by no other. Taking a container out of this folder makes every running scanner refuse each later image until it is restarted, since a running scanner never moves to fewer databases. Loose files record no version, so an image with fewer loose signatures is still taken. Only names are compared, so an own unsigned container named like a signed database takes that database's place in the comparison.",
             bound: Bound::Ceiling {
                 bounds: "the operator's own files compiled into each image",
                 sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",
@@ -1500,6 +1501,16 @@ pub fn settings_table() -> [Setting; 89] {
                 bounds: "the processor time the proofs of one database file take, while the compile runs",
                 sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SkipUnsupportedSignatures,
+            scope: Scope::Update,
+            setting: "skip-unsupported-signatures",
+            kind: Kind::Switch { default: false },
+            does: "Whether `debar update` compiles an image without those signatures in `update.own-databases` that Debar does not support, such as YARA rules (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result counts them and names the first files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, naming it, and every scan result counts it.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

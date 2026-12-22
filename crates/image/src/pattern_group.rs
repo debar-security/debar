@@ -1434,6 +1434,16 @@ impl<'m> PatternGroup<'m> {
         self.signatures.len()
     }
 
+    pub fn holds_a_detection(&self) -> Result<bool, GroupMalformed> {
+        for index in 0..self.signatures.len() {
+            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            if matches!(self.signature(id)?.outcome, RecordedOutcome::Detection(_)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn signature_finds_a_type(&self, id: PatternSignatureId) -> Result<bool, GroupMalformed> {
         usize::try_from(id.0)
             .ok()

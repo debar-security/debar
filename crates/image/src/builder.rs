@@ -48,6 +48,7 @@ use crate::plug_in_subsignatures::{
 };
 use crate::selection_filters::{self, GroupAnchors};
 use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
+use crate::signatures_left_out::{self, SignaturesLeftOut};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -92,6 +93,7 @@ pub enum BuildError {
     UrlRules(UrlRulesNotBuilt),
     ObjectKinds(KindsNotBuilt),
     TypeMagicTooLarge,
+    SignaturesLeftOutTooLarge,
     UnwantedCategories,
     SelectionFilters,
     GroupUnreadAfterBuilding(SignatureGroup),
@@ -168,6 +170,10 @@ impl fmt::Display for BuildError {
             Self::ObjectKinds(reason) => {
                 write!(formatter, "cannot build the object kinds: {reason:?}")
             }
+            Self::SignaturesLeftOutTooLarge => write!(
+                formatter,
+                "the record of the signatures left out is larger than the image can hold"
+            ),
             Self::TypeMagicTooLarge => {
                 write!(
                     formatter,
@@ -247,6 +253,7 @@ pub struct ImageBuilder {
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
+    signatures_left_out: Vec<SignaturesLeftOut>,
 }
 
 struct PendingContainer {
@@ -545,6 +552,10 @@ impl ImageBuilder {
         Ok(())
     }
 
+    pub fn record_signatures_left_out(&mut self, left_out: Vec<SignaturesLeftOut>) {
+        self.signatures_left_out = left_out;
+    }
+
     pub fn add_certificate_rule(&mut self, rule: CertificateRule) {
         self.certificate_rules.push(rule);
     }
@@ -771,6 +782,7 @@ impl ImageBuilder {
             programs,
             program_rules,
             normalised_text_groups,
+            signatures_left_out,
         } = self;
         kinds_found_have_distinct_priorities(&kinds, &groups)?;
         types_found_only_in_recognition(typing, &kinds, &groups)?;
@@ -826,6 +838,14 @@ impl ImageBuilder {
                 SectionKind::EngineAlerts,
                 named.len(),
                 engine_alerts::build(&named),
+            )?);
+        }
+        if !signatures_left_out.is_empty() {
+            sections.push(carried_section(
+                SectionKind::SignaturesLeftOut,
+                signatures_left_out.len(),
+                signatures_left_out::build(&signatures_left_out)
+                    .map_err(|_| BuildError::SignaturesLeftOutTooLarge)?,
             )?);
         }
         sections.extend(categories_section);

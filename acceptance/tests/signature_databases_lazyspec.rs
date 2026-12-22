@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
 use acceptance::{
@@ -292,6 +296,683 @@ fn every_file_type_line_in_the_pinned_databases_is_accounted_for_in_the_image() 
         compiled_lines,
         "{REQUIREMENT}: one image entry per compiled line"
     );
+}
+
+#[test]
+fn a_file_type_database_none_of_whose_entries_loads_fails_the_compile() {
+    const REQUIREMENT: &str = "A File-Type Database None Of Whose Entries Loads Fails The Compile";
+    let directory = scratch_directory("file-type-database-loading-nothing").unwrap();
+    for (case, file_types) in [
+        ("empty", ""),
+        ("comments", "#nothing\n"),
+        (
+            "outside-the-level",
+            "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:999\n0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ:1:2\n",
+        ),
+        ("unused-kind", "3:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n"),
+    ] {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("own.ndb"), b"Own.Marker:0:*:41424344\n").unwrap();
+        write_file(&databases.join("own.ftm"), file_types.as_bytes()).unwrap();
+
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+
+        assert!(
+            refused.contains("own.ftm"),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+}
+
+const RULES: &[u8] = b"rule Own { strings: $a = \"OWN\" condition: $a }\n";
+const OWN_TEXT: &[u8] = b"some text OWN-MARKER and a tail\n";
+const OWN_MARKER_SIGNATURE: &str = "Own.Marker:0:*:4f574e2d4d41524b4552\n";
+
+fn folder_of(root: &std::path::Path, name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    let folder = root.join(name);
+    std::fs::create_dir(&folder).unwrap();
+    for (file, contents) in files {
+        write_file(&folder.join(file), contents).unwrap();
+    }
+    folder
+}
+
+fn native_scan(image: &std::path::Path, file: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(file)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn databases_that_hold_no_signature_fail_the_compile() {
+    const REQUIREMENT: &str = "Databases That Hold No Signature Fail The Compile";
+    let directory = scratch_directory("databases-holding-no-signature").unwrap();
+    let inert_program = triggerless_pdf_hook_copying_into_one_more_value_in_each_of(1);
+    for (case, files, found) in [
+        ("empty", &[][..], "it holds no file"),
+        (
+            "no-database",
+            &[("README.txt", &b"nothing\n"[..])][..],
+            "README.txt",
+        ),
+        ("comments", &[("own.ndb", b"#nothing\n")], "own.ndb"),
+        (
+            "outside-the-level",
+            &[("own.ndb", b"Own.New:0:*:41424344:999\n")],
+            "own.ndb",
+        ),
+        (
+            "unknown-target",
+            &[("own.ndb", b"Own.Target:99:*:41424344\n")],
+            "own.ndb",
+        ),
+        (
+            "ignored",
+            &[
+                ("own.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+                ("own.ign2", b"Own.Marker\n"),
+            ],
+            "own.ign2",
+        ),
+        (
+            "false-positives",
+            &[("own.fp", b"44d88612fea8a8f36de82e1278abb02f:68:Fine\n")],
+            "own.fp",
+        ),
+        (
+            "file-types",
+            &[(
+                "own.ftm",
+                b"0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:41424344:Own:CL_TYPE_ANY:CL_TYPE_HTML\n",
+            )],
+            "own.ftm",
+        ),
+        ("switches", &[("daily.cfg", b"PE:0xffffffff:1:255\n")], "daily.cfg"),
+        (
+            "cancelled-hash",
+            &[
+                ("own.hdb", b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n"),
+                ("own.fp", b"44d88612fea8a8f36de82e1278abb02f:68:Fine\n"),
+            ],
+            "own.hdb",
+        ),
+        ("inert-program", &[("own.cbc", inert_program.as_bytes())], "own.cbc"),
+    ] {
+        let databases = folder_of(&directory, case, files);
+
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+
+        assert!(
+            refused.contains("holds no signature")
+                && refused.contains(&databases.display().to_string())
+                && refused.contains(found),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+
+    let unwanted = folder_of(
+        &directory,
+        "only-unwanted",
+        &[("own.ndu", OWN_MARKER_SIGNATURE.as_bytes())],
+    );
+    let compiled = compiled_with(&[], &unwanted, &directory, "only-unwanted");
+    assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
+    assert!(
+        String::from_utf8_lossy(&compiled.stderr).contains("matching.potentially-unwanted"),
+        "{REQUIREMENT}: {compiled:?}"
+    );
+}
+
+const IMAGE_HEADER_LENGTH: usize = 32;
+const SECTION_COUNT_FIELD: std::ops::Range<usize> = 24..28;
+const DIRECTORY_ENTRY_LENGTH: usize = 64;
+const HASH_SECTION_KINDS: std::ops::RangeInclusive<u32> = 2..=4;
+const PURPOSE_OF_A_TRUSTED_HASH: u8 = 3;
+
+fn image_whose_one_hash_only_trusts(directory: &std::path::Path) -> Vec<u8> {
+    let databases = folder_of(
+        directory,
+        "one-hash",
+        &[("own.hdb", b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n")],
+    );
+    let mut image =
+        std::fs::read(compile(&databases, directory, "one-hash").unwrap().image).unwrap();
+    let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+    let sections = usize::try_from(number(&image[SECTION_COUNT_FIELD])).unwrap();
+    let directory_length = sections.checked_mul(DIRECTORY_ENTRY_LENGTH).unwrap();
+    let directory_end = IMAGE_HEADER_LENGTH.checked_add(directory_length).unwrap();
+    for entry in image[IMAGE_HEADER_LENGTH..directory_end].chunks_mut(DIRECTORY_ENTRY_LENGTH) {
+        if HASH_SECTION_KINDS.contains(&number(&entry[..4])) {
+            entry[6] = PURPOSE_OF_A_TRUSTED_HASH;
+        }
+    }
+    let checksum = Sha256::digest(&image[..directory_end]);
+    image[directory_end..][..checksum.len()].copy_from_slice(&checksum);
+    image
+}
+
+#[test]
+fn a_folder_of_databases_holding_anything_but_files_fails_the_compile() {
+    const REQUIREMENT: &str = "A Folder Of Databases Holding Anything But Files Fails The Compile";
+    let directory = scratch_directory("databases-beside-other-entries").unwrap();
+    let elsewhere = folder_of(
+        &directory,
+        "elsewhere",
+        &[("own.ndb", OWN_MARKER_SIGNATURE.as_bytes())],
+    );
+    for (case, files) in [
+        ("alone", &[][..]),
+        (
+            "beside-a-file",
+            &[("good.ndb", OWN_MARKER_SIGNATURE.as_bytes())][..],
+        ),
+    ] {
+        for entry in ["linked.ndb", "nested"] {
+            let case = format!("{case}-{entry}");
+            let databases = folder_of(&directory, &case, files);
+            let named = if entry == "nested" {
+                folder_of(
+                    &databases,
+                    entry,
+                    &[("own.ndb", OWN_MARKER_SIGNATURE.as_bytes())],
+                );
+                "nested (a folder)"
+            } else {
+                std::os::unix::fs::symlink(elsewhere.join("own.ndb"), databases.join(entry))
+                    .unwrap();
+                "linked.ndb (a symbolic link)"
+            };
+
+            let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+            assert!(refused.contains(named), "{REQUIREMENT}: {case}: {refused}");
+            assert!(
+                !directory.join(format!("{case}.image")).exists(),
+                "{REQUIREMENT}: {case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_named_almost_like_a_database_fails_the_compile_and_any_other_left_unread_is_named() {
+    const REQUIREMENT: &str =
+        "A File Named Almost Like A Database Fails The Compile, And Any Other Left Unread Is Named";
+    let directory = scratch_directory("misnamed-databases").unwrap();
+    let own = ("own.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    for (index, name) in ["own.ndb.txt", "own.ndb.gz", "other.ndb ", "other.NDB.bak"]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("misnamed-{index}");
+        let databases = folder_of(&directory, &case, &[own, (name, own.1)]);
+
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+        assert!(
+            refused.contains(&format!("{name:?}")),
+            "{REQUIREMENT}: {name:?}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {name:?}"
+        );
+    }
+
+    let databases = folder_of(
+        &directory,
+        "beside-others",
+        &[
+            own,
+            ("README.txt", b"notes\n"),
+            ("signatures", b"notes\n"),
+            ("own-1.cvd.sign", b"a signature\n"),
+        ],
+    );
+    let compiled = compiled_with(&[], &databases, &directory, "beside-others");
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    assert!(compiled.status.success(), "{REQUIREMENT}: {said}");
+    assert!(
+        said.contains("not read, since their names are no database's: README.txt, signatures\n"),
+        "{REQUIREMENT}: {said}"
+    );
+}
+
+#[test]
+fn an_image_that_holds_no_signature_is_refused() {
+    const REQUIREMENT: &str = "An Image That Holds No Signature Is Refused";
+    let directory = scratch_directory("image-holding-no-signature").unwrap();
+    let image = directory.join("no-signature.image");
+    write_file(&image, &image_whose_one_hash_only_trusts(&directory)).unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let file = directory.join("file.txt");
+    write_file(&file, OWN_TEXT).unwrap();
+
+    let output = native_scan(&image, &file);
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{REQUIREMENT}: {said}");
+    assert!(output.stdout.is_empty(), "{REQUIREMENT}: {output:?}");
+    assert!(
+        said.contains("holds no signature") && said.contains(&image.display().to_string()),
+        "{REQUIREMENT}: {said}"
+    );
+}
+
+#[test]
+fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    const CONDITIONAL: &[u8] =
+        b"Own.Good;Engine:81-255,Target:0;0;41424344\nOwn.Regex;Engine:81-255,Target:0;0&1;4f574e;0/(a)?(?(1)bc|x)/\n";
+    const PLAIN: &[u8] = b"Own.Plain:0:*:41424344\n";
+    let directory = scratch_directory("unsupported-own-signatures").unwrap();
+    let detected = directory.join("detected.txt");
+    write_file(&detected, OWN_TEXT).unwrap();
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any signature looks for\n").unwrap();
+    for (case, file, contents, holds, lines) in [
+        ("yara", "own.yara", RULES, "YARA rules", 1),
+        ("yar", "own.yar", RULES, "YARA rules", 1),
+        ("sdb", "own.sdb", PLAIN, "script signatures", 1),
+        ("pwdb", "own.pwdb", PLAIN, "archive passwords", 1),
+        (
+            "db",
+            "own.db",
+            b"Own.Old=41424344\n",
+            "signatures of the oldest form",
+            1,
+        ),
+        (
+            "monitored-urls",
+            "own.pdb",
+            b"H:example.com\n",
+            "monitored URL rules",
+            1,
+        ),
+        ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
+    ] {
+        let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+        let databases = folder_of(&directory, case, &[good, (file, contents)]);
+
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+
+        assert!(
+            refused.contains(&format!("{file} ({holds}, {lines} line)")),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        let image = directory.join(format!("{case}.image"));
+        assert!(!image.exists(), "{REQUIREMENT}: {case}");
+
+        let accepted = compiled_skipping_the_unsupported(&databases, &directory, case);
+        assert!(
+            accepted.status.success(),
+            "{REQUIREMENT}: {case}: {accepted:?}"
+        );
+        for (scanned, verdict) in [(&detected, "detected"), (&clean, "clean")] {
+            let output = native_scan(&image, scanned);
+            let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                record["verdict"], verdict,
+                "{REQUIREMENT}: {case}: {record}"
+            );
+            assert_eq!(
+                record["signatures_left_out"],
+                serde_json::json!({
+                    "files": 1,
+                    "lines": lines,
+                    "first": [{ "file": file, "holds": holds, "lines": lines }],
+                    "every_file_is_listed_in": "the account written when the image was compiled",
+                }),
+                "{REQUIREMENT}: {case}: {record}"
+            );
+        }
+    }
+
+    let nothing_else = folder_of(&directory, "nothing-else", &[("own.yara", RULES)]);
+    let refused = compiled_skipping_the_unsupported(&nothing_else, &directory, "nothing-else");
+    assert!(!refused.status.success(), "{REQUIREMENT}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("holds no signature"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+}
+
+#[test]
+fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() {
+    const REQUIREMENT: &str =
+        "An Operator's Own Signature That Debar Does Not Support Fails The Compile";
+    let directory = scratch_directory("many-unsupported-own-signatures").unwrap();
+    let clean = directory.join("clean.txt");
+    write_file(&clean, b"nothing any signature looks for\n").unwrap();
+    let names: Vec<String> = (0..50).map(|file| format!("own{file:02}.yara")).collect();
+    let many: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), RULES))
+        .chain([("good.ndb", OWN_MARKER_SIGNATURE.as_bytes())])
+        .collect();
+    let many = folder_of(&directory, "many", &many);
+    let accepted = compiled_skipping_the_unsupported(&many, &directory, "many");
+    assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        said.contains("compiled without the signatures of own00.yara (YARA rules, 1 line), own01")
+            && said.contains(" and 40 more; every scan result says so"),
+        "{REQUIREMENT}: {said}"
+    );
+    let output = native_scan(&directory.join("many.image"), &clean);
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let left_out = &record["signatures_left_out"];
+    assert_eq!(left_out["files"], 50, "{REQUIREMENT}: {record}");
+    assert_eq!(left_out["lines"], 50, "{REQUIREMENT}: {record}");
+    assert_eq!(
+        left_out["first"].as_array().unwrap().len(),
+        3,
+        "{REQUIREMENT}: {record}"
+    );
+    let account: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("many.account.json")).unwrap())
+            .unwrap();
+    let listed: Vec<&str> = account["signatures_left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|left_out| left_out["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, names, "{REQUIREMENT}");
+
+    let comments = folder_of(
+        &directory,
+        "comments-only",
+        &[
+            ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.yara", b"// no rule yet\n/* none */\n"),
+        ],
+    );
+    let image = compile(&comments, &directory, "comments-only")
+        .unwrap()
+        .image;
+    let output = native_scan(&image, &clean);
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        record.get("signatures_left_out").is_none(),
+        "{REQUIREMENT}: {record}"
+    );
+}
+
+fn compiled_skipping_the_unsupported(
+    databases: &std::path::Path,
+    directory: &std::path::Path,
+    name: &str,
+) -> std::process::Output {
+    compiled_with(
+        &["--skip-unsupported-signatures"],
+        databases,
+        directory,
+        name,
+    )
+}
+
+fn compiled_with(
+    options: &[&str],
+    databases: &std::path::Path,
+    directory: &std::path::Path,
+    name: &str,
+) -> std::process::Output {
+    std::process::Command::new(&release_binaries().unwrap().compiler)
+        .args(options)
+        .arg("--databases")
+        .arg(databases)
+        .arg("--image")
+        .arg(directory.join(format!("{name}.image")))
+        .arg("--account")
+        .arg(directory.join(format!("{name}.account.json")))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_signature_the_signature_format_loads_but_never_reports_does_not_fail_the_compile() {
+    const REQUIREMENT: &str =
+        "A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile";
+    let directory = scratch_directory("signatures-never-reported").unwrap();
+    let hash = lowercase_hex(&Sha256::digest(OWN_TEXT));
+    let hashes = [
+        format!("{hash}:{}:Own.N", OWN_TEXT.len()).as_bytes(),
+        b"\xe4me\n",
+    ]
+    .concat();
+    let databases = folder_of(
+        &directory,
+        "databases",
+        &[
+            ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("names.hsb", &hashes),
+            (
+                "names.ndb",
+                b"Own.N\xe4me:0:*:4f574e2d\nOwn.Target:99:*:4f574e2d\n",
+            ),
+            (
+                "names.ldb",
+                b"Own.N\xe4me;Engine:81-255,Target:0;0;4f574e2d\nOwn.Attribute;Engine:81-255,Colour:3,Target:0;0;4f574e2d\n",
+            ),
+            (
+                "names.cdb",
+                b"Own.N\xe4me:CL_TYPE_ZIP:*:a.txt:*:*:*:*:*:*\n",
+            ),
+        ],
+    );
+
+    let compiled = compile(&databases, &directory, "never-reported").unwrap();
+
+    let file = directory.join("file.txt");
+    write_file(&file, OWN_TEXT).unwrap();
+    let report =
+        comparison_report_with(&compiled.image, &["--every-match"], &file, &directory).unwrap();
+    assert_eq!(
+        detections(&report),
+        ["Own.Marker.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    let totals = &compiled.account["line_totals"];
+    for (outcome, lines) in [
+        ("never_reports", 4),
+        ("target_not_loaded", 1),
+        ("not_loaded", 1),
+        ("compiled", 1),
+        ("not_yet_compiled", 0),
+    ] {
+        assert_eq!(
+            totals[outcome].as_u64(),
+            Some(lines),
+            "{REQUIREMENT}: {outcome}"
+        );
+    }
+}
+
+const CONTENT_FOR_NUMBERS: &[u8] = b"0123456789OWN-MARKER and a tail\n";
+const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
+    ("own.ndb", "Own.Number:{target}:*:4f574e2d4d41524b4552", 0),
+    ("own.ndb", "Own.Number:0:{offset}:4f574e2d4d41524b4552", 10),
+    ("own.ndb", "Own.Number:0:5,{shift}:4f574e2d4d41524b4552", 5),
+    (
+        "own.ndb",
+        "Own.Number:0:EOF-{before the end}:4f574e2d4d41524b4552",
+        22,
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:*:4f574e2d4d41524b4552:{lowest level}",
+        100,
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:*:4f574e2d4d41524b4552:1:{highest level}",
+        250,
+    ),
+    (
+        "own.ftm",
+        "{mode}:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        0,
+    ),
+    (
+        "own.ftm",
+        "0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED",
+        10,
+    ),
+    (
+        "own.ftm",
+        "0:0:3031:Own:CL_TYPE_ANY:CL_TYPE_IGNORED:{lowest level}",
+        100,
+    ),
+];
+
+fn names_detected_with(
+    directory: &std::path::Path,
+    file: &str,
+    line: &str,
+) -> Result<BTreeSet<String>, String> {
+    static FOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let case = format!(
+        "case-{}",
+        FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let databases = directory.join(&case);
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("other.ndb"),
+        b"Own.Tail:0:*:616e642061207461696c\n",
+    )
+    .unwrap();
+    write_file(&databases.join(file), format!("{line}\n").as_bytes()).unwrap();
+    let input = directory.join("input");
+    write_file(&input, CONTENT_FOR_NUMBERS).unwrap();
+    compile(&databases, directory, &case)
+        .map(|compiled| {
+            let options = ["--every-match"];
+            let report =
+                comparison_report_with(&compiled.image, &options, &input, directory).unwrap();
+            detections(&report).into_iter().collect()
+        })
+        .map_err(|failure| failure.0)
+}
+
+#[test]
+fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str =
+        "A Number In A Database Line Is Read As The Signature Format Reads It";
+    let directory = scratch_directory("numbers-in-database-lines").unwrap();
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    for (file, line, number) in NUMBER_FIELDS {
+        let (before, rest) = line.split_once('{').unwrap();
+        let (_, after) = rest.split_once('}').unwrap();
+        let with = |written: &str| {
+            names_detected_with(&directory, file, &format!("{before}{written}{after}"))
+        };
+        let expected = Ok(if file == "own.ftm" {
+            names(&[])
+        } else {
+            names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])
+        });
+        let mut same = vec![
+            number.to_string(),
+            format!("00{number}"),
+            (number + (1 << 32)).to_string(),
+        ];
+        if number == 0 {
+            same.push(String::new());
+        }
+        for written in same {
+            assert_eq!(
+                with(&written),
+                expected,
+                "{REQUIREMENT}: {line} as {written:?}"
+            );
+        }
+        for written in ["+", "-", " "].map(|sign| format!("{sign}{number}")) {
+            let refused = with(&written).unwrap_err();
+            assert!(
+                refused.contains(&format!("{file} line 1")),
+                "{REQUIREMENT}: {line} as {written:?}: {refused}"
+            );
+        }
+        assert!(
+            with(&format!("{number}x")).is_err(),
+            "{REQUIREMENT}: {line} with a letter after the number"
+        );
+    }
+
+    for (file, line) in [
+        ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
+        (
+            "own.ndb",
+            "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
+        ),
+        ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+        ),
+    ] {
+        assert_eq!(
+            names_detected_with(&directory, file, line),
+            Ok(names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: {line}"
+        );
+    }
+
+    let magic = |offset: &str| {
+        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");
+        names_detected_with(&directory, "own.ftm", &line)
+    };
+    assert_eq!(magic("10"), Ok(names(&[])), "{REQUIREMENT}");
+    assert_eq!(
+        magic("4294967295"),
+        Ok(names(&["Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}: a file magic at the offset that stands for any elsewhere"
+    );
+
+    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+        assert_eq!(
+            names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
+            Ok(names(&["Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: a switch of {value}"
+        );
+    }
+    let refused = names_detected_with(&directory, "daily.cfg", "OTHER:1").unwrap_err();
+    assert!(refused.contains("daily.cfg"), "{REQUIREMENT}: {refused}");
 }
 
 #[test]
@@ -691,6 +1372,7 @@ fn every_engine_switch_in_the_pinned_databases_is_evaluated_at_the_functionality
     )
     .unwrap();
     write_file(&databases.join("local.pdb"), b"H:example.com\n").unwrap();
+    write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes()).unwrap();
     let turned_off = compile(&databases, &directory, "switched").unwrap();
     let outcomes = &files_of_kind(&turned_off.account, "engine switches")[0]["outcomes"];
     assert_eq!(
@@ -971,6 +1653,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
     ] {
         let databases = directory.join(case);
         std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("own.ndb"), OWN_MARKER_SIGNATURE.as_bytes()).unwrap();
         write_file(
             &databases.join("local.ftm"),
             b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",

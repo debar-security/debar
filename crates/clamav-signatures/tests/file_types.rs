@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use debar_clamav_signatures::{
-    DatabaseError, DatabaseFile, LineOutcome, MalformedBody, MalformedFileTypeLine, compile,
+    Account, DatabaseError, DatabaseFile, LineOutcome, MalformedBody, MalformedFileTypeLine,
+    compile,
 };
 use debar_image::{
     Image, ImageBuilder, MagicTable, ObjectKind, PatternSignatureId, Placement, RecordedOutcome,
@@ -206,7 +207,7 @@ fn every_group_overlaps_its_windows_by_the_longest_part_loaded_into_it() {
         },
         DatabaseFile {
             name: "c.ftm",
-            contents: b"1:*:414243444546474849:Long type:CL_TYPE_ANY:CL_TYPE_HTML\n",
+            contents: b"0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n1:*:414243444546474849:Long type:CL_TYPE_ANY:CL_TYPE_HTML\n",
         },
     ];
     let mut builder = ImageBuilder::new();
@@ -271,4 +272,105 @@ fn a_database_whose_alternatives_once_exhausted_memory_is_refused() {
         ),
         "{outcome:?}"
     );
+}
+
+fn compile_folder(files: &[(&str, &str)]) -> (Vec<u8>, Account) {
+    let files: Vec<DatabaseFile<'_>> = files
+        .iter()
+        .map(|(name, contents)| DatabaseFile {
+            name,
+            contents: contents.as_bytes(),
+        })
+        .collect();
+    let mut builder = ImageBuilder::new();
+    let account = compile(&files, &mut builder).unwrap();
+    (builder.finish().unwrap(), account)
+}
+
+#[test]
+fn every_default_file_type_compiles_and_is_no_file_of_the_folder() {
+    let (_, account) = compile_folder(&[("own.ndb", "Own.Marker:0:*:41424344\n")]);
+
+    assert!(account.uses_the_default_file_types());
+    assert!(
+        account
+            .default_file_types
+            .iter()
+            .all(|outcome| *outcome == LineOutcome::Compiled)
+    );
+    assert_eq!(account.files.len(), 1);
+}
+
+#[test]
+fn a_file_two_default_magics_match_is_typed_by_the_later_one() {
+    let (image, _) = compile_folder(&[("own.ndb", "Own.Marker:0:*:41424344\n")]);
+    let with_a_tar_mark = |start: &[u8]| {
+        let mut file = vec![0u8; 300];
+        file[..start.len()].copy_from_slice(start);
+        file[257..262].copy_from_slice(b"ustar");
+        file
+    };
+
+    let with_a_partition_table = |start: &[u8]| {
+        let mut file = vec![0u8; 600];
+        file[..start.len()].copy_from_slice(start);
+        file[512..520].copy_from_slice(b"EFI PART");
+        file
+    };
+
+    for (file, expected) in [
+        (with_a_tar_mark(b"MZ"), ObjectKind::PosixTar),
+        (with_a_tar_mark(b"From: "), ObjectKind::PosixTar),
+        (with_a_tar_mark(b"%PDF-"), ObjectKind::Pdf),
+        (b"\x1f\x8b\x08\0TFL3".to_vec(), ObjectKind::AiModel),
+        (
+            with_a_partition_table(b"7z\xbc\xaf\x27\x1c"),
+            ObjectKind::GuidPartitionTable,
+        ),
+        (with_a_partition_table(b"{\\rtf1"), ObjectKind::RichText),
+        (
+            with_a_partition_table(b"\x01\x02\x03\x04\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+            ObjectKind::HangulOle2,
+        ),
+        (
+            b"{\\rt\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec(),
+            ObjectKind::RichText,
+        ),
+    ] {
+        assert_eq!(
+            magic_kind(&image, MagicTable::Files, &file),
+            Some(expected),
+            "{expected:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_magic_in_any_database_leaves_the_default_file_types_out() {
+    let (image, account) = compile_folder(&[
+        ("a.ftm", "1:*:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n"),
+        ("b.ftm", "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+    ]);
+
+    assert!(!account.uses_the_default_file_types());
+    assert_eq!(magic_kind(&image, MagicTable::Files, b"\x1f\x8b"), None);
+}
+
+#[test]
+fn compiled_python_1_0_to_1_2_has_the_magics_the_signature_format_lists_not_the_ones_python_wrote()
+{
+    let (image, _) = compile_folder(&[("own.ndb", "Own.Marker:0:*:41424344\n")]);
+
+    for (magic, expected) in [
+        (*b"\x02\x09\x99\x00", Some(ObjectKind::PythonCompiled)),
+        (*b"\x03\x09\x99\x00", Some(ObjectKind::PythonCompiled)),
+        (*b"\x02\x99\x99\x00", None),
+        (*b"\x03\x99\x99\x00", None),
+    ] {
+        assert_eq!(
+            magic_kind(&image, MagicTable::Files, &magic),
+            expected,
+            "{magic:02x?}"
+        );
+    }
 }

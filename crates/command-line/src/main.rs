@@ -556,6 +556,9 @@ fn update_command(options: &[OsString]) -> ExitCode {
     match updated {
         Ok(outcome) => {
             println!("{}", terminal_safe(&update_outcome_line(&outcome)));
+            if let Some(line) = own_files_not_read_line(&outcome) {
+                println!("{}", terminal_safe(&line));
+            }
             let warnings = match &outcome {
                 UpdateOutcome::PublishedWithWarnings { warnings, .. }
                 | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),
@@ -589,6 +592,21 @@ fn update_command(options: &[OsString]) -> ExitCode {
     }
 }
 
+fn own_files_not_read_line(outcome: &UpdateOutcome) -> Option<String> {
+    let (UpdateOutcome::Published(publication)
+    | UpdateOutcome::PublishedWithWarnings { publication, .. }) = outcome
+    else {
+        return None;
+    };
+    let names = &publication.own_files_not_read;
+    (!names.is_empty()).then(|| {
+        format!(
+            "debar: not read from update.own-databases, since their names are no database's: {}",
+            names.join(", ")
+        )
+    })
+}
+
 fn update_outcome_line(outcome: &UpdateOutcome) -> String {
     let versions = |databases: &[DatabaseRecord]| {
         databases
@@ -609,6 +627,7 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
             databases,
             confinement,
             replaced_unreadable_image,
+            ..
         })
         | UpdateOutcome::PublishedWithWarnings {
             publication:
@@ -617,6 +636,7 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
                     databases,
                     confinement,
                     replaced_unreadable_image,
+                    ..
                 },
             ..
         } => {

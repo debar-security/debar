@@ -14,7 +14,7 @@ pub use debar_clamav_update_rules::ContainerHeader;
 
 use crate::ignore_list::hex_value;
 use crate::line_text::{lines, without_line_ending};
-use crate::numbers::leading_integer;
+use crate::numbers::{leading_integer, whole_number};
 
 const PLAIN_TAR_START: &[u8] = b"COPYING";
 const LARGEST_PAYLOAD: u64 = 4 * 1024 * 1024 * 1024;
@@ -338,16 +338,10 @@ fn read_index(
         let [name, size, digest] = parts.as_slice() else {
             return Err(malformed);
         };
-        if digest.len() != SHA256_HEX_LENGTH
-            || size.is_empty()
-            || !size.iter().all(u8::is_ascii_digit)
-        {
+        if digest.len() != SHA256_HEX_LENGTH {
             return Err(malformed);
         }
-        let size: u64 = std::str::from_utf8(size)
-            .ok()
-            .and_then(|size| size.parse().ok())
-            .ok_or(malformed.clone())?;
+        let size = whole_number(size).map(u64::from).ok_or(malformed.clone())?;
         let digest: [u8; 32] = digest
             .chunks(2)
             .map(|pair| match pair {

@@ -200,7 +200,6 @@ fn a_directory_lists_its_regular_files_in_name_order() {
     for name in ["b.db", "a.db", "c.db"] {
         write(&directory.join(name), name.as_bytes());
     }
-    std::fs::create_dir(directory.join("nested")).unwrap();
 
     let names: Vec<String> = regular_files_in(&directory)
         .unwrap()
@@ -209,4 +208,26 @@ fn a_directory_lists_its_regular_files_in_name_order() {
         .collect();
 
     assert_eq!(names, ["a.db", "b.db", "c.db"]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_directory_holding_more_than_regular_files_is_refused_naming_each_of_the_others() {
+    let directory = scratch_directory("listing_others");
+    let file = directory.join("a.db");
+    write(&file, b"a");
+    std::os::unix::fs::symlink(&file, directory.join("linked.db")).unwrap();
+    std::fs::create_dir(directory.join("nested")).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(directory.join("socket")).unwrap());
+
+    let refused = regular_files_in(&directory).unwrap_err().to_string();
+
+    for named in [
+        "linked.db (a symbolic link)",
+        "nested (a folder)",
+        "socket (neither a file nor a folder)",
+    ] {
+        assert!(refused.contains(named), "{named}: {refused}");
+    }
+    assert!(!refused.contains("a.db ("), "{refused}");
 }
