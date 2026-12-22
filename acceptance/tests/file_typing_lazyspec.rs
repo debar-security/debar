@@ -67,6 +67,16 @@ fn report(directory: &Path, image: &Path, contents: &[u8]) -> Value {
     comparison_report(image, &input, directory).unwrap()
 }
 
+fn tar_beginning_with_a_binary_data_magic() -> Vec<u8> {
+    const CHECKSUM: std::ops::Range<usize> = 148..156;
+    let mut archive = tar_archive(&[tar_archive::Entry::file("name", b"text\n").without_magic()]);
+    archive[..4].copy_from_slice(b"\x00\x00\x01\xba");
+    archive[CHECKSUM].fill(b' ');
+    let sum: u32 = archive[..512].iter().map(|byte| u32::from(*byte)).sum();
+    archive[CHECKSUM].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    archive
+}
+
 #[test]
 fn a_file_is_typed_from_its_first_bytes_as_the_file_type_database_says() {
     const REQUIREMENT: &str = "A File Is Typed From Its First Bytes As The File-Type Database Says";
@@ -92,6 +102,7 @@ fn a_file_is_typed_from_its_first_bytes_as_the_file_type_database_says() {
         (&binary, "CL_TYPE_BINARY_DATA"),
         (b"a page: <html><body>x</body></html>\n", "CL_TYPE_HTML"),
         (&pdf_in_binary, "CL_TYPE_PDF"),
+        (&tar_beginning_with_a_binary_data_magic(), "CL_TYPE_OLD_TAR"),
         (b"\x00\x00\x01\xba video", "CL_TYPE_BINARY_DATA"),
         (
             b"\x00\x00\x01\xba<html><body>x</body></html>",
@@ -310,6 +321,16 @@ fn files_holding(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn link_and_executable(link_ending_after_it: &[u8]) -> Vec<u8> {
+    [
+        b"some text <a href MZ",
+        [0u8; 60].as_slice(),
+        b"PE\0\0",
+        link_ending_after_it,
+    ]
+    .concat()
+}
+
 struct OwnFolder {
     directory: acceptance::ScratchDirectory,
     compiled: CompiledImage,
@@ -416,6 +437,39 @@ fn files_are_typed_by_the_signature_formats_default_types_when_no_database_lists
         );
         let types = &folder.compiled.account["default_file_types"];
         assert_eq!(types["used"], true, "{REQUIREMENT}: {test}");
+    }
+
+    for (contents, expected) in [
+        (link_and_executable(b" HREF"), "CL_TYPE_HTML"),
+        (link_and_executable(b" href"), "CL_TYPE_MSEXE"),
+        (
+            b"\xf3\x0d\x0d\x0a compiled by Python 3.13".to_vec(),
+            "CL_TYPE_PYTHON_COMPILED",
+        ),
+        (
+            [
+                b"\x2b\x0e\x0d\x0a",
+                [0u8; 12].as_slice(),
+                b"\xe3",
+                &[0u8; 40],
+            ]
+            .concat(),
+            "CL_TYPE_BINARY_DATA",
+        ),
+        (
+            b"\xca\xfe\xba\xbe\0\0\0\x02 two architectures".to_vec(),
+            "CL_TYPE_MACHO_UNIBIN",
+        ),
+        (
+            b"\xca\xfe\xba\xbe\0\0\0\x34 class file version 52".to_vec(),
+            "CL_TYPE_JAVA",
+        ),
+    ] {
+        assert_eq!(
+            alone.type_of(&contents),
+            expected,
+            "{REQUIREMENT}: {contents:02x?}"
+        );
     }
 
     let own_magic = own_folder(
