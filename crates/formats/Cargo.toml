@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes.workspace = true
 base64.workspace = true
+cbc.workspace = true
 debar-image.workspace = true
 debar-image-decoding.workspace = true
 debar-matching.workspace = true
@@ -16,6 +18,7 @@ flate2.workspace = true
 lzma-rust2.workspace = true
 miniz_oxide.workspace = true
 ppmd-rust.workspace = true
+rc4.workspace = true
 md-5.workspace = true
 memchr.workspace = true
 num-bigint.workspace = true

@@ -641,8 +641,8 @@ fn check_bounds(root: &Path) -> Result<(), Failure> {
     report_findings(&bound_findings(
         &sources,
         &settings_table,
-        &LEDGER,
-        &UNSETTLED,
+        LEDGER,
+        UNSETTLED,
     ))
 }
 

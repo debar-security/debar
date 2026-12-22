@@ -1,7 +1,9 @@
+mod ciphers;
 mod document;
 mod document_parts;
 mod encryption;
 mod extraction;
+mod file_key;
 mod filter_chain;
 mod filters;
 mod javascript;
@@ -11,8 +13,11 @@ mod object_streams;
 mod objects;
 mod page_text;
 mod searchable;
+mod security_handler;
 mod stream_length;
+mod string_values;
 mod tokens;
+mod two_way_search;
 
 use debar_image::ObjectKind;
 

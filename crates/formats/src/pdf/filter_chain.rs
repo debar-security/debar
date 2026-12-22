@@ -7,6 +7,7 @@ use crate::byte_store::{Production, StoreError, released_unfinished, write_withi
 use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::pdf::ciphers::{Cipher, DecipheredSource};
 use crate::pdf::filters::{Resume, SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading, WindowSource};
@@ -73,6 +74,7 @@ pub struct StreamWindow<'o> {
     pub offset: u64,
     pub length: u64,
     pub retry_points: Rc<[Option<u64>]>,
+    cipher: Option<Cipher>,
 }
 
 impl<'o> StreamWindow<'o> {
@@ -82,18 +84,38 @@ impl<'o> StreamWindow<'o> {
             offset,
             length,
             retry_points: Rc::from([]),
+            cipher: None,
         }
+    }
+
+    pub fn deciphered_with(self, cipher: Cipher) -> Self {
+        Self {
+            cipher: Some(cipher),
+            ..self
+        }
+    }
+
+    pub const fn is_deciphered(&self) -> bool {
+        self.cipher.is_some()
     }
 
     fn source(&self) -> SourceFactory<'o> {
         let window = self.clone();
         Rc::new(move |reading| {
-            Box::new(WindowSource::new(
+            let stored: Box<dyn Pull + 'o> = Box::new(WindowSource::new(
                 window.document.clone(),
                 window.offset,
                 window.length,
                 reading,
-            ))
+            ));
+            match &window.cipher {
+                None => stored,
+                Some(cipher) => Box::new(DecipheredSource::new(
+                    stored,
+                    cipher,
+                    window.document.work(),
+                )),
+            }
         })
     }
 
@@ -212,4 +234,15 @@ fn written(
             production.write(bytes.get(..fits).unwrap_or_default())
         }
     }
+}
+
+pub fn deciphered_length(stream: &StreamWindow<'_>) -> Result<u64, ModuleError> {
+    let mut deciphering = stream.decoding(&[], Reading::First);
+    let mut length = 0u64;
+    let mut fresh = Vec::new();
+    while deciphering.pull(&mut fresh)? {
+        length = length.saturating_add(ObjectBytes::length(fresh.as_slice()));
+        fresh.clear();
+    }
+    Ok(length)
 }
