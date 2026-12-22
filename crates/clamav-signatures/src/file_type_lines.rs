@@ -2,9 +2,9 @@ use std::fmt;
 
 use debar_image::{ObjectKind, Pattern, Placement};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_type_recognition_body};
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset};
+use crate::numbers::{outside_the_functionality_level, whole_number};
 use crate::type_names::{NamedType, type_named};
 
 const FIELD_SEPARATOR: u8 = b':';
@@ -12,15 +12,16 @@ const FEWEST_FIELDS: usize = 6;
 const MOST_FIELDS: usize = 8;
 const COMMENT_MARK: u8 = b'#';
 const GENERIC_TARGET: u32 = 0;
-const MAGIC_AT_THE_START_OF_A_FILE: &[u8] = b"0";
-const PATTERN_IN_THE_GENERIC_SIGNATURES: &[u8] = b"1";
-const MAGIC_AT_THE_START_OF_A_PARTITION: &[u8] = b"4";
+const MAGIC_AT_THE_START_OF_A_FILE: u32 = 0;
+const PATTERN_IN_THE_GENERIC_SIGNATURES: u32 = 1;
+const MAGIC_AT_THE_START_OF_A_PARTITION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedFileTypeLine {
     TooFewFields,
     TooManyFields,
     LevelNotDigits,
+    ModeNotDigits,
     OffsetMalformed,
     MagicNotHex,
     EmptyMagic,
@@ -37,6 +38,7 @@ impl fmt::Display for MalformedFileTypeLine {
             Self::LevelNotDigits => {
                 write!(formatter, "a functionality level is not a decimal number")
             }
+            Self::ModeNotDigits => write!(formatter, "the mode is not a decimal number"),
             Self::OffsetMalformed => {
                 write!(formatter, "the magic's offset is not a decimal number")
             }
@@ -89,6 +91,18 @@ pub struct RecognitionLine {
     pub found: ObjectKind,
 }
 
+impl ReadFileTypeLine {
+    pub const fn loads_a_type(&self) -> bool {
+        match self {
+            Self::Comment | Self::OutsideFunctionalityLevel | Self::OtherMode => false,
+            Self::BodyNotYetCompiled { .. }
+            | Self::NeverReports { .. }
+            | Self::Magic(_)
+            | Self::Recognition(_) => true,
+        }
+    }
+}
+
 pub fn read_line(line_without_ending: &[u8]) -> Result<ReadFileTypeLine, MalformedFileTypeLine> {
     if line_without_ending.first() == Some(&COMMENT_MARK) {
         return Ok(ReadFileTypeLine::Comment);
@@ -116,7 +130,8 @@ pub fn read_line(line_without_ending: &[u8]) -> Result<ReadFileTypeLine, Malform
         NamedType::AnyType => ObjectKind::Untyped,
         NamedType::Kind(kind) => kind,
     };
-    let magic_target = match *mode {
+    let mode = whole_number(mode).ok_or(MalformedFileTypeLine::ModeNotDigits)?;
+    let magic_target = match mode {
         MAGIC_AT_THE_START_OF_A_FILE => Some(MagicTarget::File),
         MAGIC_AT_THE_START_OF_A_PARTITION => Some(MagicTarget::Partition),
         _ => None,
@@ -124,23 +139,30 @@ pub fn read_line(line_without_ending: &[u8]) -> Result<ReadFileTypeLine, Malform
     if let Some(target) = magic_target {
         return Ok(ReadFileTypeLine::Magic(MagicLine {
             target,
-            offset: decimal(offset)
-                .and_then(|offset| u32::try_from(offset).ok())
-                .ok_or(MalformedFileTypeLine::OffsetMalformed)?,
+            offset: whole_number(offset).ok_or(MalformedFileTypeLine::OffsetMalformed)?,
             magic: hex_bytes(body)?,
             found,
         }));
     }
-    if *mode != PATTERN_IN_THE_GENERIC_SIGNATURES {
+    if mode != PATTERN_IN_THE_GENERIC_SIGNATURES {
         return Ok(ReadFileTypeLine::OtherMode);
     }
     let offset = read_offset(offset, GENERIC_TARGET).map_err(MalformedFileTypeLine::Offset)?;
+    read_recognition(&offset, body, required, found)
+}
+
+pub fn read_recognition(
+    offset: &Offset,
+    body: &[u8],
+    required: Option<ObjectKind>,
+    found: ObjectKind,
+) -> Result<ReadFileTypeLine, MalformedFileTypeLine> {
     match read_type_recognition_body(body).map_err(MalformedFileTypeLine::Body)? {
         ReadBody::Pattern {
             pattern,
             plain_bytes,
             longest_part,
-        } => Ok(match offset {
+        } => Ok(match *offset {
             Offset::Placed(placement) => ReadFileTypeLine::Recognition(RecognitionLine {
                 placement,
                 pattern,
@@ -171,29 +193,14 @@ fn named(field: &[u8]) -> Result<NamedType, MalformedFileTypeLine> {
 }
 
 fn outside_functionality_level(levels: &[&[u8]]) -> Result<bool, MalformedFileTypeLine> {
-    let loaded = u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(0);
-    if let Some(lowest) = levels.first()
-        && decimal(lowest).ok_or(MalformedFileTypeLine::LevelNotDigits)? > loaded
-    {
-        return Ok(true);
-    }
-    if let Some(highest) = levels.get(1)
-        && decimal(highest).ok_or(MalformedFileTypeLine::LevelNotDigits)? < loaded
-    {
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-fn decimal(field: &[u8]) -> Option<u64> {
-    if !field.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    field.iter().try_fold(0u64, |value, digit| {
-        value
-            .checked_mul(10)?
-            .checked_add(u64::from(digit.checked_sub(b'0')?))
-    })
+    let level = |field: Option<&&[u8]>| {
+        field
+            .map(|field| whole_number(field).ok_or(MalformedFileTypeLine::LevelNotDigits))
+            .transpose()
+    };
+    let lowest = level(levels.first())?;
+    Ok(outside_the_functionality_level(lowest, None)
+        || outside_the_functionality_level(None, level(levels.get(1))?))
 }
 
 fn hex_bytes(field: &[u8]) -> Result<Vec<u8>, MalformedFileTypeLine> {

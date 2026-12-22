@@ -6,9 +6,9 @@ const OPENING: u8 = b'(';
 const CLOSING: u8 = b')';
 const FIELD_SEPARATOR: u8 = b'#';
 const COMPARISON_SEPARATOR: u8 = b',';
-const HIGHEST_REFERENCE: i64 = 64;
-const LONGEST_HEXADECIMAL: u32 = 18;
-const BINARY_LENGTHS: [u32; 4] = [1, 2, 4, 8];
+const HIGHEST_REFERENCE: i16 = 64;
+const LONGEST_HEXADECIMAL: u64 = 18;
+const BINARY_LENGTHS: [u64; 4] = [1, 2, 4, 8];
 const MOST_COMPARISONS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,7 @@ pub fn read_byte_comparison(field: &[u8]) -> Result<ByteComparison, MalformedByt
         .position(|byte| *byte == OPENING)
         .ok_or(MalformedByteComparison::Reference)?;
     let reference = c_integer(field.get(..opening).unwrap_or_default(), 10)
+        .map(lowest_16_bits)
         .ok_or(MalformedByteComparison::Reference)?;
     if reference > HIGHEST_REFERENCE {
         return Err(MalformedByteComparison::ReferenceBeyondSixtyFour);
@@ -149,7 +150,7 @@ fn read_options(field: &[u8]) -> Result<(ByteEncoding, u32, bool), MalformedByte
         base = Some(chosen);
     }
     let length = c_integer(field.get(letters..).unwrap_or_default(), 0)
-        .and_then(|length| u32::try_from(length).ok())
+        .and_then(|length| u64::try_from(length).ok())
         .filter(|length| *length > 0)
         .ok_or(MalformedByteComparison::Length)?;
     match base {
@@ -161,7 +162,10 @@ fn read_options(field: &[u8]) -> Result<(ByteEncoding, u32, bool), MalformedByte
         }
         _ => {}
     }
+    let [first, second, third, fourth, ..] = length.to_le_bytes();
+    let length = u32::from_le_bytes([first, second, third, fourth]);
     let encoding = match (base, order) {
+        _ if length == 0 => ByteEncoding::NeverMatches,
         (Some(Base::Decimal), _) => ByteEncoding::DecimalText,
         (Some(Base::Hexadecimal), Some(order)) => ByteEncoding::HexadecimalText(order),
         (Some(Base::Binary), Some(order)) => ByteEncoding::Binary(order),
@@ -191,6 +195,11 @@ fn read_comparisons(field: &[u8]) -> Result<Vec<ValueComparison>, MalformedByteC
             }
         })
         .collect()
+}
+
+fn lowest_16_bits(value: i64) -> i16 {
+    let [first, second, ..] = value.to_le_bytes();
+    i16::from_le_bytes([first, second])
 }
 
 fn c_integer(text: &[u8], base: u32) -> Option<i64> {
@@ -233,4 +242,50 @@ fn c_integer(text: &[u8], base: u32) -> Option<i64> {
     } else {
         magnitude
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(field: &str) -> Option<ByteComparison> {
+        read_byte_comparison(field.as_bytes()).ok()
+    }
+
+    #[test]
+    fn the_subsignature_is_the_lowest_16_bits_of_its_number() {
+        for (number, subsignature) in [
+            ("0", Some(0)),
+            ("64", Some(64)),
+            ("65", None),
+            ("65536", Some(0)),
+            ("65600", Some(64)),
+            ("65601", None),
+            ("-65536", Some(0)),
+        ] {
+            assert_eq!(
+                read(&format!("{number}(>>0#ib1#>0)")).map(|read| read.subsignature),
+                subsignature,
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_length_is_positive_and_its_lowest_32_bits_and_none_of_them_never_matches() {
+        for (length, read_as) in [
+            ("4", Some((4, ByteEncoding::DecimalText))),
+            ("0x4", Some((4, ByteEncoding::DecimalText))),
+            ("4294967300", Some((4, ByteEncoding::DecimalText))),
+            ("4294967296", Some((0, ByteEncoding::NeverMatches))),
+            ("0", None),
+            ("4x", None),
+        ] {
+            assert_eq!(
+                read(&format!("0(>>0#de{length}#>0)")).map(|read| (read.length, read.encoding)),
+                read_as,
+                "{length}"
+            );
+        }
+    }
 }

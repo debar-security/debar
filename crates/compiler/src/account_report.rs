@@ -61,6 +61,10 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         "databases": databases,
         "line_totals": totals,
         "files": files,
+        "default_file_types": {
+            "used": account.uses_the_default_file_types(),
+            "types": account.default_file_types.len(),
+        },
         "not_databases": account.not_databases,
     }))
 }
