@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T06:58:19Z",
+ "generatedAt": "2026-12-22T07:13:50Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -850,9 +850,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -871,9 +871,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -972,9 +972,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -1125,7 +1125,7 @@
      "title": "Scan every part of a mail message, or report it as not wholly scanned",
      "url": "https://github.com/debar-security/debar/pull/776",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "pending",
@@ -1139,7 +1139,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "none"
      }
@@ -2655,7 +2655,7 @@
    "title": "Let the scan core tell when part of a container was left out unsaid",
    "url": "https://github.com/debar-security/debar/pull/786",
    "draft": true,
-   "conflicts": false,
+   "conflicts": true,
    "gates": {
     "ci": "pass",
     "review": "none",
