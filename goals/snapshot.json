@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T17:19:19Z",
+ "generatedAt": "2026-12-22T18:05:30Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -865,8 +865,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
-       "harness": "stale"
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -886,8 +886,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
-       "harness": "stale"
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -987,8 +987,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
-       "harness": "stale"
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -1241,7 +1241,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 34,
+    "open": 35,
     "closed14d": 3,
     "active": 9,
     "waiting": 2
@@ -1592,6 +1592,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 812,
+     "title": "Unpacking a packed script in a web page takes memory no limit counts",
+     "url": "https://github.com/debar-security/debar/issues/812",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 672,
