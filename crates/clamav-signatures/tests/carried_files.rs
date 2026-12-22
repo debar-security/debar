@@ -128,6 +128,77 @@ fn certificate_line(
     format!("{name};{trusted};{SUBJECT};{serial};{modulus};010001;1;0;0;;comment{levels}\n")
 }
 
+fn html_and_pdf_after(value: &str) -> Result<(bool, bool), DatabaseError> {
+    let line = format!("DOCUMENT:{value}\n");
+    let compiled = compile_files(&[("daily.cfg", line.as_bytes())])?;
+    let image = Image::open(&compiled.image).unwrap();
+    let features = image.engine_features().unwrap().unwrap();
+    Ok((
+        features.contains(EngineFeature::DocumentHtml),
+        features.contains(EngineFeature::DocumentPdf),
+    ))
+}
+
+#[test]
+fn a_switch_value_is_hexadecimal_after_0x_with_spaces_a_sign_or_a_second_0x_before_it() {
+    let neither = Some((false, false));
+    let html_alone = Some((true, false));
+    let both = Some((true, true));
+    for (value, on) in [
+        ("0x0", neither),
+        ("0x1", html_alone),
+        ("0x+1", html_alone),
+        ("0x 1", html_alone),
+        ("0x0x1", html_alone),
+        ("0x+0X1", html_alone),
+        ("0x1z", html_alone),
+        ("0x100000001", html_alone),
+        ("0x-1", both),
+        ("0xffffffffffffffff", both),
+        ("0x10000000000000000", both),
+        ("0x-10000000000000000", both),
+        ("0x100000000", neither),
+        ("0x0x", neither),
+        ("0x0xz", neither),
+        ("0x", None),
+        ("0xz", None),
+        ("0x+", None),
+        ("0x- 1", None),
+        ("0x+-1", None),
+        ("0X1", None),
+        ("1", None),
+        (" 0x1", None),
+    ] {
+        assert_eq!(html_and_pdf_after(value).ok(), on, "{value}");
+    }
+}
+
+#[test]
+fn a_switch_applies_only_when_each_level_it_gives_starts_with_a_digit_and_holds() {
+    let applied = Some((true, false));
+    let left_as_it_was = Some((true, true));
+    for (levels, on) in [
+        ("", applied),
+        (":1", applied),
+        (":1x", applied),
+        (":1:234", applied),
+        ("::1", applied),
+        (":4294967296", applied),
+        (":x", left_as_it_was),
+        (": 1", left_as_it_was),
+        (":+1", left_as_it_was),
+        (":1:x", left_as_it_was),
+        (":235", left_as_it_was),
+        (":1:233", left_as_it_was),
+    ] {
+        assert_eq!(
+            html_and_pdf_after(&format!("0x1{levels}")).ok(),
+            on,
+            "{levels}"
+        );
+    }
+}
+
 #[test]
 fn certificate_rules_load_with_their_fields_and_a_blank_serial_stops_later_serial_comparison() {
     let text = [
@@ -504,6 +575,14 @@ fn fixed(value: u64, width: u32) -> String {
         .collect()
 }
 
+const BREAK_VALUE: u64 = 0x000c_ea5e;
+
+fn constant(value: u64) -> String {
+    let mut written = number(value);
+    written.replace_range(..1, &char::from(written.as_bytes()[0] - 0x20).to_string());
+    written
+}
+
 fn empty_string() -> String {
     format!("|{}", number(0))
 }
@@ -587,8 +666,32 @@ fn a_destination_past_every_slot_of_its_function_fails_the_compile() {
 }
 
 #[test]
+fn a_program_proven_inert_carries_no_code_in_the_image() {
+    let return_nothing = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let inert = program_of_one_block(256, (51, 0), TRIGGER, 1, &return_nothing);
+    let compiled = compile_files(&[("test.cbc", inert.as_bytes())]).unwrap();
+    let image = Image::open(&compiled.image).unwrap();
+    let programs: Vec<_> = image
+        .signature_programs()
+        .unwrap()
+        .unwrap()
+        .programs()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(programs.len(), 1);
+    assert!(programs[0].proven_inert);
+    assert!(programs[0].body.is_none());
+}
+
+#[test]
 fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
-    let text = program(256, (51, 0), TRIGGER, 19);
+    let returning_the_break_value = format!(
+        "BT{}{}{}dE",
+        fixed(19, 2),
+        number(32),
+        constant(BREAK_VALUE)
+    );
+    let text = program_of_one_block(256, (51, 0), TRIGGER, 1, &returning_the_break_value);
     let compiled = compile_files(&[("test.cbc", text.as_bytes())]).unwrap();
     assert!(
         outcomes(&compiled, "test.cbc")

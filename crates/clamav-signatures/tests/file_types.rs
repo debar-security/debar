@@ -357,7 +357,8 @@ fn a_file_magic_in_any_database_leaves_the_default_file_types_out() {
 }
 
 #[test]
-fn compiled_python_1_0_to_1_2_has_the_magics_the_reference_lists_not_the_ones_python_wrote() {
+fn compiled_python_1_0_to_1_2_has_the_magics_the_signature_format_lists_not_the_ones_python_wrote()
+{
     let (image, _) = compile_folder(&[("own.ndb", "Own.Marker:0:*:41424344\n")]);
 
     for (magic, expected) in [

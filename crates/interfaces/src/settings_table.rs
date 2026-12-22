@@ -169,6 +169,11 @@ pub enum SettingId {
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
+    WalkEntries,
+    WalkOneFilesystem,
+    WalkFollowFileLinks,
+    WalkFollowDirectoryLinks,
+    WalkExclude,
     SpillDirectory,
     SpillSpace,
     SpillMode,
@@ -287,6 +292,8 @@ fn environment_word(word: &str) -> String {
 
 pub const DEFAULT_WALK_DEPTH: u64 = 64;
 
+pub const DEFAULT_WALK_ENTRIES: u64 = 10_000_000;
+
 const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps and instruction dispatches of one search from one start position; one instruction's cost can grow with the subject's length, as a repeated byte run or a backreference does, so `limits.scan-time`, which every search counts against, bounds the total";
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
@@ -303,7 +310,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 85] {
+pub fn settings_table() -> [Setting; 90] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -478,7 +485,7 @@ pub fn settings_table() -> [Setting; 85] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
             },
-            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts.",
+            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
@@ -493,10 +500,10 @@ pub fn settings_table() -> [Setting; 85] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             },
-            does: "The largest web page matched through its page without tags.",
+            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "matching a page of 10 to 40 MiB through its page without tags as well took 10% to 30% longer, 6 to 18 ms a MiB, measured on one arm64 machine with the official databases; the view is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -508,10 +515,10 @@ pub fn settings_table() -> [Setting; 85] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
             },
-            does: "The largest plain text or script matched through its normalised text.",
+            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "matching a text of 25 to 100 MiB through its normalised text as well took 1.7 to 2.7 times as long, 12 to 19 ms a MiB, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -1011,7 +1018,7 @@ pub fn settings_table() -> [Setting; 85] {
             scope: Scope::Memory,
             setting: "budget",
             kind: Kind::MemoryBudget,
-            does: "The most memory all the scans one process runs at once may hold together. A scan is admitted, in arrival order, only once its peak memory fits what the scans already running leave of this amount; its peak is computed from its effective settings. Start refuses an amount below one scan's peak, and refuses any amount while a setting the peak counts is `unbounded`, since such a scan's peak is unbounded. At `unbounded`, scans are admitted by `threads.scans` alone. `auto`, the default, is resolved once at start, from the memory this process may use: the least of its control groups' limits and the machine's memory. It takes 7/8 of what remains of that memory after 64MiB for the ready process, and the eighth left over is for what one scan's peak does not count, such as the image pages a scan touches. It is never less than one scan's peak, so scans then run one at a time, and it is `unbounded` while that peak is. `debar settings` prints the bytes it resolved to and where they came from. If that memory cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason.",
+            does: "The most memory all the scans one process runs at once may hold together. A scan is admitted, in arrival order, only once its peak memory fits what the scans already running leave of this amount; its peak is computed from its effective settings. Start refuses an amount below one scan's peak, and refuses any amount while a setting the peak counts is `unbounded`, since such a scan's peak is unbounded. At `unbounded`, scans are admitted by `threads.scans` alone. `auto`, the default, is resolved once at start, from the memory this process may use: the least of its control groups' limits and the machine's memory. It takes 7/8 of what remains of that memory after 64MiB for the ready process, and the eighth left over is for what one scan's peak does not count, such as the image pages a scan touches. It is never less than one scan's peak, so scans then run one at a time, and it is `unbounded` while that peak is. Where it is raised to one scan's peak past 7/8 of that memory, `debar settings` and `debar scan` warn, naming the peak and the memory. `debar settings` prints the bytes it resolved to and where they came from. If that memory cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason.",
             bound: Bound::Ceiling {
                 bounds: "the peak memory of all the scans one process runs at once",
                 sizing: SCAN_PEAK_SIZING,
@@ -1068,7 +1075,66 @@ pub fn settings_table() -> [Setting; 85] {
             does: "How many levels of directories below a path named `debar scan` walks into; a directory deeper than this is not walked, and gets an error record naming this setting.",
             bound: Bound::Ceiling {
                 bounds: "the directories a walk holds open at once, one for each level",
-                sizing: "each level holds two open file descriptors and a directory buffer of a few KiB",
+                sizing: "each level holds two open file descriptors and a directory buffer of 32KiB",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkEntries,
+            scope: Scope::Walk,
+            setting: "entries",
+            kind: Kind::Count {
+                unit: "entries",
+                default: Amount::Bounded(DEFAULT_WALK_ENTRIES),
+            },
+            does: "The most directory entries one walk lists, counting every entry of every directory it reads, skipped ones included; once it has, each directory it is inside and each path named and not yet walked gets an error record naming this setting, and the walk ends.",
+            bound: Bound::Ceiling {
+                bounds: "the entries one walk lists, so no directory holding millions of entries, and no tree of them, keeps a walk going without end",
+                sizing: "each entry costs a few system calls, and a record when it is skipped; memory does not grow with it, as a walk holds one entry of each open directory at a time",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkOneFilesystem,
+            scope: Scope::Walk,
+            setting: "one-filesystem",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk stays on the filesystem of the path named; when true, a file or directory on another filesystem, such as one mounted inside the tree, is neither opened nor entered, and gets a skipped record with the reason `other-filesystem`. A filesystem is told apart by the device number the system reports for it, so each btrfs subvolume counts as a filesystem of its own, and a FUSE or overlay filesystem can report numbers that mislead it.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowFileLinks,
+            scope: Scope::Walk,
+            setting: "follow-file-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a file, and scans that file under the link's path; when false, the link gets a skipped record with the reason `link`. A link named on the command line is always followed. A confined scan reads the file only where it lies beneath a path named or in the image's directory, and gives the link an error record otherwise; name the file's own path too to scan it. Leave this false for a tree others can write in: a link there chooses which file is scanned, any this user may read when unconfined.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkFollowDirectoryLinks,
+            scope: Scope::Walk,
+            setting: "follow-directory-links",
+            kind: Kind::Switch { default: false },
+            does: "Whether a walk follows a symbolic link met inside a directory that leads to a directory, and walks it under the link's path; when false, the link gets a skipped record with the reason `link`. A directory the walk is already inside, reached through a link or a bind mount, is never entered again, and gets a skipped record with the reason `loop`. A link named on the command line is always followed. A confined scan reads the directory only where it lies beneath a path named or in the image's directory, and gives the link an error record otherwise; name the directory's own path too to scan it. Leave this false for a tree others can write in: a link there chooses which directory is scanned, any this user may read when unconfined.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::WalkExclude,
+            scope: Scope::Walk,
+            setting: "exclude",
+            kind: Kind::ExcludedPaths,
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            bound: Bound::Ceiling {
+                bounds: "the paths a walk reaches",
+                sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1093,10 +1159,10 @@ pub fn settings_table() -> [Setting; 85] {
             scope: Scope::Spill,
             setting: "space",
             kind: Kind::SpillSpace,
-            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the scans `threads.scans` runs at once, in whole steps. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled.",
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the scans `threads.scans` runs at once, in whole steps. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can take `threads.scans` times it together.",
             bound: Bound::Ceiling {
                 bounds: "the disk one scan's spill takes",
-                sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
+                sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; each scan running at once has its own, so the disk for all of them is `threads.scans` times it; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1119,7 +1185,7 @@ pub fn settings_table() -> [Setting; 85] {
             scope: Scope::Spill,
             setting: "check-at-start",
             kind: Kind::Switch { default: false },
-            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

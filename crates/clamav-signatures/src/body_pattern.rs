@@ -884,3 +884,73 @@ fn gap_from(text: &[u8]) -> Option<(u32, Option<u32>)> {
     };
     Some((length(lowest)?, highest))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn gaps(body: &str) -> Option<Vec<(u32, Option<u32>)>> {
+        let mut reader = Reader::over(body.as_bytes());
+        let mut gaps = Vec::new();
+        while reader.peek().is_some() {
+            if let Token::Gap {
+                minimum, maximum, ..
+            } = reader.token().ok()?
+            {
+                gaps.push((minimum, maximum));
+            }
+        }
+        Some(gaps)
+    }
+
+    #[test]
+    fn a_gap_is_one_length_or_two_around_hyphens_and_none_reaches_31_bits() {
+        for (gap, read) in [
+            ("{6}", Some((6, Some(6)))),
+            ("{006}", Some((6, Some(6)))),
+            ("{6-9}", Some((6, Some(9)))),
+            ("{6--9}", Some((6, Some(9)))),
+            ("{6-9--}", Some((6, Some(9)))),
+            ("{-9}", Some((0, Some(9)))),
+            ("{--9-}", Some((0, Some(9)))),
+            ("{6-}", Some((6, None))),
+            ("{6--}", Some((6, None))),
+            ("{2147483647}", Some((2_147_483_647, Some(2_147_483_647)))),
+            ("{-2147483647}", Some((0, Some(2_147_483_647)))),
+            ("{4294967302}", Some((6, Some(6)))),
+            ("{6-4294967305}", Some((6, Some(9)))),
+            ("{2147483648}", None),
+            ("{-2147483648}", None),
+            ("{2147483648-}", None),
+            ("{6-7-9}", None),
+            ("{6-9x}", None),
+            ("{6x}", None),
+            ("{ 6-9}", None),
+            ("{6-+9}", None),
+        ] {
+            assert_eq!(gaps(gap), read.map(|gap| vec![gap]), "{gap}");
+        }
+    }
+
+    #[test]
+    fn a_gap_of_1_to_127_may_carry_a_sign_or_spaces_until_a_longer_gap_comes() {
+        for signed in ["{+1}", "{ 1}", "{+127}", "{  127}"] {
+            assert!(gaps(signed).is_some(), "{signed}");
+            assert!(gaps(&format!("{{5}}{signed}")).is_some(), "{signed}");
+            for longer in ["{5-7}", "{128}", "{0}", "{5-}"] {
+                assert_eq!(gaps(&format!("{longer}{signed}")), None, "{longer}{signed}");
+                assert!(gaps(&format!("{signed}{longer}")).is_some(), "{signed}");
+            }
+        }
+        for signed in ["{+0}", "{+128}", "{ 128}"] {
+            assert_eq!(gaps(signed), None, "{signed}");
+        }
+        assert_eq!(
+            gaps("{5-7}{6}").unwrap(),
+            [(5, Some(7)), (6, Some(6))],
+            "a plain number stays a gap after a range"
+        );
+    }
+}

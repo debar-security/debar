@@ -52,10 +52,12 @@ pub fn tar_block(block: &[u8]) -> Result<TarBlock, TarHeaderError> {
 }
 
 fn octal(field: &[u8]) -> Option<usize> {
+    let field = field.trim_ascii_start();
     let digits: Vec<u8> = field
+        .strip_prefix(b"+")
+        .unwrap_or(field)
         .iter()
         .copied()
-        .skip_while(|byte| *byte == b' ')
         .take_while(|byte| (b'0'..=b'7').contains(byte))
         .collect();
     if digits.is_empty() {

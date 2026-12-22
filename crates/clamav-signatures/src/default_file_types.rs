@@ -199,7 +199,7 @@ const DECIDED_BY_ITS_FIRST_BYTES: &[FileMagics] = &[
     compiled_python(COMPILED_PYPY_2_7_AND_3_7_TO_3_9),
     at_start(
         ObjectKind::PythonCompiled,
-        COMPILED_PYTHON_1_0_TO_1_2_AS_THE_REFERENCE_LISTS_THEM,
+        COMPILED_PYTHON_1_0_TO_1_2_AS_THE_SIGNATURE_FORMAT_LISTS_THEM,
     ),
     at_start(
         ObjectKind::ScannerMetadata,
@@ -210,7 +210,7 @@ const DECIDED_BY_ITS_FIRST_BYTES: &[FileMagics] = &[
 const TENSORFLOW_LITE_IDENTIFIER: &[FileMagics] = &[at(4, ObjectKind::AiModel, &[b"TFL3"])];
 
 const COMPOUND_FILE_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
-const COMPILED_PYTHON_1_0_TO_1_2_AS_THE_REFERENCE_LISTS_THEM: &[&[u8]] =
+const COMPILED_PYTHON_1_0_TO_1_2_AS_THE_SIGNATURE_FORMAT_LISTS_THEM: &[&[u8]] =
     &[b"\x02\x09\x99\0", b"\x03\x09\x99\0"];
 
 const COMPILED_PYTHON_1_3_TO_3_7: &[u16] = &[
@@ -704,54 +704,4 @@ fn hex_text(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn both_can_start_a_file(one: &MagicLine, other: &MagicLine) -> bool {
-        let byte_at = |magic: &MagicLine, at: u32| {
-            at.checked_sub(magic.offset)
-                .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| magic.magic.get(index).copied())
-        };
-        (0..1024).all(|at| match (byte_at(one, at), byte_at(other, at)) {
-            (Some(one), Some(other)) => one == other,
-            (Some(_), None) | (None, Some(_) | None) => true,
-        })
-    }
-
-    #[test]
-    fn within_a_tier_no_file_matches_the_magics_of_two_kinds() {
-        for tier in TIERS_A_LATER_ONE_WINS {
-            let magics: Vec<MagicLine> = tier
-                .iter()
-                .flat_map(|magics| magic_lines(MagicTarget::File, magics))
-                .collect();
-            for one in &magics {
-                for other in &magics {
-                    assert!(
-                        one.found == other.found || !both_can_start_a_file(one, other),
-                        "{one:?} and {other:?}: their order would decide, so they need two tiers"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_link_is_a_pattern_of_its_own_for_each_case_of_its_first_and_last_letters() {
-        let link = MARKS
-            .iter()
-            .find(|mark| mark.found == ObjectKind::Html)
-            .map(bodies_of);
-
-        assert_eq!(
-            link.unwrap_or_default(),
-            [
-                "3c6120*(48|68)(52|72)6566",
-                "3c6120*(48|68)(52|72)4546",
-                "3c4120*(48|68)(52|72)6566",
-                "3c4120*(48|68)(52|72)4546",
-            ]
-        );
-    }
-}
+mod tests;

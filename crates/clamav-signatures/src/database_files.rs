@@ -1328,14 +1328,13 @@ impl Loader<'_> {
             .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
         let proven_inert =
             program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
-        let (body, readiness) = match program_lowering::lower(parsed, triggered) {
-            Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
-            Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
-        };
-        let readiness = if proven_inert {
-            ProgramReadiness::Inert
+        let (body, readiness) = if proven_inert {
+            (None, ProgramReadiness::Inert)
         } else {
-            readiness
+            match program_lowering::lower(parsed, triggered) {
+                Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
+                Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+            }
         };
         self.image
             .set_program_rules(program_lowering::program_rules());

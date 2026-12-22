@@ -224,3 +224,30 @@ fn leading_hexadecimal_number(text: &[u8]) -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_date_is_a_signed_number_and_whatever_follows_it_is_left() {
+        for (date, not_before) in [
+            ("5", 5),
+            ("-5", -5),
+            (" +5x", 5),
+            ("4294967291", -5),
+            ("x", 0),
+        ] {
+            let line = format!(
+                "R;1;{};;{};;1;1;1;{date};;",
+                "ab".repeat(20),
+                "cd".repeat(8)
+            );
+            let read = CertificateFile::default().read_line(line.as_bytes());
+            assert!(
+                matches!(&read, Ok(ReadCertificateLine::Rule(rule)) if rule.not_before == not_before),
+                "{date}: {read:?}"
+            );
+        }
+    }
+}

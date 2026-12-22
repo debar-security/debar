@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::numbers::{leading_number, outside_the_functionality_level};
+use crate::numbers::{leading_number, outside_the_functionality_level, scanned_hexadecimal};
 use debar_image::EngineFeature;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -345,7 +345,10 @@ impl EngineSwitches {
             return Ok(ReadSwitchLine::OutsideFunctionalityLevel);
         }
         let bits = line.get(prefix.len()..).unwrap_or_default();
-        let value = hexadecimal_bits(bits).ok_or(MalformedSwitchLine)?;
+        let value = bits
+            .strip_prefix(b"0x")
+            .and_then(scanned_hexadecimal)
+            .ok_or(MalformedSwitchLine)?;
         if let Some(word) = Self::slot(module).and_then(|slot| self.words.get_mut(slot)) {
             *word = value;
         }
@@ -374,23 +377,4 @@ fn level_applies(line: &[u8]) -> bool {
             !outside_the_functionality_level(Some(lowest), Some(highest))
         }
     }
-}
-
-fn hexadecimal_bits(text: &[u8]) -> Option<u32> {
-    let digits = text.strip_prefix(b"0x")?;
-    let digits = digits
-        .strip_prefix(b"0x")
-        .or_else(|| digits.strip_prefix(b"0X"))
-        .unwrap_or(digits);
-    let length = digits
-        .iter()
-        .take_while(|byte| byte.is_ascii_hexdigit())
-        .count();
-    if length == 0 {
-        return None;
-    }
-    digits.get(..length)?.iter().try_fold(0u32, |value, digit| {
-        let nibble = char::from(*digit).to_digit(16)?;
-        Some(value.wrapping_shl(4) | nibble)
-    })
 }

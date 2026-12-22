@@ -590,7 +590,10 @@ fn opened(served: &Path) -> Outcome<(Image, Scanner)> {
     let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
-        command_line: vec![("image.check-interval".to_owned(), "unbounded".to_owned())],
+        command_line: vec![
+            ("image.check-interval".to_owned(), "unbounded".to_owned()),
+            ("threads.scans".to_owned(), "2".to_owned()),
+        ],
     })?;
     let image = Image::open(served, &settings)?;
     let scanner = Scanner::new(&image, settings)?;

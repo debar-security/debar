@@ -80,6 +80,8 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
 - An offset, a size or a position of 4,294,967,295 stands for any.
 - The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
+- A number in a logical expression ends at the first character that is no digit, spaces included, and what follows it up to the next operator is not read.
+- An engine switch's value is hexadecimal after `0x`, and may carry a sign or spaces before its digits.
 
 ## A Malformed Extended Signature Line Fails The Compile
 
@@ -133,14 +135,14 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - The image carries the code of exactly the runnable programs.
 - The account names each of the other 12 with what it waits for: a hook point, a host call or an operation.
 
-## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun
+## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 
 - The compiler's proof that a program is inert holds at most `update.program-proof-values` known values at once, 65,536 by default.
 - It takes at most `update.program-proof-steps` steps for each instruction of the program, 256 by default.
 - The proofs of all the programs of one database file take at most `update.program-proof-database-steps` steps together, 67,108,864 by default.
 - `debar-compiler` takes them as `--program-proof-values`, `--program-proof-steps` and `--program-proof-database-steps`, each the setting's default when not given.
 - A program whose proof would pass any of them is not proven inert, so the account does not list it as inert.
-- A hook program with no trigger that is not proven inert is named in a `not-scanned` finding when an object of its hook's kind is scanned, so a PDF on which nothing is detected is `incomplete`.
+- A hook program with no trigger that is not proven inert is named in a `not-scanned` finding when the scan of an object reaches its hook, so a PDF on which nothing is detected is `incomplete`.
 
 ## Every Pinned Database Is Verified By Its Digital Signature
 

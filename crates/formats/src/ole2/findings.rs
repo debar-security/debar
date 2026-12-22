@@ -14,7 +14,8 @@ const MACRO_STREAM_NAMES: [&str; 4] = [
     "_1_ole10native",
 ];
 const VBA_PROJECT_NAME: &str = "_vba_project";
-const WORKBOOK_NAMES: [&str; 2] = ["workbook", "book"];
+pub const LISTED_WORKBOOK_NAME: &str = "workbook";
+const WORKBOOK_NAMES: [&str; 2] = [LISTED_WORKBOOK_NAME, "book"];
 const HANGUL_HEADER_NAME: &str = "fileheader";
 const HANGUL_SIGNATURE: &[u8] = b"HWP Document File";
 const BOUNDSHEET: u16 = 0x85;
@@ -50,7 +51,16 @@ pub struct ProjectSigns {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WorkbookSigns {
     pub has_macro_sheets: bool,
+    pub has_macro_sheets_left_unlisted: bool,
     pub has_drawing_group: bool,
+}
+
+impl WorkbookSigns {
+    fn all_found_that_a_stream_can_add(self, stream_is_listed: bool) -> bool {
+        self.has_macro_sheets
+            && self.has_drawing_group
+            && (stream_is_listed || self.has_macro_sheets_left_unlisted)
+    }
 }
 
 impl Findings {
@@ -84,13 +94,14 @@ impl Findings {
             };
             self.is_hangul = starts_with(&stream, HANGUL_SIGNATURE)?;
         }
+        let is_listed = name == LISTED_WORKBOOK_NAME;
         if WORKBOOK_NAMES.contains(&name)
-            && !(self.workbook.has_macro_sheets && self.workbook.has_drawing_group)
+            && !self.workbook.all_found_that_a_stream_can_add(is_listed)
         {
             let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
                 return Ok(());
             };
-            self.note_workbook_records(&stream)?;
+            self.note_workbook_records(&stream, is_listed)?;
         }
         Ok(())
     }
@@ -131,7 +142,11 @@ impl Findings {
         Ok(())
     }
 
-    fn note_workbook_records(&mut self, stream: &ChainedStream<'_>) -> Result<(), InputError> {
+    fn note_workbook_records(
+        &mut self,
+        stream: &ChainedStream<'_>,
+        is_listed: bool,
+    ) -> Result<(), InputError> {
         let mut records = RecordReader::default();
         let mut chunk = vec![0u8; BIFF_READ_BYTES];
         let mut offset = 0u64;
@@ -148,6 +163,7 @@ impl Findings {
                         && value == MACRO_SHEET
                     {
                         self.workbook.has_macro_sheets = true;
+                        self.workbook.has_macro_sheets_left_unlisted |= !is_listed;
                     }
                     if opcode == DRAWING_GROUP {
                         self.workbook.has_drawing_group = true;

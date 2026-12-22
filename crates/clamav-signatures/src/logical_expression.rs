@@ -5,6 +5,7 @@ use debar_image::{CountComparison, CountTest, Expression};
 use crate::numbers::scanned_number;
 
 const DEEPEST_NESTING: usize = 256;
+const NO_COUNT_PASSES: CountComparison = CountComparison::FewerThan(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedExpression {
@@ -44,22 +45,15 @@ pub struct ParsedExpression {
 }
 
 pub fn parse_expression(text: &[u8]) -> Result<ParsedExpression, MalformedExpression> {
-    let compact = without_spaces_outside_counts(text);
-    if compact.is_empty() {
+    if text.trim_ascii().is_empty() {
         return Err(MalformedExpression::Empty);
     }
     let mut highest_index = 0;
-    let expression = expression(&compact, 0, &mut highest_index)?;
+    let expression = expression(text, 0, &mut highest_index)?;
     Ok(ParsedExpression {
         expression,
         highest_index,
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OperatorChoice {
-    First,
-    Last,
 }
 
 fn expression(
@@ -71,38 +65,70 @@ fn expression(
         return Err(MalformedExpression::TooDeep);
     }
     let deeper = depth.saturating_add(1);
-    if let Some(at) = top_level_operator(text, OperatorChoice::First) {
+    let operators = Operators::of(text)?;
+    if let Some(at) = operators.first_outside_parentheses {
         return joined(text, at, deeper, highest_index);
     }
-    if text.first() == Some(&b'(') {
-        let closing = matching_parenthesis(text)?;
-        let inner = text
-            .get(1..closing)
-            .ok_or(MalformedExpression::UnbalancedParentheses)?;
-        let rest = text.get(closing.saturating_add(1)..).unwrap_or_default();
-        if rest.is_empty() {
-            return group(inner, deeper, highest_index);
-        }
-        if top_level_operator(inner, OperatorChoice::Last).is_none() {
-            return Err(MalformedExpression::ModifierOnAGroupWithoutOperator);
-        }
-        let inner = group(inner, deeper, highest_index)?;
-        return Ok(Expression::Block {
-            inner: Box::new(inner),
-            count: count_test(rest)?,
-        });
+    let Some(inside) = text.strip_prefix(b"(") else {
+        return match operators.last_inside_one_pair {
+            Some(_) => Err(MalformedExpression::NotASubsignatureIndex),
+            None => leaf(text, highest_index),
+        };
+    };
+    let Some(at) = operators.last_inside_one_pair else {
+        let inside = inside
+            .strip_suffix(b")")
+            .ok_or(MalformedExpression::ModifierOnAGroupWithoutOperator)?;
+        return expression(inside, deeper, highest_index);
+    };
+    let closing = operators
+        .last_closing
+        .ok_or(MalformedExpression::UnbalancedParentheses)?;
+    let group = text.get(1..closing).unwrap_or_default();
+    let after = text.get(closing.saturating_add(1)..).unwrap_or_default();
+    let inner = joined(group, at.saturating_sub(1), deeper, highest_index)?;
+    if after.is_empty() {
+        return Ok(inner);
     }
-    leaf(text, highest_index)
+    Ok(Expression::Block {
+        inner: Box::new(inner),
+        count: count_of_a_group(after)?,
+    })
 }
 
-fn group(
-    inner: &[u8],
-    depth: usize,
-    highest_index: &mut u32,
-) -> Result<Expression, MalformedExpression> {
-    match top_level_operator(inner, OperatorChoice::Last) {
-        Some(at) => joined(inner, at, depth, highest_index),
-        None => expression(inner, depth, highest_index),
+#[derive(Default)]
+struct Operators {
+    first_outside_parentheses: Option<usize>,
+    last_inside_one_pair: Option<usize>,
+    last_closing: Option<usize>,
+}
+
+impl Operators {
+    fn of(text: &[u8]) -> Result<Self, MalformedExpression> {
+        let mut found = Self::default();
+        let mut depth: usize = 0;
+        for (position, byte) in text.iter().enumerate() {
+            match (byte, depth) {
+                (b'(', _) => depth = depth.saturating_add(1),
+                (b')', _) => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or(MalformedExpression::UnbalancedParentheses)?;
+                    found.last_closing = Some(position);
+                }
+                (b'&' | b'|', 0) => {
+                    found.first_outside_parentheses = Some(position);
+                    return Ok(found);
+                }
+                (b'&' | b'|', 1) => found.last_inside_one_pair = Some(position),
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            Ok(found)
+        } else {
+            Err(MalformedExpression::UnbalancedParentheses)
+        }
     }
 }
 
@@ -127,26 +153,11 @@ fn joined(
 
 fn leaf(text: &[u8], highest_index: &mut u32) -> Result<Expression, MalformedExpression> {
     let index = number_at_the_start_of(text).ok_or(MalformedExpression::NotASubsignatureIndex)?;
-    let count = match text
+    let count = text
         .iter()
-        .rposition(|byte| matches!(byte, b'<' | b'>' | b'='))
-    {
-        None => None,
-        Some(at) => {
-            let threshold =
-                number_at_the_start_of(text.get(at.saturating_add(1)..).unwrap_or_default())
-                    .ok_or(MalformedExpression::ModifierWithoutNumber)?;
-            let comparison = match text.get(at) {
-                Some(b'=') => CountComparison::Exactly(threshold),
-                Some(b'>') => CountComparison::MoreThan(threshold),
-                _ => CountComparison::FewerThan(threshold),
-            };
-            Some(CountTest {
-                comparison,
-                distinct_at_least: 0,
-            })
-        }
-    };
+        .rposition(|byte| matches!(byte, b'<' | b'>' | b'=' | b')'))
+        .map(|at| count_of_a_leaf(text.get(at..).unwrap_or_default()))
+        .transpose()?;
     *highest_index = (*highest_index).max(index);
     Ok(Expression::Subsignature {
         index: u16::try_from(index).unwrap_or(u16::MAX),
@@ -154,7 +165,22 @@ fn leaf(text: &[u8], highest_index: &mut u32) -> Result<Expression, MalformedExp
     })
 }
 
-fn count_test(text: &[u8]) -> Result<CountTest, MalformedExpression> {
+fn count_of_a_leaf(text: &[u8]) -> Result<CountTest, MalformedExpression> {
+    let (symbol, number) = text
+        .split_first()
+        .ok_or(MalformedExpression::ModifierWithoutNumber)?;
+    let threshold =
+        number_at_the_start_of(number).ok_or(MalformedExpression::ModifierWithoutNumber)?;
+    Ok(CountTest {
+        comparison: match symbol {
+            b')' => NO_COUNT_PASSES,
+            symbol => comparison(*symbol, threshold)?,
+        },
+        distinct_at_least: 0,
+    })
+}
+
+fn count_of_a_group(text: &[u8]) -> Result<CountTest, MalformedExpression> {
     let (symbol, numbers) = text
         .split_first()
         .ok_or(MalformedExpression::ModifierWithoutNumber)?;
@@ -167,78 +193,24 @@ fn count_test(text: &[u8]) -> Result<CountTest, MalformedExpression> {
     if !ends_the_group {
         return Err(MalformedExpression::ModifierWithoutNumber);
     }
-    let distinct_at_least = after
-        .strip_prefix(b",")
-        .and_then(number_at_the_start_of)
-        .unwrap_or(0);
-    let comparison = match symbol {
-        b'=' => CountComparison::Exactly(threshold),
-        b'>' => CountComparison::MoreThan(threshold),
-        b'<' => CountComparison::FewerThan(threshold),
-        _ => return Err(MalformedExpression::NotASubsignatureIndex),
-    };
     Ok(CountTest {
-        comparison,
-        distinct_at_least,
+        comparison: comparison(*symbol, threshold)?,
+        distinct_at_least: after
+            .strip_prefix(b",")
+            .and_then(number_at_the_start_of)
+            .unwrap_or(0),
     })
+}
+
+fn comparison(symbol: u8, threshold: u32) -> Result<CountComparison, MalformedExpression> {
+    match symbol {
+        b'=' => Ok(CountComparison::Exactly(threshold)),
+        b'>' => Ok(CountComparison::MoreThan(threshold)),
+        b'<' => Ok(CountComparison::FewerThan(threshold)),
+        _ => Err(MalformedExpression::NotASubsignatureIndex),
+    }
 }
 
 fn number_at_the_start_of(text: &[u8]) -> Option<u32> {
     scanned_number(text).map(|(number, _ignored_by_the_format)| number)
-}
-
-fn without_spaces_outside_counts(text: &[u8]) -> Vec<u8> {
-    let mut in_a_count = false;
-    text.iter()
-        .copied()
-        .filter(|byte| {
-            if byte.is_ascii_whitespace() {
-                return in_a_count;
-            }
-            in_a_count = match byte {
-                b'<' | b'>' | b'=' => true,
-                b'&' | b'|' | b'(' | b')' => false,
-                _ => in_a_count,
-            };
-            true
-        })
-        .collect()
-}
-
-fn top_level_operator(text: &[u8], choice: OperatorChoice) -> Option<usize> {
-    let mut depth: usize = 0;
-    let mut found = None;
-    for (position, byte) in text.iter().enumerate() {
-        match byte {
-            b'(' => depth = depth.saturating_add(1),
-            b')' => depth = depth.saturating_sub(1),
-            b'&' | b'|' if depth == 0 => {
-                found = Some(position);
-                if choice == OperatorChoice::First {
-                    return found;
-                }
-            }
-            _ => {}
-        }
-    }
-    found
-}
-
-fn matching_parenthesis(text: &[u8]) -> Result<usize, MalformedExpression> {
-    let mut depth: usize = 0;
-    for (position, byte) in text.iter().enumerate() {
-        match byte {
-            b'(' => depth = depth.saturating_add(1),
-            b')' => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or(MalformedExpression::UnbalancedParentheses)?;
-                if depth == 0 {
-                    return Ok(position);
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(MalformedExpression::UnbalancedParentheses)
 }

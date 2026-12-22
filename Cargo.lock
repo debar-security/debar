@@ -6,13 +6,16 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "base64ct",
+ "cbc",
  "debar",
  "flate2",
  "lzma-rust2",
  "md-5",
  "num-bigint",
  "ppmd-rust",
+ "rc4",
  "ring",
  "rustls",
  "serde_json",
@@ -111,6 +114,15 @@ name = "cap"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f125eb85b84a24c36b02ed1d22c9dd8632f53b3cde6e4d23512f94021030003"
+
+[[package]]
+name = "cbc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+dependencies = [
+ "cipher",
+]
 
 [[package]]
 name = "cc"
@@ -289,8 +301,10 @@ dependencies = [
 name = "debar-formats"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "base64",
  "cap",
+ "cbc",
  "debar-image",
  "debar-image-decoding",
  "debar-matching",
@@ -302,6 +316,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "num-bigint",
  "ppmd-rust",
+ "rc4",
  "sha1",
  "sha2",
  "unicode-segmentation",
@@ -711,6 +726,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "rc4"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "840038b674daa9f7a7957440d937951d15c0143c056e631e529141fd780e0c92"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]

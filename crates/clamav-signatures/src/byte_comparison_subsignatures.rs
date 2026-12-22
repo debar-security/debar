@@ -243,3 +243,49 @@ fn c_integer(text: &[u8], base: u32) -> Option<i64> {
         magnitude
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(field: &str) -> Option<ByteComparison> {
+        read_byte_comparison(field.as_bytes()).ok()
+    }
+
+    #[test]
+    fn the_subsignature_is_the_lowest_16_bits_of_its_number() {
+        for (number, subsignature) in [
+            ("0", Some(0)),
+            ("64", Some(64)),
+            ("65", None),
+            ("65536", Some(0)),
+            ("65600", Some(64)),
+            ("65601", None),
+            ("-65536", Some(0)),
+        ] {
+            assert_eq!(
+                read(&format!("{number}(>>0#ib1#>0)")).map(|read| read.subsignature),
+                subsignature,
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_length_is_positive_and_its_lowest_32_bits_and_none_of_them_never_matches() {
+        for (length, read_as) in [
+            ("4", Some((4, ByteEncoding::DecimalText))),
+            ("0x4", Some((4, ByteEncoding::DecimalText))),
+            ("4294967300", Some((4, ByteEncoding::DecimalText))),
+            ("4294967296", Some((0, ByteEncoding::NeverMatches))),
+            ("0", None),
+            ("4x", None),
+        ] {
+            assert_eq!(
+                read(&format!("0(>>0#de{length}#>0)")).map(|read| (read.length, read.encoding)),
+                read_as,
+                "{length}"
+            );
+        }
+    }
+}

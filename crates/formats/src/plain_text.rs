@@ -3,7 +3,7 @@ mod normalised_text;
 use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes;
 
-use crate::context::ModuleContext;
+use crate::context::{ModuleContext, ViewSizeBound};
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
@@ -97,18 +97,18 @@ impl<'o> PartSource<'o> for TextView<'o> {
             }
             TextView::Finished => return Ok(None),
         };
-        if context
-            .largest_text_normalised()
-            .is_some_and(|largest| object.length() > largest)
-        {
-            return self.next(context);
-        }
         let Some(piece) = context
             .text_normalised_in_pieces_of()
             .and_then(PieceLength::of_raw_bytes)
         else {
             return self.next(context);
         };
+        if context
+            .admit_a_view_bounded_by(ViewSizeBound::NormalisedText, object.length())
+            .is_err()
+        {
+            return self.next(context);
+        }
         let mut production = context.produce()?;
         let length = normalise(
             &object,

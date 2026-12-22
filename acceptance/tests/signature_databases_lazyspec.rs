@@ -883,6 +883,18 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             "own.ldb",
             "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
         ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+        ),
+        (
+            "own.ldb",
+            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+        ),
     ] {
         assert_eq!(
             names_detected_with(&directory, file, line),
@@ -890,6 +902,16 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
             "{REQUIREMENT}: {line}"
         );
     }
+
+    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+        assert_eq!(
+            names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
+            Ok(names(&["Own.Tail.UNOFFICIAL"])),
+            "{REQUIREMENT}: a switch of {value}"
+        );
+    }
+    let refused = names_detected_with(&directory, "daily.cfg", "OTHER:1").unwrap_err();
+    assert!(refused.contains("daily.cfg"), "{REQUIREMENT}: {refused}");
 }
 
 #[test]
@@ -1535,9 +1557,9 @@ fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> S
 }
 
 #[test]
-fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
- {
-    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
+fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert() {
+    const REQUIREMENT: &str =
+        "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert";
     const HOOK: &str = "local.cbc";
     let settings = std::process::Command::new(&release_binaries().unwrap().debar)
         .env_clear()
@@ -1553,7 +1575,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         assert!(
             listing
                 .lines()
-                .any(|line| line.contains(setting) && line.contains(default)),
+                .any(|line| line.starts_with(&format!("{setting} = {default} #"))),
             "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
         );
     }

@@ -162,3 +162,30 @@ fn size_condition(text: &[u8]) -> Result<SizeCondition, MalformedContainerLine> 
         size => Ok(SizeCondition::Exactly(size)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_a_number_or_a_range_and_the_largest_number_stands_for_any() {
+        let between = |lowest, highest| Ok(SizeCondition::Between { lowest, highest });
+        for (field, condition) in [
+            (&b"*"[..], Ok(SizeCondition::Any)),
+            (b"4294967295", Ok(SizeCondition::Any)),
+            (b"4294967295-9", Ok(SizeCondition::Any)),
+            (b"4294967294", Ok(SizeCondition::Exactly(4_294_967_294))),
+            (b"4294967296", Ok(SizeCondition::Exactly(0))),
+            (b"", Ok(SizeCondition::Exactly(0))),
+            (b"7", Ok(SizeCondition::Exactly(7))),
+            (b"2-9", between(Some(2), Some(9))),
+            (b"2- +9x", between(Some(2), Some(9))),
+            (b"0-9", between(None, Some(9))),
+            (b"2-0", between(Some(2), None)),
+            (b"+7", Err(MalformedContainerLine::Size)),
+            (b"2-", Err(MalformedContainerLine::Size)),
+        ] {
+            assert_eq!(size_condition(field), condition, "{}", field.escape_ascii());
+        }
+    }
+}

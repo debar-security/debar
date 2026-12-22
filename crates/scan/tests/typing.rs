@@ -54,6 +54,21 @@ fn describe(
     );
 }
 
+const MAGICS_OF_KINDS_READ_FOR_PATTERNS: [(&[u8], ObjectKind); 5] = [
+    (b"[text]", ObjectKind::Text),
+    (b"[utf-8]", ObjectKind::TextUtf8),
+    (b"[utf-16-le]", ObjectKind::TextUtf16LittleEndian),
+    (b"[utf-16-be]", ObjectKind::TextUtf16BigEndian),
+    (b"[binary]", ObjectKind::BinaryData),
+];
+
+fn describe_the_kinds_read_for_patterns(builder: &mut ImageBuilder) {
+    for (magic, kind) in MAGICS_OF_KINDS_READ_FOR_PATTERNS {
+        builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+        describe(builder, kind, rank(500), Vec::new());
+    }
+}
+
 fn image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     for (text, found) in [
@@ -79,14 +94,7 @@ fn image() -> Vec<u8> {
             .unwrap();
     }
     builder.add_type_magic(MagicTable::Files, 0, b"MZ", ObjectKind::WindowsExecutable);
-    for kind in [
-        ObjectKind::Text,
-        ObjectKind::BinaryData,
-        ObjectKind::TextUtf16BigEndian,
-        ObjectKind::TextUtf16LittleEndian,
-    ] {
-        describe(&mut builder, kind, rank(500), Vec::new());
-    }
+    describe_the_kinds_read_for_patterns(&mut builder);
     describe(
         &mut builder,
         ObjectKind::WindowsExecutable,
@@ -174,6 +182,18 @@ fn utf16_little_endian(text: &str) -> Vec<u8> {
 #[test]
 fn magic_types_an_object_before_its_bytes_are_classed() {
     assert_eq!(kind_of(b"MZ <html> text"), ObjectKind::WindowsExecutable);
+}
+
+#[test]
+fn a_magic_that_gives_a_text_or_binary_kind_leaves_the_object_read_for_patterns() {
+    for (magic, kind) in MAGICS_OF_KINDS_READ_FOR_PATTERNS {
+        assert_eq!(kind_of(&[magic, b" and more"].concat()), kind);
+        assert_eq!(
+            kind_of(&[magic, b" <html> more"].concat()),
+            ObjectKind::Html,
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]
