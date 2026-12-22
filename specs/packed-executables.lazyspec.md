@@ -31,7 +31,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 
 - Data that decodes as none of the three streams, and is not decoded as an LZMA stream, gives no unpacked object.
 - When the code at the entry point names a decompressor and nothing is unpacked, because its packed data is under 26 bytes, its room in memory is no larger than its packed data, or its data decodes as none of the three streams and as no LZMA stream it is read as below, `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
-- A 64-bit Windows executable is never unpacked.
+- A 64-bit Windows executable without UPX's pack header is never unpacked.
 - An executable whose packed data is under 26 bytes, or whose two sections' room in memory together is no larger than its packed data, is not unpacked.
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked by any packer but MEW, which the reference scanner tries before it counts them.
 - With a switch line turning UPX unpacking off, nothing is unpacked; an executable whose entry point names a decompressor and whose sections are laid out for unpacking names `upx-packed-image` as not scanned, and the scan is not wholly scanned. An executable that is not packed names nothing, whichever of UPX unpacking, section hashes and certificates its switch line turns off.
@@ -50,3 +50,13 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - Packed data under 26 bytes, or no smaller than the room in memory, is refused before that bound: a named decompressor there names `damaged-structure`, not `decoder`.
 - An executable whose entry point lies in no byte of the file is not unpacked and names no limit, even past that bound: without the code at its entry point no decompressor can be recognised, and the reference scanner unpacks none either.
 - Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.
+
+## A UPX-Packed 64-Bit Windows Executable Is Unpacked Only As Unproved Extra Content
+
+- A 64-bit Windows executable is UPX-packed when its first section with no bytes in the file and room in memory is followed by one with both, and UPX's pack header for a 64-bit Windows executable, its checksum right, lies in the 1,024 bytes from 64 bytes before that second section's data.
+- A scan does not unpack it: `not-built` is named among the limits reached, and without a detection the scan is not wholly scanned.
+- `debar comparison-report --unproved-extra-content` unpacks it as extra content, one object one level below the executable, when the packed data after the pack header decodes, by the method the pack header names, as an NRV2B, NRV2D or NRV2E stream, or as an LZMA stream with the properties its first two bytes hold.
+- The unpacked image is the executable's bytes before its program header, then the program header and section table UPX stored after the decoded data, then the decoded data from the first section's address, each section placed in the file at its address in memory and as long as its room in memory rounded up to the section alignment.
+- The calls, jumps and conditional jumps UPX's filter rewrote in the program's code hold their own targets again.
+- Data that does not decode, a stored header that is not a 64-bit program's, a filter UPX does not write for 64-bit executables, or a section outside the decoded data gives no unpacked object, and `damaged-structure` is named.
+- With a switch line turning UPX unpacking off, nothing is unpacked, `upx-packed-image` is named as not scanned, and the scan is not wholly scanned.

@@ -161,6 +161,44 @@ fn the_page_without_tags_holds_the_pages_text_and_its_links() {
 }
 
 #[test]
+fn a_link_in_a_tag_closed_by_the_last_byte_of_the_page_is_not_written_to_the_page_without_tags() {
+    const REQUIREMENT: &str = "The Page Without Tags Holds The Page's Text And Its Links";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-link-at-the-end",
+        TYPED_FROM_FIRST_BYTES,
+        &[signature("Test.Link", 3, "*", b"link.gif ")],
+    );
+    for (ending, written) in [
+        (&b"<a href=link.gif>"[..], false),
+        (b"<img src=link.gif>", false),
+        (b"<script src=link.gif>", false),
+        (b"<a href=link.gif>\n", true),
+        (b"<a href=link.gif>\n \t", true),
+        (b"<img src=link.gif> \r\n", true),
+        (b"<a href=link.gif>x", true),
+        (b"<a href=link.gif> x", true),
+        (b"<img src=link.gif>x", true),
+        (b"<img src=link.gif></html>", true),
+    ] {
+        let mut page = b"<html>text ".to_vec();
+        page.extend_from_slice(ending);
+
+        let scanned = top_level(&directory, &compiled.image, EVERY_MATCH, &page);
+
+        assert_eq!(
+            detections(&scanned),
+            if written {
+                vec!["Test.Link.UNOFFICIAL".to_owned()]
+            } else {
+                Vec::new()
+            },
+            "{REQUIREMENT}: a page ending {}",
+            String::from_utf8_lossy(ending)
+        );
+    }
+}
+
+#[test]
 fn bytes_at_or_above_0x80_reach_the_page_without_tags_as_the_supported_format_writes_them() {
     const REQUIREMENT: &str =
         "Bytes At Or Above 0x80 Reach The Page Without Tags As The Supported Format Writes Them";

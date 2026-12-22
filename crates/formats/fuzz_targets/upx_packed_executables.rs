@@ -13,7 +13,7 @@ use debar_image::{
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    ScanSettings, ScanTime, UnprovedExtraContent, scan_for_a_comparison_report, scan_with_modules,
 };
 
 #[global_allocator]
@@ -22,7 +22,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const MEMORY_BOUND_BYTES: usize = 48 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 64 * 1024;
 const SCAN_SIZE_STEP: u64 = 256 * 1024;
-const SETTINGS_BYTES: usize = 5;
+const SETTINGS_BYTES: usize = 6;
 const WINDOWS_MAGIC: &[u8] = b"MZ";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -223,6 +223,103 @@ fn wrapped(packed: &[u8], named: u8, room_steps: u8, lzma_choices: u8) -> Vec<u8
     file
 }
 
+const WIDE_METHODS: [u8; 5] = [2, 5, 8, 14, 3];
+const WIDE_FILTERS: [u8; 4] = [0, 0x49, 0x46, 0x26];
+
+fn wide_wrapped(packed_with_a_tail: &[u8], wide_choices: u8, room_steps: u8) -> Vec<u8> {
+    let split = packed_with_a_tail.len().saturating_sub(0x40);
+    let (packed, tail) = packed_with_a_tail.split_at(split);
+    let decoded_length = tail
+        .first_chunk::<4>()
+        .map_or(0, |bytes| u32::from_le_bytes(*bytes));
+    let mut pack_header = [0u8; 32];
+    put(&mut pack_header, 0, b"UPX!");
+    put(&mut pack_header, 4, &[13, 36]);
+    let method = WIDE_METHODS
+        .get(
+            usize::from(wide_choices >> 1)
+                .checked_rem(WIDE_METHODS.len())
+                .unwrap_or(0),
+        )
+        .copied()
+        .unwrap_or(2);
+    put(&mut pack_header, 6, &[method]);
+    put(&mut pack_header, 16, &decoded_length.to_le_bytes());
+    let packed_length = u32::try_from(packed.len()).unwrap_or(u32::MAX);
+    put(&mut pack_header, 20, &packed_length.to_le_bytes());
+    let filter = WIDE_FILTERS
+        .get(
+            usize::from(wide_choices >> 4)
+                .checked_rem(WIDE_FILTERS.len())
+                .unwrap_or(0),
+        )
+        .copied()
+        .unwrap_or(0);
+    put(
+        &mut pack_header,
+        28,
+        &[filter, tail.get(4).copied().unwrap_or(5)],
+    );
+    let summed: u32 = pack_header
+        .get(4..31)
+        .unwrap_or_default()
+        .iter()
+        .map(|byte| u32::from(*byte))
+        .sum();
+    put(
+        &mut pack_header,
+        31,
+        &[u8::try_from(summed.checked_rem(251).unwrap_or(0)).unwrap_or(0)],
+    );
+    let mut data = b"4.24\0".to_vec();
+    data.extend(pack_header);
+    data.extend_from_slice(packed);
+    let entry_at = data.len();
+    data.extend([0x53, 0x56, 0x57, 0x55]);
+    data.resize(data.len().next_multiple_of(0x200), 0);
+    let raw = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let room = ROOM_STEP.saturating_mul(u32::from(room_steps).saturating_add(1));
+    let packed_at = UNPACKED_AT.saturating_add(room);
+    let packed_room = raw.next_multiple_of(ROOM_STEP);
+    let mut file = vec![0u8; HEADERS_BYTES];
+    put(&mut file, 0, b"MZ");
+    put(&mut file, 0x3c, &0x80u32.to_le_bytes());
+    put(&mut file, 0x80, b"PE\0\0");
+    put(&mut file, 0x84, &0x8664u16.to_le_bytes());
+    put(&mut file, 0x86, &2u16.to_le_bytes());
+    put(&mut file, 0x94, &0xf0u16.to_le_bytes());
+    let optional: usize = 0x98;
+    put(&mut file, optional, &0x20bu16.to_le_bytes());
+    let entry_point = packed_at.saturating_add(u32::try_from(entry_at).unwrap_or(u32::MAX));
+    for (at, value) in [
+        (16usize, entry_point),
+        (32, ROOM_STEP),
+        (36, 0x200u32),
+        (56, packed_at.saturating_add(packed_room)),
+        (60, 0x400),
+        (108, 16),
+    ] {
+        put(&mut file, optional.saturating_add(at), &value.to_le_bytes());
+    }
+    for (index, (virtual_size, address, raw_size, raw_at)) in [
+        (room, UNPACKED_AT, 0u32, 0u32),
+        (packed_room, packed_at, raw, 0x400),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = optional
+            .saturating_add(0xf0)
+            .saturating_add(index.saturating_mul(40));
+        put(&mut file, at.saturating_add(8), &virtual_size.to_le_bytes());
+        put(&mut file, at.saturating_add(12), &address.to_le_bytes());
+        put(&mut file, at.saturating_add(16), &raw_size.to_le_bytes());
+        put(&mut file, at.saturating_add(20), &raw_at.to_le_bytes());
+    }
+    file.extend(data);
+    file
+}
+
 struct LzmaStubChoice {
     form: u8,
     output_length: u32,
@@ -300,8 +397,17 @@ fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
-    let [flags, file_steps, scan_steps, room_steps, lzma_choices] = *chosen;
-    let object = if flags & 1 == 1 {
+    let [
+        flags,
+        file_steps,
+        scan_steps,
+        room_steps,
+        lzma_choices,
+        wide_choices,
+    ] = *chosen;
+    let object = if wide_choices & 1 == 1 {
+        wide_wrapped(object, wide_choices, room_steps)
+    } else if flags & 1 == 1 {
         wrapped(object, flags >> 6, room_steps, lzma_choices)
     } else {
         object.to_vec()
@@ -343,6 +449,21 @@ fn fuzzed(input: &[u8]) {
         &mut bounds,
     );
     drop(report);
+    let mut bounds = Bounds {
+        deepest_level: limits.deepest_level.level(),
+        most_files: most_files
+            .saturating_add(u64::from(limits.deepest_level.level()))
+            .saturating_add(1),
+        finished: 0,
+    };
+    let unproved = scan_for_a_comparison_report(
+        &image,
+        &object.as_slice(),
+        &settings,
+        UnprovedExtraContent::Scanned,
+        &mut bounds,
+    );
+    drop(unproved);
     seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
         scan_with_modules(
             &image,
