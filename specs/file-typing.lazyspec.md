@@ -6,13 +6,14 @@
 
 # File typing
 
-The type a scan reports for a file, from the file-type database loaded with the other databases.
+The type a scan reports for a file, from the file-type databases loaded with the other databases, or from the types the signature format has by default.
 
 ## A File Is Typed From Its First Bytes As The File-Type Database Says
 
 - A file starting with a magic the database lists is reported as that magic's type; where two magics match, the one listed later wins.
 - A file with no listed magic is reported as text or as binary data, by the bytes it holds.
 - A pattern the database lists, found in the first 1,024 bytes of text or binary data, gives its type.
+- A file a listed magic types as binary data is read for those patterns too, and for the header of a tar archive.
 
 ## Every Mark In A File's First Bytes Is Weighed In The Order It Is Found
 
@@ -22,3 +23,10 @@ The type a scan reports for a file, from the file-type database loaded with the 
 ## A File Typed As Never Scanned Has No Detection
 
 - A file the database types as never scanned is reported with that type and no detection, even when a signature matches its bytes or hash.
+
+## Files Are Typed By The Signature Format's Default Types When No Database Lists A File Magic
+
+- With one signature alone in the folder, what it matches is detected inside a gzip, bzip2, xz, ZIP, 7z, tar, CPIO, cabinet, RAR, OLE2, RTF, PDF, mail and Flash file, as it is in a plain file.
+- A folder whose file-type databases list only patterns or partition magics is typed by those and the default types together.
+- A folder whose file-type databases list any file magic is typed by its databases alone.
+- The compiler says when the default types are used, and so does its account.

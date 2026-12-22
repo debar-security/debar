@@ -127,6 +127,77 @@ fn certificate_line(
     format!("{name};{trusted};{SUBJECT};{serial};{modulus};010001;1;0;0;;comment{levels}\n")
 }
 
+fn html_and_pdf_after(value: &str) -> Result<(bool, bool), DatabaseError> {
+    let line = format!("DOCUMENT:{value}\n");
+    let compiled = compile_files(&[("daily.cfg", line.as_bytes())])?;
+    let image = Image::open(&compiled.image).unwrap();
+    let features = image.engine_features().unwrap().unwrap();
+    Ok((
+        features.contains(EngineFeature::DocumentHtml),
+        features.contains(EngineFeature::DocumentPdf),
+    ))
+}
+
+#[test]
+fn a_switch_value_is_hexadecimal_after_0x_with_spaces_a_sign_or_a_second_0x_before_it() {
+    let neither = Some((false, false));
+    let html_alone = Some((true, false));
+    let both = Some((true, true));
+    for (value, on) in [
+        ("0x0", neither),
+        ("0x1", html_alone),
+        ("0x+1", html_alone),
+        ("0x 1", html_alone),
+        ("0x0x1", html_alone),
+        ("0x+0X1", html_alone),
+        ("0x1z", html_alone),
+        ("0x100000001", html_alone),
+        ("0x-1", both),
+        ("0xffffffffffffffff", both),
+        ("0x10000000000000000", both),
+        ("0x-10000000000000000", both),
+        ("0x100000000", neither),
+        ("0x0x", neither),
+        ("0x0xz", neither),
+        ("0x", None),
+        ("0xz", None),
+        ("0x+", None),
+        ("0x- 1", None),
+        ("0x+-1", None),
+        ("0X1", None),
+        ("1", None),
+        (" 0x1", None),
+    ] {
+        assert_eq!(html_and_pdf_after(value).ok(), on, "{value}");
+    }
+}
+
+#[test]
+fn a_switch_applies_only_when_each_level_it_gives_starts_with_a_digit_and_holds() {
+    let applied = Some((true, false));
+    let left_as_it_was = Some((true, true));
+    for (levels, on) in [
+        ("", applied),
+        (":1", applied),
+        (":1x", applied),
+        (":1:234", applied),
+        ("::1", applied),
+        (":4294967296", applied),
+        (":x", left_as_it_was),
+        (": 1", left_as_it_was),
+        (":+1", left_as_it_was),
+        (":1:x", left_as_it_was),
+        (":235", left_as_it_was),
+        (":1:233", left_as_it_was),
+    ] {
+        assert_eq!(
+            html_and_pdf_after(&format!("0x1{levels}")).ok(),
+            on,
+            "{levels}"
+        );
+    }
+}
+
 #[test]
 fn certificate_rules_load_with_their_fields_and_a_blank_serial_stops_later_serial_comparison() {
     let text = [

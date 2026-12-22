@@ -18,6 +18,8 @@ const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 28;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 42;
 const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
 const PATTERN_DATABASE: &str = "local.ndb";
+const FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT: &[u8] =
+    b"0:0:4d41474943:Own:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n";
 const LOGICAL_DATABASE: &str = "local.ldb";
 const ARMING_CONTENT: &[u8] = b"~}|{zyxwv";
 const ARMED_SUBSIGNATURES: u8 = 4;
@@ -232,6 +234,11 @@ fn compiled(directory: &Path, databases_written: &Databases) -> PathBuf {
     write_file(
         &databases.join(databases_written.file),
         databases_written.signatures.as_bytes(),
+    )
+    .unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        FILE_MAGIC_KEEPING_THE_DEFAULT_TYPES_OUT,
     )
     .unwrap();
     compile(&databases, directory, "matching-work")

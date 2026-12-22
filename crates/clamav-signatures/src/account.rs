@@ -46,7 +46,15 @@ impl FileAccount {
 pub struct Account {
     pub files: Vec<FileAccount>,
     pub not_databases: Vec<String>,
+    pub default_file_types: Vec<LineOutcome>,
     pub programs: Vec<ProgramAccount>,
+}
+
+impl Account {
+    #[must_use]
+    pub fn uses_the_default_file_types(&self) -> bool {
+        !self.default_file_types.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
