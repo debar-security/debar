@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T12:20:53Z",
+ "generatedAt": "2026-12-22T12:49:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1133,9 +1133,9 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
-       "harness": "pass"
+       "harness": "stale"
       }
      }
     },
@@ -1247,7 +1247,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
@@ -1271,8 +1271,8 @@
    "counts": {
     "open": 36,
     "closed14d": 1,
-    "active": 10,
-    "waiting": 3
+    "active": 9,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -1648,12 +1648,20 @@
      "url": "https://github.com/debar-security/debar/issues/795",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "t3/mail-walk-charged-for-its-lines",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 808,
+      "title": "End a mail message's walk within the scan time limit, however it is nested",
+      "url": "https://github.com/debar-security/debar/pull/808",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 672,
