@@ -195,6 +195,7 @@ impl<'o> Extraction<'_, 'o> {
                         decoded.window.clone(),
                         decoded.through_filters,
                         decoded.length,
+                        context.regenerated_reading(),
                     ),
                     decoded.layout,
                     &mut found,

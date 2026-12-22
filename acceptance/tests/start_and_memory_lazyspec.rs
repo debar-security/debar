@@ -1265,6 +1265,19 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
+const PEAK_AT_THE_DEFAULTS: u64 = 2_819_184_772;
+
+#[test]
+fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
+    const REQUIREMENT: &str =
+        "One Scan's Peak Memory At The Default Settings Is At Most 2,819,184,772 Bytes";
+    let peak = computed_peak(&[], REQUIREMENT);
+    assert!(
+        peak <= PEAK_AT_THE_DEFAULTS,
+        "{REQUIREMENT}: the defaults give a peak of {peak} bytes"
+    );
+}
+
 #[test]
 fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
@@ -1456,6 +1469,42 @@ fn pdf_of_objects_each_naming_filters() -> Vec<u8> {
     pdf
 }
 
+fn run_length_encoded(data: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for run in data.chunks(128) {
+        encoded.push(u8::try_from(run.len().saturating_sub(1)).unwrap());
+        encoded.extend_from_slice(run);
+    }
+    encoded.push(128);
+    encoded
+}
+
+fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let mut stream = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        stream = run_length_encoded(&stream);
+    }
+    let mut stream: Vec<u8> = stream
+        .iter()
+        .flat_map(|byte| format!("{byte:02X}").into_bytes())
+        .collect();
+    stream.push(b'>');
+    let filters = format!("/AHx{}/JPXDecode", "/RL".repeat(62));
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=streams {
+        writeln!(
+            pdf,
+            "{number} 0 obj<</Type/ObjStm/N 1/First 4/Length {}/Filter[{filters}]>>stream",
+            stream.len()
+        )
+        .unwrap();
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream endobj\n");
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
 fn pdf_stream_behind_flate_filters() -> Vec<u8> {
     let mut state = 7u32;
     let mut stream: Vec<u8> = (0..1 << 20)
@@ -1586,6 +1635,11 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "a PDF stream behind 64 Flate filters",
             "filters.pdf",
             pdf_stream_behind_flate_filters(),
+        ),
+        (
+            "a PDF of 10,000 object streams through 64 filters, decoded again",
+            "streams.pdf",
+            pdf_of_object_streams_decoded_again(10_000),
         ),
         (
             "a CAB of 65,535 folders and files",
