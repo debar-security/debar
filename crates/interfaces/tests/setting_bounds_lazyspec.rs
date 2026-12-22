@@ -374,7 +374,7 @@ const IN_SCRIPTS: &str = "Test.InScripts";
 #[test]
 fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
     const REQUIREMENT: &str =
-        "memory.picture Bounds The Memory Held To Normalise A Web Page's Script";
+        "memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script";
     let mut builder = builder_typing(b"<html>", ObjectKind::Html);
     describe(&mut builder, ObjectKind::Html, vec![RAW]);
     describe(&mut builder, ObjectKind::Text, vec![RAW]);
@@ -385,14 +385,14 @@ fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
     let large = format!("<script>{}</script>", "a;".repeat(64 * 1024));
     let page = format!("<html>ALPHA <b>BETA</b>{large}{small}");
     let page_alone = format!("<html>ALPHA <b>BETA</b>{small}");
-    let setting = "memory.picture";
+    let setting = "memory.picture-or-script";
 
     for (object, value, wanted) in [
         (&page, "64MiB", expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[])),
         (
             &page,
             "1MiB",
-            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[Limit::PictureMemory]),
+            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[Limit::ScriptMemory]),
         ),
         (
             &page_alone,
@@ -402,7 +402,7 @@ fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
         (
             &page_alone,
             "0B",
-            expected(&[WITHOUT_TAGS], &[Limit::PictureMemory]),
+            expected(&[WITHOUT_TAGS], &[Limit::ScriptMemory]),
         ),
     ] {
         assert_eq!(

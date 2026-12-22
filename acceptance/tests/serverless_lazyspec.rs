@@ -29,7 +29,7 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     "--limits.files=1000",
     "--limits.extra-files=1000",
     "--limits.solid-blocks-kept=128MiB",
-    "--memory.picture=64MiB",
+    "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
 ];
 

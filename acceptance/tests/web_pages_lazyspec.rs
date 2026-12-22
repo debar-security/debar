@@ -9,8 +9,8 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
-    release_binaries, scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    native_scan_within_memory, release_binaries, scratch_directory, write_file,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -22,6 +22,7 @@ const FIRST_MATCH: &[&str] = &[];
 const LARGEST_PAGE_NORMALISED: usize = 40 * 1024 * 1024;
 const LARGEST_PAGE_WITHOUT_TAGS: usize = 8 * 1024 * 1024;
 const LARGEST_FILE: usize = 100 * 1024 * 1024;
+const MOST_KIBIBYTES: u64 = 512 * 1024;
 
 fn signature(name: &str, target: u8, offset: &str, bytes: &[u8]) -> String {
     format!("{name}:{target}:{offset}:{}\n", lowercase_hex(bytes))
@@ -336,7 +337,9 @@ fn a_page_of_any_size_the_file_size_admits_is_matched_through_every_view() {
         ] {
             let input = directory.join("page");
             write_file(&input, &page_ending(length, ending)).unwrap();
-            let result = native_scan(&compiled.image, settings, &input).unwrap();
+            let result =
+                native_scan_within_memory(MOST_KIBIBYTES, &compiled.image, settings, &input)
+                    .unwrap();
             assert_eq!(result["verdict"], verdict, "{REQUIREMENT}: {result}");
             assert_eq!(
                 names_detected(&result),

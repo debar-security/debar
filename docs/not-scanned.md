@@ -80,10 +80,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-13.
 
-## PNG pictures whose decoder needs more than memory.picture leaves
+## PNG pictures whose decoder needs more than memory.picture-or-script leaves
 
-- **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
-- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
+- **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture-or-script` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
+- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture-or-script` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture-or-script` decodes it.
 - **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
 - **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
 
@@ -108,10 +108,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. These objects' own bytes hold the files they contain, so an archive that does not end the object may be one of those files, already scanned as an object of its own; naming each would report every tar or ZIP holding a RAR file as not wholly scanned. A RAR 1.5 to 4.x end block is optional, and without one nothing shows that the archive ends the object rather than lying inside one of its files. An object found at an offset is searched for RAR archives as part of the object it was found in.
 - **Status**: Not planned. Decided 2026-12-16 ([#367](https://github.com/debar-security/debar/issues/367)).
 
-## Scripts of a web page too large to normalise within memory.picture
+## Scripts of a web page too large to normalise within memory.picture-or-script
 
-- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture` to make: at the default of 2 GiB, a script of more than about 70 MiB of minified code, or of about 20 MiB built to need the most.
-- **What Debar does instead**: The page is matched through its other views, its other scripts among them, and the script as it is written is matched in the page without comments. With nothing detected, the file is reported not wholly scanned, naming `memory.picture` (`specs/setting-bounds.lazyspec.md`, "memory.picture Bounds The Memory Held To Normalise A Web Page's Script").
+- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture-or-script` to make: at the default of 2 GiB, a script of more than about 70 MiB of minified code, or of about 20 MiB built to need the most.
+- **What Debar does instead**: The page is matched through its other views, its other scripts among them, and the script as it is written is matched in the page without comments. With nothing detected, the file is reported not wholly scanned, with a `not-scanned` finding of `limit` `script` and `setting` `memory.picture-or-script` (`specs/setting-bounds.lazyspec.md`, "memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script").
 - **Why**: A script is held whole while it is normalised, since a name's number depends on where it was declared. Without a bound, a hostile page would take more memory than a scan is promised.
 - **Status**: Not scanned past the setting; a setting decides it.
 

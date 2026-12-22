@@ -1187,7 +1187,7 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
     ("memory.regenerated-reading", "0B"),
     ("memory.signature-trust", "0B"),
     ("memory.program-state", "0B"),
-    ("memory.picture", "0B"),
+    ("memory.picture-or-script", "0B"),
     ("limits.extra-size", "0B"),
     ("limits.program-buffers", "0B"),
 ];
@@ -1318,7 +1318,7 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     for unbounded in [
         "memory.produced-bytes",
         "memory.waiting-candidates",
-        "memory.picture",
+        "memory.picture-or-script",
         "memory.matching-state",
     ] {
         let effective = debar::EffectiveSettings::from_given(&debar::GivenSettings {

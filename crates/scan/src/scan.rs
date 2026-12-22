@@ -523,6 +523,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => false,
     }
 }
@@ -2951,7 +2952,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             WhyNoFingerprint::BeyondTheReferenceBound | WhyNoFingerprint::VariantNotRead => {
                 self.record_a_picture_without_fingerprint(NotScannedCause::Unsupported);
             }
-            WhyNoFingerprint::MemoryLimit => return self.limit_reached(Limit::PictureMemory),
+            WhyNoFingerprint::MemoryLimit => {
+                return self.limit_reached(Limit::PictureMemory);
+            }
         }
         Ok(Flow::Continue)
     }
@@ -4486,6 +4489,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => None,
     }
 }
@@ -4543,6 +4547,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => true,
     }
 }
@@ -4569,6 +4574,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
+        | Limit::ScriptMemory
         | Limit::LargestEmbeddedExecutable => true,
         Limit::ScanTime
         | Limit::LargestFile

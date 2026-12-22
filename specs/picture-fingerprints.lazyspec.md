@@ -53,18 +53,18 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 
 - With no picture fingerprint subsignature loaded, a damaged PNG leaves its file `clean`, with no `not-scanned` finding.
 
-## A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named
+## A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named
 
-- A picture whose decoding needs more memory than `memory.picture` allows gets no fingerprint, and its file is `incomplete`, naming `memory.picture` among the limits reached.
+- A picture whose decoding needs more memory than `memory.picture-or-script` allows gets no fingerprint, and its file is `incomplete`, naming `memory.picture-or-script` among the limits reached.
 
 ## A Streamed Picture Holds Memory For Its Width, Not Its Height
 
-- A PNG that is not interlaced, a BMP not coded in runs, or a TIFF of many strips, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
+- A PNG that is not interlaced, a BMP not coded in runs, or a TIFF of many strips, is fingerprinted within a `memory.picture-or-script` far smaller than its decoded picture, however many rows it has.
 - An interlaced PNG, a BMP coded in runs, or a TIFF in one strip, of the same size is not, since all its rows are held.
 
 ## A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture
 
-- A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
+- A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture-or-script` far smaller than its decoded picture, however many rows it has.
 - A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size is not, since its whole picture and every component's coefficients are held.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left

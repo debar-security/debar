@@ -134,7 +134,7 @@ fn a_script_is_left_out(
         left_out |= pulling
             .into_refusals()
             .iter()
-            .any(|reached| matches!(reached, Reached::Silently(Limit::PictureMemory)));
+            .any(|reached| matches!(reached, Reached::Silently(Limit::ScriptMemory)));
         match output {
             Some(ModuleOutput::Part(_)) => last_part = Some(PartOutcome::Scanned),
             Some(_) => {}

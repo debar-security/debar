@@ -310,7 +310,7 @@ fn kept_first_view(
         context.reached_silently(Limit::MostDecodedScriptBytes);
     }
     if produced.a_script_was_left_out_for_its_memory {
-        context.reached_silently(Limit::PictureMemory);
+        context.reached_silently(Limit::ScriptMemory);
     }
     let kept = admitted(production.finished(), produced.length, context);
     let [without_tags, scripts] = produced.later.map(|later| LaterView {

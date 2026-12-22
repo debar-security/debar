@@ -218,11 +218,11 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
 - Its default is 2 GiB, whatever `limits.scan-size` is; it takes `unbounded`.
 
-## memory.picture Bounds The Memory Held To Normalise A Web Page's Script
+## memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script
 
-- A script that needs more memory than `memory.picture` to be normalised is left out of the page's scripts; the page's other views and its other scripts are still matched.
-- `picture` is then named among the limits reached and the scan is not wholly scanned.
-- One scan never holds memory for a picture and for a script at once, so its peak counts `memory.picture` once.
+- A script that needs more memory than `memory.picture-or-script` to be normalised is left out of the page's scripts; the page's other views and its other scripts are still matched.
+- `script` is then named among the limits reached and the scan is not wholly scanned.
+- One scan never holds memory for a picture and for a script at once, so its peak counts `memory.picture-or-script` once.
 
 ## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 

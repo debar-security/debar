@@ -313,6 +313,8 @@ fn least_memory_admitting(bytes: &[u8]) -> u64 {
 fn a_grey_baseline_jpeg_at_the_largest_side_fingerprinted_is_admitted_in_under_four_mebibytes() {
     let bytes = jpegs::grey(23_000, 23_000).headers_only();
     let least = least_memory_admitting(&bytes);
-    println!("least memory.picture admitting the large grey baseline JPEG: {least} bytes");
+    println!(
+        "least memory.picture-or-script admitting the large grey baseline JPEG: {least} bytes"
+    );
     assert!(least < 4 << 20, "{least}");
 }

@@ -218,7 +218,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
-            | SettingId::PictureMemory
+            | SettingId::PictureOrScript
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::MatchingState
@@ -326,7 +326,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
-            | SettingId::PictureMemory
+            | SettingId::PictureOrScript
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::MatchingState
@@ -494,7 +494,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
-            | SettingId::PictureMemory
+            | SettingId::PictureOrScript
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::MatchingState
@@ -1630,7 +1630,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 limits.most_program_buffer_bytes = most;
             }
         }
-        (SettingId::PictureMemory, Value::Amount(amount)) => {
+        (SettingId::PictureOrScript, Value::Amount(amount)) => {
             limits.largest_picture = amount.limit();
             limits.most_held_for_a_script = amount.limit();
         }
@@ -1714,7 +1714,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
-            | SettingId::PictureMemory
+            | SettingId::PictureOrScript
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::MatchingState,

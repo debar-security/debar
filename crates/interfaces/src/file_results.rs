@@ -649,7 +649,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
-        Limit::PictureMemory => SettingId::PictureMemory,
+        Limit::PictureMemory | Limit::ScriptMemory => SettingId::PictureOrScript,
         Limit::LargestEmbeddedExecutable => SettingId::EmbeddedExecutableSize,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression

@@ -62,7 +62,7 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - `memory.regenerated-reading` (40 MiB);
   - `memory.signature-trust`;
   - `memory.program-state`;
-  - `memory.picture` (2 GiB);
+  - `memory.picture-or-script` (2 GiB);
   - `limits.extra-size` (4 MiB).
 - **Bookkeeping, per unit of a setting:**
   - 16 bytes for each 128 KiB chunk one scan can keep;
@@ -81,8 +81,8 @@ The biggest terms at the defaults, from `debar settings --describe`:
 | Change from the defaults | Peak memory | Change |
 | --- | --- | --- |
 | none | 2,819,186,820 | |
-| `memory.picture=64MiB` | 738,812,036 | −2,080,374,784 (exactly the 2 GiB − 64 MiB lowered) |
-| `limits.depth=8` (from 16), with `memory.picture=64MiB` and the upload limits below | 584,046,980 | −154,335,232, that is 19,291,904 a level |
+| `memory.picture-or-script=64MiB` | 738,812,036 | −2,080,374,784 (exactly the 2 GiB − 64 MiB lowered) |
+| `limits.depth=8` (from 16), with `memory.picture-or-script=64MiB` and the upload limits below | 584,046,980 | −154,335,232, that is 19,291,904 a level |
 | the serverless profile (below) | 521,885,060 | |
 | `memory.produced-bytes=10GiB` | 13,539,827,844 | the spill is then 0 bytes: everything is held in memory |
 
@@ -138,7 +138,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.files`** stops a scan once it has acted on that many objects.
 - **`limits.scan-time`** stops a scan that has spent its time.
 - **`limits.solid-blocks-kept`** stops a solid folder that does not fit.
-- **`memory.picture`** leaves an oversized picture without a fingerprint, and an oversized script out of its web page's views.
+- **`memory.picture-or-script`** leaves an oversized picture without a fingerprint, and an oversized script out of its web page's views.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.
 
 ## Worst case by input size
@@ -153,7 +153,7 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 | 100 MB | 2,819,186,820 / 4,092,788,736 | not scanned, `limits.file-size` named |
 | `limits.file-size` (defaults 100 MiB, serverless 50 MiB) | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 |
 
-The serverless profile is `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.files=1000`, `limits.extra-files=1000`, `limits.solid-blocks-kept=128MiB`, `memory.picture=64MiB` and `memory.type-finds=16384`, the settings [serverless.md](./serverless.md) gives.
+The serverless profile is `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.files=1000`, `limits.extra-files=1000`, `limits.solid-blocks-kept=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`, the settings [serverless.md](./serverless.md) gives.
 
 ## Sizing for your uploads
 
@@ -162,19 +162,19 @@ Take a site that accepts uploads up to 10 MiB, archives included, and assumes th
 - **`limits.scan-size` = U × r**: everything decoded from one upload that is scanned.
 - **`limits.file-size` = U × r**: the largest single decoded object scanned whole, such as one member. Set it to U instead to save disk, but a member decoding to more than U is then not scanned whole.
 - **`limits.solid-blocks-kept` = U × r**: a solid archive folder is at most what the upload decodes to.
-- **`memory.picture`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts of more than about 2 MiB inside a web page unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
+- **`memory.picture-or-script`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts of more than about 2 MiB inside a web page unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
 
 From `debar settings --describe` (memory / temporary space, in bytes):
 
-| Upload cap U | All three limits at U × 10 | `scan-size` and `solid-blocks-kept` at U × 10, `file-size` at U, `memory.picture=64MiB` |
+| Upload cap U | All three limits at U × 10 | `scan-size` and `solid-blocks-kept` at U × 10, `file-size` at U, `memory.picture-or-script=64MiB` |
 | --- | --- | --- |
 | 1 MiB | 2,818,722,436 / 269,484,032 | 738,337,284 / 185,270,272 |
 | 10 MiB | 2,818,860,676 / 1,414,791,168 | 738,382,212 / 555,810,816 |
 | 50 MiB | 2,819,475,076 / 6,467,616,768 | 738,581,892 / 2,189,557,760 |
 | 100 MiB | 2,820,243,076 / 12,783,648,768 | 738,831,492 / 4,244,373,504 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,485,892 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,046,980, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture-or-script=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,485,892 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,046,980, at the cost of nesting deeper than 8 levels.
 
-`limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
+`limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 
 Several scans at once multiply these figures by the number of scans running at once, at most `threads.scans` (`auto` is the cores the process may use). At `auto`, `memory.budget` holds the scans' memory within 7/8 of what the process may use, and each scan's `spill.space` is an equal share of 7/8 of the free space in `spill.directory`, so more scans at once give each a smaller share, never more than the worst case. Set either to a size and nothing fits them to the machine: `spill.directory` then needs `threads.scans` times `spill.space`, and the memory is what `memory.budget` allows.
