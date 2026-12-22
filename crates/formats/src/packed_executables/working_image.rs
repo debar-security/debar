@@ -78,14 +78,6 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         else {
             return Ok(Loading::OutsideTheImage);
         };
-        let past_the_object = u64::try_from(length)
-            .ok()
-            .and_then(|length| offset.checked_add(length))
-            .is_none_or(|object_end| object_end > self.meter.length());
-        if past_the_object {
-            let place = self.bytes.get_mut(at..end).unwrap_or_default();
-            return self.meter.read_at(offset, place).map(|()| Loading::Loaded);
-        }
         let mut loaded = at;
         let mut read_at = offset;
         while loaded < end {
@@ -113,6 +105,22 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             self.charge(u64::try_from(piece_end.checked_sub(copied)?).ok()?)?;
             copy.extend_from_slice(self.bytes.get(copied..piece_end)?);
             copied = piece_end;
+        }
+        Some(())
+    }
+
+    pub fn copied_from(&mut self, source: &[u8], at: usize) -> Option<()> {
+        if at.checked_add(source.len())? > self.bytes.len() {
+            return None;
+        }
+        let mut copied_to = at;
+        for piece in source.chunks(COPIED_BETWEEN_CHARGES) {
+            self.charge(u64::try_from(piece.len()).ok()?)?;
+            let piece_end = copied_to.checked_add(piece.len())?;
+            self.bytes
+                .get_mut(copied_to..piece_end)?
+                .copy_from_slice(piece);
+            copied_to = piece_end;
         }
         Some(())
     }
@@ -372,5 +380,52 @@ mod tests {
         image.bytes_mut().get_mut(..1).unwrap().fill(LOADED);
         assert!(image.copy_forward(0, 1, IMAGE_BYTES).is_none());
         assert!(untouched_at_the_end(&image));
+    }
+
+    const LARGE_OBJECT_BYTES: usize = 8 << 20;
+    const LARGE_WORK_ALLOWED_UNITS: u64 = 4_096;
+    const UNITS_FOR_A_DECODED_PIECE: u64 = 256;
+    const UNITS_FOR_A_READ_PIECE: u64 = 64;
+
+    #[test]
+    fn loading_past_the_end_of_the_object_stops_within_one_piece_of_its_allowance() {
+        let object = Object::held(
+            vec![LOADED; LARGE_OBJECT_BYTES],
+            WorkMeter::allowing(LARGE_WORK_ALLOWED_UNITS),
+        );
+        let mut image = WorkingImage::zeroed(LARGE_OBJECT_BYTES + 1, &object);
+        let loading = image.loaded_from_the_object(0, 0, LARGE_OBJECT_BYTES + 1);
+        assert!(!matches!(loading, Ok(Loading::Loaded)));
+        let unspent = LARGE_WORK_ALLOWED_UNITS - object.work().spent();
+        assert!(
+            unspent < UNITS_FOR_A_DECODED_PIECE + UNITS_FOR_A_READ_PIECE,
+            "{unspent} units left unspent"
+        );
+    }
+
+    #[test]
+    fn copying_in_stops_within_one_piece_of_its_allowance() {
+        let object = Object::held(Vec::new(), WorkMeter::allowing(LARGE_WORK_ALLOWED_UNITS));
+        let mut image = WorkingImage::zeroed(LARGE_OBJECT_BYTES, &object);
+        let source = vec![LOADED; LARGE_OBJECT_BYTES];
+        assert!(image.copied_from(&source, 0).is_none());
+        assert!(untouched_at_the_end(&image));
+        let unspent = LARGE_WORK_ALLOWED_UNITS - object.work().spent();
+        assert!(
+            unspent < UNITS_FOR_A_DECODED_PIECE,
+            "{unspent} units left unspent"
+        );
+    }
+
+    #[test]
+    fn copying_in_copies_every_byte() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut image = WorkingImage::zeroed(IMAGE_BYTES * 3, &object);
+        let source: Vec<u8> = (0..=u8::MAX).cycle().take(IMAGE_BYTES * 2 + 1).collect();
+        assert!(image.copied_from(&source, 1).is_some());
+        assert_eq!(
+            image.bytes().get(1..=source.len()).unwrap(),
+            source.as_slice()
+        );
     }
 }
