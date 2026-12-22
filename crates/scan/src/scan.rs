@@ -3,9 +3,9 @@ use debar_formats::{
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged,
-    Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
     fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
     recognised_picture, run_program_charged, starts_with_an_arj_main_header,
@@ -38,8 +38,8 @@ use crate::archives_ending_the_object::{
 };
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
-    ArchivesSought, CarriedStretch, EmbeddedObjectFound, OwnBytesSearch, PartSearched,
-    stretches_of, where_the_carrier_holds,
+    ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
+    ScannedInAPart, stretches_of, where_the_carrier_holds,
 };
 use crate::evidence::{
     Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, HeldAlert, Repeats,
@@ -47,7 +47,7 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Embedding, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -428,7 +428,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded) => Self::NotAny,
+            (_, Arrival::Embedded(_)) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -453,10 +453,11 @@ enum TableExamination {
 }
 
 impl Child {
-    const fn of_part(self) -> Option<PartOutcome> {
+    const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
             Self::Scanned => Some(PartOutcome::Scanned),
-            Self::Trusted => Some(PartOutcome::Trusted),
+            Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
+            Self::Trusted => Some(PartOutcome::TrustedAlone),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
@@ -465,6 +466,7 @@ impl Child {
     }
 }
 
+const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -645,7 +647,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
-    last_part_scanned: Option<PartSearched>,
+    last_part_scanned: Option<LastPart<'o>>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -908,9 +910,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
-            Some(PartSearched {
-                search,
-                objects_found: popped.objects_its_search_found,
+            Some(LastPart {
+                searched: PartSearched {
+                    search,
+                    objects_found: popped.objects_its_search_found,
+                },
+                scanned_in_it: ScannedInAPart {
+                    members: popped.members_scanned_where_they_start,
+                    part: popped.bytes,
+                },
             })
         });
         Ok(match flow? {
@@ -1318,7 +1326,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 } else {
                     self.part_scanned_or_contained(part)?
                 };
-                run.last_part = child.of_part();
+                run.last_part = child.of_part_in(self.current());
                 if child == Child::Aborted {
                     Flow::Abort
                 } else {
@@ -1331,6 +1339,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
             Ok(Some(ModuleOutput::SwitchedOff(unopened))) => {
                 self.note_content_a_switch_leaves_unopened(unopened);
+                Flow::Continue
+            }
+            Ok(Some(ModuleOutput::MemberHandedOnFrom { starts_at })) => {
+                self.note_a_member_scanned_where_it_starts(starts_at);
                 Flow::Continue
             }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
@@ -1376,7 +1388,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
-            | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
+            | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
+            | ModuleOutput::MemberHandedOnFrom { .. } => false,
         }
     }
 
@@ -1469,7 +1482,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::SwitchedOff(_)
-                    | ModuleOutput::ExecutableSections(_) => break,
+                    | ModuleOutput::ExecutableSections(_)
+                    | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
             }
             scan.end_signature_trusts_work();
@@ -1785,7 +1799,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
-                found_inside_another: self.current().arrival == Arrival::Embedded,
+                found_inside_another: matches!(self.current().arrival, Arrival::Embedded(_)),
                 facts_wanted: self.settings.facts == Facts::Gathered
                     || self.examining_a_certificate_table,
                 records_wanted: self.content_left_unscanned_matters(),
@@ -1968,11 +1982,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         let carried = windows_a_child_carries(&part);
         self.last_part_scanned = None;
-        let child = self.part_scanned(part)?;
-        if child == Child::Scanned
-            && let Some(searched) = self.last_part_scanned.take()
+        let child = self.part_scanned(part);
+        let last_part = self.last_part_scanned.take();
+        let child = child?;
+        if matches!(child, Child::Scanned | Child::Trusted)
+            && let Some(LastPart {
+                searched,
+                scanned_in_it,
+            }) = last_part
         {
-            match self.carried_by_a_part(&carried, &searched) {
+            let noted = self
+                .note_the_fragments_of(scanned_in_it)
+                .and_then(|()| match child {
+                    Child::Scanned => self.carried_by_a_part(&carried, &searched),
+                    Child::Trusted
+                    | Child::Refused(_)
+                    | Child::Queued
+                    | Child::FailedOnItsOwn
+                    | Child::Aborted => Ok(()),
+                });
+            match noted {
                 Ok(()) => {}
                 Err(InputError::WorkSpent) => {
                     if self.limit_reached(Limit::ScanTime)? == Flow::Abort {
@@ -1983,6 +2012,47 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(child)
+    }
+
+    fn note_a_member_scanned_where_it_starts(&mut self, starts_at: u64) {
+        self.current_mut()
+            .members_scanned_where_they_start
+            .push(starts_at);
+    }
+
+    fn note_the_fragments_of(&mut self, scanned: ScannedInAPart<'o>) -> Result<(), InputError> {
+        let ScannedInAPart { mut members, part } = scanned;
+        if members.is_empty() {
+            return Ok(());
+        }
+        members.sort_unstable();
+        members.dedup();
+        let apart = ReadApart {
+            work: self.work_beyond_the_reference(),
+            memory: BoundedMemory::sharing(
+                &self.held_beyond_the_reference,
+                self.settings.limits.extra_content.most_bytes_held,
+            ),
+        };
+        match part.fragments_in_its_container(&members, &apart) {
+            Ok(fragments) => {
+                self.current_mut()
+                    .fragments_of_what_its_parts_scanned
+                    .extend(fragments);
+                Ok(())
+            }
+            Err(InputError::WorkSpent) => Ok(()),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn embedding_of(&self, find: &EmbeddedFind) -> Embedding {
+        let fragments = &self.current().fragments_of_what_its_parts_scanned;
+        if find.scanned_as == FOUND_AS_ONE_MEMBER && fragments.contains(&find.starts_at) {
+            Embedding::FragmentOfAMemberAPartScanned
+        } else {
+            Embedding::ObjectOfItsOwn
+        }
     }
 
     fn carried_by_a_part(
@@ -3159,12 +3229,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Child::Scanned);
         }
         let child = FoundChild {
-            arrival: Arrival::Embedded,
+            arrival: Arrival::Embedded(self.embedding_of(&find)),
             kind: Some(kind),
             bytes,
             held: None,
         };
-        self.found_child(found_by, child)
+        let outcome = self.found_child(found_by, child)?;
+        if kind == FOUND_AS_ONE_MEMBER
+            && matches!(outcome, Child::Scanned | Child::Trusted | Child::Queued)
+        {
+            self.note_a_member_scanned_where_it_starts(find.starts_at);
+        }
+        Ok(outcome)
     }
 
     fn within_its_proved_extent(
@@ -3984,6 +4060,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool, found_by: FoundBy) {
         if self.stopped_and_not_out_of_time(limit) {
+            return;
+        }
+        if limit == Limit::DamagedStructure && self.layers.current_is_a_fragment() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
             return;
         }
         let limit = if declined_trust_only {

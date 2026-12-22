@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::ChargedRoom;
-use crate::object::Regenerable;
+use crate::object::{ReadApart, Regenerable};
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::pulled::Reading;
@@ -106,6 +106,37 @@ impl Regenerable for ChainedStream<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         0
+    }
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
+        let Some(sectors) = self
+            .sectors
+            .read_beyond_the_reference(apart.work.clone(), &apart.memory)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut starts = sorted_starts.iter().copied().peekable();
+        let mut units = Cursor::reading(&sectors, self.chain, self.length);
+        let mut fragments = Vec::new();
+        let mut broken_off = 0usize;
+        let mut goes_on_at = None;
+        while let Some(unit) = units.next_unit(&sectors)? {
+            if goes_on_at != Some(unit.span.offset) {
+                broken_off = fragments.len();
+            }
+            goes_on_at = unit.span.offset.checked_add(unit.taken);
+            let unit_end = unit.stream_offset.saturating_add(unit.taken);
+            while let Some(start) = starts.next_if(|start| *start < unit_end) {
+                let within = start.saturating_sub(unit.stream_offset);
+                fragments.push(unit.span.offset.saturating_add(within));
+            }
+        }
+        fragments.truncate(broken_off);
+        Ok(fragments)
     }
 
     fn waits_holding_only_its_place(&self) -> bool {
@@ -430,6 +461,75 @@ mod tests {
         assert_eq!(first.len(), STREAM_SECTORS * SECTOR_BYTES);
         assert_eq!(first[..SECTOR_BYTES], [1u8; SECTOR_BYTES]);
         assert_eq!(again, first);
+    }
+
+    fn fragments_in(document: Vec<u8>, starts: &[u64]) -> Vec<u64> {
+        let memory = BoundedMemory::bounded_by(None);
+        let document = Object::held(document, WorkMeter::unlimited());
+        let chain = StreamChain {
+            start: 1,
+            declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
+        };
+        let sectors = Rc::new(Sectors::new(document, geometry(), &memory));
+        ChainedStream::measured(sectors, chain)
+            .unwrap()
+            .unwrap()
+            .fragments_in_its_container(
+                starts,
+                &ReadApart {
+                    work: WorkMeter::unlimited(),
+                    memory: BoundedMemory::bounded_by(None),
+                },
+            )
+            .unwrap()
+    }
+
+    fn document_whose_chain_goes_on_backwards_after_four_sectors() -> Vec<u8> {
+        let mut document = document();
+        for (sector, next) in [(4usize, 8u32), (8, 7), (7, 6), (6, 5), (5, END_OF_CHAIN)] {
+            let at = SECTOR_BYTES + sector * 4;
+            document[at..at + 4].copy_from_slice(&next.to_le_bytes());
+        }
+        document
+    }
+
+    #[test]
+    fn only_what_starts_before_a_streams_last_break_is_a_fragment_in_its_document() {
+        let starts = [0, 700, 2048, 3583, 3584, 4000];
+
+        assert_eq!(fragments_in(document(), &starts), []);
+        assert_eq!(
+            fragments_in(
+                document_whose_chain_goes_on_backwards_after_four_sectors(),
+                &starts
+            ),
+            [1024, 1724, 4608, 4095]
+        );
+    }
+
+    #[test]
+    fn finding_a_streams_fragments_takes_nothing_from_its_document_or_its_work() {
+        let work = WorkMeter::unlimited();
+        let memory = BoundedMemory::bounded_by(Some(one_streams_charge()));
+        let document = Object::held(
+            document_whose_chain_goes_on_backwards_after_four_sectors(),
+            work.clone(),
+        );
+        let sectors = Rc::new(Sectors::new(document, geometry(), &memory));
+        let stream = ChainedStream::measured(sectors, whole_chain())
+            .unwrap()
+            .unwrap();
+        let (spent, held) = (work.spent(), memory.held());
+        let apart = ReadApart {
+            work: WorkMeter::unlimited(),
+            memory: BoundedMemory::bounded_by(None),
+        };
+
+        let fragments = stream.fragments_in_its_container(&[0], &apart).unwrap();
+
+        assert_eq!(fragments, [1024]);
+        assert_eq!((work.spent(), memory.held()), (spent, held));
+        assert!(apart.work.spent() > 0);
     }
 
     fn read_remembering_within(memory: &BoundedMemory) -> Vec<u8> {

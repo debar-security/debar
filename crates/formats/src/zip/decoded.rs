@@ -22,12 +22,16 @@ pub enum Method {
     Deflate,
     Deflate64,
     Bzip2,
-    Implode(ImplodedShape),
+    Implode {
+        shape: ImplodedShape,
+        declared_size: u64,
+    },
 }
 
 pub enum Decoded {
     Failed,
-    Kept { length: u64 },
+    CutShort { length: u64 },
+    Whole { length: u64 },
 }
 
 pub fn decode(
@@ -80,7 +84,12 @@ pub fn decode(
             (stream.produced, Extent::Whole)
         }
     };
-    Ok((Decoded::Kept { length }, extent))
+    let decoded = if stream.cut_short {
+        Decoded::CutShort { length }
+    } else {
+        Decoded::Whole { length }
+    };
+    Ok((decoded, extent))
 }
 
 struct Stream<'o> {
@@ -88,6 +97,7 @@ struct Stream<'o> {
     produced: u64,
     most_produced: u64,
     ended: bool,
+    cut_short: bool,
     failed: bool,
     work: WorkMeter,
 }
@@ -106,13 +116,17 @@ impl<'o> Stream<'o> {
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
             Method::Deflate64 => Decoder::Deflate64(Box::new(Deflate64::new(compressed))),
             Method::Bzip2 => Decoder::Bzip2(Box::new(Bzip2::new(compressed))),
-            Method::Implode(shape) => Decoder::Implode(Box::new(Imploded::new(compressed, shape))),
+            Method::Implode {
+                shape,
+                declared_size,
+            } => Decoder::Implode(Box::new(Imploded::new(compressed, shape, declared_size))),
         };
         Self {
             decoder,
             produced: 0,
             most_produced,
             ended: false,
+            cut_short: false,
             failed: false,
             work,
         }
@@ -144,6 +158,10 @@ impl<'o> Stream<'o> {
             match filled.decoding {
                 Decoding::Going => {}
                 Decoding::Ended => self.ended = true,
+                Decoding::CutShort => {
+                    self.ended = true;
+                    self.cut_short = true;
+                }
                 Decoding::Failed => {
                     self.ended = true;
                     self.failed = true;
@@ -175,7 +193,7 @@ impl<'o> Deflate<'o> {
         if input.is_empty() && !self.decoder.holds_output() {
             return Ok(Filled {
                 written: 0,
-                decoding: Decoding::Ended,
+                decoding: Decoding::CutShort,
             });
         }
         let in_before = self.decoder.total_in();
@@ -188,7 +206,8 @@ impl<'o> Deflate<'o> {
         let written = usize::try_from(made).unwrap_or(usize::MAX);
         let decoding = match outcome {
             Inflated::Progressed => Decoding::Going,
-            Inflated::Ended | Inflated::Stalled => Decoding::Ended,
+            Inflated::Ended => Decoding::Ended,
+            Inflated::Stalled => Decoding::CutShort,
             Inflated::Corrupt => Decoding::Failed,
             Inflated::WorkSpent => return Err(InputError::WorkSpent),
         };
@@ -266,7 +285,7 @@ mod tests {
             decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
 
         assert!(
-            matches!(decoded, Decoded::Kept { length } if length == u64::try_from(DECODED_BYTES).unwrap())
+            matches!(decoded, Decoded::Whole { length } if length == u64::try_from(DECODED_BYTES).unwrap())
         );
         assert_eq!(extent, Extent::Whole);
         assert_eq!(production.length(), ROOM);

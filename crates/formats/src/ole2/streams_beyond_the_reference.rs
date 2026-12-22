@@ -14,7 +14,7 @@ use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams::{
     COMPRESSED_STREAM_MARK_AT, carries_the_compressed_stream_mark, child_found_by,
 };
-use crate::ole2::zlib_stream::{Inflation, inflate};
+use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
 
 pub struct StreamsBeyondTheReference<'o> {
     sectors: Rc<Sectors<'o>>,
@@ -118,16 +118,25 @@ impl<'o> StreamsBeyondTheReference<'o> {
             Ok(production) => production,
             Err(refused) => return left_out(refused, context),
         };
-        match inflate(&compressed, context.largest_file(), production.as_mut()) {
-            Ok((Inflation::Failed, _)) => released_unfinished(production),
-            Ok((Inflation::Kept, extent)) => {
+        let inflated = inflate(
+            &compressed,
+            context.largest_file(),
+            HeldAtTheDamage::HandedOut,
+            production.as_mut(),
+        );
+        match inflated {
+            Ok((inflation, extent)) => {
                 if let Extent::Cut { .. } = extent {
                     context.reached_beyond_the_reference(Limit::LargestFile);
                 }
-                pending.push_back(child_found_by(
-                    FoundBy::DebarAlone,
-                    PartBytes::Kept(production.finished()),
-                ));
+                if inflation.left_something_once_its_damage_is_named(FoundBy::DebarAlone, context) {
+                    pending.push_back(child_found_by(
+                        FoundBy::DebarAlone,
+                        PartBytes::Kept(production.finished()),
+                    ));
+                } else {
+                    released_unfinished(production);
+                }
             }
             Err(ModuleError::Store(refused)) => {
                 released_unfinished(production);
