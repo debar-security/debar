@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T21:25:56Z",
+ "generatedAt": "2026-12-22T21:27:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -844,7 +844,7 @@
    "counts": {
     "open": 25,
     "closed14d": 8,
-    "active": 3,
+    "active": 4,
     "waiting": 5
    },
    "measurement": null,
@@ -1028,7 +1028,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1122,8 +1122,11 @@
      "url": "https://github.com/debar-security/debar/issues/818",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "installers-payload-named",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1736,7 +1739,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
