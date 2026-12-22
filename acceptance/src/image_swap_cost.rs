@@ -3,7 +3,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Failure, Outcome, release_binaries, run, workspace_root};
+use crate::swap_cost_corpus::write_swap_cost_corpus;
+use crate::{Failure, Outcome, release_binaries, run};
 
 const HEAP_KEPT_IN_THE_HEAP_REGION_AT_ITS_HIGH_WATER_MARK: &str = concat!(
     "glibc.malloc.arena_max=1:",
@@ -11,7 +12,6 @@ const HEAP_KEPT_IN_THE_HEAP_REGION_AT_ITS_HIGH_WATER_MARK: &str = concat!(
     "glibc.malloc.trim_threshold=1099511627776:",
     "glibc.malloc.top_pad=0"
 );
-const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
@@ -258,7 +258,7 @@ fn swap(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<Command> 
     fs::set_permissions(&served, fs::Permissions::from_mode(0o444))?;
     let mut command = Command::new(&release_binaries()?.swap_cost);
     command.args(options).arg(&served).arg(image);
-    command.args(CORPUS.iter().map(|name| workspace_root().join(name)));
+    command.args(write_swap_cost_corpus(served_from)?);
     Ok(command)
 }
 
