@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T07:42:02Z",
+ "generatedAt": "2026-12-22T07:54:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1436,7 +1436,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1457,7 +1457,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2025,8 +2025,8 @@
     "commit": {
      "sha": "ca45dd9a587985214a10c2782e065de4d4b1a45c",
      "committedAt": "2026-12-22T05:32:42Z",
-     "commitsBehindMain": 0,
-     "mainHead": "ca45dd9a587985214a10c2782e065de4d4b1a45c"
+     "commitsBehindMain": 1,
+     "mainHead": "ea33678e71714f1864064b42d5554f4e7984ce54"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2094,7 +2094,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2463,10 +2463,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 14,
-    "closed14d": 3,
+    "open": 13,
+    "closed14d": 4,
     "active": 0,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -2591,27 +2591,6 @@
      "pr": null
     },
     {
-     "number": 785,
-     "title": "The spill directory's substitution test fails when the substituting thread always wins",
-     "url": "https://github.com/debar-security/debar/issues/785",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 794,
-      "title": "Let the spill substitution test accept a set-up that loses every name",
-      "url": "https://github.com/debar-security/debar/pull/794",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
      "number": 535,
      "title": "The swap-cost budget test's result depends on the wording of the repository's documents",
      "url": "https://github.com/debar-security/debar/issues/535",
@@ -2637,6 +2616,16 @@
      "url": "https://github.com/debar-security/debar/issues/760",
      "state": "closed",
      "closedAt": "2026-12-22T01:46:04Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 785,
+     "title": "The spill directory's substitution test fails when the substituting thread always wins",
+     "url": "https://github.com/debar-security/debar/issues/785",
+     "state": "closed",
+     "closedAt": "2026-12-22T07:52:27Z",
      "progress": "Done",
      "claim": null,
      "pr": null
