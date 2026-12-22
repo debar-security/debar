@@ -17,6 +17,7 @@ mod security_handler;
 mod stream_length;
 mod string_values;
 mod tokens;
+mod two_way_search;
 
 use debar_image::ObjectKind;
 

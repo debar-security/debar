@@ -2,18 +2,21 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use std::alloc::System;
+use std::io::Write as _;
 use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartRole,
+    OLE2_DOCUMENTS, Object, PDF_DOCUMENTS, PDF_STREAM_DECODING_HELD_BYTES, PartBytes, PartRole,
     ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, ZIP_ARCHIVES,
 };
 use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 
 #[path = "../../../acceptance/tests/builders/encrypted_pdf.rs"]
 #[allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing)]
@@ -150,6 +153,7 @@ struct Walked {
     outputs: usize,
     views: usize,
     parts: usize,
+    kept_parts: usize,
     work_spent: u64,
     refusals: Vec<Reached>,
 }
@@ -183,6 +187,7 @@ fn walked(
     let mut outputs = 0usize;
     let mut views = 0usize;
     let mut parts_scanned = 0usize;
+    let mut kept_parts = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -195,8 +200,10 @@ fn walked(
         {
             views = views.saturating_add(1);
         }
-        if let ModuleOutput::Part(_) = &output {
+        if let ModuleOutput::Part(part) = &output {
             parts_scanned = parts_scanned.saturating_add(1);
+            kept_parts =
+                kept_parts.saturating_add(usize::from(matches!(part.bytes, PartBytes::Kept(_))));
         }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
@@ -210,6 +217,7 @@ fn walked(
         outputs,
         views,
         parts: parts_scanned,
+        kept_parts,
         work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
@@ -623,31 +631,101 @@ fn an_encrypted_pdfs_script_is_deciphered_in_pieces_and_never_held_whole() -> Ou
     Ok(())
 }
 
+fn with_each(pdf: &[u8], sought: &str, replacement: &str) -> Vec<u8> {
+    let sought = sought.as_bytes();
+    let mut rewritten = Vec::new();
+    let mut left = pdf;
+    while let Some((first, rest)) = left.split_first() {
+        if let Some(after) = left.strip_prefix(sought) {
+            rewritten.extend_from_slice(replacement.as_bytes());
+            left = after;
+        } else {
+            rewritten.push(*first);
+            left = rest;
+        }
+    }
+    rewritten
+}
+
+fn with_after_the_string_of(
+    pdf: &[u8],
+    key: &[u8],
+    added: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let key_at = pdf
+        .windows(key.len())
+        .position(|window| window == key)
+        .ok_or("the handler has the key")?;
+    let (before, string) = pdf.split_at(key_at);
+    let close = string
+        .iter()
+        .position(|byte| *byte == b'>')
+        .ok_or("the string closes")?;
+    let (string, after) = string.split_at(close);
+    Ok([before, string, added, after].concat())
+}
+
+fn encrypted_pdf_of_one_flate_stream(
+    handler: Handler,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(b"deciphered before it is inflated")?;
+    Ok(encrypted_pdf(
+        handler,
+        b"",
+        &[Part::Stream {
+            dictionary: "/Filter /FlateDecode",
+            data: &encoder.finish()?,
+        }],
+    ))
+}
+
 #[test]
 fn a_security_handlers_strings_and_names_are_never_held_whole() -> Outcome {
-    let zeros = "00".repeat(LARGE_STRING_BYTES);
-    let name = "N".repeat(LARGE_STRING_BYTES);
-    let hashes = "55".repeat(32);
-    for handler in [
-        format!("/R 3 /Length 128 /P -4 /O <{hashes}{zeros}> /U <{hashes}{zeros}>"),
-        format!(
-            "/R 6 /P -4 /O <{hashes}{hashes}> /U <{hashes}{hashes}> /OE <{zeros}> /UE <{zeros}>"
+    let long = 4 * MEBIBYTE;
+    let zeros = "00".repeat(long);
+    let name = "N".repeat(long);
+    let strings_lengthened =
+        |handler, keys: &[&[u8]]| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut pdf = encrypted_pdf_of_one_flate_stream(handler)?;
+            for key in keys {
+                pdf = with_after_the_string_of(&pdf, key, zeros.as_bytes())?;
+            }
+            Ok(pdf)
+        };
+    let names_lengthened = with_each(
+        &with_each(
+            &encrypted_pdf_of_one_flate_stream(Handler::AesOfRevision4)?,
+            "StdCF",
+            &name,
         ),
-        format!(
-            "/R 4 /P -4 /O <{hashes}> /U <{hashes}> /StmF /{name} /CF <</{name} <</CFM /{name}>>>>"
+        "/AESV2",
+        &format!("/AESV2{name}"),
+    );
+    for (case, pdf, opens) in [
+        ("names", names_lengthened, true),
+        (
+            "hashes of revision 3",
+            strings_lengthened(Handler::Rc4OfRevision3, &[b"/O <", b"/U <"])?,
+            true,
+        ),
+        (
+            "hashes and the owner's wrapped key of revision 6",
+            strings_lengthened(Handler::AesOfRevision6, &[b"/O <", b"/U <", b"/OE <"])?,
+            true,
+        ),
+        (
+            "the user's wrapped key of revision 6",
+            strings_lengthened(Handler::AesOfRevision6, &[b"/UE <"])?,
+            false,
         ),
     ] {
-        let mut pdf = b"%PDF-1.7\n1 0 obj\n<</Filter /Standard ".to_vec();
-        pdf.extend_from_slice(handler.as_bytes());
-        pdf.extend_from_slice(
-            b">>\nendobj\ntrailer\n<</Encrypt 1 0 R /ID [<41> <41>]>>\nstartxref\n0\n%%EOF\n",
-        );
-
         let walked = walked(&PDF_DOCUMENTS, pdf, &Settings::unbounded(ObjectKind::Pdf))?;
 
+        assert_eq!(walked.kept_parts, usize::from(opens), "{case}");
         assert!(
             walked.most_held_at_once <= WORKING_STATE_BYTES + 256 * KIBIBYTE,
-            "{} bytes held at once for a handler of {LARGE_STRING_BYTES}-byte values",
+            "{case}: {} bytes held at once for values of {long}",
             walked.most_held_at_once
         );
     }
@@ -655,48 +733,97 @@ fn a_security_handlers_strings_and_names_are_never_held_whole() -> Outcome {
 }
 
 #[test]
-fn an_encrypted_pdfs_object_streams_decoded_again_hold_what_their_readings_are_counted_at()
--> Outcome {
-    let room = MEBIBYTE;
-    let mut decoded = b"1 0 <<>>".to_vec();
-    for _ in 0..62 {
-        decoded = run_length_encoded(&decoded);
+fn finding_a_security_handlers_filter_name_takes_work_in_proportion_to_its_length() -> Outcome {
+    let work_of = |length: usize| -> Result<u64, Box<dyn std::error::Error>> {
+        let name = format!("{}B", "A".repeat(length));
+        let pdf = with_each(
+            &with_each(
+                &encrypted_pdf_of_one_flate_stream(Handler::AesOfRevision4)?,
+                "/CF << ",
+                &format!("/CF << /{} ", "A".repeat(3 * length)),
+            ),
+            "StdCF",
+            &name,
+        );
+        let walked = walked(&PDF_DOCUMENTS, pdf, &Settings::unbounded(ObjectKind::Pdf))?;
+        assert_eq!(walked.kept_parts, 1, "a name of {length} bytes is found");
+        Ok(walked.work_spent)
+    };
+
+    let mut work = work_of(4 * KIBIBYTE)?;
+    for length in [8 * KIBIBYTE, 16 * KIBIBYTE, 32 * KIBIBYTE, 64 * KIBIBYTE] {
+        let doubled = work_of(length)?;
+        assert!(
+            doubled <= work.saturating_mul(2),
+            "{doubled} work units for a name of {length} bytes, {work} for one half as long"
+        );
+        work = doubled;
     }
-    let mut stream: Vec<u8> = decoded
+    Ok(())
+}
+
+fn hexadecimal(bytes: &[u8]) -> Vec<u8> {
+    let mut digits: Vec<u8> = bytes
         .iter()
         .flat_map(|byte| format!("{byte:02X}").into_bytes())
         .collect();
-    stream.push(b'>');
-    let dictionary = format!(
-        "/Type/ObjStm/N 1/First 4/Filter[/AHx{}/JPXDecode]",
-        "/RL".repeat(62)
-    );
-    for handler in EVERY_CIPHER {
-        let streams: Vec<Part<'_>> = (0..2_000)
-            .map(|_| Part::Stream {
-                dictionary: &dictionary,
-                data: &stream,
-            })
-            .collect();
-        let settings = Settings {
-            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
-            ..Settings::unbounded(ObjectKind::Pdf)
-        };
+    digits.push(b'>');
+    digits
+}
 
-        let walked = walked(
-            &PDF_DOCUMENTS,
-            encrypted_pdf(handler, b"", &streams),
-            &settings,
-        )?;
+#[test]
+fn an_encrypted_pdfs_object_streams_are_deciphered_again_without_a_buffer_of_their_own() -> Outcome
+{
+    const LESS_THAN_ANOTHER_BUFFER: usize = 16 * KIBIBYTE;
+    let mut through_every_filter = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        through_every_filter = run_length_encoded(&through_every_filter);
+    }
+    let mut filling_every_buffer = b"1 0 <<>>".to_vec();
+    filling_every_buffer.resize(MEBIBYTE, b' ');
+    let layout = "/Type/ObjStm/N 1/First 4/Filter";
+    for (count, dictionary, data, measured) in [
+        (
+            2_000,
+            format!("{layout}[/AHx{}/JPXDecode]", "/RL".repeat(62)),
+            hexadecimal(&through_every_filter),
+            5_555_908,
+        ),
+        (
+            3,
+            format!("{layout}[/AHx/JPXDecode]"),
+            hexadecimal(&filling_every_buffer),
+            517_272,
+        ),
+    ] {
+        for handler in EVERY_CIPHER {
+            let streams: Vec<Part<'_>> = (0..count)
+                .map(|_| Part::Stream {
+                    dictionary: &dictionary,
+                    data: &data,
+                })
+                .collect();
+            let settings = Settings {
+                regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(MEBIBYTE)?)),
+                ..Settings::unbounded(ObjectKind::Pdf)
+            };
 
-        assert!(
-            walked.most_held_at_once <= room + PDF_STREAM_DECODING_HELD_BYTES + WORKING_STATE_BYTES,
-            "{handler:?}: {} bytes held at once",
-            walked.most_held_at_once
-        );
+            let walked = walked(
+                &PDF_DOCUMENTS,
+                encrypted_pdf(handler, b"", &streams),
+                &settings,
+            )?;
+
+            assert!(
+                walked.most_held_at_once <= measured + LESS_THAN_ANOTHER_BUFFER,
+                "{handler:?}, {count} streams: {} bytes held at once, {measured} measured",
+                walked.most_held_at_once
+            );
+        }
     }
     Ok(())
 }
+
 const VBA_CHUNK_BYTES: usize = 4096;
 const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
 const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;
