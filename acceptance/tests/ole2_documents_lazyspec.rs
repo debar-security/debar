@@ -12,6 +12,9 @@ use std::process::Command;
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use acceptance::produced_bytes::{
+    hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
+};
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
     dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
@@ -1367,4 +1370,344 @@ fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_tex
     names.dedup();
 
     assert_eq!(names, [MAX_SCAN_TIME, HELLO]);
+}
+
+const LISTING_HEADER: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+const LISTING_BLOCK: usize = 4096;
+const BEGINNING_OF_FILE: u16 = 0x0809;
+const END_OF_FILE: u16 = 0x000a;
+const SHEET: u16 = 0x0085;
+const STRING_VALUE: u16 = 0x0207;
+const LISTING_MARKERS: &str = "\
+Test.ListingHeader:0:*:62656361757365206120584c4d206d6163726f2077617320666f756e64
+";
+
+fn biff_record(opcode: u16, data: &[u8]) -> Vec<u8> {
+    let mut record = opcode.to_le_bytes().to_vec();
+    record.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    record.extend_from_slice(data);
+    record
+}
+
+fn beginning_of_file() -> Vec<u8> {
+    [0x0600u16, 0x0005, 0x1f2a, 0x07cd]
+        .iter()
+        .flat_map(|field| field.to_le_bytes())
+        .chain([0u8; 8])
+        .collect()
+}
+
+fn sheet(name: &[u8], state: u8, kind: u8) -> Vec<u8> {
+    let mut data = vec![
+        0,
+        0,
+        0,
+        0,
+        state,
+        kind,
+        u8::try_from(name.len()).unwrap(),
+        0,
+    ];
+    data.extend_from_slice(name);
+    data
+}
+
+fn narrow_string(text: &[u8]) -> Vec<u8> {
+    let mut data = u16::try_from(text.len()).unwrap().to_le_bytes().to_vec();
+    data.push(0);
+    data.extend_from_slice(text);
+    data
+}
+
+fn listing_line(opcode: u16, data: &[u8]) -> Vec<u8> {
+    let name = match opcode {
+        BEGINNING_OF_FILE => "BOF : Beginning of File",
+        END_OF_FILE => "EOF : End of File",
+        SHEET => "BOUNDSHEET : Sheet Information",
+        _ => "STRING : String Value of a Formula",
+    };
+    let mut line = format!("{opcode:04x} {:6}   {name}", data.len()).into_bytes();
+    match opcode {
+        SHEET => {
+            let kind = ["worksheet or dialog sheet", "Excel 4.0 macro sheet"][usize::from(data[5])];
+            let state = ["visible", "hidden"][usize::from(data[4])];
+            line.extend_from_slice(format!(" - {kind}, {state}").as_bytes());
+        }
+        STRING_VALUE => {
+            let text = &data[6..];
+            let end = text
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(text.len());
+            line.extend_from_slice(b" - \"");
+            line.extend_from_slice(&text[..end]);
+            line.push(b'"');
+        }
+        _ => {}
+    }
+    line.push(b'\n');
+    line
+}
+
+fn workbook_and_listing(records: &[(u16, Vec<u8>)]) -> (Vec<u8>, Vec<u8>) {
+    let workbook = records
+        .iter()
+        .flat_map(|(opcode, data)| biff_record(*opcode, data))
+        .collect();
+    let lines = records
+        .iter()
+        .flat_map(|(opcode, data)| listing_line(*opcode, data))
+        .collect();
+    (workbook, lines)
+}
+
+fn macro_sheet_records(strings: &[Vec<u8>]) -> Vec<(u16, Vec<u8>)> {
+    let mut records = vec![
+        (BEGINNING_OF_FILE, beginning_of_file()),
+        (SHEET, sheet(b"Macro1", 1, 1)),
+    ];
+    records.extend(
+        strings
+            .iter()
+            .map(|text| (STRING_VALUE, narrow_string(text))),
+    );
+    records.push((END_OF_FILE, Vec::new()));
+    records
+}
+
+fn listing_detections(test: &str, hashes: &str, document: &[u8]) -> Vec<String> {
+    listing_detections_and_limits(test, hashes, document).0
+}
+
+fn listing_detections_and_limits(
+    test: &str,
+    hashes: &str,
+    document: &[u8],
+) -> (Vec<String>, Value) {
+    let (directory, compiled) = databases_with(
+        test,
+        &[("listing.hdb", hashes), ("listing.ndb", LISTING_MARKERS)],
+    );
+    let found = objects(&directory, &compiled.image, document, &[]);
+    let mut names = detections(&found[0]);
+    names.sort();
+    (names, found[0]["limits"].clone())
+}
+
+fn damaged_workbooks(short_workbook: &[u8]) -> [Vec<u8>; 3] {
+    let before_the_end = &short_workbook[..short_workbook.len() - 4];
+    let mut longer_than_any = before_the_end.to_vec();
+    longer_than_any.extend_from_slice(&0x0099u16.to_le_bytes());
+    longer_than_any.extend_from_slice(&8229u16.to_le_bytes());
+    longer_than_any.resize(longer_than_any.len() + 8229, 0);
+    [
+        [before_the_end, &biff_record(0x0099, &[0; 20])[..14]].concat(),
+        longer_than_any,
+        [
+            before_the_end,
+            &biff_record(DRAWING_GROUP, &[]),
+            &biff_record(CONTINUED, &[]),
+            &biff_record(END_OF_FILE, &[]),
+        ]
+        .concat(),
+    ]
+}
+
+#[test]
+fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
+    const REQUIREMENT: &str = "An Excel Workbook's Macro Sheet Is Matched As Its Record Listing";
+    let short_strings = vec![b"XLMSTRINGMARK\0".to_vec()];
+    let (short_workbook, short_lines) = workbook_and_listing(&macro_sheet_records(&short_strings));
+    let many_strings: Vec<Vec<u8>> = (0..400)
+        .map(|index| format!("___FILLER{index:05}\0").into_bytes())
+        .collect();
+    let (long_workbook, long_lines) = workbook_and_listing(&macro_sheet_records(&many_strings));
+    let whole_blocks = long_lines.len() / LISTING_BLOCK * LISTING_BLOCK;
+    assert!(whole_blocks >= 2 * LISTING_BLOCK && whole_blocks < long_lines.len());
+    let hashes = [
+        md5_line(LISTING_HEADER, "Test.HeaderOnly"),
+        md5_line(&[LISTING_HEADER, &short_lines].concat(), "Test.ShortWhole"),
+        md5_line(
+            &[LISTING_HEADER, &long_lines[..whole_blocks]].concat(),
+            "Test.WholeBlocks",
+        ),
+        md5_line(&[LISTING_HEADER, &long_lines].concat(), "Test.LongWhole"),
+    ]
+    .concat();
+
+    let short = listing_detections(
+        "ole2-xlm-short",
+        &hashes,
+        &ole2_document(&[Node::stream("Workbook", &short_workbook)]),
+    );
+    let long = listing_detections(
+        "ole2-xlm-long",
+        &hashes,
+        &ole2_document(&[Node::stream("Workbook", &long_workbook)]),
+    );
+    let as_book = listing_detections(
+        "ole2-xlm-book",
+        &hashes,
+        &ole2_document(&[Node::stream("Book", &short_workbook)]),
+    );
+    let drawing_only = listing_detections(
+        "ole2-xlm-drawing",
+        &hashes,
+        &ole2_document(&[Node::stream(
+            "Workbook",
+            &workbook_with_pictures(&png_record()),
+        )]),
+    );
+    let damaged_workbooks = damaged_workbooks(&short_workbook);
+    let damaged: Vec<(Vec<String>, Value)> = damaged_workbooks
+        .iter()
+        .enumerate()
+        .map(|(index, workbook)| {
+            listing_detections_and_limits(
+                &format!("ole2-xlm-damaged-{index}"),
+                &hashes,
+                &ole2_document(&[Node::stream("Workbook", workbook)]),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        short,
+        [
+            "Test.HeaderOnly.UNOFFICIAL",
+            "Test.ListingHeader.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        long,
+        [
+            "Test.ListingHeader.UNOFFICIAL",
+            "Test.WholeBlocks.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        drawing_only,
+        [
+            "Test.HeaderOnly.UNOFFICIAL",
+            "Test.ListingHeader.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert!(as_book.is_empty(), "{REQUIREMENT}: {as_book:?}");
+    for (names, limits) in damaged {
+        assert!(names.is_empty(), "{REQUIREMENT}: {names:?}");
+        assert_eq!(
+            limits,
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+const DRAWING_GROUP: u16 = 0x00eb;
+const CONTINUED: u16 = 0x003c;
+const LARGEST_RECORD_PIECE: usize = 8224;
+const BYTES_BEFORE_A_PNG_PICTURE: usize = 17;
+const PNG_PICTURE: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
+
+fn office_art(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
+    let mut record = (version | instance << 4).to_le_bytes().to_vec();
+    record.extend_from_slice(&kind.to_le_bytes());
+    record.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+    record.extend_from_slice(body);
+    record
+}
+
+fn png_record() -> Vec<u8> {
+    picture_record(PNG_PICTURE)
+}
+
+fn picture_record(picture: &[u8]) -> Vec<u8> {
+    let body = [&[0x11; 16][..], &[0xff], picture].concat();
+    office_art(0, 0x6e0, 0xf01e, &body)
+}
+
+fn workbook_with_pictures(store: &[u8]) -> Vec<u8> {
+    let container = office_art(0xf, 0, 0xf000, &office_art(0xf, 1, 0xf001, store));
+    let mut workbook = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
+    for (index, piece) in container.chunks(LARGEST_RECORD_PIECE).enumerate() {
+        let opcode = if index == 0 { DRAWING_GROUP } else { CONTINUED };
+        workbook.extend(biff_record(opcode, piece));
+    }
+    workbook.extend(biff_record(SHEET, &sheet(b"Sheet1", 0, 0)));
+    workbook.extend(biff_record(END_OF_FILE, &[]));
+    workbook
+}
+
+#[test]
+fn the_pictures_in_an_excel_workbooks_drawing_group_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str =
+        "The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own";
+    let picture = png_record();
+    let mut entry = vec![6, 6];
+    entry.extend_from_slice(&[0x11; 16]);
+    entry.extend_from_slice(&0u16.to_le_bytes());
+    entry.extend_from_slice(&u32::try_from(picture.len()).unwrap().to_le_bytes());
+    entry.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    entry.extend_from_slice(&picture);
+    let in_an_entry = workbook_with_pictures(&office_art(2, 6, 0xf007, &entry));
+    let trailing = office_art(0, 0, 0xf00b, b"TRAILINGBYTES-0123456789");
+    let directly = workbook_with_pictures(&[picture.as_slice(), &trailing].concat());
+    let (directory, compiled) = databases("ole2-xlm-pictures");
+
+    let entry_found = objects(
+        &directory,
+        &compiled.image,
+        &ole2_document(&[Node::stream("Workbook", &in_an_entry)]),
+        &[],
+    );
+    let direct_found = objects(
+        &directory,
+        &compiled.image,
+        &ole2_document(&[Node::stream("Workbook", &directly)]),
+        &[],
+    );
+
+    let png_and_trail = [PNG_PICTURE, &trailing[..17]].concat();
+    assert_eq!(
+        sorted_hashes(&children_of(&entry_found, &entry_found[0]["id"])),
+        sorted(&[PNG_PICTURE]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&direct_found, &direct_found[0]["id"])),
+        sorted(&[&png_and_trail]),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn the_pictures_of_a_drawing_group_larger_than_the_produced_bytes_held_are_scanned_from_the_spill()
+{
+    let large_picture = text_holding(PNG_PICTURE, "a large picture", 256 * 1024);
+    let store = [
+        picture_record(&large_picture),
+        office_art(0, 0, 0xf00b, &[]),
+        png_record(),
+    ]
+    .concat();
+    let (directory, compiled) = databases("ole2-xlm-pictures-spilled");
+    let input = directory.join("workbook");
+    let document = ole2_document(&[Node::stream("Workbook", &workbook_with_pictures(&store))]);
+    write_file(&input, &document).unwrap();
+
+    let held = seen_by_signatures(&compiled.image, &input, "16MiB").unwrap();
+    let spilled = seen_by_signatures(&compiled.image, &input, "64KiB").unwrap();
+
+    let large_length = u64::try_from(large_picture.len() + BYTES_BEFORE_A_PNG_PICTURE).unwrap();
+    let small_length = u64::try_from(PNG_PICTURE.len()).unwrap();
+    for seen in [&held, &spilled] {
+        assert!(hands_matching_a_part_whole(seen, large_length), "{seen:?}");
+        assert!(hands_matching_a_part_whole(seen, small_length), "{seen:?}");
+    }
+    assert_eq!(pages_opened_from_the_spill(&held), 0);
+    assert!(pages_opened_from_the_spill(&spilled) > 0);
 }

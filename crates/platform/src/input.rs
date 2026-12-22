@@ -3,8 +3,8 @@ use std::fmt;
 use std::fs::File;
 use std::fs::Metadata;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::fs::{FileExt as _, FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::spill::SpillReadError;
@@ -25,6 +25,13 @@ pub enum InputError {
     StreamTooLarge {
         largest: u64,
         length_read: u64,
+    },
+    StreamCutShort {
+        announced: u64,
+        arrived: u64,
+    },
+    StreamLongerThanAnnounced {
+        announced: u64,
     },
     Unreadable {
         offset: u64,
@@ -55,6 +62,8 @@ impl InputError {
             | Self::Directory { .. }
             | Self::NotARegularFile { .. }
             | Self::StreamTooLarge { .. }
+            | Self::StreamCutShort { .. }
+            | Self::StreamLongerThanAnnounced { .. }
             | Self::Unreadable { .. }
             | Self::ChangedWhileScanned { .. }
             | Self::StateUnreadable { .. }
@@ -86,6 +95,14 @@ impl fmt::Display for InputError {
             Self::StreamTooLarge { largest, .. } => write!(
                 formatter,
                 "the scanned stream is longer than the {largest} bytes Debar holds of a stream"
+            ),
+            Self::StreamCutShort { announced, arrived } => write!(
+                formatter,
+                "the scanned stream ended after {arrived} of the {announced} bytes announced"
+            ),
+            Self::StreamLongerThanAnnounced { announced } => write!(
+                formatter,
+                "the scanned stream holds more than the {announced} bytes announced"
             ),
             Self::Unreadable { offset, reason } => {
                 write!(
@@ -389,6 +406,30 @@ impl ScannedFile {
         })
     }
 
+    pub fn from_announced_stream(
+        stream: &mut dyn Read,
+        announced: u64,
+        allowance: u64,
+        passes_the_file_size_at: Option<u64>,
+    ) -> Result<Self, InputError> {
+        if passes_the_file_size_at.is_some_and(|passes_at| announced >= passes_at)
+            || announced > LARGEST_STREAM_HELD
+        {
+            return Err(InputError::StreamTooLarge {
+                largest: LARGEST_STREAM_HELD,
+                length_read: announced,
+            });
+        }
+        let held = exactly_the_announced_bytes(stream, announced)?;
+        Ok(Self {
+            content: Content::HeldStream(held),
+            length: announced,
+            remaining_allowance: Cell::new(allowance),
+            allowance,
+            bytes_read_again: Cell::new(0),
+        })
+    }
+
     fn from_open(mut file: File, path: &Path, allowance: u64) -> Result<Self, InputError> {
         let unopenable = |reason| InputError::Unopenable {
             path: path.to_path_buf(),
@@ -589,6 +630,59 @@ fn held_stream(
     })
 }
 
+fn exactly_the_announced_bytes(
+    stream: &mut dyn Read,
+    announced: u64,
+) -> Result<Vec<u8>, InputError> {
+    let mut chunk = vec![0_u8; STREAM_READ_CHUNK];
+    let mut held = Vec::new();
+    while length_of(&held) < announced {
+        let arrived = length_of(&held);
+        let read = read_some(
+            stream,
+            announced.saturating_sub(arrived),
+            &mut chunk,
+            arrived,
+        )?;
+        if read.is_empty() {
+            return Err(InputError::StreamCutShort { announced, arrived });
+        }
+        held.extend_from_slice(read);
+    }
+    let past_the_announced_length = read_some(stream, 1, &mut chunk, announced)?;
+    if !past_the_announced_length.is_empty() {
+        return Err(InputError::StreamLongerThanAnnounced { announced });
+    }
+    Ok(held)
+}
+
+pub struct StandardInput(File);
+
+pub fn standard_input() -> io::Result<StandardInput> {
+    let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    if is_the_null_device(&file.metadata()?)? {
+        return Err(io::Error::other(
+            "standard input is the null device, which the process is given in place of a standard input that is closed or a file open only for writing",
+        ));
+    }
+    Ok(StandardInput(file))
+}
+
+fn is_the_null_device(metadata: &Metadata) -> io::Result<bool> {
+    if !metadata.file_type().is_char_device() {
+        return Ok(false);
+    }
+    Ok(std::fs::metadata(NULL_DEVICE)?.rdev() == metadata.rdev())
+}
+
+const NULL_DEVICE: &str = "/dev/null";
+
+impl Read for StandardInput {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.0.read(into)
+    }
+}
+
 const STREAM_READ_CHUNK: usize = 64 * 1024;
 const MOST_INTERRUPTED_READS_IN_A_ROW: u32 = 64;
 
@@ -650,7 +744,10 @@ mod tests {
     use std::cell::Cell;
     use std::io::{self, Read};
 
-    use super::{InputError, MOST_INTERRUPTED_READS_IN_A_ROW, STREAM_READ_CHUNK, held_stream};
+    use super::{
+        InputError, MOST_INTERRUPTED_READS_IN_A_ROW, STREAM_READ_CHUNK,
+        exactly_the_announced_bytes, held_stream,
+    };
 
     const HOLD: u64 = 2 * 64 * 1024 + 1000;
 
@@ -861,5 +958,74 @@ mod tests {
             matches!(held, Err(InputError::StreamTooLarge { length_read, .. }) if length_read == HOLD + 1)
         );
         assert!(bytes_read.get() <= HOLD + 1, "{}", bytes_read.get());
+    }
+
+    struct InterruptedBeforeEveryRead<'bytes> {
+        left: &'bytes [u8],
+        interrupted: bool,
+    }
+
+    impl Read for InterruptedBeforeEveryRead<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let one = into.len().min(1);
+            self.left.read(&mut into[..one])
+        }
+    }
+
+    #[test]
+    fn an_announced_stream_of_exactly_its_length_is_held_whole() {
+        let held = exactly_the_announced_bytes(&mut &b"announced"[..], 9);
+        assert_eq!(held.unwrap(), b"announced");
+    }
+
+    #[test]
+    fn an_announced_stream_ending_early_is_cut_short_where_it_ended() {
+        let held = exactly_the_announced_bytes(&mut &b"abc"[..], 5);
+        assert!(
+            matches!(
+                held,
+                Err(InputError::StreamCutShort {
+                    announced: 5,
+                    arrived: 3
+                })
+            ),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn an_announced_stream_with_bytes_after_its_length_is_longer_than_announced() {
+        let held = exactly_the_announced_bytes(&mut &b"abcdef"[..], 3);
+        assert!(
+            matches!(
+                held,
+                Err(InputError::StreamLongerThanAnnounced { announced: 3 })
+            ),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn an_announced_stream_is_read_whole_through_interrupted_reads() {
+        let mut stream = InterruptedBeforeEveryRead {
+            left: b"interrupted",
+            interrupted: false,
+        };
+        let held = exactly_the_announced_bytes(&mut stream, 11);
+        assert_eq!(held.unwrap(), b"interrupted");
+    }
+
+    #[test]
+    fn an_announced_stream_failing_to_read_is_unreadable_where_it_failed() {
+        let mut stream = failing_after(2, io::ErrorKind::ConnectionReset);
+        let held = exactly_the_announced_bytes(&mut stream, 10);
+        assert!(
+            matches!(held, Err(InputError::Unreadable { offset: 2, ref reason }) if reason.kind() == io::ErrorKind::ConnectionReset),
+            "{held:?}"
+        );
     }
 }

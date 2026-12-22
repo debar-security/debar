@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
+use crate::pdf::ciphers::DECIPHERING_HELD_BYTES;
 use crate::pdf::filter_chain::StreamWindow;
 use crate::pdf::filters::{MOST_OUTPUT_PER_STEP, held_by_a_chain_of};
 use crate::pdf::objects::{Filter, MOST_FILTERS};
@@ -13,7 +14,8 @@ const HISTORY_KEPT_BYTES: usize = 64 * 1024;
 const READ_IN_PIECES_OF: usize = 64 * 1024;
 const ONE_PULL_HELD_BYTES: usize = 2 * MOST_OUTPUT_PER_STEP;
 const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
-pub const READING_THROUGH_EVERY_FILTER_HELD_BYTES: usize = held_by_a_reading_through(MOST_FILTERS);
+pub const READING_THROUGH_EVERY_FILTER_HELD_BYTES: usize =
+    held_by_a_reading_through(MOST_FILTERS) + DECIPHERING_HELD_BYTES;
 
 const fn held_by_a_reading_through(filters: usize) -> usize {
     held_by_a_chain_of(filters)
@@ -81,7 +83,12 @@ impl<'o> DecodedAgain<'o> {
     fn decoding_from_the_start(&self) -> Forward<'o> {
         self.decodings_started
             .set(self.decodings_started.get().saturating_add(1));
-        let held = held_by_a_reading_through(self.filters.len());
+        let deciphering = if self.window.is_deciphered() {
+            DECIPHERING_HELD_BYTES
+        } else {
+            0
+        };
+        let held = held_by_a_reading_through(self.filters.len()).saturating_add(deciphering);
         Forward {
             decoding: self.window.decoding(&self.filters, Reading::Again),
             start: 0,

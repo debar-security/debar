@@ -4,8 +4,8 @@
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD,
-    MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand, PointerNumbering, PrefixClass,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
     ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
     SignaturePrograms, Width, build_program_section,
 };
@@ -1261,4 +1261,25 @@ fn only_a_value_instruction_whose_frame_slots_lie_aligned_within_its_frame_is_ma
         .map(|at| function.record(at).unwrap().fits_its_frame())
         .collect();
     assert_eq!(fitting, [true, false, false, false, false]);
+}
+
+#[test]
+fn each_hook_is_reached_by_exactly_the_kinds_its_format_calls_it_for() {
+    use ObjectKind::{Elf, MachO, MachOUniversal, Pdf, WindowsExecutable};
+    for (program, reached_by) in [
+        (ProgramKind::Logical, vec![]),
+        (ProgramKind::Startup, vec![]),
+        (ProgramKind::ExecutableUnpacker, vec![WindowsExecutable]),
+        (ProgramKind::EveryExecutable, vec![WindowsExecutable]),
+        (ProgramKind::Pdf, vec![Pdf]),
+        (ProgramKind::ElfUnpacker, vec![Elf]),
+        (ProgramKind::MachOUnpacker, vec![MachO, MachOUniversal]),
+        (ProgramKind::BeforeClassification, ObjectKind::ALL.to_vec()),
+    ] {
+        let reaching: Vec<ObjectKind> = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| program.hooks_into(*kind))
+            .collect();
+        assert_eq!(reaching, reached_by, "{program:?}");
+    }
 }

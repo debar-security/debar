@@ -7,8 +7,8 @@ use acceptance::largest_file::{
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::produced_bytes::{
-    NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
-    hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
+    BYTES_NO_TEXT_HOLDS, NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete,
+    first_difference, hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
 use acceptance::read_ahead_memory::{
@@ -21,6 +21,10 @@ use acceptance::zip_archive::{Member, zip_archive};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+
+#[path = "builders/encrypted_pdf.rs"]
+#[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod encrypted_pdf;
 
 use acceptance::image_swap_cost::{
     ImagePlacement, memory_held, memory_held_writing_a_reservation, swap_cost,
@@ -438,6 +442,7 @@ fn a_bzip2_tar_member_of_22_mib(scratch: &str) -> SpilledMember {
     .unwrap();
     let compiled = compile(&databases, &directory, "read-ahead").unwrap();
     let mut member = b"MARK\n".to_vec();
+    member.extend_from_slice(&BYTES_NO_TEXT_HOLDS);
     let mut line = 0u32;
     while member.len() < 22 * MEBIBYTE {
         member.extend_from_slice(format!("member line {line} of filler words\n").as_bytes());
@@ -787,10 +792,10 @@ fn file_interleaving_type_marks(directory: &Path) -> PathBuf {
 }
 
 fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
-    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+    let mut contents: Vec<u8> = BYTES_NO_TEXT_HOLDS
         .iter()
+        .chain(REPEATED_TYPE_MARK.iter().cycle())
         .copied()
-        .cycle()
         .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
         .collect();
     contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
@@ -806,7 +811,7 @@ const AT_THE_SECTION_END: &[u8] = b"SECTIONEND";
 const COUNTED_IN_THE_WHOLE_SECTION: &str = "Counted.In.The.Whole.Section";
 const COUNTED_MORE_THAN: u32 = 5;
 const REPEATED_IN_THE_SECTION: &[u8] = &[0x31, 0x04, 0x24];
-const PLAIN_BYTE: u8 = b'z';
+const PLAIN_BYTE: u8 = 0;
 const WINDOWS_EXECUTABLE_TYPE: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const SECTION_STARTS_AT: usize = 0x400;
 
@@ -1294,12 +1299,12 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
-const PEAK_AT_THE_DEFAULTS: u64 = 2_819_184_772;
+const PEAK_AT_THE_DEFAULTS: u64 = 2_819_186_820;
 
 #[test]
 fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
     const REQUIREMENT: &str =
-        "One Scan's Peak Memory At The Default Settings Is At Most 2,819,184,772 Bytes";
+        "One Scan's Peak Memory At The Default Settings Is At Most 2,819,186,820 Bytes";
     let peak = computed_peak(&[], REQUIREMENT);
     assert!(
         peak <= PEAK_AT_THE_DEFAULTS,
@@ -1508,7 +1513,13 @@ fn run_length_encoded(data: &[u8]) -> Vec<u8> {
     encoded
 }
 
-fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+const OBJECT_STREAM_DECODED_AGAIN: &str = "/Type/ObjStm/N 1/First 4";
+
+fn filters_of_an_object_stream_decoded_again() -> String {
+    format!("/Filter[/AHx{}/JPXDecode]", "/RL".repeat(62))
+}
+
+fn object_stream_behind_those_filters() -> Vec<u8> {
     let mut stream = b"1 0 <<>>".to_vec();
     for _ in 0..62 {
         stream = run_length_encoded(&stream);
@@ -1518,12 +1529,17 @@ fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
         .flat_map(|byte| format!("{byte:02X}").into_bytes())
         .collect();
     stream.push(b'>');
-    let filters = format!("/AHx{}/JPXDecode", "/RL".repeat(62));
+    stream
+}
+
+fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let stream = object_stream_behind_those_filters();
+    let filters = filters_of_an_object_stream_decoded_again();
     let mut pdf = b"%PDF-1.4\n".to_vec();
     for number in 1..=streams {
         writeln!(
             pdf,
-            "{number} 0 obj<</Type/ObjStm/N 1/First 4/Length {}/Filter[{filters}]>>stream",
+            "{number} 0 obj<<{OBJECT_STREAM_DECODED_AGAIN}/Length {}{filters}>>stream",
             stream.len()
         )
         .unwrap();
@@ -1532,6 +1548,21 @@ fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
     }
     pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
     pdf
+}
+
+fn encrypted_pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let stream = object_stream_behind_those_filters();
+    let dictionary = format!(
+        "{OBJECT_STREAM_DECODED_AGAIN}{}",
+        filters_of_an_object_stream_decoded_again()
+    );
+    let parts: Vec<encrypted_pdf::Part<'_>> = (0..streams)
+        .map(|_| encrypted_pdf::Part::Stream {
+            dictionary: &dictionary,
+            data: &stream,
+        })
+        .collect();
+    encrypted_pdf::encrypted_pdf(encrypted_pdf::Handler::AesOfRevision6, b"", &parts)
 }
 
 fn pdf_stream_behind_flate_filters() -> Vec<u8> {
@@ -1670,6 +1701,11 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "a PDF of 10,000 object streams through 64 filters, decoded again",
             "streams.pdf",
             pdf_of_object_streams_decoded_again(10_000),
+        ),
+        (
+            "those 10,000 object streams enciphered with AES-256",
+            "enciphered-streams.pdf",
+            encrypted_pdf_of_object_streams_decoded_again(10_000),
         ),
         (
             "a CAB of 65,535 folders and files",

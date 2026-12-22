@@ -129,7 +129,10 @@ pub fn refuse_unless_only_this_user_may_write(folder: &Path) -> Result<(), Folde
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FilesystemIdentity(u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileIdentity {
     device: u64,
     file: u64,
@@ -143,8 +146,9 @@ impl FileIdentity {
         }
     }
 
-    pub(crate) const fn file(self) -> u64 {
-        self.file
+    #[must_use]
+    pub const fn filesystem(self) -> FilesystemIdentity {
+        FilesystemIdentity(self.device)
     }
 }
 

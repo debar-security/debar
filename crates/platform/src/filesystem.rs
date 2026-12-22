@@ -11,9 +11,9 @@ mod memory_this_process_may_use;
 mod private_file;
 
 pub use folders::{
-    FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, folders_in,
-    hard_link, identity_of, make_folder_read_only, make_private_folder, names_in, names_in_within,
-    on_the_same_filesystem, read_file_or_pipe_within, real_path_of,
+    FileIdentity, FilesystemIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError,
+    folders_in, hard_link, identity_of, make_folder_read_only, make_private_folder, names_in,
+    names_in_within, on_the_same_filesystem, read_file_or_pipe_within, real_path_of,
     refuse_unless_only_this_user_may_write, remove_file, remove_folder_and_contents, rename,
     size_of, sync_folder, write_new_read_only_file,
 };

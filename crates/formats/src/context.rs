@@ -188,6 +188,13 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewSizeBound {
+    NormalisedPage,
+    PageWithoutTags,
+    NormalisedText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartOutcome {
     Scanned,
     Trusted,
@@ -416,19 +423,28 @@ impl<'s> ModuleContext<'s> {
         self.most_decoded_script_bytes
     }
 
-    #[must_use]
-    pub const fn largest_page_normalised(&self) -> Option<u64> {
-        self.largest_page_normalised
-    }
-
-    #[must_use]
-    pub const fn largest_page_without_tags(&self) -> Option<u64> {
-        self.largest_page_without_tags
-    }
-
-    #[must_use]
-    pub const fn largest_text_normalised(&self) -> Option<u64> {
-        self.largest_text_normalised
+    pub fn admit_a_view_bounded_by(
+        &mut self,
+        bound: ViewSizeBound,
+        object_length: u64,
+    ) -> Result<(), Limit> {
+        let (largest, limit) = match bound {
+            ViewSizeBound::NormalisedPage => {
+                (self.largest_page_normalised, Limit::LargestNormalisedPage)
+            }
+            ViewSizeBound::PageWithoutTags => (
+                self.largest_page_without_tags,
+                Limit::LargestPageWithoutTags,
+            ),
+            ViewSizeBound::NormalisedText => {
+                (self.largest_text_normalised, Limit::LargestNormalisedText)
+            }
+        };
+        if largest.is_some_and(|largest| object_length > largest) {
+            self.reached_silently(limit);
+            return Err(limit);
+        }
+        Ok(())
     }
 
     #[must_use]

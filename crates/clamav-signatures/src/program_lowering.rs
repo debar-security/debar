@@ -201,6 +201,7 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
 enum CallMapping {
     Host(HostCall),
     Answer(u32),
+    AnswerWithDebugOutputOff(u32),
 }
 
 const HOST_CALLS: [(&str, CallMapping); 17] = [
@@ -232,7 +233,10 @@ const HOST_CALLS: [(&str, CallMapping); 17] = [
         "debug_print_str_nonl",
         CallMapping::Host(HostCall::CheckTextNotEmpty),
     ),
-    ("debug_print_uint", CallMapping::Answer(QUIET_ANSWER)),
+    (
+        "debug_print_uint",
+        CallMapping::AnswerWithDebugOutputOff(QUIET_ANSWER),
+    ),
     ("malloc", CallMapping::Host(HostCall::AllocateBuffer)),
     ("memstr", CallMapping::Host(HostCall::FindInMemory)),
     (
@@ -254,10 +258,10 @@ fn mapping_of(name: &str) -> Option<&'static CallMapping> {
         .map(|(_, mapping)| mapping)
 }
 
-pub(crate) fn fixed_answer(name: &str) -> Option<u32> {
+pub(crate) fn answer_in_every_mode(name: &str) -> Option<u32> {
     match mapping_of(name)? {
         CallMapping::Answer(value) => Some(*value),
-        CallMapping::Host(_) => None,
+        CallMapping::AnswerWithDebugOutputOff(_) | CallMapping::Host(_) => None,
     }
 }
 
@@ -1290,7 +1294,7 @@ impl FunctionLowering<'_> {
         let (name, prototype) = interface_function(api).ok_or(ProgramNeed::LayoutBeyondForm)?;
         let destination = self.destination(instruction)?;
         let call = match mapping_of(name).ok_or(ProgramNeed::HostCall(name))? {
-            CallMapping::Answer(value) => {
+            CallMapping::Answer(value) | CallMapping::AnswerWithDebugOutputOff(value) => {
                 return Ok(Lowered::Constant {
                     width,
                     destination,
