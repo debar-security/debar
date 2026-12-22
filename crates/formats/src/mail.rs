@@ -3,7 +3,9 @@ mod header_text;
 mod headers;
 mod line_decoding;
 mod lines;
+mod marker_lines;
 mod message;
+mod notable_lines;
 mod output;
 mod similarity;
 mod stored;
@@ -182,7 +184,7 @@ fn next_uuencoded_block<'o>(
 impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
         let line_typing = context.type_magic().map(LineTyping::new);
-        let walker = self.walker(context, line_typing);
+        let mut walker = self.walker(context, line_typing);
         let mut message = match open_message_file(&self.object)? {
             Opened::Nothing => return Ok(None),
             Opened::Mailbox => {
@@ -194,7 +196,7 @@ impl<'o> MessageParts<'o> {
         let mut uuencoded = None;
         if let Some(body) = message.body {
             let mut lines = StoredLines::new(&self.object, body, Reading::First);
-            while lines.next_line()?.is_some() {}
+            walker.note_the_lines_of(&mut lines)?;
             if lines.ended_at_the_line_fold_limit() {
                 message.headers.reached(Limit::EmailLineFolds);
             }

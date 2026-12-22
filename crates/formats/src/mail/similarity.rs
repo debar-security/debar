@@ -1,7 +1,7 @@
 use crate::mail::header_text::without_trailing_unprintables;
 
 pub const IDENTICAL: i32 = 100;
-const LONGEST_COMPARED: usize = 49;
+pub const LONGEST_COMPARED: usize = 49;
 const TOO_LONG_TO_COMPARE: i32 = -5;
 
 pub fn similarity(first: &[u8], second: &[u8]) -> i32 {
