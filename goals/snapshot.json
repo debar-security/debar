@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T07:54:13Z",
+ "generatedAt": "2026-12-22T08:10:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -551,7 +551,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -840,8 +840,8 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 25,
-    "closed14d": 1,
+    "open": 23,
+    "closed14d": 2,
     "active": 3,
     "waiting": 7
    },
@@ -991,27 +991,6 @@
      }
     },
     {
-     "number": 762,
-     "title": "With no file-type database in the folder, archives, PDFs and executables are scanned as raw bytes and reported clean",
-     "url": "https://github.com/debar-security/debar/issues/762",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 767,
-      "title": "Recognise every kind of file when the database folder brings no file types",
-      "url": "https://github.com/debar-security/debar/pull/767",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 766,
      "title": "Every part of a mail message is scanned or reported as not scanned",
      "url": "https://github.com/debar-security/debar/issues/766",
@@ -1027,9 +1006,20 @@
      "url": "https://github.com/debar-security/debar/issues/768",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 779,
+      "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
+      "url": "https://github.com/debar-security/debar/pull/779",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 769,
@@ -1037,9 +1027,20 @@
      "url": "https://github.com/debar-security/debar/issues/769",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 779,
+      "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
+      "url": "https://github.com/debar-security/debar/pull/779",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 775,
@@ -1137,6 +1138,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 762,
+     "title": "With no file-type database in the folder, archives, PDFs and executables are scanned as raw bytes and reported clean",
+     "url": "https://github.com/debar-security/debar/issues/762",
+     "state": "closed",
+     "closedAt": "2026-12-22T08:10:21Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1150,18 +1161,6 @@
       "ci": "pass",
       "review": "pending",
       "harness": "pending"
-     }
-    },
-    {
-     "number": 779,
-     "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
-     "url": "https://github.com/debar-security/debar/pull/779",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pending",
-      "harness": "none"
      }
     },
     {
@@ -2023,10 +2022,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "ca45dd9a587985214a10c2782e065de4d4b1a45c",
-     "committedAt": "2026-12-22T05:32:42Z",
-     "commitsBehindMain": 1,
-     "mainHead": "ea33678e71714f1864064b42d5554f4e7984ce54"
+     "sha": "533d24f64824912ff2dc48929f932087218519ee",
+     "committedAt": "2026-12-22T06:32:01Z",
+     "commitsBehindMain": 2,
+     "mainHead": "b15eafdc8969c72c3a9f871cd6493825fab96a2b"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2135,7 +2134,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
