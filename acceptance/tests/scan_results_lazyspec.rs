@@ -503,6 +503,7 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
     }
 
     a_small_file_is_incomplete_only_over_the_file_size(&files, &compiled.image, REQUIREMENT)?;
+    a_view_a_size_setting_leaves_unmatched_is_named(REQUIREMENT)?;
 
     let marked = files.join("marked");
     write_file(&marked, b"MARK and no expression")?;
@@ -526,6 +527,50 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         "clean",
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn a_view_a_size_setting_leaves_unmatched_is_named(requirement: &str) -> Checked<()> {
+    let directory = scratch_directory("scan-results-view-sizes")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504c41494e:Text:CL_TYPE_ANY:CL_TYPE_TEXT_ASCII\n",
+    )?;
+    write_file(
+        &databases.join("local.ndb"),
+        b"Test.Page:3:*:6e65766572206f6e2061207061676520766965770a\nTest.Text:7:*:6e65766572206f6e20746865206e6f726d616c69736564207465787420766965770a\n",
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    let page = directory.join("page.html");
+    write_file(
+        &page,
+        format!("<html><body>{}</body></html>", "words ".repeat(400)).as_bytes(),
+    )?;
+    let text = directory.join("text.txt");
+    write_file(&text, format!("PLAIN {}", "words ".repeat(400)).as_bytes())?;
+    for (path, setting) in [
+        (&page, "normalised-page-size"),
+        (&page, "page-without-tags-size"),
+        (&text, "normalised-text-size"),
+    ] {
+        let (_, records) = scanned(debar_scan(&compiled.image)?.arg(path))?;
+        let whole = record_for(&records, path)?;
+        assert_eq!(whole["verdict"], "clean", "{requirement}: {whole}");
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(format!("--limits.{setting}=1KiB"))
+                .arg(path),
+        )?;
+        let short = record_for(&records, path)?;
+        assert_eq!(short["verdict"], "incomplete", "{requirement}: {short}");
+        assert_eq!(
+            findings(short)?,
+            [(setting.to_owned(), Some(format!("limits.{setting}")))],
+            "{requirement}: {short}"
+        );
+    }
     Ok(())
 }
 

@@ -79,7 +79,7 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
     PartOutcome, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    WorkBeyondTheReference,
+    ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;

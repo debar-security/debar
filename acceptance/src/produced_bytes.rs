@@ -203,9 +203,12 @@ pub fn seen_by_signatures_with(
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
 }
 
+pub const BYTES_NO_TEXT_HOLDS: [u8; 4] = [0; 4];
+
 pub fn a_member_decoded_past_the_held_room(into: &Path) -> Outcome<PathBuf> {
     let mut seed = 0x2545_f491_u32;
     let mut decoded = Vec::with_capacity(DECODED_PAST_THE_HELD_ROOM_BYTES);
+    decoded.extend_from_slice(&BYTES_NO_TEXT_HOLDS);
     while decoded.len() < DECODED_PAST_THE_HELD_ROOM_BYTES {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let byte = seed.to_be_bytes()[0];
