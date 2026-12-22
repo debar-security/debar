@@ -9,7 +9,10 @@ use crate::UpdateSettings;
 use crate::update_error::UpdateError;
 
 const COMPILER_PROGRAM: &str = "debar-compiler";
+const COMPILER_LINE_PREFIX: &str = "debar-compiler: ";
 const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+const OUTPUTS_LEFT_LINE_PREFIX: &str =
+    "debar-compiler: its unfinished outputs are left for whoever ran it to remove: ";
 const CONFINEMENT_REFUSED: i32 = 3;
 const LARGER_THAN_ALLOWED: i32 = 4;
 const CONFINED: &str = "confined";
@@ -62,8 +65,25 @@ impl fmt::Display for CompileFailure {
                 error_output,
             ),
         };
-        write!(formatter, "{failure}: {}", error_output.trim_end())
+        write!(
+            formatter,
+            "{failure}: {}",
+            what_the_compiler_said(error_output)
+        )
     }
+}
+
+fn what_the_compiler_said(error_output: &str) -> String {
+    let said: Vec<&str> = error_output
+        .lines()
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with(OUTPUTS_LEFT_LINE_PREFIX)
+                && line.strip_prefix(CONFINEMENT_LINE_PREFIX) != Some(CONFINED)
+        })
+        .map(|line| line.strip_prefix(COMPILER_LINE_PREFIX).unwrap_or(line))
+        .collect();
+    said.join("; ")
 }
 
 pub(crate) fn compile_in_a_child(
@@ -228,6 +248,31 @@ mod tests {
                 "--program-proof-database-steps",
                 "13"
             ]
+        );
+    }
+
+    #[test]
+    fn a_failed_compile_is_told_in_the_compiler_s_words_without_the_files_the_update_removes() {
+        let failed = |error_output: &str| {
+            CompileFailure::ChildFailed {
+                how: HowItEnded::Exited(1),
+                error_output: error_output.to_owned(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            failed(&format!(
+                "{}debar-compiler: own.yara is not supported\n{OUTPUTS_LEFT_LINE_PREFIX}/a, /b\n",
+                reporting(CONFINED)
+            )),
+            "the compiler ended with 1: own.yara is not supported"
+        );
+        assert_eq!(
+            failed(&format!(
+                "{}out of memory\n",
+                reporting("unconfined, missing it")
+            )),
+            "the compiler ended with 1: confinement: unconfined, missing it; out of memory"
         );
     }
 

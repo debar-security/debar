@@ -46,6 +46,8 @@ The scanner the format was written for loads some signatures it then never repor
 
 Give a folder that holds the database files themselves, and nothing else but other files. A symbolic link, a subfolder or a socket is refused by name, by `debar-compiler` and `debar update` alike: a link's target lies outside the folder whose owner and permissions are checked, and signatures in a subfolder would be left out without a word. A container platform that mounts configuration as links, as Kubernetes does for a ConfigMap, needs the files copied into a plain folder first.
 
+A database is read by the extension its name ends with. A name that holds one of those extensions elsewhere, such as `own.ndb.txt`, `own.ndb.gz`, `own.ndb.bak` or `own.ndb` followed by a space, is refused by name: it is almost surely a database that would go unread, and its signatures would never detect. To put a database out of use, move it out of the folder. Any other file, such as a `README.txt` or one with no extension, is left unread, and both `debar-compiler` and the `debar update` that publishes name it.
+
 ## A folder with no signature
 
 A folder that is empty, or in which nothing detects, is refused, naming the folder and what it holds: every file would otherwise scan clean, and a wrong path or a failed copy would look like a healthy scanner. An image that holds no signature is refused in the same way when a scan opens it.

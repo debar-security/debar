@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use debar_clamav_update_rules::{NamedAs, named_as};
 use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
@@ -407,6 +408,15 @@ impl OwnDatabases {
             files.push((name, contents));
         }
         Ok(Self { files })
+    }
+
+    pub(crate) fn not_read(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| named_as(name) == NamedAs::NoDatabase)
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn bytes(&self) -> u64 {

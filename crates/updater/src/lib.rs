@@ -72,6 +72,7 @@ pub struct Publication {
     pub databases: Vec<DatabaseRecord>,
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
+    pub own_files_not_read: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -258,9 +259,11 @@ fn update_through(
         Some(current) => current.own_databases_match(&own_databases)?,
         None => false,
     };
-    let unreadable = current
-        .and_then(|current| why_this_scanner_cannot_read(current, check_image_as_a_scanner_would));
-    if !set.takes_anything() && own_unchanged && unreadable.is_none() {
+    let held = match current {
+        Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
+        None => HeldImage::ToBeCompiled,
+    };
+    if !set.takes_anything() && own_unchanged && matches!(held, HeldImage::AsTheSettingsAsk) {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
             warnings: passed_over
@@ -330,7 +333,11 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
-        replaced_unreadable_image: unreadable,
+        replaced_unreadable_image: match held {
+            HeldImage::Unreadable(reason) => Some(reason),
+            HeldImage::AsTheSettingsAsk | HeldImage::ToBeCompiled => None,
+        },
+        own_files_not_read: own_databases.not_read(),
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -432,11 +439,30 @@ fn waiting_outcome(
     })
 }
 
-fn why_this_scanner_cannot_read(
+enum HeldImage {
+    AsTheSettingsAsk,
+    ToBeCompiled,
+    Unreadable(String),
+}
+
+fn held_image(
     current: &generations::Generation,
+    settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
-) -> Option<String> {
-    check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT).err()
+) -> HeldImage {
+    match check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT) {
+        Err(reason) => HeldImage::Unreadable(reason),
+        Ok(left_out) => {
+            let leaves_out_the_operators = left_out
+                .iter()
+                .any(|left_out| !left_out.signed_by_the_publisher);
+            if leaves_out_the_operators && !settings.skip_unsupported_signatures {
+                HeldImage::ToBeCompiled
+            } else {
+                HeldImage::AsTheSettingsAsk
+            }
+        }
+    }
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(

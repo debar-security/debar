@@ -234,7 +234,7 @@ fn compiler_that_remembers(compiler: &Path, remembered: &Path) -> String {
          key=$({{\n\
          sha256sum \"$real\"\n\
          echo \"$settings\"\n\
-         for folder in $folders; do (cd \"$folder\" && find . -type f | LC_ALL=C sort | xargs sha256sum); done\n\
+         for folder in $folders; do (cd \"$folder\" && find . -type f -exec sha256sum {{}} + | LC_ALL=C sort); done\n\
          }} | sha256sum | cut -d' ' -f1)\n\
          found=\"$remembered/$key\"\n\
          if [ -f \"$found/done\" ]; then\n\
@@ -983,6 +983,23 @@ fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting
         );
     }
 
+    let kept = deployment.published();
+    let again = deployment.update(&[&own_setting, "--update.skip-unsupported-signatures=true"]);
+    assert!(
+        text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    let turned_off = deployment.update(&[&own_setting]);
+    assert_refused_and_unchanged(&deployment, &turned_off, kept, REQUIREMENT);
+    let said = text(&turned_off.stderr);
+    assert!(
+        said.contains("own.yara (YARA rules, 1 line)")
+            && !said.contains("unfinished")
+            && !said.contains("\\u{")
+            && said.lines().count() == 1,
+        "{REQUIREMENT}: {said}"
+    );
+
     rewrite_in_place(&deployment.image_path, with_an_older_layout_version);
     let old = deployment.published();
     let refused = deployment.update(&[&own_setting]);
@@ -991,6 +1008,45 @@ fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting
         text(&refused.stderr).contains("own.yara (YARA rules, 1 line)"),
         "{REQUIREMENT}: {refused:?}"
     );
+}
+
+#[test]
+fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_left_unread_is_named()
+{
+    const REQUIREMENT: &str = "An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-misnamed",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    let signature = "Own.Marker:0:*:41424344\n";
+    fs::write(own.join("own.ndb"), signature).unwrap();
+    fs::write(own.join("README.txt"), "notes\n").unwrap();
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    assert!(
+        text(&published.stdout).contains(
+            "not read from update.own-databases, since their names are no database's: README.txt\n"
+        ),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let before = deployment.published();
+
+    for name in ["other.ndb.txt", "other.ndb "] {
+        let misnamed = own.join(name);
+        fs::write(&misnamed, signature).unwrap();
+        let refused = deployment.update(&[&own_setting]);
+        fs::remove_file(&misnamed).unwrap();
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        assert!(
+            text(&refused.stderr).contains(name),
+            "{REQUIREMENT}: {refused:?}"
+        );
+    }
 }
 
 #[test]

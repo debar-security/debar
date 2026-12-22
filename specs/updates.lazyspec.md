@@ -93,6 +93,13 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update whose `update.own-databases` holds a database Debar does not support is refused, naming it, and `image.path` keeps the image it had.
 - With `update.skip-unsupported-signatures` on, the update publishes, the other own signatures detect, and every scan result says what was left out.
 - An image of another layout version compiled from such an own database is not replaced: the update is refused in the same way.
+- With the setting turned off again and nothing else changed, the next update is refused, naming the database, and once it is gone the update publishes.
+- The refusal is told in the compiler's words on one line, without the unfinished files the update has already removed.
+
+## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
+
+- A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.
+- A file there whose name holds no database's extension is not read, and the update that publishes names it and exits 0.
 
 ## A Link Or A Folder In update.own-databases Refuses The Update
 

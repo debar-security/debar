@@ -54,6 +54,12 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A symbolic link, a folder or any other entry that is not a file fails the compile, naming it and what it is, whatever else the folder holds.
 - No image is written.
 
+## A File Named Almost Like A Database Fails The Compile, And Any Other Left Unread Is Named
+
+- A file whose name holds a database's extension but does not end with it, such as `own.ndb.txt`, `own.ndb.gz` or `own.ndb` with a space after it, fails the compile, naming it, whatever else the folder holds. No image is written.
+- A file whose name holds no database's extension, such as `README.txt`, is not read, and the compiler names it.
+- A container's detached signature is neither refused nor named.
+
 ## An Image That Holds No Signature Is Refused
 
 - Debar refuses an image that holds no signature, naming the image, and scans nothing.
@@ -63,7 +69,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
 - The refusal names each such file, what it holds and how many lines are concerned.
 - No image is written.
-- With `--skip-unsupported-signatures` the image is compiled without them, and the compiler's account lists each such file in `signatures_left_out`.
+- With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
 - Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
 - With it, databases that hold no other signature still fail the compile.
 - A YARA file that holds only comments leaves nothing out and does not fail the compile.

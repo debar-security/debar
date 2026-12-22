@@ -509,6 +509,50 @@ fn a_folder_of_databases_holding_anything_but_files_fails_the_compile() {
 }
 
 #[test]
+fn a_file_named_almost_like_a_database_fails_the_compile_and_any_other_left_unread_is_named() {
+    const REQUIREMENT: &str =
+        "A File Named Almost Like A Database Fails The Compile, And Any Other Left Unread Is Named";
+    let directory = scratch_directory("misnamed-databases").unwrap();
+    let own = ("own.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    for (index, name) in ["own.ndb.txt", "own.ndb.gz", "other.ndb ", "other.NDB.bak"]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("misnamed-{index}");
+        let databases = folder_of(&directory, &case, &[own, (name, own.1)]);
+
+        let refused = compile(&databases, &directory, &case).err().unwrap().0;
+
+        assert!(
+            refused.contains(&format!("{name:?}")),
+            "{REQUIREMENT}: {name:?}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {name:?}"
+        );
+    }
+
+    let databases = folder_of(
+        &directory,
+        "beside-others",
+        &[
+            own,
+            ("README.txt", b"notes\n"),
+            ("signatures", b"notes\n"),
+            ("own-1.cvd.sign", b"a signature\n"),
+        ],
+    );
+    let compiled = compiled_with(&[], &databases, &directory, "beside-others");
+    let said = String::from_utf8_lossy(&compiled.stderr);
+    assert!(compiled.status.success(), "{REQUIREMENT}: {said}");
+    assert!(
+        said.contains("not read, since their names are no database's: README.txt, signatures\n"),
+        "{REQUIREMENT}: {said}"
+    );
+}
+
+#[test]
 fn an_image_that_holds_no_signature_is_refused() {
     const REQUIREMENT: &str = "An Image That Holds No Signature Is Refused";
     let directory = scratch_directory("image-holding-no-signature").unwrap();
@@ -624,6 +668,12 @@ fn a_result_bounds_the_files_left_out_it_names_and_the_account_lists_them_all() 
     let many = folder_of(&directory, "many", &many);
     let accepted = compiled_skipping_the_unsupported(&many, &directory, "many");
     assert!(accepted.status.success(), "{REQUIREMENT}: {accepted:?}");
+    let said = String::from_utf8_lossy(&accepted.stderr);
+    assert!(
+        said.contains("compiled without the signatures of own00.yara (YARA rules, 1 line), own01")
+            && said.contains(" and 40 more; every scan result says so"),
+        "{REQUIREMENT}: {said}"
+    );
     let output = native_scan(&directory.join("many.image"), &clean);
     let record: Value = serde_json::from_slice(&output.stdout).unwrap();
     let left_out = &record["signatures_left_out"];

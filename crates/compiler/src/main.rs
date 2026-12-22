@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CompileRules, MOST_FILES_NAMED, Outputs, UnsupportedSignatures,
-    WhenUnfinished, compile_to_files, settings_every_detection_needs,
+    CONFINEMENT_LINE_PREFIX, CompileError, CompileRules, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
+    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
+    settings_every_detection_needs, unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
@@ -125,10 +126,7 @@ fn end_without_compiling(outputs: Outputs, when_unfinished: WhenUnfinished) {
                 ));
             }
         }
-        WhenUnfinished::LeaveThem => say(&format!(
-            "its unfinished outputs are left for whoever ran it to remove: {}",
-            outputs.unfinished_files()
-        )),
+        WhenUnfinished::LeaveThem => say(&format!("{OUTPUTS_LEFT}{}", outputs.unfinished_files())),
     }
 }
 
@@ -154,6 +152,13 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             ));
+            let not_read = files_not_read(&compilation.account);
+            if !not_read.is_empty() {
+                say(&format!(
+                    "not read, since their names are no database's: {}",
+                    first_and_how_many_more(&not_read, MOST_FILES_NAMED)
+                ));
+            }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {
                 say(&format!(
@@ -174,14 +179,25 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
             }
             ExitCode::SUCCESS
         }
-        Err(error) if error.is_larger_than_allowed() => {
-            say(&error);
-            ExitCode::from(LARGER_THAN_ALLOWED)
-        }
         Err(error) => {
-            say(&error);
-            ExitCode::FAILURE
+            let code = if error.is_larger_than_allowed() {
+                ExitCode::from(LARGER_THAN_ALLOWED)
+            } else {
+                ExitCode::FAILURE
+            };
+            say_why_it_failed(&error);
+            code
         }
+    }
+}
+
+fn say_why_it_failed(error: &CompileError) {
+    match error {
+        CompileError::OutputsLeft { error, left } => {
+            say(error);
+            say(&format!("{OUTPUTS_LEFT}{}", unfinished_list(left)));
+        }
+        error => say(error),
     }
 }
 

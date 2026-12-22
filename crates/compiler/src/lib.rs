@@ -7,7 +7,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, DetectedBy, LineOutcome, compile_within,
+    Account, DatabaseError, DatabaseFile, DetectedBy, LineOutcome, NamedAs, compile_within,
+    named_as,
 };
 use debar_image::{
     BuildError, Image, ImageBuilder, ImageError, ProgramProofBounds, SignaturesLeftOut,
@@ -20,6 +21,7 @@ use debar_platform::filesystem::{
 pub use account_report::account_report;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
 pub const MOST_FILES_NAMED: usize = 10;
 
 #[derive(Debug)]
@@ -28,6 +30,7 @@ pub enum CompileError {
     Databases(FolderOfFilesError),
     FileNameNotText(PathBuf),
     SameNameTwice(String),
+    MisnamedDatabases(Vec<String>),
     Database(DatabaseError),
     Build(BuildError),
     BuiltImageUnreadable(ImageError),
@@ -70,6 +73,11 @@ impl fmt::Display for CompileError {
             Self::BuiltImageUnreadable(error) => {
                 write!(formatter, "the image just built does not open: {error}")
             }
+            Self::MisnamedDatabases(names) => write!(
+                formatter,
+                "a database is read by the extension its name ends with, so these would be left out of every scan: {}; rename each, or move it out of the folder",
+                first_and_how_many_more(names, MOST_FILES_NAMED)
+            ),
             Self::NoSignature { folders, found } => {
                 let folders: Vec<String> = folders
                     .iter()
@@ -112,7 +120,7 @@ impl fmt::Display for CompileError {
             ),
             Self::OutputsLeft { error, left } => write!(
                 formatter,
-                "{error}; its unfinished outputs are left for whoever ran it to remove: {}",
+                "{error}; {OUTPUTS_LEFT}{}",
                 unfinished_list(left)
             ),
         }
@@ -133,6 +141,7 @@ impl CompileError {
             | Self::Databases(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
+            | Self::MisnamedDatabases(_)
             | Self::Database(_)
             | Self::Build(_)
             | Self::BuiltImageUnreadable(_)
@@ -177,6 +186,7 @@ pub fn compile_directories(
             contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
         }
     }
+    refuse_misnamed_databases(contents.iter().map(|(name, _)| name.as_str()))?;
     let files: Vec<DatabaseFile<'_>> = contents
         .iter()
         .map(|(name, contents)| DatabaseFile { name, contents })
@@ -201,6 +211,28 @@ pub fn compile_directories(
         });
     }
     Ok(Compilation { image, account })
+}
+
+fn refuse_misnamed_databases<'n>(names: impl Iterator<Item = &'n str>) -> Result<(), CompileError> {
+    let misnamed: Vec<String> = names
+        .filter(|name| named_as(name) == NamedAs::AMisnamedDatabase)
+        .map(|name| format!("{name:?}"))
+        .collect();
+    if misnamed.is_empty() {
+        Ok(())
+    } else {
+        Err(CompileError::MisnamedDatabases(misnamed))
+    }
+}
+
+#[must_use]
+pub fn files_not_read(account: &Account) -> Vec<&str> {
+    account
+        .not_databases
+        .iter()
+        .map(String::as_str)
+        .filter(|name| named_as(name) != NamedAs::ADetachedSignature)
+        .collect()
 }
 
 fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), CompileError> {
@@ -374,7 +406,8 @@ fn ending_unfinished(
     }
 }
 
-fn unfinished_list(left: &[PathBuf]) -> String {
+#[must_use]
+pub fn unfinished_list(left: &[PathBuf]) -> String {
     left.iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<String>>()
