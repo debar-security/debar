@@ -8,7 +8,6 @@ use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
-use crate::ole2::extra_reading::left_out_for_want_of_work;
 
 const RECORD_HEADER_BYTES: u64 = 8;
 const STORAGE: u16 = 0x1011;
@@ -20,10 +19,11 @@ const COMPRESSED_READ_BYTES: u64 = 16 * 1024;
 const INFLATED_STEP_BYTES: usize = 64 * 1024;
 
 pub struct PowerPointStorages<'o> {
-    document: Object<'o>,
+    read_as_the_reference_reads: Option<Object<'o>>,
     read_beyond_the_reference: Option<Object<'o>>,
     at: u64,
     the_reference_is_at: Option<u64>,
+    stored_beside_what_it_inflates_to: Option<Storage<'o>>,
 }
 
 struct Record {
@@ -65,11 +65,22 @@ impl<'o> PowerPointStorages<'o> {
         let the_reference_is_at =
             the_reference_keeps_the_storages(&document, most_kept_of_a_file(context))?.then_some(0);
         Ok(Self {
-            document,
+            read_as_the_reference_reads: Some(document),
             read_beyond_the_reference,
             at: 0,
             the_reference_is_at,
+            stored_beside_what_it_inflates_to: None,
         })
+    }
+
+    pub const fn the_reference_never_reads(document: Object<'o>) -> Self {
+        Self {
+            read_as_the_reference_reads: None,
+            read_beyond_the_reference: Some(document),
+            at: 0,
+            the_reference_is_at: None,
+            stored_beside_what_it_inflates_to: None,
+        }
     }
 
     const fn reads_for(&self) -> FoundBy {
@@ -81,7 +92,7 @@ impl<'o> PowerPointStorages<'o> {
 
     fn read_for(&self, found_by: FoundBy) -> Option<&Object<'o>> {
         match found_by {
-            FoundBy::TheReference => Some(&self.document),
+            FoundBy::TheReference => self.read_as_the_reference_reads.as_ref(),
             FoundBy::DebarAlone => self.read_beyond_the_reference.as_ref(),
         }
     }
@@ -91,6 +102,9 @@ impl<'o> PowerPointStorages<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<Storage<'o>>, ModuleError> {
         loop {
+            if let Some(storage) = self.stored_beside_what_it_inflates_to.take() {
+                return Ok(Some(storage));
+            }
             let working_for = self.reads_for();
             let Some(document) = self.read_for(working_for).cloned() else {
                 return Ok(None);
@@ -123,12 +137,10 @@ impl<'o> PowerPointStorages<'o> {
                 }
                 continue;
             }
-            let storage = if record.instance == COMPRESSED {
-                self.inflated(&record, found_by, context)
-            } else {
-                Ok(self.stored(&record, context))
-            };
-            match storage {
+            if record.instance != COMPRESSED {
+                self.stored_beside_what_it_inflates_to = self.stored(&record);
+            }
+            match self.inflated(&record, found_by, context) {
                 Ok(None) => {}
                 Ok(found) => return Ok(found),
                 Err(error) => self.stopped_for_want_of_work(found_by, error, context)?,
@@ -142,21 +154,23 @@ impl<'o> PowerPointStorages<'o> {
         error: ModuleError,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        match working_for {
-            FoundBy::TheReference => Err(error),
-            FoundBy::DebarAlone => {
-                left_out_for_want_of_work(error, context)?;
-                self.read_beyond_the_reference = None;
-                Ok(())
-            }
+        if working_for == FoundBy::TheReference
+            || !matches!(error, ModuleError::Input(InputError::WorkSpent))
+            || context.scan_stopped()
+        {
+            return Err(error);
         }
+        context.reached_beyond_the_reference(Limit::AddedScanTime);
+        self.read_beyond_the_reference = None;
+        Ok(())
     }
 
     fn move_the_reference_up_to(&mut self, at: u64) -> Result<(), InputError> {
-        while let Some(reached) = self.the_reference_is_at
+        while let (Some(reached), Some(document)) =
+            (self.the_reference_is_at, &self.read_as_the_reference_reads)
             && reached < at
         {
-            self.the_reference_is_at = record_at(&self.document, reached)?
+            self.the_reference_is_at = record_at(document, reached)?
                 .filter(|record| record.length > 0)
                 .map(|record| record.end());
         }
@@ -167,20 +181,16 @@ impl<'o> PowerPointStorages<'o> {
         &self,
         record: &Record,
         found_by: FoundBy,
-        context: &mut ModuleContext,
     ) -> Option<Object<'o>> {
         let document = self.read_for(found_by)?;
         let present = record
             .length
             .min(document.length().saturating_sub(record.body));
-        if present < record.length {
-            name_damage(context);
-        }
         document.window(record.body, present)
     }
 
-    fn stored(&self, record: &Record, context: &mut ModuleContext) -> Option<Storage<'o>> {
-        let body = self.body_of(record, FoundBy::DebarAlone, context)?;
+    fn stored(&self, record: &Record) -> Option<Storage<'o>> {
+        let body = self.body_of(record, FoundBy::DebarAlone)?;
         Some(Storage {
             bytes: PartBytes::Regenerable(Box::new(body)),
             found_by: FoundBy::DebarAlone,
@@ -193,14 +203,19 @@ impl<'o> PowerPointStorages<'o> {
         found_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<Option<Storage<'o>>, ModuleError> {
-        let Some(body) = self.body_of(record, found_by, context) else {
+        let Some(body) = self.body_of(record, found_by) else {
             return Ok(None);
         };
+        if body.length() < record.length {
+            name_damage(context);
+        }
         let (Some(declared), Some(compressed)) = (
             read_within(&body, 0, INFLATED_LENGTH_BYTES)?,
             body.onward_from(INFLATED_LENGTH_BYTES),
         ) else {
-            name_damage(context);
+            if record.instance == COMPRESSED {
+                name_damage(context);
+            }
             return Ok(None);
         };
         let (production, most_kept) = match found_by {
@@ -235,7 +250,10 @@ impl<'o> PowerPointStorages<'o> {
             return Ok(None);
         }
         let declared = u64::from(Fields::of(&declared).u32_at(0));
-        if production.length() != declared || matches!(inflated.ended, InflatedAs::Damaged) {
+        let is_compressed = record.instance == COMPRESSED || production.length() > 0;
+        if is_compressed
+            && (production.length() != declared || matches!(inflated.ended, InflatedAs::Damaged))
+        {
             name_damage(context);
         }
         if production.length() == 0 {

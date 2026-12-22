@@ -1339,6 +1339,13 @@ impl<'m> PatternGroup<'m> {
             .map(|signature| PatternSignatureId(signature.get()))
     }
 
+    #[must_use]
+    pub fn placed_anchors_end(&self) -> u64 {
+        self.placed_by_anchor.last().map_or(0, |last| {
+            u64::from(last.anchor_position.get()).saturating_add(u64::from(last.anchor_length))
+        })
+    }
+
     pub fn placed_by_anchor_that_may_match(
         &self,
         object_start: &[u8],
@@ -1425,6 +1432,16 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn all_signature_count(&self) -> usize {
         self.signatures.len()
+    }
+
+    pub fn holds_a_detection(&self) -> Result<bool, GroupMalformed> {
+        for index in 0..self.signatures.len() {
+            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            if matches!(self.signature(id)?.outcome, RecordedOutcome::Detection(_)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn signature_finds_a_type(&self, id: PatternSignatureId) -> Result<bool, GroupMalformed> {

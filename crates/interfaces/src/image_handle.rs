@@ -610,7 +610,7 @@ fn written_bytes(bytes: Option<u64>) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
-    use debar_image::ImageBuilder;
+    use debar_image::{ImageBuilder, SignaturesLeftOut};
     use debar_platform::filesystem::identity_of;
     use debar_platform::mapped_file::{FilesystemType, Placement};
 
@@ -622,7 +622,15 @@ mod tests {
 
     fn held(placement: Placement) -> HeldImage {
         let source = identity_of(Path::new("/")).unwrap().unwrap();
-        HeldImage::built(ImageBuilder::new().finish().unwrap(), source, placement).unwrap()
+        let mut image = ImageBuilder::new();
+        image.record_signatures_left_out(vec![SignaturesLeftOut {
+            file: "own.yara".to_owned(),
+            member: None,
+            holds: "YARA rules".to_owned(),
+            lines: 1,
+            signed_by_the_publisher: false,
+        }]);
+        HeldImage::built(image.finish().unwrap(), source, placement).unwrap()
     }
 
     fn refused() -> ImageError {
@@ -674,6 +682,12 @@ mod tests {
         assert!(matches!(reported, ImageCheck::Refused(_)));
         assert!(!next.current.mapped_from_a_shared_folder());
         assert_eq!(next.current.digest(), state.current.digest());
+        assert_eq!(
+            next.current
+                .signatures_left_out()
+                .map(|left_out| (left_out.files, left_out.lines)),
+            Some((1, 1))
+        );
         assert!(
             next.previous
                 .upgrade()

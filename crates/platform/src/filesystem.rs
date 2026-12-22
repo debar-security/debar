@@ -45,6 +45,8 @@ pub enum Operation {
     Remove,
 }
 
+const MOST_OTHERS_NAMED: usize = 10;
+
 impl fmt::Display for FilesystemError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let action = match self.operation {
@@ -71,18 +73,88 @@ impl fmt::Display for FilesystemError {
 
 impl std::error::Error for FilesystemError {}
 
-pub fn regular_files_in(directory: &Path) -> Result<Vec<PathBuf>, FilesystemError> {
-    let failed = |reason| FilesystemError {
-        operation: Operation::ListDirectory,
-        path: directory.to_path_buf(),
-        reason,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotARegularFile {
+    SymbolicLink,
+    Folder,
+    Other,
+}
+
+#[derive(Debug)]
+pub enum FolderOfFilesError {
+    Unreadable(FilesystemError),
+    HoldsMoreThanRegularFiles {
+        folder: PathBuf,
+        others: Vec<(PathBuf, NotARegularFile)>,
+    },
+}
+
+impl fmt::Display for FolderOfFilesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(error) => write!(formatter, "{error}"),
+            Self::HoldsMoreThanRegularFiles { folder, others } => {
+                let first: Vec<String> = others
+                    .iter()
+                    .take(MOST_OTHERS_NAMED)
+                    .map(|(path, other)| {
+                        let what = match other {
+                            NotARegularFile::SymbolicLink => "a symbolic link",
+                            NotARegularFile::Folder => "a folder",
+                            NotARegularFile::Other => "neither a file nor a folder",
+                        };
+                        format!("{} ({what})", path.display())
+                    })
+                    .collect();
+                write!(
+                    formatter,
+                    "{} holds more than regular files, and what is in the others would be left out: {}",
+                    folder.display(),
+                    first.join(", ")
+                )?;
+                match others.len().saturating_sub(first.len()) {
+                    0 => Ok(()),
+                    more => write!(formatter, " and {more} more"),
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for FolderOfFilesError {}
+
+pub fn regular_files_in(directory: &Path) -> Result<Vec<PathBuf>, FolderOfFilesError> {
+    let failed = |reason| {
+        FolderOfFilesError::Unreadable(FilesystemError {
+            operation: Operation::ListDirectory,
+            path: directory.to_path_buf(),
+            reason,
+        })
     };
     let mut files = Vec::new();
+    let mut others = Vec::new();
     for entry in std::fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
-        if entry.file_type().map_err(failed)?.is_file() {
+        let kind = entry.file_type().map_err(failed)?;
+        if kind.is_file() {
             files.push(entry.path());
+        } else {
+            let other = if kind.is_symlink() {
+                NotARegularFile::SymbolicLink
+            } else if kind.is_dir() {
+                NotARegularFile::Folder
+            } else {
+                NotARegularFile::Other
+            };
+            others.push((entry.path(), other));
         }
+    }
+    if !others.is_empty() {
+        others.sort_by(|(one, _), (other, _)| one.cmp(other));
+        return Err(FolderOfFilesError::HoldsMoreThanRegularFiles {
+            folder: directory.to_path_buf(),
+            others,
+        });
     }
     files.sort();
     Ok(files)

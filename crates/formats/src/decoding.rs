@@ -2,6 +2,7 @@
 pub enum Decoding {
     Going,
     Ended,
+    CutShort,
     Failed,
 }
 

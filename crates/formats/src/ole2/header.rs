@@ -18,6 +18,7 @@ const HEADER_FAT_LIST_AT: usize = 0x4c;
 const SMALLEST_SECTOR_SHIFT: u16 = 6;
 const LARGEST_SECTOR_SHIFT: u16 = 28;
 const LARGEST_DOCUMENT: u64 = 0x7fff_ffff;
+const MINI_STREAM_CUTOFF: u32 = 4096;
 const TABLE_ENTRY_BYTES: u64 = 4;
 const DIRECTORY_ENTRY_BYTES: u64 = 128;
 
@@ -116,8 +117,14 @@ impl Geometry {
                 table_entries: entries_of(TABLE_ENTRY_BYTES),
                 directory_entries: entries_of(DIRECTORY_ENTRY_BYTES),
             },
+            mini_stream_cutoff: MINI_STREAM_CUTOFF,
             ..self.clone()
         }
+    }
+
+    pub fn reads_as(&self, other: &Self) -> bool {
+        self.sectors_hold == other.sectors_hold
+            && self.mini_stream_cutoff == other.mini_stream_cutoff
     }
 
     pub const fn sector_bytes(&self) -> u64 {

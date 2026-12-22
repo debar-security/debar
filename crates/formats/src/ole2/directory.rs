@@ -8,6 +8,7 @@ const ENTRY_BYTES: u64 = 128;
 const ENTRY_LENGTH: usize = 128;
 const ENTRIES_PER_PIECE: i32 = 4;
 const NAME_BYTES: u16 = 64;
+const UNITS_OF_A_NAME: usize = 32;
 const NAME_SIZE_AT: usize = 64;
 const TYPE_AT: usize = 66;
 const LEFT_AT: usize = 68;
@@ -109,6 +110,18 @@ impl RawEntry {
 
     fn is_marked_empty(&self) -> bool {
         self.bytes.get(TYPE_AT).copied().unwrap_or(0) == 0
+    }
+
+    pub fn whole_name(&self) -> Option<String> {
+        let mut name = String::new();
+        let (units, _) = self.bytes.as_chunks::<2>();
+        for [low, high] in units.iter().take(UNITS_OF_A_NAME) {
+            if (*low, *high) == (0, 0) {
+                break;
+            }
+            decode_unit(*low, *high, &mut name);
+        }
+        (!name.is_empty()).then_some(name)
     }
 
     pub fn entry(&self, index: EntryIndex) -> DirectoryEntry {

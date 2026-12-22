@@ -94,6 +94,7 @@ fn digits_from<T: Searchable + ?Sized>(
         }
         position = position.checked_add(1)?;
     }
+    text.count_bytes_examined(position.saturating_sub(from));
     if !any || overflowed {
         return None;
     }

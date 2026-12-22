@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
-use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, WhenUnfinished, compile_to_files};
+use debar_compiler::{
+    CONFINEMENT_LINE_PREFIX, CompileError, CompileRules, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
+    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
+    settings_every_detection_needs, unfinished_list,
+};
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
-    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds,
+    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds, first_and_how_many_more,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
@@ -21,8 +25,14 @@ use debar_platform::terminal::terminal_safe;
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
                      [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
+                     [--skip-unsupported-signatures]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
+  Where no database lists a file magic, files are typed by the signature format's default types, and\n\
+  it says so; a file-type database none of whose entries loads is refused.\n\
+  A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
+  that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
+  result names the files they were in.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
   refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
@@ -44,7 +54,7 @@ struct Request {
     account: PathBuf,
     most_memory: Option<u64>,
     most_file_bytes: Option<u64>,
-    proof_bounds: ProgramProofBounds,
+    rules: CompileRules,
     confinement: ConfinementAsked,
 }
 
@@ -116,10 +126,7 @@ fn end_without_compiling(outputs: Outputs, when_unfinished: WhenUnfinished) {
                 ));
             }
         }
-        WhenUnfinished::LeaveThem => say(&format!(
-            "its unfinished outputs are left for whoever ran it to remove: {}",
-            outputs.unfinished_files()
-        )),
+        WhenUnfinished::LeaveThem => say(&format!("{OUTPUTS_LEFT}{}", outputs.unfinished_files())),
     }
 }
 
@@ -127,7 +134,7 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
     let (image, account) = (&request.image, &request.account);
     match compile_to_files(
         &request.reading(),
-        request.proof_bounds,
+        request.rules,
         outputs,
         request.most_file_bytes,
         when_unfinished,
@@ -145,16 +152,52 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 compilation.image.len(),
                 account.display()
             ));
+            let not_read = files_not_read(&compilation.account);
+            if !not_read.is_empty() {
+                say(&format!(
+                    "not read, since their names are no database's: {}",
+                    first_and_how_many_more(&not_read, MOST_FILES_NAMED)
+                ));
+            }
+            let left_out = compilation.account.signatures_left_out();
+            if !left_out.is_empty() {
+                say(&format!(
+                    "the image is compiled without the signatures of {}; every scan result says so, and the account lists each",
+                    first_and_how_many_more(&left_out, MOST_FILES_NAMED)
+                ));
+            }
+            if let Some(settings) = settings_every_detection_needs(&compilation.account) {
+                say(&format!(
+                    "nothing here detects under the default settings: every signature needs {} turned on",
+                    settings.join(" or ")
+                ));
+            }
+            if compilation.account.uses_the_default_file_types() {
+                say(
+                    &"no database lists a file magic, so the signature format's default types are used",
+                );
+            }
             ExitCode::SUCCESS
         }
-        Err(error) if error.is_larger_than_allowed() => {
-            say(&error);
-            ExitCode::from(LARGER_THAN_ALLOWED)
-        }
         Err(error) => {
-            say(&error);
-            ExitCode::FAILURE
+            let code = if error.is_larger_than_allowed() {
+                ExitCode::from(LARGER_THAN_ALLOWED)
+            } else {
+                ExitCode::FAILURE
+            };
+            say_why_it_failed(&error);
+            code
         }
+    }
+}
+
+fn say_why_it_failed(error: &CompileError) {
+    match error {
+        CompileError::OutputsLeft { error, left } => {
+            say(error);
+            say(&format!("{OUTPUTS_LEFT}{}", unfinished_list(left)));
+        }
+        error => say(error),
     }
 }
 
@@ -252,6 +295,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut proof_steps = None;
     let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
+    let mut unsupported = UnsupportedSignatures::Refuse;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
         match flag.to_str()? {
@@ -261,6 +305,10 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             }
             "--confinement-required" if confinement == ConfinementAsked::WhereAvailable => {
                 confinement = ConfinementAsked::Required;
+                continue;
+            }
+            "--skip-unsupported-signatures" if unsupported == UnsupportedSignatures::Refuse => {
+                unsupported = UnsupportedSignatures::Skip;
                 continue;
             }
             _ => {}
@@ -297,11 +345,14 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         account: account?,
         most_memory,
         most_file_bytes,
-        proof_bounds: ProgramProofBounds {
-            known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
-            steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
-            steps_per_database: proof_database_steps
-                .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+        rules: CompileRules {
+            proof_bounds: ProgramProofBounds {
+                known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
+                steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
+                steps_per_database: proof_database_steps
+                    .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+            },
+            unsupported,
         },
         confinement,
     })

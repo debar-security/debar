@@ -35,6 +35,14 @@ impl Visited {
         }
     }
 
+    pub fn holds(&self, unit: i32) -> bool {
+        usize::try_from(unit).is_ok_and(|number| {
+            self.words
+                .get(number / 64)
+                .is_some_and(|word| word & (1u64 << (number % 64)) != 0)
+        })
+    }
+
     pub fn first_visit(&mut self, unit: i32) -> bool {
         let Ok(number) = usize::try_from(unit) else {
             return false;

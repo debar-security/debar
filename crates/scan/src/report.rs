@@ -137,6 +137,7 @@ impl ScanFailure {
                 | PatternScanError::NoTypeRecognition
                 | PatternScanError::MoreBytesThanDeclared { .. }
                 | PatternScanError::FewerBytesThanDeclared { .. }
+                | PatternScanError::ReleasedBeforeProbed { .. }
                 | PatternScanError::SecondPassNotRun
                 | PatternScanError::WholeObjectNotGiven,
             )
@@ -209,6 +210,7 @@ const fn pattern_failure_of_the_table_examination(
         | PatternScanError::NoTypeRecognition
         | PatternScanError::MoreBytesThanDeclared { .. }
         | PatternScanError::FewerBytesThanDeclared { .. }
+        | PatternScanError::ReleasedBeforeProbed { .. }
         | PatternScanError::SecondPassNotRun
         | PatternScanError::WholeObjectNotGiven => FailureOfTheTableExamination::ReachesTheCaller,
     }

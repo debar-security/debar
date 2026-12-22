@@ -75,8 +75,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Content past damage Debar cannot read through
 
-- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
-- **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. A 7z signature found inside another file whose start header fails its check is not an archive, unless its next header lies within the file and is too large to read, which names `decoder`; zero bytes after a gzip file's last whole member are padding; neither is damage. Damage a module handles on its own without reporting it, such as a damaged VBA `dir` stream or a ZIP member cut short or failing to inflate, is not named yet ([#95](https://github.com/debar-security/debar/issues/95)). For reported damage, the scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
+- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a ZIP archive cut short, a ZIP member that does not decode, whose sizes nothing gives, or whose local header gives fewer compressed bytes than the central directory, a ZIP archive with a record listed twice or overlapping another, an OLE2 compressed stream that does not inflate whole, a damaged VBA `dir` stream, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
+- **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. A 7z signature found inside another file whose start header fails its check is not an archive, unless its next header lies within the file and is too large to read, which names `decoder`; zero bytes after a gzip file's last whole member are padding; neither is damage. Damage some modules handle on their own is not named yet ([#95](https://github.com/debar-security/debar/issues/95)). For reported damage, the scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
 - **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-13.
 
@@ -129,6 +129,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: As the supported format does, it matches the page's views up to that point and no image in the style. With nothing detected, the page is reported not wholly scanned, naming `web-page-cut-short-at-a-style-end` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: The supported format stops there too, so no signature sees what follows; the finding says it went unmatched.
 - **Status**: Not planned. Decided 2026-12-17.
+
+## Views of a web page after one its databases trust
+
+- **What**: The views of a web page, and the files in its `data:` URIs, that come after a view whose hash the databases list as a false positive, in a page whose own hash is not listed.
+- **What Debar does instead**: Matching of the page ends at the trusted view, as the scanner whose signatures Debar supports ends it. With nothing detected, the file is reported not wholly scanned, naming `web-page-views-after-a-trusted-view` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). A page whose own hash is listed, or that lies in a file whose hash is, is trusted whole and names nothing.
+- **Why**: Not planned. A detection in a later view would be one that scanner does not make, and no comparison has proved such detections (Constitution §1).
+- **Status**: Not planned. Decided 2026-12-22.
 
 ## Images in a web page's style after data that does not decode
 
@@ -285,6 +292,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
+## ZIP members whose sizes are ZIP64 fields
+
+- **What**: A ZIP member whose local header gives its sizes in a ZIP64 extra field, or whose central directory does and gives it more bytes than its local header.
+- **What Debar does instead**: The archive is matched as its own bytes and the other members are scanned. A member whose local header gives its sizes in the field is not scanned. One whose local header gives a size of its own, smaller than the field's, is scanned to that size and no further. With nothing detected, the file is reported not wholly scanned, naming `zip64-member-sizes` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. No piece or issue builds it.
+- **Status**: Not yet. No issue.
+
+## VBA projects whose modules have no Unicode names
+
+- **What**: The project text of a VBA project whose `dir` stream leaves out the optional Unicode name of a module.
+- **What Debar does instead**: Each stream of the project is matched as an object of its own, with the module sources still compressed; the project's text is not written out, as the scanner whose signatures Debar supports does not write it either. With nothing detected, the file is reported not wholly scanned, naming `vba-project-without-unicode-module-names` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. A detection in that text would be one that scanner does not make, so it needs a comparison's proof first (Constitution §1).
+- **Status**: Not yet. No issue.
+
 ## ZIP members compressed by a method Debar does not read
 
 - **What**: ZIP members compressed by a method other than stored, Deflate, Deflate64, bzip2 or Implode, such as LZMA, PPMd, Shrink and Reduce.
@@ -305,6 +326,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at. Debar recognises no such packer, so nothing says so, and an otherwise complete scan with nothing detected reports nothing found. The reference scanner unpacks no 64-bit executable either, so its verdict is the same.
 - **Why**: Not built. Unpacking one adds detections beyond the reference, which a comparison must prove, and `upx -d` does not restore a program whose pack header is changed.
 - **Status**: Not yet. [#703](https://github.com/debar-security/debar/issues/703).
+
+## Links in mail checked for phishing
+
+- **What**: The check of the links in a mail message against the publisher's lists of monitored and allowed URLs (`.pdb`, `.gdb` and `.wdb` files), which the scanner the lists were written for makes by default.
+- **What Debar does instead**: The lists are compiled into the image and nothing reads them. The message, its parts and its text are matched against every other signature, but a detection only this check would make is missing, and the result does not say so: an otherwise complete scan with nothing detected reports nothing found. A list of monitored URLs of your own is refused when the databases are compiled ([`signature-databases.md`](signature-databases.md)).
+- **Why**: Not built yet. Roadmap piece 6.
+- **Status**: Not yet. [#781](https://github.com/debar-security/debar/issues/781).
 
 ## Signature programs
 

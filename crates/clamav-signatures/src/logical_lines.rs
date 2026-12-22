@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use debar_image::{
@@ -15,6 +16,7 @@ use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset, without_
 use crate::ignore_list::IgnoreList;
 use crate::logical_expression::{MalformedExpression, parse_expression};
 use crate::name_classes::indicator_named;
+use crate::numbers::whole_number;
 use crate::regular_expression_subsignatures::{
     MalformedRegularExpressionSubsignature, ReadRegularExpression, read_regular_expression,
 };
@@ -74,7 +76,6 @@ pub enum MalformedLogicalLine {
         target: u32,
     },
     EmptyName,
-    NameNotText,
     Subsignature {
         index: usize,
         reason: MalformedSubsignature,
@@ -136,7 +137,6 @@ impl fmt::Display for MalformedLogicalLine {
                 "an entry point or section count is not allowed for target {target}"
             ),
             Self::EmptyName => write!(formatter, "the signature name is empty"),
-            Self::NameNotText => write!(formatter, "the signature name is not UTF-8 text"),
             Self::Subsignature { index, reason } => {
                 write!(formatter, "subsignature {index}: ")?;
                 match reason {
@@ -176,7 +176,7 @@ pub struct LoadedContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalLine<'a> {
     pub target: u32,
-    pub name: &'a str,
+    pub name: Cow<'a, str>,
     pub indicator: Indicator,
     pub expression: Expression,
     pub subsignatures: Vec<Subsignature>,
@@ -191,6 +191,7 @@ pub enum ReadLogicalLine<'a> {
     OutsideFunctionalityLevel,
     TargetNotLoaded,
     NotLoaded,
+    NameNotText(LoadedContent),
     NotYetCompiled {
         reason: SubsignatureNotYetCompiled,
         loaded: LoadedContent,
@@ -199,37 +200,29 @@ pub enum ReadLogicalLine<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SubsignatureCount {
-    AsTheExpressionNames,
-    AtLeastTheExpressionNames,
+enum LineOf {
+    ADatabase,
+    AProgramTrigger,
 }
 
 pub fn read_line<'a>(
     line_without_ending: &'a [u8],
     ignored: &IgnoreList,
 ) -> Result<ReadLogicalLine<'a>, MalformedLogicalLine> {
-    read_logical_line(
-        line_without_ending,
-        ignored,
-        SubsignatureCount::AsTheExpressionNames,
-    )
+    read_logical_line(line_without_ending, ignored, LineOf::ADatabase)
 }
 
 pub fn read_program_trigger<'a>(
     line_without_ending: &'a [u8],
     ignored: &IgnoreList,
 ) -> Result<ReadLogicalLine<'a>, MalformedLogicalLine> {
-    read_logical_line(
-        line_without_ending,
-        ignored,
-        SubsignatureCount::AtLeastTheExpressionNames,
-    )
+    read_logical_line(line_without_ending, ignored, LineOf::AProgramTrigger)
 }
 
 fn read_logical_line<'a>(
     line_without_ending: &'a [u8],
     ignored: &IgnoreList,
-    counting: SubsignatureCount,
+    line_of: LineOf,
 ) -> Result<ReadLogicalLine<'a>, MalformedLogicalLine> {
     if line_without_ending.len() > LONGEST_LINE {
         return Err(MalformedLogicalLine::TooLong);
@@ -257,9 +250,9 @@ fn read_logical_line<'a>(
     let named = usize::try_from(parsed.highest_index)
         .unwrap_or(usize::MAX)
         .saturating_add(1);
-    let disagrees = match counting {
-        SubsignatureCount::AsTheExpressionNames => named != subsignature_fields.len(),
-        SubsignatureCount::AtLeastTheExpressionNames => named > subsignature_fields.len(),
+    let disagrees = match line_of {
+        LineOf::ADatabase => named != subsignature_fields.len(),
+        LineOf::AProgramTrigger => named > subsignature_fields.len(),
     };
     if disagrees {
         return Err(MalformedLogicalLine::SubsignatureCountDisagrees {
@@ -295,11 +288,17 @@ fn read_logical_line<'a>(
     if name.is_empty() {
         return Err(MalformedLogicalLine::EmptyName);
     }
-    let name = std::str::from_utf8(name).map_err(|_| MalformedLogicalLine::NameNotText)?;
+    let name = match (String::from_utf8_lossy(name), line_of) {
+        (Cow::Owned(_), LineOf::ADatabase) => None,
+        (name, LineOf::ADatabase | LineOf::AProgramTrigger) => Some(name),
+    };
     let read = read_subsignatures(subsignature_fields, target)?;
     let loaded = LoadedContent {
         target,
         longest_part: read.longest_part,
+    };
+    let Some(name) = name else {
+        return Ok(ReadLogicalLine::NameNotText(loaded));
     };
     if let Some(reason) = read.not_yet_compiled {
         return Ok(ReadLogicalLine::NotYetCompiled { reason, loaded });
@@ -307,8 +306,8 @@ fn read_logical_line<'a>(
     let (subsignatures, longest_part) = (read.subsignatures, read.longest_part);
     Ok(ReadLogicalLine::Signature(LogicalLine {
         target,
+        indicator: indicator_named(&name),
         name,
-        indicator: indicator_named(name),
         expression: parsed.expression,
         subsignatures,
         conditions: description.conditions,
@@ -502,21 +501,8 @@ fn kind_condition(name: &[u8]) -> Option<KindCondition> {
     }
 }
 
-fn atoi_as_unsigned(digits: &[u8]) -> u32 {
-    let value = digits.iter().fold(0u64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit.saturating_sub(b'0')))
-            .min(u64::try_from(i64::MAX).unwrap_or(u64::MAX))
-    });
-    u32::try_from(value & u64::from(u32::MAX)).unwrap_or(u32::MAX)
-}
-
 fn read_number(value: &[u8]) -> Result<u32, MalformedLogicalLine> {
-    if !value.iter().all(u8::is_ascii_digit) {
-        return Err(MalformedLogicalLine::MalformedAttribute);
-    }
-    Ok(atoi_as_unsigned(value))
+    whole_number(value).ok_or(MalformedLogicalLine::MalformedAttribute)
 }
 
 fn read_range(value: &[u8]) -> Result<InclusiveRange, MalformedLogicalLine> {

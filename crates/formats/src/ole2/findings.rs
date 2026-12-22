@@ -65,9 +65,7 @@ impl WorkbookSigns {
 
 impl Findings {
     pub const fn streams_go_to_a_folder(self) -> bool {
-        self.project.names_a_macro_stream
-            || self.workbook.has_macro_sheets
-            || self.workbook.has_drawing_group
+        self.project.names_a_macro_stream || self.lists_a_workbook()
     }
 
     pub const fn the_reference_scans_the_streams(self) -> bool {
@@ -82,12 +80,7 @@ impl Findings {
         let Some(name) = entry.name.as_deref() else {
             return Ok(());
         };
-        if MACRO_STREAM_NAMES.contains(&name) {
-            self.project.names_a_macro_stream = true;
-        }
-        if name == VBA_PROJECT_NAME {
-            self.project.holds_a_vba_project = true;
-        }
+        self.note_a_streams_name(name);
         if !self.is_hangul && name == HANGUL_HEADER_NAME && entry.chain.declared_size > 0 {
             let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
                 return Ok(());
@@ -104,6 +97,55 @@ impl Findings {
             self.note_workbook_records(&stream, is_listed)?;
         }
         Ok(())
+    }
+
+    fn note_a_streams_name(&mut self, name: &str) {
+        self.project.names_a_macro_stream |= MACRO_STREAM_NAMES.contains(&name);
+        self.project.holds_a_vba_project |= name == VBA_PROJECT_NAME;
+    }
+
+    pub fn of_a_stream(name: &str, stream: &ChainedStream<'_>) -> Result<Self, InputError> {
+        let mut findings = Self::default();
+        findings.note_a_streams_name(name);
+        if name == HANGUL_HEADER_NAME {
+            findings.is_hangul = starts_with(stream, HANGUL_SIGNATURE)?;
+        }
+        if WORKBOOK_NAMES.contains(&name) {
+            findings.note_workbook_records(stream, name == LISTED_WORKBOOK_NAME)?;
+            findings.encrypted = workbook_has_a_password(stream)?;
+        }
+        if WORD_LIKE_NAMES.contains(&name) {
+            findings.encrypted = word_document_is_encrypted(stream)?;
+        }
+        Ok(findings)
+    }
+
+    pub const fn lists_a_workbook(self) -> bool {
+        self.workbook.has_macro_sheets || self.workbook.has_drawing_group
+    }
+
+    pub fn note_an_entrys_name(&mut self, name: &str) {
+        self.encrypted |= ENCRYPTION_STREAM_NAMES.contains(&name);
+    }
+
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            project: ProjectSigns {
+                names_a_macro_stream: self.project.names_a_macro_stream
+                    || other.project.names_a_macro_stream,
+                holds_a_vba_project: self.project.holds_a_vba_project
+                    || other.project.holds_a_vba_project,
+            },
+            workbook: WorkbookSigns {
+                has_macro_sheets: self.workbook.has_macro_sheets || other.workbook.has_macro_sheets,
+                has_macro_sheets_left_unlisted: self.workbook.has_macro_sheets_left_unlisted
+                    || other.workbook.has_macro_sheets_left_unlisted,
+                has_drawing_group: self.workbook.has_drawing_group
+                    || other.workbook.has_drawing_group,
+            },
+            is_hangul: self.is_hangul || other.is_hangul,
+            encrypted: self.encrypted || other.encrypted,
+        }
     }
 
     pub fn note_encryption(
@@ -125,12 +167,7 @@ impl Findings {
             let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
                 return Ok(());
             };
-            if let Some(header) = first_bytes(&stream, WORD_HEADER_BYTES)? {
-                let fields = Fields::of(&header);
-                if fields.u16_at(0) == WORD_IDENTIFIER {
-                    self.encrypted |= fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0;
-                }
-            }
+            self.encrypted |= word_document_is_encrypted(&stream)?;
         } else if WORKBOOK_NAMES.contains(&name) {
             let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
                 return Ok(());
@@ -220,6 +257,14 @@ fn first_bytes(stream: &ChainedStream<'_>, wanted: u64) -> Result<Option<Vec<u8>
     let mut bytes = vec![0u8; usize::try_from(wanted).unwrap_or(0)];
     stream.read_at(0, &mut bytes)?;
     Ok(Some(bytes))
+}
+
+fn word_document_is_encrypted(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
+    Ok(first_bytes(stream, WORD_HEADER_BYTES)?.is_some_and(|header| {
+        let fields = Fields::of(&header);
+        fields.u16_at(0) == WORD_IDENTIFIER
+            && fields.u16_at(WORD_FLAGS_AT) & WORD_ENCRYPTED_FLAG != 0
+    }))
 }
 
 fn workbook_has_a_password(stream: &ChainedStream<'_>) -> Result<bool, InputError> {

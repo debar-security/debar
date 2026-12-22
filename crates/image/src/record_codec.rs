@@ -112,6 +112,23 @@ impl<'m> Records<'m> {
         std::iter::from_fn(move || records.next_record())
     }
 
+    pub fn all<T>(
+        mut self,
+        read: impl Fn(&mut FieldReader<'m>) -> Result<T, RecordMalformed>,
+    ) -> Result<Vec<T>, RecordMalformed> {
+        let mut all = Vec::new();
+        while let Some(record) = self.next_record() {
+            let mut fields = record?;
+            all.push(read(&mut fields)?);
+            fields.finish()?;
+        }
+        if self.rest.is_empty() {
+            Ok(all)
+        } else {
+            Err(RecordMalformed)
+        }
+    }
+
     fn next_record(&mut self) -> Option<Result<FieldReader<'m>, RecordMalformed>> {
         if self.count == 0 {
             return None;

@@ -12,6 +12,7 @@ mod bzip2;
 mod bzip2_stream;
 mod cabinet;
 mod charged_list;
+pub use charged_list::ChargedItems;
 mod compressed_bits;
 mod context;
 mod cpio;
@@ -78,8 +79,8 @@ pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    ViewSizeBound, WorkBeyondTheReference,
+    PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -107,7 +108,7 @@ pub use module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, ReadingCharged, Regenerable, ReleasedLater};
+pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

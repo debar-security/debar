@@ -740,7 +740,10 @@ fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
 
 const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
 const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
-const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const REPEATED_TYPE_MARK_TYPE: &str = "\
+0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
+1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX
+";
 const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
 
 fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
@@ -761,6 +764,7 @@ const INTERLEAVED_TYPE_MARKS: &[u8] = &[
     0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
 ];
 const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
+0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
 1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX

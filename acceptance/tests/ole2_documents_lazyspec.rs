@@ -1879,6 +1879,7 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
         "{REQUIREMENT}: once each, whatever storages hold it"
     );
     assert_a_compressed_stream_is_inflated_too(REQUIREMENT);
+    assert_damage_in_a_compressed_stream_is_named(REQUIREMENT);
     assert_waiting_streams_take_nothing_from_the_rest_of_the_file(REQUIREMENT);
     assert_streams_the_reference_scans_are_no_extra_content(REQUIREMENT);
 }
@@ -2003,6 +2004,75 @@ fn assert_a_compressed_stream_is_inflated_too(requirement: &str) {
         sorted(&[PNG_PICTURE, &workbook, &compressed, &inflated, &broken]),
         "{requirement}"
     );
+}
+
+fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
+    let numbers: Vec<String> = (0u32..3000)
+        .map(|at| (at * 7919 % 100_003).to_string())
+        .collect();
+    let numbers = numbers.join(" ");
+    let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
+    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *damaged_at_its_end.last_mut().unwrap() ^= 1;
+    let cut_part_way = &whole[..whole.len() / 2];
+    let mut damaged_at_its_start = whole.clone();
+    damaged_at_its_start[2] = 0x07;
+    let (directory, compiled) = databases("ole2-workbook-damaged-compressed-streams");
+    let input = directory.join("workbook");
+    let damage = (
+        "extra-not-scanned".to_owned(),
+        "damaged-structure".to_owned(),
+    );
+    for (compressed, verdict, detections, left_out) in [
+        (
+            whole.as_slice(),
+            "detected",
+            ["Test.Member.UNOFFICIAL"].as_slice(),
+            [].as_slice(),
+        ),
+        (
+            cut_part_way,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_end,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_start,
+            "incomplete",
+            &[],
+            std::slice::from_ref(&damage),
+        ),
+    ] {
+        let document = ole2_document(&[
+            Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+            Node::stream("Compressed", &[&[0u8; 4][..], compressed].concat()),
+        ]);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--matching.every-match=true"]);
+        assert_eq!(result["verdict"], verdict, "{requirement}: {result}");
+        assert_eq!(
+            sorted_native_detections(&result),
+            detections,
+            "{requirement}: {result}"
+        );
+        assert_eq!(
+            limits_leaving_content_out(&result),
+            left_out,
+            "{requirement}: {result}"
+        );
+        let reported = objects(&directory, &compiled.image, &document, &[]);
+        assert_eq!(
+            reported[0]["limits"],
+            serde_json::json!([]),
+            "{requirement}: a comparison report names nothing the reference does not reach"
+        );
+    }
 }
 
 fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
@@ -2189,6 +2259,14 @@ fn damaged_directories(streams: &[Vec<u8>]) -> Vec<DamagedDirectory> {
             scanned: vec![0, 1, 2, 3, 4],
             names_damage: true,
         },
+        DamagedDirectory {
+            name: "a chain that goes on past its stream",
+            document: damaged(&|document| {
+                set_entry_field(document, layout, 6, DIRECTORY_SIZE_FIELD, 5000);
+            }),
+            scanned: vec![0, 1, 2, 3, 4],
+            names_damage: true,
+        },
     ]
 }
 
@@ -2240,12 +2318,16 @@ const BLOCK_OF_NO_KNOWN_KIND: u8 = 0x07;
 const PLAIN_STORAGE: u16 = 0;
 
 fn compressed_storage(contents: &[u8]) -> Vec<u8> {
+    storage_numbered(COMPRESSED_STORAGE, contents)
+}
+
+fn storage_numbered(instance: u16, contents: &[u8]) -> Vec<u8> {
     let mut body = u32::try_from(contents.len())
         .unwrap()
         .to_le_bytes()
         .to_vec();
     body.extend(zlib(contents));
-    office_art(0, COMPRESSED_STORAGE, STORAGE_ATOM, &body)
+    office_art(0, instance, STORAGE_ATOM, &body)
 }
 
 fn presentation(records: &[Vec<u8>]) -> Vec<u8> {
@@ -2297,6 +2379,19 @@ fn the_storages_a_powerpoint_document_holds_compressed_are_scanned_as_objects_of
     assert_eq!(names, names_of_the_streams(0..3), "{REQUIREMENT}");
     assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}");
 
+    for instance in [0, 2, 3, 4095] {
+        let numbered_otherwise = presentation(&[
+            text.clone(),
+            storage_numbered(instance, &contents[0]),
+            text.clone(),
+        ]);
+        let reported = objects(&directory, &compiled.image, &numbered_otherwise, &[]);
+        assert!(
+            sorted_hashes(&children_of(&reported, &reported[0]["id"]))
+                .contains(&sha256(&contents[0])),
+            "{REQUIREMENT}: a storage whose record is numbered {instance}"
+        );
+    }
     storages_after_one_that_does_not_inflate(REQUIREMENT, &directory, &compiled.image, &contents);
     storages_after_one_larger_than_a_limit(REQUIREMENT, &directory, &compiled.image, &contents);
 }
@@ -2467,6 +2562,12 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
     let inflated = text_holding(MEMBER_BODY, "a compressed stream", 3000);
     let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
     let broken = [&[0u8, 0, 0, 0, 0x78, 0x9c, 0xff, 0xff][..], MEMBER_BODY].concat();
+    let before_other_bytes = [
+        &120u32.to_le_bytes()[..],
+        &zlib(&text_holding(b"nothing", "a compressed text", 120)),
+        &text_holding(MEMBER_BODY, "after the compressed text", 3000),
+    ]
+    .concat();
     let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
     let (directory, compiled) = databases("ole2-every-compressed-stream");
     let nested = |stream: &[u8]| {
@@ -2480,6 +2581,12 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
         ("WordDocument", &plain, &compressed, &inflated),
         ("Workbook", &macro_sheet, &compressed, &inflated),
         ("Another", &plain, &broken, &broken),
+        (
+            "Another",
+            &plain,
+            &before_other_bytes,
+            &before_other_bytes,
+        ),
     ] {
         let document = ole2_document(&[Node::stream(holding, contents), nested(held)]);
         let input = directory.join(holding);
@@ -2491,10 +2598,10 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
             "{REQUIREMENT}: {holding}: {result}"
         );
         let left_out = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
-        assert_eq!(
-            limits_leaving_content_out(&left_out),
-            [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
-            "{REQUIREMENT}: {holding}"
+        assert!(
+            limits_leaving_content_out(&left_out)
+                .contains(&("extra-not-scanned".to_owned(), "extra-files".to_owned())),
+            "{REQUIREMENT}: {holding}: {left_out}"
         );
 
         let times_scanned = |options: &[&str]| {
@@ -2511,4 +2618,208 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
             "{REQUIREMENT}: {holding}"
         );
     }
+}
+
+struct ReachedByNativeModeAlone {
+    name: &'static str,
+    held: Node,
+    decoded_to: Vec<u8>,
+}
+
+fn held_by_streams_native_mode_alone_reaches() -> Vec<ReachedByNativeModeAlone> {
+    let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
+    let storage = text_holding(b"nothing", "a storage of a presentation", 3000);
+    let slides = [
+        office_art(0, 0, PLAIN_ATOM, &[0x20; 5000]),
+        compressed_storage(&storage),
+    ]
+    .concat();
+    let inflated = text_holding(b"nothing", "a compressed stream", 3000);
+    let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
+    vec![
+        ReachedByNativeModeAlone {
+            name: "a VBA project",
+            held: project_storage(MODULE_SOURCE),
+            decoded_to: PROJECT_TEXT.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a macro sheet",
+            held: Node::stream("Workbook", &macro_sheet),
+            decoded_to: LISTING_HEADER.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a drawing group",
+            held: Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+            decoded_to: PNG_PICTURE.to_vec(),
+        },
+        ReachedByNativeModeAlone {
+            name: "a presentation",
+            held: Node::stream("PowerPoint Document", &slides),
+            decoded_to: storage,
+        },
+        ReachedByNativeModeAlone {
+            name: "a compressed stream",
+            held: Node::stream("Compressed", &compressed),
+            decoded_to: inflated,
+        },
+    ]
+}
+
+#[test]
+fn what_native_mode_alone_reaches_in_an_ole2_document_is_decoded_as_what_the_reference_scanner_reaches()
+{
+    const REQUIREMENT: &str = "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches";
+    const ENTRY_HIDING_THE_NEXT: usize = 2;
+    let cases = held_by_streams_native_mode_alone_reaches();
+    let hashes: String = cases
+        .iter()
+        .map(|case| {
+            md5_line(
+                &case.decoded_to,
+                &format!("Test.{}", case.name.replace(' ', "-")),
+            )
+        })
+        .collect();
+    let (directory, compiled) =
+        databases_with("ole2-decoded-alike", &[("decoded.hdb", hashes.as_str())]);
+    let before = numbered_streams(40, 700);
+
+    for case in &cases {
+        let expected = [format!("Test.{}.UNOFFICIAL", case.name.replace(' ', "-"))];
+        let after_many: Vec<Node> = nodes(&before)
+            .into_iter()
+            .chain([case.held.clone()])
+            .collect();
+        let (large_sectors, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &after_many);
+        let (mut hidden, layout) = ole2_document_with_layout(&[
+            Node::stream("Before", &before[0]),
+            Node::stream("Damaged", &before[1]),
+            case.held.clone(),
+        ]);
+        hidden[directory_entry_offset(layout, ENTRY_HIDING_THE_NEXT) + DIRECTORY_TYPE_FIELD] = 3;
+        for (reached, document) in [
+            ("late in a directory of 4,096-byte sectors", large_sectors),
+            ("behind an entry of an unknown kind", hidden),
+        ] {
+            let input = directory.join("document");
+            write_file(&input, &document).unwrap();
+            let result = native_scan(
+                &compiled.image,
+                &input,
+                &["--matching.every-match=true"],
+            );
+            assert_eq!(
+                sorted_native_detections(&result),
+                expected,
+                "{REQUIREMENT}: {} {reached}: {result}",
+                case.name
+            );
+            let reported = objects(&directory, &compiled.image, &document, &[]);
+            assert!(
+                reported.iter().all(|object| detections(object).is_empty()),
+                "{REQUIREMENT}: {} {reached}: a comparison report holds none of it",
+                case.name
+            );
+        }
+    }
+    assert_a_late_mark_of_encryption_is_named(REQUIREMENT, &before);
+    assert_a_project_is_read_whatever_lies_beside_it(REQUIREMENT);
+}
+
+fn assert_a_late_mark_of_encryption_is_named(requirement: &str, before: &[Vec<u8>]) {
+    let (directory, compiled) = databases("ole2-late-encryption");
+    let after_many: Vec<Node> = nodes(before)
+        .into_iter()
+        .chain([
+            Node::stream("EncryptionInfo", &before[0]),
+            Node::stream("EncryptedPackage", &before[1]),
+        ])
+        .collect();
+    let (document, _) = ole2_document_in_sectors_of(LARGE_SECTOR_BYTES, &after_many);
+    let input = directory.join("document");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert!(
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["what"] == "encrypted-document"),
+        "{requirement}: {result}"
+    );
+}
+
+fn assert_a_project_is_read_whatever_lies_beside_it(requirement: &str) {
+    let hash = md5_line(PROJECT_TEXT, "Test.ProjectText");
+    let (directory, compiled) =
+        databases_with("ole2-project-alone", &[("local.hdb", hash.as_str())]);
+    let module = Module {
+        name: "Module1".to_owned(),
+        source: MODULE_SOURCE.to_vec(),
+    };
+    let document = ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("dir", &compressed(&dir_stream("VBAProject", &[module]))),
+            Node::stream("Module1", &compressed(MODULE_SOURCE)),
+        ],
+    )]);
+    let input = directory.join("document");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.ProjectText.UNOFFICIAL"],
+        "{requirement}: {result}"
+    );
+}
+
+#[test]
+fn a_short_ole2_stream_is_read_from_the_mini_stream_whatever_the_header_says() {
+    const REQUIREMENT: &str =
+        "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says";
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    let mut streams = numbered_streams(3, 700);
+    streams.extend(numbered_streams(4, 9000).pop());
+    let (directory, compiled) = hash_databases("ole2-mini-stream-cutoff", &streams);
+    for cutoff in [0u32, 64, 512, 8192, u32::MAX] {
+        for word_document in [None, Some("WordDocument")] {
+            let mut nodes = nodes(&streams);
+            nodes.extend(word_document.map(|name| Node::stream(name, &[0x20; 5000])));
+            let mut document = ole2_document(&nodes);
+            document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+                .copy_from_slice(&cutoff.to_le_bytes());
+            let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+            assert_eq!(
+                names,
+                names_of_the_streams(0..4),
+                "{REQUIREMENT}: a cutoff of {cutoff} beside {word_document:?}: {findings}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_stream_of_an_excel_workbook_with_pictures_is_named() {
+    let streams = numbered_streams(1, 9000);
+    let mut nodes = nodes(&streams);
+    nodes.insert(
+        0,
+        Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+    );
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
+    let start = entry_field(&document, layout, 2, DIRECTORY_START_FIELD);
+    set_fat_entry(&mut document, start + 3, u32::MAX);
+    let (directory, compiled) = databases("ole2-cut-stream-beside-pictures");
+    let input = directory.join("workbook");
+    write_file(&input, &document).unwrap();
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(result["verdict"], "incomplete", "{result}");
+    assert_eq!(
+        limits_leaving_content_out(&result),
+        [(
+            "extra-not-scanned".to_owned(),
+            "damaged-structure".to_owned()
+        )]
+    );
 }

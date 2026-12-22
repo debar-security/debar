@@ -7,8 +7,8 @@ use crate::ole2::findings::LISTED_WORKBOOK_NAME;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
-const PROJECT_DIRECTORY_STREAM: &str = "dir";
-const PRESENTATION_STREAM: &str = "powerpoint document";
+pub const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const PRESENTATION_STREAM: &str = "powerpoint document";
 const MAP_ENTRY_BYTES: u64 = 64;
 
 #[derive(Debug, Clone)]
@@ -32,10 +32,7 @@ pub struct Folders {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderOutput {
-    Stream {
-        chain: StreamChain,
-        scanned_before: bool,
-    },
+    Stream(StreamChain),
     ProjectText {
         dir: StreamChain,
         folder: FolderId,
@@ -48,14 +45,7 @@ pub enum FolderOutput {
 pub struct FolderSteps {
     pub projects_are_read: bool,
     pub workbooks_are_listed: bool,
-    pub streams_are_scanned: StreamsScanned,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamsScanned {
-    OnceMoreForEachStorage,
-    Once,
-    Never,
+    pub streams_are_scanned: bool,
 }
 
 impl Folders {
@@ -189,11 +179,7 @@ enum Task {
     Workbooks(FolderId),
     Workbook(StreamChain),
     Presentation(StreamChain),
-    Scan {
-        folder: FolderId,
-        item: usize,
-        scanned_before: bool,
-    },
+    Scan { folder: FolderId, item: usize },
 }
 
 pub struct FolderScan {
@@ -225,16 +211,8 @@ impl Iterator for FolderScan {
                     let subfolders = self.folders.subfolders(folder);
                     self.tasks
                         .extend(subfolders.into_iter().rev().map(Task::Process));
-                    if match self.steps.streams_are_scanned {
-                        StreamsScanned::OnceMoreForEachStorage => true,
-                        StreamsScanned::Once => folder == TOP_FOLDER,
-                        StreamsScanned::Never => false,
-                    } {
-                        self.tasks.push(Task::Scan {
-                            folder,
-                            item: 0,
-                            scanned_before: folder != TOP_FOLDER,
-                        });
+                    if self.steps.streams_are_scanned {
+                        self.tasks.push(Task::Scan { folder, item: 0 });
                     }
                     if self.steps.workbooks_are_listed {
                         self.tasks.push(Task::Workbooks(folder));
@@ -263,30 +241,19 @@ impl Iterator for FolderScan {
                 }
                 Task::Workbook(chain) => return Some(FolderOutput::Workbook(chain)),
                 Task::Presentation(chain) => return Some(FolderOutput::Presentation(chain)),
-                Task::Scan {
-                    folder,
-                    item,
-                    scanned_before,
-                } => {
+                Task::Scan { folder, item } => {
                     let Some(found) = self.folders.items_of(folder).get(item) else {
                         continue;
                     };
                     self.tasks.push(Task::Scan {
                         folder,
                         item: item.saturating_add(1),
-                        scanned_before,
                     });
                     match found {
-                        Item::Stream(stream) => {
-                            return Some(FolderOutput::Stream {
-                                chain: stream.chain,
-                                scanned_before,
-                            });
-                        }
+                        Item::Stream(stream) => return Some(FolderOutput::Stream(stream.chain)),
                         Item::Folder(inner) => self.tasks.push(Task::Scan {
                             folder: *inner,
                             item: 0,
-                            scanned_before,
                         }),
                     }
                 }
