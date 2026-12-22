@@ -418,7 +418,7 @@ fn files_are_typed_by_the_signature_formats_default_types_when_no_database_lists
             folder.said
         );
         let types = &folder.compiled.account["default_file_types"];
-        assert_eq!(types["used"], true, "{REQUIREMENT}: {test}: {types}");
+        assert_eq!(types["used"], true, "{REQUIREMENT}: {test}");
     }
 
     let own_magic = own_folder(
