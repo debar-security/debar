@@ -7,7 +7,7 @@ const LISTS_OF_TOKENS_WHILE_READING: u64 = 3;
 const LISTS_OF_TOKENS_WHILE_DECODING: u64 = 4;
 const LISTS_OF_TOKENS_WHILE_WRITING: u64 = 2;
 const WRITTEN_BYTES_SET_ASIDE_FOR_A_TOKEN: u64 = 4;
-const LONGEST_NUMBERED_NAME: u64 = 11;
+const NUMBERED_NAME_BYTES: u64 = 11;
 const COPIES_OF_THE_WRITTEN_SCRIPT: u64 = 5;
 const HELD_FOR_A_USE_OF_A_NAME: u64 = 40;
 const HELD_FOR_A_DISTINCT_NAME: u64 = 224;
@@ -46,8 +46,7 @@ impl Script {
             bytes_read,
             uses_of_names,
         } = self.sizes;
-        let written =
-            bytes_read.saturating_add(uses_of_names.saturating_mul(LONGEST_NUMBERED_NAME));
+        let written = bytes_read.saturating_add(uses_of_names.saturating_mul(NUMBERED_NAME_BYTES));
         let writing = tokens
             .saturating_mul(
                 LISTS_OF_TOKENS_WHILE_WRITING
