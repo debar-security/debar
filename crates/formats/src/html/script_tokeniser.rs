@@ -71,7 +71,7 @@ pub const PLUS: Operator = Operator(1);
 const LONGEST_OPERATOR: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Keyword(u8);
+pub struct Keyword(pub u8);
 
 impl Keyword {
     pub fn text(self) -> &'static [u8] {
@@ -83,7 +83,7 @@ impl Keyword {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Operator(u8);
+pub struct Operator(pub u8);
 
 impl Operator {
     pub fn text(self) -> &'static [u8] {

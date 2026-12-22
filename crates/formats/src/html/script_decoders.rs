@@ -7,6 +7,9 @@ use crate::html::script_tokens::{ScriptText, Token};
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
+const DECODING_CALLS: [&[u8]; 2] = [EVAL, SHIFTED_CALL];
+const EVAL: &[u8] = b"eval";
+const SHIFTED_CALL: &[u8] = b"dF";
 const PACKED_ARGUMENTS: usize = 6;
 const PACKED_WORD_SEPARATOR: u8 = b'|';
 const DIGIT_SHIFT_BASE: u8 = b'0';
@@ -24,12 +27,16 @@ struct Replacement {
 
 impl Script {
     pub fn decode(&mut self) {
-        let mut tokens = TokenList::from_tokens(std::mem::take(&mut self.tokens));
+        if !self.may_hold_a_call_to_decode() {
+            return;
+        }
+        let mut tokens = std::mem::take(&mut self.tokens);
         let mut at = 0usize;
         while at < tokens.len() {
             let reading = Reading {
                 tokens: &tokens,
                 text: &self.text,
+                most_decoded: self.most_decoded(),
             };
             let replacement = match tokens.get(at) {
                 Some(Token::Function(_) | Token::FunctionEnd)
@@ -39,24 +46,25 @@ impl Script {
                     let name = match tokens.get(at) {
                         Some(Token::Name(name)) => {
                             at = at.saturating_add(1);
-                            Some(self.text.name_text(*name))
+                            Some(self.text.name_text(name))
                         }
                         _ => None,
                     };
                     reading.packed_function_at(at, name)
                 }
-                Some(Token::Name(name)) => match self.text.name_text(*name) {
-                    b"dF" => reading.shifted_call_at(at),
-                    b"eval" => reading.evaluated_call_at(at),
+                Some(Token::Name(name)) => match self.text.name_text(name) {
+                    SHIFTED_CALL => reading.shifted_call_at(at),
+                    EVAL => reading.evaluated_call_at(at),
                     _ => None,
                 },
                 _ => None,
             };
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
+                tokens.open_if_behind(at);
             }
             match tokens.get(at) {
-                Some(Token::Function(scope)) => self.current = *scope,
+                Some(Token::Function(scope)) => self.current = scope,
                 Some(Token::FunctionEnd) => {
                     if let Some(parent) = self.scopes.parent(self.current) {
                         self.current = parent;
@@ -66,7 +74,18 @@ impl Script {
             }
             at = at.saturating_add(1);
         }
-        self.tokens = tokens.into_tokens();
+        self.tokens = tokens;
+    }
+
+    fn may_hold_a_call_to_decode(&self) -> bool {
+        let holds = |name: &&[u8]| self.text.holds_the_name(name);
+        DECODING_CALLS.iter().any(holds) || PACKED_PARAMETERS.iter().all(holds)
+    }
+
+    fn most_decoded(&self) -> usize {
+        self.decoding_allowance
+            .and_then(|allowance| usize::try_from(allowance).ok())
+            .map_or(usize::MAX, |allowance| allowance.saturating_add(1))
     }
 
     fn apply(&mut self, tokens: &mut TokenList, replacement: Replacement) {
@@ -83,7 +102,7 @@ impl Script {
             end = end.saturating_add(1);
         }
         let decoded = self.within_the_decoding_allowance(decoded);
-        let mut fresh = Vec::new();
+        let mut fresh = TokenList::default();
         self.tokenise(&decoded, &mut fresh);
         let start = range.start.min(end);
         match placement {
@@ -114,6 +133,7 @@ impl Script {
 struct Reading<'s> {
     tokens: &'s TokenList,
     text: &'s ScriptText,
+    most_decoded: usize,
 }
 
 impl<'s> Reading<'s> {
@@ -127,7 +147,7 @@ impl<'s> Reading<'s> {
 
     fn string_at(&self, at: usize) -> Option<&'s [u8]> {
         match self.tokens.get(at)? {
-            Token::String(text) => Some(self.text.text(*text)),
+            Token::String(text) => Some(self.text.text(text)),
             _ => None,
         }
     }
@@ -136,14 +156,17 @@ impl<'s> Reading<'s> {
         if !self.opens_a_call(at) {
             return None;
         }
-        let decoded = self.string_at(at.checked_add(2)?)?.to_vec();
+        let evaluated = self.string_at(at.checked_add(2)?)?;
         let end = at.checked_add(4)?;
         if !self.tokens.get(end.checked_sub(1)?)?.is_punctuation(b')') {
             return None;
         }
         Some(Replacement {
             tokens: at..end,
-            decoded,
+            decoded: evaluated
+                .get(..evaluated.len().min(self.most_decoded))
+                .unwrap_or_default()
+                .to_vec(),
             placement: Placement::Replacing,
         })
     }
@@ -215,7 +238,7 @@ impl<'s> Reading<'s> {
                 0 => token.is_punctuation(b'('),
                 _ if index % 2 == 0 => token.is_punctuation(b','),
                 _ => match (token, PACKED_PARAMETERS.get(index / 2)) {
-                    (Token::Name(name), Some(expected)) => self.text.name_text(*name) == *expected,
+                    (Token::Name(name), Some(expected)) => self.text.name_text(name) == *expected,
                     _ => false,
                 },
             }
@@ -243,7 +266,7 @@ impl<'s> Reading<'s> {
         let mut calls = Vec::new();
         let mut at = from;
         while self.tokens.len().saturating_sub(at) >= 3 {
-            let is_a_call = matches!(self.tokens.get(at), Some(Token::Name(id)) if self.text.name_text(*id) == name)
+            let is_a_call = matches!(self.tokens.get(at), Some(Token::Name(id)) if self.text.name_text(id) == name)
                 && self
                     .tokens
                     .get(at.saturating_add(1))
@@ -304,14 +327,16 @@ impl<'s> Reading<'s> {
             return;
         };
         let radix = match self.tokens.get(radix) {
-            Some(Token::Integer(value)) => *value,
+            Some(Token::Integer(value)) => value,
             _ => -1,
         };
         let words: Vec<&[u8]> = words.split(|&byte| byte == PACKED_WORD_SEPARATOR).collect();
         let [first, second, third, fourth, ..] = radix.to_le_bytes();
         let radix = u32::from_le_bytes([first, second, third, fourth]);
         let mut at = 0usize;
-        while let Some(&byte) = packed.get(at) {
+        while decoded.len() < self.most_decoded
+            && let Some(&byte) = packed.get(at)
+        {
             if byte.is_ascii_alphanumeric() {
                 let run = packed
                     .get(at..)
@@ -328,9 +353,9 @@ impl<'s> Reading<'s> {
                     .and_then(|index| words.get(index))
                 {
                     Some(replacement) if !replacement.is_empty() => {
-                        decoded.extend_from_slice(replacement);
+                        self.extend_decoded(decoded, replacement);
                     }
-                    _ => decoded.extend_from_slice(word),
+                    _ => self.extend_decoded(decoded, word),
                 }
                 at = at.saturating_add(run);
                 continue;
@@ -343,10 +368,17 @@ impl<'s> Reading<'s> {
         }
     }
 
+    fn extend_decoded(&self, decoded: &mut Vec<u8>, more: &[u8]) {
+        let kept = more
+            .len()
+            .min(self.most_decoded.saturating_sub(decoded.len()));
+        decoded.extend_from_slice(more.get(..kept).unwrap_or_default());
+    }
+
     fn token_text(&self, at: usize) -> Option<&'s [u8]> {
         match self.tokens.get(at)? {
-            Token::Name(name) => Some(self.text.name_text(*name)),
-            Token::MemberName(text) | Token::String(text) => Some(self.text.text(*text)),
+            Token::Name(name) => Some(self.text.name_text(name)),
+            Token::MemberName(text) | Token::String(text) => Some(self.text.text(text)),
             Token::Keyword(keyword) => Some(keyword.text()),
             Token::Operator(operator) => Some(operator.text()),
             Token::Var => Some(b"var"),

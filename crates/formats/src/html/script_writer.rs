@@ -1,6 +1,8 @@
+use crate::html::output::Output;
 use crate::html::script_numbers::{float_text, integer_text};
-use crate::html::script_scopes::{GLOBAL, Scopes};
-use crate::html::script_tokens::{NameId, ScopeId, ScriptText, Token};
+use crate::html::script_scopes::NamesInView;
+use crate::html::script_token_list::TokensInOrder;
+use crate::html::script_tokens::{ScriptText, Token};
 
 const SCRIPT_START: &[u8] = b"<script>";
 const SCRIPT_END: &[u8] = b"</script>";
@@ -11,52 +13,103 @@ const NUMBER_STANDING_FOR_DIGITS: u8 = b'0';
 const NUMBERED_NAME_START: u8 = b'n';
 const NUMBERED_NAME_DIGITS: usize = 3;
 
-pub fn write_tokens(
-    tokens: &[Token],
-    text: &ScriptText,
-    scopes: &Scopes,
-    written_before: bool,
-) -> Vec<u8> {
-    let mut written = Vec::with_capacity(tokens.len().saturating_mul(4));
-    if written_before {
-        written.push(SCRIPT_SEPARATOR);
+pub struct ScriptWriter {
+    tokens: TokensInOrder,
+    text: ScriptText,
+    names: NamesInView,
+    last_edge: Option<u8>,
+    piece: Vec<u8>,
+    written: usize,
+    started: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    InPart,
+    Whole,
+}
+
+impl ScriptWriter {
+    pub const fn new(tokens: TokensInOrder, text: ScriptText, names: NamesInView) -> Self {
+        Self {
+            tokens,
+            text,
+            names,
+            last_edge: None,
+            piece: Vec::new(),
+            written: 0,
+            started: false,
+        }
     }
-    written.extend_from_slice(SCRIPT_START);
-    let mut numbers = scopes
-        .numbers_of(&uses_of_names(tokens, scopes), text.distinct_names())
-        .into_iter();
-    let mut last_edge: Option<u8> = None;
-    for token in tokens {
+
+    pub fn write_a_piece(&mut self, into: &mut Output) -> Written {
+        if !self.started {
+            self.started = true;
+            if into.length() > 0 {
+                self.piece.push(SCRIPT_SEPARATOR);
+            }
+            self.piece.extend_from_slice(SCRIPT_START);
+        }
+        while self.piece.len() < WRITE_BUFFER_BYTES {
+            let Some(token) = self.tokens.next() else {
+                if self.needs_a_closing_tag() {
+                    self.piece.extend_from_slice(SCRIPT_END);
+                }
+                into.write_all(&self.piece);
+                return Written::Whole;
+            };
+            self.write(token);
+        }
+        let kept = self.piece.len().saturating_sub(SCRIPT_END.len());
+        into.write_all(self.piece.get(..kept).unwrap_or_default());
+        self.written = self.written.saturating_add(kept);
+        self.piece.drain(..kept);
+        self.piece.shrink_to(WRITE_BUFFER_BYTES.saturating_mul(2));
+        Written::InPart
+    }
+
+    fn needs_a_closing_tag(&self) -> bool {
+        let still_buffered = self.written.saturating_add(self.piece.len()) % WRITE_BUFFER_BYTES;
+        still_buffered < SCRIPT_END.len() || !self.piece.ends_with(SCRIPT_END)
+    }
+
+    fn write(&mut self, token: Token) {
+        match token {
+            Token::FunctionEnd => {
+                self.names.leave_the_function();
+                return;
+            }
+            Token::Function(function) => self.names.move_to(function),
+            _ => {}
+        }
         let written_as = match token {
-            Token::FunctionEnd => continue,
+            Token::FunctionEnd => return,
             Token::Function(_) => WrittenAs::Name(b"function"),
-            Token::Name(name) => numbers.next().flatten().map_or_else(
-                || WrittenAs::Name(text.name_text(*name)),
+            Token::Name(name) => self.names.number_of(name).map_or_else(
+                || WrittenAs::Name(self.text.name_text(name)),
                 WrittenAs::Numbered,
             ),
-            Token::String(content) => WrittenAs::Quoted(text.text(*content)),
-            Token::Integer(value) => WrittenAs::Number(integer_text(*value)),
-            Token::Float(value) => WrittenAs::Number(float_text(*value)),
-            Token::MemberName(name) => WrittenAs::Itself(text.text(*name)),
+            Token::String(content) => WrittenAs::Quoted(self.text.text(content)),
+            Token::Integer(value) => WrittenAs::Number(integer_text(value)),
+            Token::Float(value) => WrittenAs::Number(float_text(value)),
+            Token::MemberName(name) => WrittenAs::Itself(self.text.text(name)),
             Token::Keyword(keyword) => WrittenAs::Itself(keyword.text()),
             Token::Var => WrittenAs::Itself(b"var"),
             Token::Operator(operator) => WrittenAs::Itself(operator.text()),
-            Token::Punctuation(byte) => WrittenAs::Itself(std::slice::from_ref(byte)),
+            Token::Punctuation(ref byte) => WrittenAs::Itself(std::slice::from_ref(byte)),
         };
-        if last_edge.is_some_and(|edge| edge.is_ascii_alphanumeric())
+        if self
+            .last_edge
+            .is_some_and(|edge| edge.is_ascii_alphanumeric())
             && written_as
                 .first_edge()
                 .is_some_and(|edge| edge.is_ascii_alphanumeric())
         {
-            written.push(b' ');
+            self.piece.push(b' ');
         }
-        last_edge = written_as.last_edge();
-        written_as.write_into(&mut written);
+        self.last_edge = written_as.last_edge();
+        written_as.write_into(&mut self.piece);
     }
-    if needs_a_closing_tag(&written) {
-        written.extend_from_slice(SCRIPT_END);
-    }
-    written
 }
 
 enum WrittenAs<'t> {
@@ -124,32 +177,9 @@ fn write_filtered(bytes: &[u8], written: &mut Vec<u8>) {
     written.extend(bytes.iter().map(|&byte| as_written(byte)));
 }
 
-fn uses_of_names(tokens: &[Token], scopes: &Scopes) -> Vec<(ScopeId, NameId)> {
-    let mut scope = GLOBAL;
-    let mut uses = Vec::new();
-    for token in tokens {
-        match token {
-            Token::Function(function) => scope = *function,
-            Token::FunctionEnd => {
-                if let Some(parent) = scopes.parent(scope) {
-                    scope = parent;
-                }
-            }
-            Token::Name(name) => uses.push((scope, *name)),
-            _ => {}
-        }
-    }
-    uses
-}
-
 const fn as_written(byte: u8) -> u8 {
     match byte {
         0x09..=0x0d | b' ' => b' ',
         _ => byte.to_ascii_lowercase(),
     }
-}
-
-fn needs_a_closing_tag(written: &[u8]) -> bool {
-    let still_buffered = written.len() % WRITE_BUFFER_BYTES;
-    still_buffered < SCRIPT_END.len() || !written.ends_with(SCRIPT_END)
 }

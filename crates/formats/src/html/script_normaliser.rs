@@ -1,34 +1,42 @@
+use std::collections::VecDeque;
+
 use crate::html::script_escapes::unescaped;
 use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
+use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
-use crate::html::script_writer::write_tokens;
+use crate::html::script_writer::ScriptWriter;
+
+const UNESCAPE: &[u8] = b"unescape";
+const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
 
 pub struct FinishedScript {
-    pub written: Vec<u8>,
+    pub writer: ScriptWriter,
     pub cut_by_the_decoding_allowance: bool,
 }
 
 pub struct Script {
     pub tokeniser: Tokeniser,
-    pub tokens: Vec<Token>,
+    pub tokens: TokenList,
     pub text: ScriptText,
     pub scopes: Scopes,
     pub current: ScopeId,
     pub decoding_allowance: Option<u64>,
     pub cut_by_the_decoding_allowance: bool,
+    pub open_parentheses: usize,
 }
 
 impl Script {
     pub fn new(decoding_allowance: Option<u64>) -> Self {
         Self {
             tokeniser: Tokeniser::new(),
-            tokens: Vec::new(),
+            tokens: TokenList::default(),
             text: ScriptText::new(),
             scopes: Scopes::new(),
             current: GLOBAL,
             decoding_allowance,
             cut_by_the_decoding_allowance: false,
+            open_parentheses: 0,
         }
     }
 
@@ -38,25 +46,27 @@ impl Script {
         self.tokens = tokens;
     }
 
-    pub fn finish(mut self, written_before: bool) -> FinishedScript {
+    pub fn finish(mut self) -> FinishedScript {
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
         self.close_open_parentheses();
         self.fold_unescape_calls();
         self.decode();
+        let names = self.scopes.into_names_in_view(self.text.distinct_names());
         FinishedScript {
-            written: write_tokens(&self.tokens, &self.text, &self.scopes, written_before),
+            writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names),
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
         }
     }
 
-    pub fn tokenise(&mut self, piece: &[u8], into: &mut Vec<Token>) {
+    pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList) {
         let Self {
             tokeniser,
             text,
             scopes,
             current,
+            open_parentheses,
             ..
         } = self;
         let mut recording = Recording {
@@ -64,54 +74,58 @@ impl Script {
             text,
             scopes,
             current,
+            open_parentheses,
         };
         tokeniser.read(piece, &mut |lexeme| recording.record(lexeme));
     }
 
     fn close_open_parentheses(&mut self) {
-        let mut open = 0usize;
-        for token in &self.tokens {
-            if token.is_punctuation(b'(') {
-                open = open.saturating_add(1);
-            } else if token.is_punctuation(b')') {
-                open = open.saturating_sub(1);
-            }
+        for _ in 0..self.open_parentheses {
+            self.tokens.push(Token::Punctuation(b')'));
         }
-        self.tokens
-            .extend(std::iter::repeat_n(Token::Punctuation(b')'), open));
     }
 
     fn fold_unescape_calls(&mut self) {
-        let tokens = std::mem::take(&mut self.tokens);
-        let mut folded = Vec::with_capacity(tokens.len());
-        let mut at = 0usize;
-        while let Some(&token) = tokens.get(at) {
-            if let Some(unescaped) = unescape_call_at(&tokens, at, &self.text) {
-                folded.push(Token::String(self.text.store(&unescaped)));
-                at = at.saturating_add(4);
-            } else {
-                folded.push(token);
-                at = at.saturating_add(1);
+        if !self.text.holds_the_name(UNESCAPE) {
+            return;
+        }
+        let mut waiting = VecDeque::with_capacity(TOKENS_OF_AN_UNESCAPE_CALL);
+        let mut folded = TokenList::default();
+        for token in std::mem::take(&mut self.tokens).into_tokens() {
+            waiting.push_back(token);
+            if waiting.len() < TOKENS_OF_AN_UNESCAPE_CALL {
+                continue;
             }
+            if let Some(unescaped) = unescaped_call(&waiting, &self.text) {
+                waiting.clear();
+                folded.push(Token::String(self.text.store(&unescaped)));
+            } else if let Some(first) = waiting.pop_front() {
+                folded.push(first);
+            }
+        }
+        for token in waiting {
+            folded.push(token);
         }
         self.tokens = folded;
     }
 }
 
-fn unescape_call_at(tokens: &[Token], at: usize, text: &ScriptText) -> Option<Vec<u8>> {
-    let call = tokens.get(at..at.checked_add(4)?)?;
-    let [Token::Name(name), opening, Token::String(argument), _] = call else {
+fn unescaped_call(tokens: &VecDeque<Token>, text: &ScriptText) -> Option<Vec<u8>> {
+    let (Some(Token::Name(name)), Some(opening), Some(Token::String(argument))) =
+        (tokens.front(), tokens.get(1), tokens.get(2))
+    else {
         return None;
     };
-    (text.name_text(*name) == b"unescape" && opening.is_punctuation(b'('))
+    (text.name_text(*name) == UNESCAPE && opening.is_punctuation(b'('))
         .then(|| unescaped(text.text(*argument)))
 }
 
 struct Recording<'s> {
-    into: &'s mut Vec<Token>,
+    into: &'s mut TokenList,
     text: &'s mut ScriptText,
     scopes: &'s mut Scopes,
     current: &'s mut ScopeId,
+    open_parentheses: &'s mut usize,
 }
 
 impl Recording<'_> {
@@ -175,29 +189,20 @@ impl Recording<'_> {
                     scope.declaring = Declaring::ParameterListNext;
                 }
             }
-            Declaring::Nothing | Declaring::VariableInitialiser | Declaring::ParameterListNext => {
-                self.scopes.use_name(current, id);
-            }
+            Declaring::Nothing | Declaring::VariableInitialiser | Declaring::ParameterListNext => {}
         }
         Token::Name(id)
     }
 
     fn fold_into_the_string_before(&mut self, content: &[u8]) -> bool {
-        let length = self.into.len();
-        let Some([Token::String(before), Token::Operator(operator)]) = length
-            .checked_sub(2)
-            .and_then(|start| self.into.get(start..))
-        else {
+        let Some([Token::String(before), Token::Operator(operator)]) = self.into.last_two() else {
             return false;
         };
-        if *operator != PLUS {
+        if operator != PLUS {
             return false;
         }
-        let folded = self.text.extend(*before, content);
-        self.into.pop();
-        if let Some(last) = self.into.last_mut() {
-            *last = Token::String(folded);
-        }
+        let folded = self.text.extend(before, content);
+        self.into.replace_the_last_two(Token::String(folded));
         true
     }
 
@@ -267,6 +272,75 @@ impl Recording<'_> {
     }
 
     fn push(&mut self, token: Token) {
+        if token.is_punctuation(b'(') {
+            *self.open_parentheses = self.open_parentheses.saturating_add(1);
+        } else if token.is_punctuation(b')') {
+            *self.open_parentheses = self.open_parentheses.saturating_sub(1);
+        }
         self.into.push(token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::html::output::{Output, Ready};
+    use crate::html::script_writer::Written;
+
+    fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
+        let mut reading = Script::new(allowance);
+        reading.read(script.as_bytes());
+        let FinishedScript {
+            mut writer,
+            cut_by_the_decoding_allowance,
+        } = reading.finish();
+        let mut output = Output::new();
+        while writer.write_a_piece(&mut output) == Written::InPart {}
+        (
+            String::from_utf8_lossy(output.ready(Ready::Every)).into_owned(),
+            cut_by_the_decoding_allowance,
+        )
+    }
+
+    #[test]
+    fn names_are_numbered_by_the_functions_they_are_declared_in_wherever_decoding_puts_them() {
+        for (script, expected) in [
+            (
+                "var a;function f(b){eval('function(c){');b;c;a}function g(b){b;f}c;a",
+                "<script>var n000;function n001(n002){afunction(c){n002;c;n000}function n003(n004){n004;f}c;</script>",
+            ),
+            (
+                "function f(b){b;dF('wbs!c<c<g1');b}var b;b;dF('b1')",
+                "<script>function n000(n001){n001;n001}var n003;n003;var n003;n003;</script>",
+            ),
+            (
+                "var a,b;function f(a){a;b;var a;a}a;b",
+                "<script>var n000,n001;function n002(n004){n004;n001;var n004;n004}n000;</script>",
+            ),
+            (
+                "eval(function(p,a,c,k,e,d){return p}('0 1=2;1',9,3,'var|total|7'.split('|'),0,{}));total;q",
+                "<script>eval(function(n000,n001,n002,n003,n004,n005){return n000}(qvar total=7;));total;</script>",
+            ),
+        ] {
+            assert_eq!(
+                written(script, None),
+                (expected.to_owned(), false),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_packed_script_is_unpacked_no_further_than_the_decoding_allowance() {
+        let packed = format!(
+            "eval(function(p,a,c,k,e,d){{return p}}('{}',9,1,'{}'.split('|'),0,{{}}));",
+            "0 ".repeat(50_000),
+            "x".repeat(50_000)
+        );
+
+        let (script, cut) = written(&packed, Some(1_000));
+
+        assert!(cut);
+        assert!(script.len() < 1_000, "{} bytes", script.len());
     }
 }

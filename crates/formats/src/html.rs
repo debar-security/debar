@@ -1,7 +1,9 @@
 mod data_uri_files;
 mod data_uris;
 mod entities;
+mod growing;
 mod kept_text;
+mod name_table;
 mod output;
 mod page_chunks;
 mod page_normaliser;

@@ -1,72 +1,430 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use crate::html::script_tokens::Token;
+use crate::html::growing::pushed;
+use crate::html::script_tokeniser::{KEYWORDS, Keyword, OPERATORS, Operator};
+use crate::html::script_tokens::{NameId, ScopeId, TextRef, Token};
 
+const TOKENS_IN_A_BLOCK: usize = 512;
+const TOKENS_LEFT_OPEN: usize = 2;
+const TOKENS_OPEN_BEFORE_A_SPLIT: usize = 1024;
+
+const FIRST_OPERATOR: u8 = 0x80;
+const FIRST_KEYWORD: u8 = 0xa7;
+const VAR: u8 = 0xe0;
+const FUNCTION_END: u8 = 0xe1;
+const FUNCTION: u8 = 0xe2;
+const NAME: u8 = 0xe3;
+const MEMBER_NAME_NEXT_IN_THE_TEXT: u8 = 0xe4;
+const MEMBER_NAME: u8 = 0xe5;
+const STRING_NEXT_IN_THE_TEXT: u8 = 0xe6;
+const STRING: u8 = 0xe7;
+const INTEGER: u8 = 0xe8;
+const FLOAT: u8 = 0xe9;
+
+const _: () = assert!(OPERATORS.len() == 39 && KEYWORDS.len() == 57);
+
+const CONTINUED: u8 = 0x80;
+const SEVEN_BITS: u64 = 0x7f;
+
+struct Block {
+    count: u32,
+    encoded: Box<[u8]>,
+}
+
+struct Encoder {
+    encoded: Vec<u8>,
+    text_ends_at: u32,
+}
+
+impl Encoder {
+    fn number(&mut self, mut number: u64) {
+        while number > SEVEN_BITS {
+            self.encoded
+                .push(u8::try_from(number & SEVEN_BITS).unwrap_or(0) | CONTINUED);
+            number >>= 7;
+        }
+        self.encoded.push(u8::try_from(number).unwrap_or(0));
+    }
+
+    fn text(&mut self, text: TextRef, next_in_the_text: u8, anywhere: u8) {
+        if text.start == self.text_ends_at {
+            self.encoded.push(next_in_the_text);
+        } else {
+            self.encoded.push(anywhere);
+            self.number(u64::from(text.start));
+        }
+        self.number(u64::from(text.length));
+        self.text_ends_at = text.end();
+    }
+
+    fn token(&mut self, token: Token) {
+        match token {
+            Token::Punctuation(byte) => self.encoded.push(byte),
+            Token::Operator(operator) => {
+                self.encoded.push(FIRST_OPERATOR.saturating_add(operator.0));
+            }
+            Token::Keyword(keyword) => self.encoded.push(FIRST_KEYWORD.saturating_add(keyword.0)),
+            Token::Var => self.encoded.push(VAR),
+            Token::FunctionEnd => self.encoded.push(FUNCTION_END),
+            Token::Function(scope) => {
+                self.encoded.push(FUNCTION);
+                self.number(u64::from(scope.0));
+            }
+            Token::Name(name) => {
+                self.encoded.push(NAME);
+                self.number(u64::from(name.0));
+            }
+            Token::MemberName(text) => {
+                self.text(text, MEMBER_NAME_NEXT_IN_THE_TEXT, MEMBER_NAME);
+            }
+            Token::String(text) => self.text(text, STRING_NEXT_IN_THE_TEXT, STRING),
+            Token::Integer(value) => {
+                self.encoded.push(INTEGER);
+                self.number(value.cast_unsigned());
+            }
+            Token::Float(value) => {
+                self.encoded.push(FLOAT);
+                self.encoded
+                    .extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+        }
+    }
+}
+
+struct Decoder<'b> {
+    encoded: &'b [u8],
+    text_ends_at: u32,
+}
+
+impl Decoder<'_> {
+    fn byte(&mut self) -> u8 {
+        match self.encoded.split_first() {
+            Some((&byte, rest)) => {
+                self.encoded = rest;
+                byte
+            }
+            None => 0,
+        }
+    }
+
+    fn number(&mut self) -> u64 {
+        let mut number = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let byte = self.byte();
+            number |= (u64::from(byte) & SEVEN_BITS)
+                .checked_shl(shift)
+                .unwrap_or(0);
+            shift = shift.saturating_add(7);
+            if byte & CONTINUED == 0 {
+                return number;
+            }
+        }
+    }
+
+    fn short_number(&mut self) -> u32 {
+        u32::try_from(self.number()).unwrap_or(u32::MAX)
+    }
+
+    fn text(&mut self, start: Option<u32>) -> TextRef {
+        let text = TextRef {
+            start: start.unwrap_or(self.text_ends_at),
+            length: self.short_number(),
+        };
+        self.text_ends_at = text.end();
+        text
+    }
+
+    fn token(&mut self) -> Token {
+        match self.byte() {
+            VAR => Token::Var,
+            FUNCTION_END => Token::FunctionEnd,
+            FUNCTION => Token::Function(ScopeId(self.short_number())),
+            NAME => Token::Name(NameId(self.short_number())),
+            MEMBER_NAME_NEXT_IN_THE_TEXT => Token::MemberName(self.text(None)),
+            MEMBER_NAME => {
+                let start = self.short_number();
+                Token::MemberName(self.text(Some(start)))
+            }
+            STRING_NEXT_IN_THE_TEXT => Token::String(self.text(None)),
+            STRING => {
+                let start = self.short_number();
+                Token::String(self.text(Some(start)))
+            }
+            INTEGER => Token::Integer(self.number().cast_signed()),
+            FLOAT => {
+                let bits: [u8; 8] = std::array::from_fn(|_| self.byte());
+                Token::Float(f64::from_bits(u64::from_le_bytes(bits)))
+            }
+            byte if byte < FIRST_OPERATOR => Token::Punctuation(byte),
+            byte if byte < FIRST_KEYWORD => {
+                Token::Operator(Operator(byte.saturating_sub(FIRST_OPERATOR)))
+            }
+            byte => Token::Keyword(Keyword(byte.saturating_sub(FIRST_KEYWORD))),
+        }
+    }
+}
+
+impl Block {
+    fn of(tokens: &[Token]) -> Self {
+        let mut encoder = Encoder {
+            encoded: Vec::with_capacity(tokens.len().saturating_mul(4)),
+            text_ends_at: 0,
+        };
+        for token in tokens {
+            encoder.token(*token);
+        }
+        Self {
+            count: u32::try_from(tokens.len()).unwrap_or(u32::MAX),
+            encoded: encoder.encoded.into_boxed_slice(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        usize::try_from(self.count).unwrap_or(usize::MAX)
+    }
+
+    fn decoded(&self) -> Vec<Token> {
+        let mut decoder = Decoder {
+            encoded: &self.encoded,
+            text_ends_at: 0,
+        };
+        (0..self.count).map(|_| decoder.token()).collect()
+    }
+}
+
+#[derive(Default)]
+struct LookedAt {
+    block: usize,
+    first_token: usize,
+    tokens: Vec<Token>,
+}
+
+#[derive(Default)]
 pub struct TokenList {
-    before_the_cursor: Vec<Token>,
-    from_the_cursor: VecDeque<Token>,
+    before: Vec<Block>,
+    tokens_before: usize,
+    open: Vec<Token>,
+    after: VecDeque<Block>,
+    tokens_after: usize,
+    last: Vec<Token>,
+    looked_at: RefCell<LookedAt>,
 }
 
 impl TokenList {
-    pub fn from_tokens(tokens: Vec<Token>) -> Self {
-        Self {
-            before_the_cursor: Vec::new(),
-            from_the_cursor: tokens.into(),
-        }
-    }
-
-    pub fn into_tokens(mut self) -> Vec<Token> {
-        self.before_the_cursor.extend(self.from_the_cursor);
-        self.before_the_cursor
-    }
-
     pub fn len(&self) -> usize {
-        self.before_the_cursor
-            .len()
-            .saturating_add(self.from_the_cursor.len())
+        self.end_of_the_open()
+            .saturating_add(self.tokens_after)
+            .saturating_add(self.last.len())
     }
 
-    pub fn get(&self, index: usize) -> Option<&Token> {
-        match index.checked_sub(self.before_the_cursor.len()) {
-            None => self.before_the_cursor.get(index),
-            Some(from_the_cursor) => self.from_the_cursor.get(from_the_cursor),
+    pub fn push(&mut self, token: Token) {
+        if self.last.len() >= TOKENS_IN_A_BLOCK.saturating_add(TOKENS_LEFT_OPEN) {
+            let block = Block::of(self.last.get(..TOKENS_IN_A_BLOCK).unwrap_or_default());
+            self.last.drain(..TOKENS_IN_A_BLOCK);
+            self.tokens_after = self.tokens_after.saturating_add(block.len());
+            self.after.push_back(block);
+        }
+        self.last.push(token);
+    }
+
+    pub fn last_two(&self) -> Option<[Token; 2]> {
+        self.last.last_chunk().copied()
+    }
+
+    pub fn replace_the_last_two(&mut self, token: Token) {
+        self.last.pop();
+        if let Some(last) = self.last.last_mut() {
+            *last = token;
         }
     }
 
-    pub fn replace(&mut self, range: Range<usize>, tokens: Vec<Token>) {
-        self.cut(range);
-        for token in tokens.into_iter().rev() {
-            self.from_the_cursor.push_front(token);
+    pub fn get(&self, index: usize) -> Option<Token> {
+        let Some(from_the_open) = index.checked_sub(self.tokens_before) else {
+            return self.get_before(index);
+        };
+        if let Some(token) = self.open.get(from_the_open) {
+            return Some(*token);
+        }
+        let from_the_after = index.checked_sub(self.end_of_the_open())?;
+        match from_the_after.checked_sub(self.tokens_after) {
+            Some(from_the_last) => self.last.get(from_the_last).copied(),
+            None => self.get_after(from_the_after),
         }
     }
 
-    pub fn remove_and_append(&mut self, range: Range<usize>, tokens: Vec<Token>) {
+    pub fn open_if_behind(&mut self, index: usize) {
+        if index < self.tokens_before {
+            self.open_at(index);
+        }
+    }
+
+    pub fn replace(&mut self, range: Range<usize>, tokens: Self) {
+        self.cut(range.clone());
+        self.insert_at(range.start, tokens);
+    }
+
+    pub fn remove_and_append(&mut self, range: Range<usize>, tokens: Self) {
         self.cut(range);
-        self.from_the_cursor.extend(tokens);
+        for token in tokens.into_tokens() {
+            self.push(token);
+        }
+    }
+
+    pub fn into_tokens(self) -> TokensInOrder {
+        let mut blocks = VecDeque::from(self.before);
+        blocks.push_back(Block::of(&self.open));
+        blocks.extend(self.after);
+        TokensInOrder {
+            blocks,
+            decoded: Vec::new().into_iter(),
+            last: self.last.into_iter(),
+        }
+    }
+
+    const fn end_of_the_open(&self) -> usize {
+        self.tokens_before.saturating_add(self.open.len())
+    }
+
+    fn get_before(&self, index: usize) -> Option<Token> {
+        let mut first = self.tokens_before;
+        for block in self.before.iter().rev() {
+            first = first.saturating_sub(block.len());
+            if first <= index {
+                return block.decoded().get(index.saturating_sub(first)).copied();
+            }
+        }
+        None
+    }
+
+    fn get_after(&self, index: usize) -> Option<Token> {
+        let mut looked_at = self.looked_at.borrow_mut();
+        if index < looked_at.first_token {
+            *looked_at = LookedAt::default();
+        }
+        loop {
+            let within = index.saturating_sub(looked_at.first_token);
+            if let Some(token) = looked_at.tokens.get(within) {
+                return Some(*token);
+            }
+            let block = self.after.get(looked_at.block)?;
+            if within < block.len() {
+                looked_at.tokens = block.decoded();
+            } else {
+                looked_at.tokens.clear();
+                looked_at.first_token = looked_at.first_token.saturating_add(block.len());
+                looked_at.block = looked_at.block.saturating_add(1);
+            }
+        }
+    }
+
+    fn put_before(&mut self, block: Block) {
+        if block.count > 0 {
+            self.tokens_before = self.tokens_before.saturating_add(block.len());
+            pushed(&mut self.before, block);
+        }
+    }
+
+    fn put_after(&mut self, block: Block) {
+        if block.count > 0 {
+            self.tokens_after = self.tokens_after.saturating_add(block.len());
+            self.after.push_front(block);
+        }
+    }
+
+    fn taken_from_after(&mut self) -> Option<Block> {
+        let block = self.after.pop_front()?;
+        self.tokens_after = self.tokens_after.saturating_sub(block.len());
+        Some(block)
+    }
+
+    fn open_at(&mut self, index: usize) {
+        *self.looked_at.get_mut() = LookedAt::default();
+        if index < self.tokens_before {
+            let open = Block::of(&std::mem::take(&mut self.open));
+            self.put_after(open);
+            while index < self.tokens_before
+                && let Some(block) = self.before.pop()
+            {
+                self.tokens_before = self.tokens_before.saturating_sub(block.len());
+                self.put_after(block);
+            }
+        }
+        while index > self.end_of_the_open() {
+            let open = Block::of(&std::mem::take(&mut self.open));
+            self.put_before(open);
+            match self.taken_from_after() {
+                Some(block) if index >= self.tokens_before.saturating_add(block.len()) => {
+                    self.put_before(block);
+                }
+                Some(block) => self.open = block.decoded(),
+                None if self.last.is_empty() => return,
+                None => self.open = std::mem::take(&mut self.last),
+            }
+        }
+    }
+
+    fn open_the_next(&mut self) -> bool {
+        if let Some(block) = self.taken_from_after() {
+            self.open.extend(block.decoded());
+            return true;
+        }
+        self.open.append(&mut self.last);
+        !self.open.is_empty()
     }
 
     fn cut(&mut self, range: Range<usize>) {
-        self.move_the_cursor_to(range.start);
-        let cut = range
-            .end
-            .saturating_sub(range.start)
-            .min(self.from_the_cursor.len());
-        self.from_the_cursor.drain(..cut);
+        self.open_at(range.start);
+        let start = range.start.saturating_sub(self.tokens_before);
+        let mut left = range.end.saturating_sub(range.start);
+        loop {
+            let cut = left.min(self.open.len().saturating_sub(start));
+            self.open.drain(start..start.saturating_add(cut));
+            left = left.saturating_sub(cut);
+            if left == 0 || (self.after.is_empty() && self.last.is_empty()) {
+                return;
+            }
+            self.open_the_next();
+        }
     }
 
-    fn move_the_cursor_to(&mut self, index: usize) {
-        while self.before_the_cursor.len() < index {
-            let Some(token) = self.from_the_cursor.pop_front() else {
-                return;
-            };
-            self.before_the_cursor.push(token);
+    fn insert_at(&mut self, index: usize, tokens: Self) {
+        let start = index.saturating_sub(self.tokens_before);
+        if tokens.after.is_empty() && self.open.len() < TOKENS_OPEN_BEFORE_A_SPLIT {
+            self.open.splice(start..start, tokens.last);
+            return;
         }
-        while self.before_the_cursor.len() > index {
-            let Some(token) = self.before_the_cursor.pop() else {
-                return;
-            };
-            self.from_the_cursor.push_front(token);
+        let rest = self.open.split_off(start.min(self.open.len()));
+        let open = Block::of(&std::mem::take(&mut self.open));
+        self.put_before(open);
+        self.put_after(Block::of(&rest));
+        self.put_after(Block::of(&tokens.last));
+        for block in tokens.after.into_iter().rev() {
+            self.put_after(block);
+        }
+    }
+}
+
+pub struct TokensInOrder {
+    blocks: VecDeque<Block>,
+    decoded: std::vec::IntoIter<Token>,
+    last: std::vec::IntoIter<Token>,
+}
+
+impl Iterator for TokensInOrder {
+    type Item = Token;
+
+    fn next(&mut self) -> Option<Token> {
+        loop {
+            if let Some(token) = self.decoded.next() {
+                return Some(token);
+            }
+            match self.blocks.pop_front() {
+                Some(block) => self.decoded = block.decoded().into_iter(),
+                None => return self.last.next(),
+            }
         }
     }
 }
@@ -75,34 +433,87 @@ impl TokenList {
 mod tests {
     use super::*;
 
-    fn list(bytes: &[u8]) -> TokenList {
-        TokenList::from_tokens(bytes.iter().map(|&byte| Token::Punctuation(byte)).collect())
+    fn list(tokens: impl IntoIterator<Item = Token>) -> TokenList {
+        let mut list = TokenList::default();
+        for token in tokens {
+            list.push(token);
+        }
+        list
     }
 
-    fn bytes(list: TokenList) -> Vec<u8> {
-        list.into_tokens()
-            .into_iter()
-            .map(|token| match token {
-                Token::Punctuation(byte) => byte,
-                _ => b'?',
-            })
-            .collect()
+    fn numbered(range: Range<i64>) -> impl Iterator<Item = Token> {
+        range.map(Token::Integer)
     }
 
     #[test]
-    fn replacing_and_appending_keep_every_other_token_in_order() {
-        let mut tokens = list(b"abcdef");
-        tokens.replace(
-            1..3,
-            vec![
-                Token::Punctuation(b'x'),
-                Token::Punctuation(b'y'),
-                Token::Punctuation(b'z'),
-            ],
-        );
-        assert_eq!(tokens.get(4), Some(&Token::Punctuation(b'd')));
-        tokens.replace(0..1, Vec::new());
-        tokens.remove_and_append(3..4, vec![Token::Punctuation(b'q')]);
-        assert_eq!(bytes(tokens), b"xyzefq".to_vec());
+    fn every_kind_of_token_is_read_back_as_it_was_pushed() {
+        let text = |start, length| TextRef { start, length };
+        let kinds = [
+            Token::Name(NameId(0)),
+            Token::Name(NameId(u32::MAX)),
+            Token::MemberName(text(0, 3)),
+            Token::String(text(3, 200)),
+            Token::String(text(203, 0)),
+            Token::MemberName(text(9, 1)),
+            Token::String(text(u32::MAX, 0)),
+            Token::Integer(0),
+            Token::Integer(i64::MIN),
+            Token::Integer(i64::MAX),
+            Token::Float(1.5e300),
+            Token::Keyword(Keyword(0)),
+            Token::Keyword(Keyword(56)),
+            Token::Var,
+            Token::Function(ScopeId(70_000)),
+            Token::FunctionEnd,
+            Token::Punctuation(b'{'),
+            Token::Operator(Operator(0)),
+            Token::Operator(Operator(38)),
+        ];
+        let many = kinds.iter().copied().cycle().take(5_000);
+
+        let list = list(many.clone());
+
+        assert_eq!(list.len(), 5_000);
+        for (index, token) in many.clone().enumerate() {
+            assert_eq!(list.get(index), Some(token), "token {index}");
+        }
+        assert_eq!(list.get(5_000), None);
+        assert!(list.into_tokens().eq(many));
+    }
+
+    #[test]
+    fn replacing_and_appending_anywhere_keeps_every_other_token_in_order() {
+        const SIZES: [i64; 4] = [0, 3, 600, 2_000];
+        let mut expected: Vec<Token> = numbered(0..6_000).collect();
+        let mut changed = list(numbered(0..6_000));
+        let mut next = 10_000i64;
+        for step in 0..400usize {
+            let start = step.saturating_mul(2_741) % expected.len();
+            let cut = SIZES
+                .get(step % 3)
+                .and_then(|size| usize::try_from(*size).ok())
+                .unwrap_or(0);
+            let end = start.saturating_add(cut).min(expected.len());
+            let added = SIZES.get(step.wrapping_mul(7) % 4).copied().unwrap_or(0);
+            let fresh = next..next.saturating_add(added);
+            next = fresh.end;
+            if step % 5 == 0 {
+                expected.drain(start..end);
+                expected.extend(numbered(fresh.clone()));
+                changed.remove_and_append(start..end, list(numbered(fresh)));
+            } else {
+                expected.splice(start..end, numbered(fresh.clone()));
+                changed.replace(start..end, list(numbered(fresh)));
+            }
+            assert_eq!(changed.len(), expected.len(), "step {step}");
+            for index in [0, start, start.saturating_add(700), expected.len() / 2] {
+                assert_eq!(
+                    changed.get(index),
+                    expected.get(index).copied(),
+                    "step {step}, token {index}"
+                );
+            }
+        }
+        assert!(changed.into_tokens().eq(expected));
     }
 }

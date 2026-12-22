@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use crate::html::growing::pushed;
 use crate::html::script_tokens::{NameId, ScopeId};
 
 pub const GLOBAL: ScopeId = ScopeId(0);
@@ -15,8 +14,8 @@ pub enum Declaring {
 }
 
 pub struct Scope {
-    names: BTreeMap<NameId, Option<u32>>,
-    parent: Option<ScopeId>,
+    parent: u32,
+    depth: u32,
     pub declaring: Declaring,
     pub after_a_dot: bool,
     pub bracket_depth: u32,
@@ -24,154 +23,222 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn new(parent: Option<ScopeId>, declaring: Declaring) -> Self {
-        Self {
-            names: BTreeMap::new(),
-            parent,
-            declaring,
-            after_a_dot: false,
-            bracket_depth: 0,
-            brace_depth: 0,
-        }
-    }
-
     pub const fn outside_brackets_and_braces(&self) -> bool {
         self.bracket_depth == 0 && self.brace_depth == 0
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Declaration {
+    scope: u32,
+    name: u32,
+}
+
 pub struct Scopes {
     scopes: Vec<Scope>,
-    declarations: u32,
+    declarations: Vec<Declaration>,
 }
 
 impl Scopes {
     pub fn new() -> Self {
         Self {
-            scopes: vec![Scope::new(None, Declaring::Nothing)],
-            declarations: 0,
+            scopes: vec![Scope {
+                parent: GLOBAL.0,
+                depth: 0,
+                declaring: Declaring::Nothing,
+                after_a_dot: false,
+                bracket_depth: 0,
+                brace_depth: 0,
+            }],
+            declarations: Vec::new(),
         }
     }
 
     pub fn open_function(&mut self, parent: ScopeId) -> ScopeId {
         let id = ScopeId(u32::try_from(self.scopes.len()).unwrap_or(u32::MAX));
-        self.scopes
-            .push(Scope::new(Some(parent), Declaring::FunctionName));
+        let depth = self.depth(parent).saturating_add(1);
+        pushed(
+            &mut self.scopes,
+            Scope {
+                parent: parent.0,
+                depth,
+                declaring: Declaring::FunctionName,
+                after_a_dot: false,
+                bracket_depth: 0,
+                brace_depth: 0,
+            },
+        );
         id
     }
 
     pub fn scope(&mut self, id: ScopeId) -> Option<&mut Scope> {
-        self.scopes.get_mut(usize::try_from(id.0).ok()?)
+        self.scopes.get_mut(index_of(id.0))
     }
 
     pub fn parent(&self, id: ScopeId) -> Option<ScopeId> {
-        self.scopes.get(usize::try_from(id.0).ok()?)?.parent
+        parent_in(&self.scopes, id)
     }
 
     pub fn declare(&mut self, id: ScopeId, name: NameId) {
-        let number = self.declarations;
-        if let Some(scope) = self.scope(id) {
-            scope.names.insert(name, Some(number));
-            self.declarations = self.declarations.saturating_add(1);
+        if self.scopes.get(index_of(id.0)).is_some() {
+            pushed(
+                &mut self.declarations,
+                Declaration {
+                    scope: id.0,
+                    name: name.0,
+                },
+            );
         }
     }
 
-    pub fn use_name(&mut self, id: ScopeId, name: NameId) {
-        if let Some(scope) = self.scope(id) {
-            scope.names.entry(name).or_insert(None);
+    pub fn into_names_in_view(self, distinct_names: usize) -> NamesInView {
+        let mut first_in_scope = vec![0u32; self.scopes.len().saturating_add(1)];
+        for declaration in &self.declarations {
+            if let Some(count) =
+                first_in_scope.get_mut(index_of(declaration.scope).saturating_add(1))
+            {
+                *count = count.saturating_add(1);
+            }
+        }
+        let mut before = 0u32;
+        for first in &mut first_in_scope {
+            before = before.saturating_add(*first);
+            *first = before;
+        }
+        let mut by_scope = vec![Declared::default(); self.declarations.len()];
+        for (number, declaration) in self.declarations.iter().enumerate().rev() {
+            let Some(after) = first_in_scope.get_mut(index_of(declaration.scope).saturating_add(1))
+            else {
+                continue;
+            };
+            *after = after.saturating_sub(1);
+            if let Some(place) = by_scope.get_mut(index_of(*after)) {
+                *place = Declared {
+                    name: declaration.name,
+                    number_or_the_one_it_hides: u32::try_from(number)
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1),
+                };
+            }
+        }
+        let mut names = NamesInView {
+            scopes: self.scopes,
+            first_in_scope,
+            by_scope,
+            numbers_in_view: vec![0u32; distinct_names],
+            current: GLOBAL,
+        };
+        names.enter(GLOBAL);
+        names
+    }
+
+    fn depth(&self, id: ScopeId) -> u32 {
+        depth_in(&self.scopes, id)
+    }
+}
+
+fn parent_in(scopes: &[Scope], id: ScopeId) -> Option<ScopeId> {
+    if id == GLOBAL {
+        return None;
+    }
+    scopes
+        .get(index_of(id.0))
+        .map(|scope| ScopeId(scope.parent))
+}
+
+fn depth_in(scopes: &[Scope], id: ScopeId) -> u32 {
+    scopes.get(index_of(id.0)).map_or(0, |scope| scope.depth)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Declared {
+    name: u32,
+    number_or_the_one_it_hides: u32,
+}
+
+pub struct NamesInView {
+    scopes: Vec<Scope>,
+    first_in_scope: Vec<u32>,
+    by_scope: Vec<Declared>,
+    numbers_in_view: Vec<u32>,
+    current: ScopeId,
+}
+
+impl NamesInView {
+    pub fn number_of(&self, name: NameId) -> Option<u32> {
+        self.numbers_in_view
+            .get(index_of(name.0))
+            .and_then(|number| number.checked_sub(1))
+    }
+
+    pub fn leave_the_function(&mut self) {
+        if let Some(parent) = parent_in(&self.scopes, self.current) {
+            self.leave(self.current);
+            self.current = parent;
         }
     }
 
-    pub fn numbers_of(
-        &self,
-        uses: &[(ScopeId, NameId)],
-        distinct_names: usize,
-    ) -> Vec<Option<u32>> {
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.scopes.len()];
-        for (index, scope) in self.scopes.iter().enumerate() {
-            if let Some(parent) = scope
-                .parent
-                .and_then(|parent| usize::try_from(parent.0).ok())
-                && let Some(siblings) = children.get_mut(parent)
-            {
-                siblings.push(index);
-            }
+    pub fn move_to(&mut self, target: ScopeId) {
+        let mut entered = Vec::new();
+        let mut above = target;
+        while depth_in(&self.scopes, above) > depth_in(&self.scopes, self.current) {
+            entered.push(above);
+            above = self.parent_or_global(above);
         }
-        let mut uses_in: Vec<Vec<usize>> = vec![Vec::new(); self.scopes.len()];
-        for (index, (scope, _)) in uses.iter().enumerate() {
-            if let Some(list) = usize::try_from(scope.0)
-                .ok()
-                .and_then(|scope| uses_in.get_mut(scope))
-            {
-                list.push(index);
-            }
+        while depth_in(&self.scopes, self.current) > depth_in(&self.scopes, above) {
+            self.leave_the_function();
         }
-        let mut numbers = vec![None; uses.len()];
-        let mut in_view: Vec<Vec<u32>> = vec![Vec::new(); distinct_names];
-        let mut walk = vec![(0usize, 0usize)];
-        self.enter(0, &mut in_view);
-        while let Some((scope, next_child)) = walk.last_mut() {
-            if *next_child == 0 {
-                for &index in uses_in.get(*scope).map_or(&[][..], Vec::as_slice) {
-                    if let (Some(number), Some((_, name))) =
-                        (numbers.get_mut(index), uses.get(index))
-                    {
-                        *number =
-                            in_view_of(&in_view, *name).and_then(|numbers| numbers.last().copied());
-                    }
-                }
-            }
-            if let Some(&child) = children
-                .get(*scope)
-                .and_then(|children| children.get(*next_child))
-            {
-                *next_child = next_child.saturating_add(1);
-                self.enter(child, &mut in_view);
-                walk.push((child, 0));
-            } else {
-                let finished = *scope;
-                walk.pop();
-                self.leave(finished, &mut in_view);
-            }
+        while self.current != above {
+            entered.push(above);
+            above = self.parent_or_global(above);
+            self.leave_the_function();
         }
-        numbers
-    }
-
-    fn enter(&self, scope: usize, in_view: &mut [Vec<u32>]) {
-        for (name, number) in self
-            .scopes
-            .get(scope)
-            .map(|scope| &scope.names)
-            .into_iter()
-            .flatten()
-        {
-            if let (Some(number), Some(numbers)) = (number, in_view_of_mut(in_view, *name)) {
-                numbers.push(*number);
-            }
+        for scope in entered.into_iter().rev() {
+            self.enter(scope);
+            self.current = scope;
         }
     }
 
-    fn leave(&self, scope: usize, in_view: &mut [Vec<u32>]) {
-        for (name, number) in self
-            .scopes
-            .get(scope)
-            .map(|scope| &scope.names)
-            .into_iter()
-            .flatten()
-        {
-            if number.is_some()
-                && let Some(numbers) = in_view_of_mut(in_view, *name)
-            {
-                numbers.pop();
-            }
+    fn parent_or_global(&self, scope: ScopeId) -> ScopeId {
+        parent_in(&self.scopes, scope).unwrap_or(GLOBAL)
+    }
+
+    fn declared_in(&self, scope: ScopeId) -> std::ops::Range<usize> {
+        let at = index_of(scope.0).saturating_add(1);
+        let start = self
+            .first_in_scope
+            .get(at)
+            .map_or(0, |start| index_of(*start));
+        let end = self
+            .first_in_scope
+            .get(at.saturating_add(1))
+            .map_or(self.by_scope.len(), |end| index_of(*end));
+        start..end
+    }
+
+    fn enter(&mut self, scope: ScopeId) {
+        for at in self.declared_in(scope) {
+            self.exchange_with_the_number_in_view(at);
+        }
+    }
+
+    fn leave(&mut self, scope: ScopeId) {
+        for at in self.declared_in(scope).rev() {
+            self.exchange_with_the_number_in_view(at);
         }
     }
 }
 
-fn in_view_of(in_view: &[Vec<u32>], name: NameId) -> Option<&Vec<u32>> {
-    in_view.get(usize::try_from(name.0).ok()?)
+impl NamesInView {
+    fn exchange_with_the_number_in_view(&mut self, at: usize) {
+        if let Some(declared) = self.by_scope.get_mut(at)
+            && let Some(in_view) = self.numbers_in_view.get_mut(index_of(declared.name))
+        {
+            std::mem::swap(in_view, &mut declared.number_or_the_one_it_hides);
+        }
+    }
 }
 
-fn in_view_of_mut(in_view: &mut [Vec<u32>], name: NameId) -> Option<&mut Vec<u32>> {
-    in_view.get_mut(usize::try_from(name.0).ok()?)
+fn index_of(id: u32) -> usize {
+    usize::try_from(id).unwrap_or(usize::MAX)
 }

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-
+use crate::html::growing::grown_for;
+use crate::html::name_table::NameTable;
 use crate::html::script_tokeniser::{Keyword, Operator};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,8 +10,14 @@ pub struct NameId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextRef {
-    start: u32,
-    length: u32,
+    pub start: u32,
+    pub length: u32,
+}
+
+impl TextRef {
+    pub const fn end(self) -> u32 {
+        self.start.saturating_add(self.length)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,39 +43,31 @@ impl Token {
 
 pub struct ScriptText {
     bytes: Vec<u8>,
-    names: BTreeMap<Vec<u8>, NameId>,
-    name_texts: Vec<TextRef>,
+    names: NameTable,
 }
 
 impl ScriptText {
     pub fn new() -> Self {
         Self {
             bytes: Vec::new(),
-            names: BTreeMap::new(),
-            name_texts: Vec::new(),
+            names: NameTable::new(),
         }
     }
 
     pub fn name(&mut self, name: &[u8]) -> NameId {
-        if let Some(&id) = self.names.get(name) {
-            return id;
-        }
-        let id = NameId(u32::try_from(self.name_texts.len()).unwrap_or(u32::MAX));
-        let text = self.store(name);
-        self.name_texts.push(text);
-        self.names.insert(name.to_vec(), id);
-        id
+        self.names.id_of(name)
+    }
+
+    pub fn holds_the_name(&self, name: &[u8]) -> bool {
+        self.names.holds(name)
     }
 
     pub fn name_text(&self, name: NameId) -> &[u8] {
-        usize::try_from(name.0)
-            .ok()
-            .and_then(|index| self.name_texts.get(index))
-            .map_or(&[][..], |text| self.text(*text))
+        self.names.text(name)
     }
 
     pub fn distinct_names(&self) -> usize {
-        self.name_texts.len()
+        self.names.count()
     }
 
     pub fn text(&self, text: TextRef) -> &[u8] {
@@ -83,6 +81,7 @@ impl ScriptText {
     pub fn store(&mut self, bytes: &[u8]) -> TextRef {
         let kept = bytes.len().min(self.addressable_bytes_left());
         let start = self.bytes.len();
+        grown_for(&mut self.bytes, kept);
         self.bytes
             .extend_from_slice(bytes.get(..kept).unwrap_or_default());
         TextRef {
@@ -92,10 +91,7 @@ impl ScriptText {
     }
 
     pub fn extend(&mut self, text: TextRef, more: &[u8]) -> TextRef {
-        let ends_the_store = usize::try_from(text.start)
-            .ok()
-            .zip(usize::try_from(text.length).ok())
-            .is_some_and(|(start, length)| start.saturating_add(length) == self.bytes.len());
+        let ends_the_store = usize::try_from(text.end()).is_ok_and(|end| end == self.bytes.len());
         if !ends_the_store {
             let whole = self.text(text).to_vec();
             let moved = self.store(&whole);

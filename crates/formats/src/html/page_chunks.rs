@@ -1,9 +1,12 @@
+use std::collections::VecDeque;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::Script;
+use crate::html::script_writer::{ScriptWriter, Written};
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -23,9 +26,10 @@ pub struct PageInChunks<'o> {
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
+    being_written: VecDeque<ScriptWriter>,
     decoding_allowance: Option<u64>,
     a_script_was_cut_by_the_decoding_allowance: bool,
-    finished: bool,
+    read_to_the_end: bool,
 }
 
 struct OpenScript {
@@ -50,9 +54,10 @@ impl<'o> PageInChunks<'o> {
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
+            being_written: VecDeque::new(),
             decoding_allowance,
             a_script_was_cut_by_the_decoding_allowance: false,
-            finished: false,
+            read_to_the_end: false,
         }
     }
 
@@ -83,19 +88,25 @@ impl<'o> PageInChunks<'o> {
         self.page.length().saturating_sub(self.next_chunk_at)
     }
 
-    pub const fn is_finished(&self) -> bool {
-        self.finished
+    pub fn is_finished(&self) -> bool {
+        self.read_to_the_end && self.being_written.is_empty()
     }
 
     pub fn normalise_a_chunk(&mut self, reread: Reread) -> Result<bool, InputError> {
-        if self.finished {
+        if self.is_finished() {
             return Ok(false);
         }
         self.style_text.clear();
+        if let Some(writer) = self.being_written.front_mut() {
+            if writer.write_a_piece(&mut self.scripts) == Written::Whole {
+                self.being_written.pop_front();
+            }
+            return Ok(true);
+        }
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
             self.finish_the_open_script();
-            self.finished = true;
+            self.read_to_the_end = true;
             return Ok(true);
         }
         let mut script_text_from = self
@@ -134,7 +145,7 @@ impl<'o> PageInChunks<'o> {
                 self.keep_the_style_text(leading_whitespace);
                 self.normaliser.finish();
                 self.finish_the_open_script();
-                self.finished = true;
+                self.read_to_the_end = true;
                 return Ok(true);
             }
             at = at.saturating_add(1);
@@ -196,11 +207,15 @@ impl<'o> PageInChunks<'o> {
 
     fn finish_the_open_script(&mut self) {
         if let Some(open) = self.open_script.take() {
-            let written_before = self.scripts.length() > 0;
-            let finished = open.script.finish(written_before);
+            let finished = open.script.finish();
             self.a_script_was_cut_by_the_decoding_allowance |=
                 finished.cut_by_the_decoding_allowance;
-            self.scripts.write_all(&finished.written);
+            let mut writer = finished.writer;
+            if !self.being_written.is_empty()
+                || writer.write_a_piece(&mut self.scripts) == Written::InPart
+            {
+                self.being_written.push_back(writer);
+            }
         }
     }
 
