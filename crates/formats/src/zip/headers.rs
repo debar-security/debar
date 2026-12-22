@@ -29,6 +29,16 @@ pub struct Record {
 }
 
 impl Record {
+    pub const fn leaves_out_what_is_past_it(&self, central: DeclaredSizes) -> Option<Rejection> {
+        if self.encrypted || self.compressed_size >= central.compressed {
+            None
+        } else if central.compressed == SIZE_IN_A_ZIP64_FIELD {
+            Some(Rejection::SizesInZip64Fields)
+        } else {
+            Some(Rejection::CutShort)
+        }
+    }
+
     pub const UNREAD: Self = Self {
         offset: 0,
         header_length: 0,

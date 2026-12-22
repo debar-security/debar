@@ -10,7 +10,9 @@ use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::{Object, Regenerable};
-use crate::ole2::compressed_container::{Records, decompressed, starts_as_a_container};
+use crate::ole2::compressed_container::{
+    Records, StreamedContainer, decompressed, starts_as_a_container,
+};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::findings::Findings;
@@ -23,7 +25,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::{Inflation, inflate};
-use crate::pulled::pull_into;
+use crate::pulled::{Reading, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -328,10 +330,9 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let Some(mut stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
             return Ok(());
         };
-        let lies_in = stream.windows_it_lies_in();
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
             let Some(reading_charged) =
                 context.regenerated_reading_charged(stream.most_reading_state_bytes())
@@ -342,10 +343,9 @@ impl<'o> Pass<'o> {
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
                 inflated_stream(&inflated, context, pending)?;
             }
-        } else {
-            pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+            return Ok(());
         }
-        pending.push_back(ModuleOutput::BytesAccountedFor(lies_in));
+        pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
         Ok(())
     }
 
@@ -400,14 +400,11 @@ impl<'o> FolderPass<'o> {
         while let Some(output) = self.scan.next() {
             match output {
                 FolderOutput::Stream(chain) => {
-                    let Some(mut stream) =
-                        ChainedStream::measured(Rc::clone(&self.sectors), chain)?
+                    let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)?
                     else {
                         continue;
                     };
-                    let lies_in = stream.windows_it_lies_in();
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
-                    pending.push_back(ModuleOutput::BytesAccountedFor(lies_in));
                     return Ok(true);
                 }
                 FolderOutput::Workbook(chain) => {
@@ -507,24 +504,15 @@ impl<'o> FolderPass<'o> {
         let Some(dir_stream) = ChainedStream::measured(Rc::clone(&self.sectors), dir)? else {
             return Ok(ProjectLocation::LeftOutAndNamed);
         };
-        let Ok(_room_for_the_compressed) = context.charge_or_name_the_limit(dir_stream.length())
-        else {
-            return Ok(ProjectLocation::LeftOutAndNamed);
-        };
-        let Ok(compressed_length) = usize::try_from(dir_stream.length()) else {
-            context.reached_silently(Limit::MostProducedBytesHeld);
-            return Ok(ProjectLocation::LeftOutAndNamed);
-        };
-        let mut compressed = vec![0u8; compressed_length];
-        dir_stream.read_at(0, &mut compressed)?;
         let work = context.work();
-        let unread = if starts_as_a_container(&compressed) {
+        let mut compressed = StreamedContainer::new(dir_stream, Reading::First);
+        let unread = if starts_as_a_container(&mut compressed)? {
             ProjectLocation::Damaged
         } else {
             ProjectLocation::NotAProject
         };
         let mut room_for_the_records = Vec::new();
-        let records = match decompressed(&compressed, work, &mut |bytes| {
+        let records = match decompressed(&mut compressed, work, &mut |bytes| {
             context
                 .charge_or_name_the_limit(bytes)
                 .map(|charged| room_for_the_records.push(charged))

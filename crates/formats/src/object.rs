@@ -9,6 +9,20 @@ pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
 
     fn most_reading_state_bytes(&self) -> u64;
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+    ) -> Result<Vec<FragmentInAContainer>, InputError> {
+        let _ = sorted_starts;
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FragmentInAContainer {
+    pub starts_in_the_part_at: u64,
+    pub starts_in_the_container_at: u64,
 }
 
 #[derive(Clone)]
@@ -286,6 +300,17 @@ impl Regenerable for Object<'_> {
         self.its_own_producer
             .as_ref()
             .map_or(0, |producer| producer.most_reading_state_bytes())
+    }
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+    ) -> Result<Vec<FragmentInAContainer>, InputError> {
+        self.its_own_producer
+            .as_ref()
+            .map_or(Ok(Vec::new()), |producer| {
+                producer.fragments_in_its_container(sorted_starts)
+            })
     }
 }
 

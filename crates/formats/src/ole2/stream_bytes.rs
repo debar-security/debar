@@ -3,10 +3,8 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::ChargedRoom;
-use crate::module::ObjectWindow;
-use crate::object::Regenerable;
+use crate::object::{FragmentInAContainer, Regenerable};
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::pulled::Reading;
@@ -24,7 +22,6 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
-    lies_in: ChargedList<ObjectWindow>,
     _held: ChargedRoom,
 }
 
@@ -44,10 +41,8 @@ impl<'o> ChainedStream<'o> {
         };
         let mut measuring = Cursor::measuring(&sectors, chain, &charge);
         let mut length = 0u64;
-        let mut lies_in = sectors.list_within_its_memory();
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
-            joined_where_there_is_room(&mut lies_in, unit);
         }
         drop(measuring);
         drop(charge);
@@ -57,29 +52,8 @@ impl<'o> ChainedStream<'o> {
             chain,
             length,
             cursor,
-            lies_in,
             _held: held,
         }))
-    }
-
-    pub fn windows_it_lies_in(&mut self) -> ChargedItems<ObjectWindow> {
-        std::mem::replace(&mut self.lies_in, self.sectors.list_within_its_memory()).into_items()
-    }
-}
-
-fn joined_where_there_is_room(lies_in: &mut ChargedList<ObjectWindow>, unit: Unit) {
-    let window = ObjectWindow {
-        offset: unit.span.offset,
-        length: unit.span.present.min(unit.taken),
-    };
-    if let Some(last) = lies_in.last_mut()
-        && last.offset.saturating_add(last.length) == window.offset
-    {
-        last.length = last.length.saturating_add(window.length);
-        return;
-    }
-    match lies_in.pushed(window) {
-        true | false => {}
     }
 }
 
@@ -104,6 +78,33 @@ impl Regenerable for ChainedStream<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         0
+    }
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+    ) -> Result<Vec<FragmentInAContainer>, InputError> {
+        let mut starts = sorted_starts.iter().copied().peekable();
+        let mut units = Cursor::reading(&self.sectors, self.chain, self.length);
+        let mut fragments = Vec::new();
+        let mut broken_off = 0usize;
+        let mut goes_on_at = None;
+        while let Some(unit) = units.next_unit(&self.sectors)? {
+            if goes_on_at != Some(unit.span.offset) {
+                broken_off = fragments.len();
+            }
+            goes_on_at = unit.span.offset.checked_add(unit.taken);
+            let unit_end = unit.stream_offset.saturating_add(unit.taken);
+            while let Some(start) = starts.next_if(|start| *start < unit_end) {
+                let within = start.saturating_sub(unit.stream_offset);
+                fragments.push(FragmentInAContainer {
+                    starts_in_the_part_at: start,
+                    starts_in_the_container_at: unit.span.offset.saturating_add(within),
+                });
+            }
+        }
+        fragments.truncate(broken_off);
+        Ok(fragments)
     }
 }
 
@@ -351,6 +352,52 @@ mod tests {
         assert_eq!(first.len(), STREAM_SECTORS * SECTOR_BYTES);
         assert_eq!(first[..SECTOR_BYTES], [1u8; SECTOR_BYTES]);
         assert_eq!(again, first);
+    }
+
+    fn fragments_in(document: Vec<u8>, starts: &[u64]) -> Vec<(u64, u64)> {
+        let memory = BoundedMemory::bounded_by(None);
+        let document = Object::held(document, WorkMeter::unlimited());
+        let chain = StreamChain {
+            start: 1,
+            declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
+        };
+        let sectors = Rc::new(Sectors::new(document, geometry(), &memory));
+        ChainedStream::measured(sectors, chain)
+            .unwrap()
+            .unwrap()
+            .fragments_in_its_container(starts)
+            .unwrap()
+            .into_iter()
+            .map(|fragment| {
+                (
+                    fragment.starts_in_the_part_at,
+                    fragment.starts_in_the_container_at,
+                )
+            })
+            .collect()
+    }
+
+    fn document_whose_chain_goes_on_backwards_after_four_sectors() -> Vec<u8> {
+        let mut document = document();
+        for (sector, next) in [(4usize, 8u32), (8, 7), (7, 6), (6, 5), (5, END_OF_CHAIN)] {
+            let at = SECTOR_BYTES + sector * 4;
+            document[at..at + 4].copy_from_slice(&next.to_le_bytes());
+        }
+        document
+    }
+
+    #[test]
+    fn only_what_starts_before_a_streams_last_break_is_a_fragment_in_its_document() {
+        let starts = [0, 700, 2048, 3583, 3584, 4000];
+
+        assert_eq!(fragments_in(document(), &starts), []);
+        assert_eq!(
+            fragments_in(
+                document_whose_chain_goes_on_backwards_after_four_sectors(),
+                &starts
+            ),
+            [(0, 1024), (700, 1724), (2048, 4608), (3583, 4095)]
+        );
     }
 
     fn read_remembering_within(memory: &BoundedMemory) -> Vec<u8> {

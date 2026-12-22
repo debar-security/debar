@@ -1,4 +1,4 @@
-use debar_image::FoundBy;
+use debar_image::{FoundBy, ObjectKind};
 use debar_matching::SetupWork;
 use std::collections::VecDeque;
 
@@ -176,10 +176,13 @@ impl<'o> Members<'o> {
     }
 
     fn stored(&mut self, record: &Record) {
-        self.member(PartBytes::Window {
-            offset: record.data_offset(),
-            length: record.compressed_size,
-        });
+        self.member(
+            PartBytes::Window {
+                offset: record.data_offset(),
+                length: record.compressed_size,
+            },
+            record,
+        );
     }
 
     fn decoded(
@@ -207,6 +210,7 @@ impl<'o> Members<'o> {
                 name_the_damage_of(record, context);
                 return Ok(false);
             }
+            Decoded::CutShort { length } if length == record.real_size => length,
             Decoded::CutShort { length } => {
                 name_the_damage_of(record, context);
                 length
@@ -214,12 +218,12 @@ impl<'o> Members<'o> {
             Decoded::Whole { length } => length,
         };
         if context.admit_a_part(length).is_ok() {
-            self.member(PartBytes::Kept(production.finished()));
+            self.member(PartBytes::Kept(production.finished()), record);
         }
         Ok(true)
     }
 
-    fn member(&mut self, bytes: PartBytes<'o>) {
+    fn member(&mut self, bytes: PartBytes<'o>, record: &Record) {
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
             role: PartRole::Child {
@@ -227,6 +231,10 @@ impl<'o> Members<'o> {
                 found_by: FoundBy::TheReference,
             },
         }));
+        self.pending.push_back(ModuleOutput::HandedOnFrom {
+            starts_at: record.offset,
+            as_kind: ObjectKind::Zip,
+        });
     }
 }
 

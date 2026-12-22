@@ -131,10 +131,6 @@ impl<'o> Sectors<'o> {
         self.required(|| VisitedCharge::within(&self.memory, highest, held_beside))
     }
 
-    pub fn list_within_its_memory<T>(&self) -> ChargedList<T> {
-        ChargedList::within(&self.memory)
-    }
-
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
         self.required(|| self.memory.room_for(bytes))
     }

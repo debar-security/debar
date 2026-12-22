@@ -151,6 +151,12 @@ impl Catalogue {
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
+                self.pending.extend(
+                    record
+                        .leaves_out_what_is_past_it(sizes)
+                        .and_then(|because| named_as_left_out(because, context))
+                        .map(Indexed::Fact),
+                );
                 record
             }
         };

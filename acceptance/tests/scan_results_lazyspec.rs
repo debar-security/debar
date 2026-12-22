@@ -1841,6 +1841,13 @@ fn rtf_object_data() -> String {
 }
 
 fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
+    let mut sized_by_the_directory_alone =
+        zip_archive(&[Member::deflated("secret", &clean_contents()).flagged_encrypted()]);
+    put(
+        &mut sized_by_the_directory_alone,
+        ZIP_COMPRESSED_SIZE_AT,
+        &[0; 4],
+    )?;
     let dir = dir_stream(
         "Project",
         &[Module {
@@ -1861,6 +1868,31 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             ole2_document_holding_a_project(&compressed(&without_unicode_names)),
             "vba-project-without-unicode-module-names",
             "not-built",
+        ),
+        left(
+            "encrypted-zip-member-whose-header-gives-no-compressed-size",
+            sized_by_the_directory_alone,
+            "encrypted-archive-member",
+            "encrypted",
+        ),
+        left(
+            "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none",
+            zip_member_sized_by_a_zip64_field_of_the_directory()?,
+            "zip64-member-sizes",
+            "not-built",
+        ),
+        left(
+            "encrypted-zip-member-that-does-not-inflate",
+            zip_archive(&[Member::coded(
+                "secret",
+                ZIP_DEFLATED,
+                0,
+                &data_that_does_not_inflate(),
+                &clean_contents(),
+            )
+            .flagged_encrypted()]),
+            "encrypted-archive-member",
+            "encrypted",
         ),
     ])
 }
@@ -2697,6 +2729,8 @@ const IMPLODED_SHAPE: ImplodeShape = ImplodeShape {
 };
 const ZIP_FLAGS_AT: usize = 6;
 const ZIP_COMPRESSED_SIZE_AT: usize = 18;
+const ZIP_CENTRAL_COMPRESSED_SIZE_AT: usize = 20;
+const CABINET_BYTES_BESIDE_TWO_NAMES: usize = 36 + 8 + 2 * 17;
 const ZIP_EXTRA_LENGTH_AT: usize = 28;
 const ZIP_FIXED_LOCAL_HEADER_BYTES: usize = 30;
 const ZIP_SIZES_IN_A_DATA_DESCRIPTOR: u8 = 0x08;
@@ -2708,6 +2742,8 @@ const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
 const OLE2_SECTOR_BYTES: usize = 512;
 const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
 const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
+const STREAM_SIZE_IN_AN_ENTRY: usize = 120;
+const OLE2_STREAM_OF_WHOLE_SECTORS: usize = 5120;
 const VBA_MODULE_NAME_UNICODE: &[u8] = &[0x47, 0x00];
 
 fn u32_at(bytes: &[u8], at: usize) -> Checked<u32> {
@@ -2725,11 +2761,27 @@ fn put(bytes: &mut [u8], at: usize, piece: &[u8]) -> Checked<()> {
     Ok(())
 }
 
-fn ole2_document_whose_only_stream_has_two_sectors_exchanged(
+fn data_that_does_not_inflate() -> Vec<u8> {
+    let mut data = deflate(&clean_contents());
+    if let Some(block) = data.first_mut() {
+        *block = DEFLATE_BLOCK_OF_NO_KIND;
+    }
+    data
+}
+
+fn broken_zip() -> Vec<u8> {
+    let data = data_that_does_not_inflate();
+    Member::coded("lost", ZIP_DEFLATED, 0, &data, &clean_contents()).local_record()
+}
+
+fn ole2_document_whose_first_stream_has_two_sectors_exchanged(
     stream: &[u8],
     exchanged: [usize; 2],
+    beside: &[Node],
 ) -> Checked<Vec<u8>> {
-    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", stream)]);
+    let mut nodes = vec![Node::stream("Data", stream)];
+    nodes.extend_from_slice(beside);
+    let (mut document, layout) = ole2_document_with_layout(&nodes);
     let fat_at = sector_offset(layout.first_fat_sector);
     let next_at = |sector: u32| -> Checked<usize> {
         Ok(fat_at.saturating_add(usize::try_from(sector)?.saturating_mul(4)))
@@ -2774,33 +2826,284 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     text.into_bytes()
 }
 
-fn a_zip_in_the_raw_bytes_of_an_ole2_document() -> Checked<DamagedAndWhole> {
-    let member = Member::deflated("part.xml", &text_that_compresses_to_several_sectors());
-    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add(member.name.len());
-    let mut stream = vec![b' '; OLE2_SECTOR_BYTES.saturating_sub(header_bytes)];
-    stream.extend_from_slice(&zip_archive(&[member]));
-    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
-    let first_sector_of_its_data = 1;
-    let sector_no_deflate_data_starts_with = stream.len().div_ceil(OLE2_SECTOR_BYTES);
-    stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
-    let whole = ole2_document_whose_only_stream_has_two_sectors_exchanged(
-        &stream,
-        [first_sector_of_its_data, sector_no_deflate_data_starts_with],
-    )?;
-    let mut broken = deflate(&clean_contents());
-    if let Some(block) = broken.first_mut() {
-        *block = DEFLATE_BLOCK_OF_NO_KIND;
+struct ArchiveInAStream {
+    before_it: Vec<u8>,
+    archive: Vec<u8>,
+    a_sector_of_its_data: usize,
+}
+
+fn zip_whose_second_members_data_starts_a_sector(before_it: &[u8]) -> ArchiveInAStream {
+    let name = "n".repeat(OLE2_SECTOR_BYTES.saturating_sub(ZIP_FIXED_LOCAL_HEADER_BYTES));
+    let archive = zip_archive(&[
+        Member::stored(&name, &[b' '; OLE2_SECTOR_BYTES]),
+        Member::deflated(&name, &text_that_compresses_to_several_sectors()),
+    ]);
+    ArchiveInAStream {
+        before_it: before_it.to_vec(),
+        archive,
+        a_sector_of_its_data: before_it
+            .len()
+            .div_euclid(OLE2_SECTOR_BYTES)
+            .saturating_add(3),
     }
-    let mut in_no_stream =
-        Member::coded("lost", ZIP_DEFLATED, 0, &broken, &clean_contents()).local_record();
-    in_no_stream.resize(OLE2_SECTOR_BYTES, 0);
-    let mut damaged = whole.clone();
-    damaged.extend_from_slice(&in_no_stream);
-    Ok(DamagedAndWhole {
-        name: "ole2-document-with-a-broken-zip-in-no-stream",
-        damaged,
-        whole,
+}
+
+fn cabinet_whose_data_starts_a_sector() -> Checked<ArchiveInAStream> {
+    let names_together = OLE2_SECTOR_BYTES.saturating_sub(CABINET_BYTES_BESIDE_TWO_NAMES);
+    let file = |letter: &str| {
+        CabFile::new(
+            &letter.repeat(names_together.div_euclid(2)),
+            &text_that_compresses_to_several_sectors(),
+        )
+    };
+    Ok(ArchiveInAStream {
+        before_it: Vec::new(),
+        archive: cabinet(&[CabFolder::of(
+            Compression::Mszip,
+            vec![file("a"), file("b")],
+        )])?,
+        a_sector_of_its_data: 1,
     })
+}
+
+impl ArchiveInAStream {
+    fn in_a_document_across_exchanged_sectors(&self, beside: &[Node]) -> Checked<Vec<u8>> {
+        let mut stream = [self.before_it.as_slice(), &self.archive].concat();
+        stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
+        let sector_no_archive_data_starts_with = stream.len().div_euclid(OLE2_SECTOR_BYTES);
+        stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
+        ole2_document_whose_first_stream_has_two_sectors_exchanged(
+            &stream,
+            [
+                self.a_sector_of_its_data,
+                sector_no_archive_data_starts_with,
+            ],
+            beside,
+        )
+    }
+}
+
+fn a_stream_holding(first: &[u8]) -> Vec<u8> {
+    let mut stream = first.to_vec();
+    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
+    stream
+}
+
+fn long_stream_holding(first: &[u8]) -> Vec<u8> {
+    let mut stream = a_stream_holding(first);
+    stream.resize(stream.len().max(OLE2_STREAM_OF_WHOLE_SECTORS), 0);
+    stream
+}
+
+fn ole2_document_declaring_its_only_stream_as(stream: &[u8], declared: usize) -> Checked<Vec<u8>> {
+    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", stream)]);
+    put(
+        &mut document,
+        directory_entry_offset(layout, 1).saturating_add(STREAM_SIZE_IN_AN_ENTRY),
+        &u32::try_from(declared)?.to_le_bytes(),
+    )?;
+    Ok(document)
+}
+
+fn broken_zips_no_stream_scanned_whole() -> Checked<Vec<DamagedAndWhole>> {
+    let text = vec![b' '; OLE2_STREAM_OF_WHOLE_SECTORS];
+    let broken = broken_zip();
+    let clean = Member::deflated("kept", &clean_contents()).local_record();
+    let after_zlib_data = |archive: &[u8]| -> Checked<Vec<u8>> {
+        let compressed = [
+            u32::try_from(clean_contents().len())?
+                .to_le_bytes()
+                .to_vec(),
+            zlib_stream(&clean_contents())?,
+        ]
+        .concat();
+        Ok(ole2_document(&[Node::stream(
+            "Compressed",
+            &long_stream_holding(&[a_stream_holding(&compressed), archive.to_vec()].concat()),
+        )]))
+    };
+    let nested = |archive: &[u8]| Member::deflated("inner.zip", archive).local_record();
+    let past_the_end_of_a_stream = |archive: &[u8], held: usize| {
+        ole2_document_declaring_its_only_stream_as(
+            &[text.as_slice(), archive].concat(),
+            text.len().saturating_add(held),
+        )
+    };
+    let after_a_tar = |archive: &[u8]| {
+        ole2_document(&[Node::stream(
+            "Data",
+            &long_stream_holding(
+                &[
+                    tar_archive(&[TarEntry::file("a.txt", &clean_contents())]),
+                    archive.to_vec(),
+                ]
+                .concat(),
+            ),
+        )])
+    };
+    let mut cases = vec![
+        DamagedAndWhole {
+            name: "ole2-broken-zip-after-the-zlib-data-of-a-stream",
+            damaged: after_zlib_data(&broken)?,
+            whole: after_zlib_data(&clean)?,
+        },
+        DamagedAndWhole {
+            name: "ole2-zip-holding-a-broken-one-after-the-zlib-data-of-a-stream",
+            damaged: after_zlib_data(&nested(&broken))?,
+            whole: after_zlib_data(&nested(&clean))?,
+        },
+        DamagedAndWhole {
+            name: "ole2-broken-zip-in-a-stream-too-small-to-be-scanned",
+            damaged: ole2_document_declaring_its_only_stream_as(&broken, 5)?,
+            whole: ole2_document_declaring_its_only_stream_as(&clean, 5)?,
+        },
+        DamagedAndWhole {
+            name: "ole2-broken-zip-after-a-tar-archive-in-a-stream",
+            damaged: after_a_tar(&broken),
+            whole: after_a_tar(&clean),
+        },
+    ];
+    for (name, held) in [
+        ("ole2-broken-zip-whose-mark-ends-a-stream", 4),
+        ("ole2-broken-zip-whose-header-ends-a-stream", 34),
+        ("ole2-broken-zip-whose-data-goes-on-past-a-stream", 40),
+    ] {
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: past_the_end_of_a_stream(&broken, held)?,
+            whole: past_the_end_of_a_stream(&clean, clean.len())?,
+        });
+    }
+    Ok(cases)
+}
+
+fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> {
+    let broken_in_a_sector_no_stream_holds = |whole: &[u8]| {
+        let mut sector = broken_zip();
+        sector.resize(OLE2_SECTOR_BYTES, 0);
+        [whole, &sector].concat()
+    };
+    let project = Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &clean_contents()),
+            Node::stream("dir", b"\xcc not the records of a project"),
+        ],
+    );
+    let word_document = Node::stream("WordDocument", &word_header(false));
+    let text_first = vec![b' '; OLE2_SECTOR_BYTES];
+    let in_text = || zip_whose_second_members_data_starts_a_sector(&text_first);
+    let mut cases = Vec::new();
+    for (name, archive, beside) in [
+        (
+            "ole2-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            Vec::new(),
+        ),
+        (
+            "ole2-document-whose-stream-is-a-zip-with-a-broken-one-in-no-stream",
+            zip_whose_second_members_data_starts_a_sector(&[]),
+            Vec::new(),
+        ),
+        (
+            "ole2-document-whose-stream-is-a-cabinet-with-a-broken-zip-in-no-stream",
+            cabinet_whose_data_starts_a_sector()?,
+            Vec::new(),
+        ),
+        (
+            "ole2-macro-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            vec![project],
+        ),
+        (
+            "ole2-word-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            vec![word_document],
+        ),
+    ] {
+        let whole = archive.in_a_document_across_exchanged_sectors(&beside)?;
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: broken_in_a_sector_no_stream_holds(&whole),
+            whole,
+        });
+    }
+    Ok(cases)
+}
+
+fn zip_archive_whose_members_lie_inside_each_other(depth: usize) -> Checked<Vec<u8>> {
+    let mut members = vec![Member::stored("m", &clean_contents())];
+    for _ in 1..depth {
+        let inner = members.last().map_or_else(Vec::new, Member::local_record);
+        members.push(Member::stored("m", &inner));
+    }
+    let mut archive = members.last().map_or_else(Vec::new, Member::local_record);
+    let directory_at = u32::try_from(archive.len())?;
+    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len());
+    let mut directory = Vec::new();
+    for (level, member) in members.iter().rev().enumerate() {
+        directory.extend(member.central_record(u32::try_from(level.saturating_mul(header_bytes))?));
+    }
+    let count = u16::try_from(depth)?.to_le_bytes();
+    let end = [
+        b"PK\x05\x06\0\0\0\0".as_slice(),
+        &count,
+        &count,
+        &u32::try_from(directory.len())?.to_le_bytes(),
+        &directory_at.to_le_bytes(),
+        &[0, 0],
+    ]
+    .concat();
+    archive.extend(directory);
+    archive.extend(end);
+    Ok(archive)
+}
+
+fn zip_members_whose_headers_give_less_than_the_directory() -> Checked<Vec<DamagedAndWhole>> {
+    let contents = clean_contents();
+    let deflated = zip_archive(&[Member::deflated("member", &contents)]);
+    let stored = zip_archive(&[Member::stored("member", &contents)]);
+    let giving = |archive: &[u8], size: u32| -> Checked<Vec<u8>> {
+        let mut archive = archive.to_vec();
+        put(&mut archive, ZIP_COMPRESSED_SIZE_AT, &size.to_le_bytes())?;
+        Ok(archive)
+    };
+    Ok(vec![
+        DamagedAndWhole {
+            name: "zip-member-whose-header-gives-no-compressed-size",
+            damaged: giving(&deflated, 0)?,
+            whole: deflated,
+        },
+        DamagedAndWhole {
+            name: "zip-stored-member-whose-header-gives-a-smaller-size",
+            damaged: giving(&stored, 8)?,
+            whole: stored,
+        },
+        DamagedAndWhole {
+            name: "zip-archive-of-members-inside-each-other",
+            damaged: zip_archive_whose_members_lie_inside_each_other(3)?,
+            whole: zip_archive_whose_members_lie_inside_each_other(1)?,
+        },
+    ])
+}
+
+fn zip_member_of_all_its_bytes_and_no_final_block() -> Checked<Vec<u8>> {
+    let contents = clean_contents();
+    let length = u16::try_from(contents.len())?;
+    let block = [
+        [0x00].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        &contents,
+    ]
+    .concat();
+    Ok(zip_archive(&[Member::coded(
+        "member",
+        ZIP_DEFLATED,
+        0,
+        &block,
+        &contents,
+    )]))
 }
 
 fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
@@ -2821,6 +3124,21 @@ fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
     )?;
     let data = member.split_off(ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len()));
     Ok([member, field, data].concat())
+}
+
+fn zip_member_sized_by_a_zip64_field_of_the_directory() -> Checked<Vec<u8>> {
+    let mut archive = zip_archive(&[Member::stored("m", &clean_contents())]);
+    put(&mut archive, ZIP_COMPRESSED_SIZE_AT, &[0; 4])?;
+    let central_at = archive
+        .windows(4)
+        .position(|window| window == b"PK\x01\x02")
+        .ok_or("no central record")?;
+    put(
+        &mut archive,
+        central_at.saturating_add(ZIP_CENTRAL_COMPRESSED_SIZE_AT),
+        &[0xff; 4],
+    )?;
+    Ok(archive)
 }
 
 fn dir_records_without_unicode_module_names(dir: &[u8]) -> Checked<Vec<u8>> {
@@ -2850,10 +3168,7 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
         *flags |= ZIP_SIZES_IN_A_DATA_DESCRIPTOR;
     }
     let deflated = deflate(&contents);
-    let mut corrupt = deflated.clone();
-    if let Some(block) = corrupt.first_mut() {
-        *block = DEFLATE_BLOCK_OF_NO_KIND;
-    }
+    let corrupt = data_that_does_not_inflate();
     let holding =
         |code: u16, data: &[u8]| zip_archive(&[Member::coded("member", code, 0, data, &contents)]);
     let imploded_member = |data: &[u8]| {
@@ -2951,7 +3266,7 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         }],
     );
     let whole_project = ole2_document_holding_a_project(&compressed(&dir));
-    Ok(vec![
+    let mut documents = vec![
         DamagedAndWhole {
             name: "ole2-compressed-stream-that-does-not-inflate",
             damaged: ole2_document_holding_compressed(b"\x78\x9cnot zlib data")?,
@@ -2977,8 +3292,10 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             damaged: ole2_document_holding_a_project(b"\x01 not the records of a project"),
             whole: ole2_document_holding_a_project(b"\xcc not the records of a project"),
         },
-        a_zip_in_the_raw_bytes_of_an_ole2_document()?,
-    ])
+    ];
+    documents.extend(zips_in_the_raw_bytes_of_an_ole2_document()?);
+    documents.extend(broken_zips_no_stream_scanned_whole()?);
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -3119,6 +3436,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     for file in damaged_and_whole_files()?
         .into_iter()
         .chain(damaged_and_whole_zip_archives())
+        .chain(zip_members_whose_headers_give_less_than_the_directory()?)
         .chain(damaged_and_whole_ole2_documents()?)
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
@@ -3127,6 +3445,10 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             &file.whole,
         ));
     }
+    whole.extend(alone_and_inside_a_zip(
+        "zip-member-of-all-its-bytes-and-no-final-block",
+        &zip_member_of_all_its_bytes_and_no_final_block()?,
+    ));
     for (name, contents) in files_carrying_a_bare_7z_signature() {
         whole.extend(alone_and_inside_a_zip(name, &contents));
     }
@@ -3180,6 +3502,12 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
         assert_eq!(
             record["verdict"], "clean",
             "{REQUIREMENT}: {name}: {record}"
+        );
+        let reference = acceptance::comparison_report(&official.image, &files.join(name), &files)?;
+        assert_eq!(
+            reference["limits"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {name}: {reference}"
         );
     }
     let (name, _) = &past_the_decoder_history;

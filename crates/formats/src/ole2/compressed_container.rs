@@ -31,15 +31,14 @@ pub enum Records {
 }
 
 pub fn decompressed(
-    container: &[u8],
+    container: &mut dyn ContainerBytes,
     work: WorkMeter,
     room_for: &mut dyn FnMut(u64) -> Result<(), Limit>,
 ) -> Result<Records, InputError> {
-    let mut bytes = HeldContainer(container);
     let mut decompression = Decompression::from(0, work);
     let mut output = Vec::new();
     loop {
-        let (piece, ended) = match decompression.next(&mut bytes)? {
+        let (piece, ended) = match decompression.next(container)? {
             Decompressed::Chunk(chunk) => (chunk, false),
             Decompressed::End(tail) => (tail, true),
             Decompressed::Damaged => return Ok(Records::Unreadable),
@@ -58,16 +57,18 @@ pub fn decompressed(
     }
 }
 
-pub fn starts_as_a_container(bytes: &[u8]) -> bool {
-    bytes.first() == Some(&CONTAINER_SIGNATURE)
+pub fn starts_as_a_container(container: &mut dyn ContainerBytes) -> Result<bool, InputError> {
+    Ok(container.byte(0)? == Some(CONTAINER_SIGNATURE))
 }
 
 pub trait ContainerBytes {
     fn byte(&mut self, at: u64) -> Result<Option<u8>, InputError>;
 }
 
+#[cfg(test)]
 struct HeldContainer<'c>(&'c [u8]);
 
+#[cfg(test)]
 impl ContainerBytes for HeldContainer<'_> {
     fn byte(&mut self, at: u64) -> Result<Option<u8>, InputError> {
         Ok(usize::try_from(at)
@@ -397,12 +398,16 @@ mod tests {
 
         let within = |most: u64| {
             let mut left = most;
-            decompressed(&stream, WorkMeter::unlimited(), &mut |bytes| {
-                left = left
-                    .checked_sub(bytes)
-                    .ok_or(Limit::MostProducedBytesHeld)?;
-                Ok(())
-            })
+            decompressed(
+                &mut HeldContainer(&stream),
+                WorkMeter::unlimited(),
+                &mut |bytes| {
+                    left = left
+                        .checked_sub(bytes)
+                        .ok_or(Limit::MostProducedBytesHeld)?;
+                    Ok(())
+                },
+            )
             .unwrap()
         };
         let whole = within(WRITTEN.length());
@@ -425,7 +430,7 @@ mod tests {
         let tokens = windows + 1 + 1 + written;
         let work = WorkMeter::unlimited();
 
-        decompressed(&stream, work.clone(), &mut |_| Ok(())).unwrap();
+        decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
 
         assert_eq!(work.spent(), 1 + (positions + tokens * 128).div_ceil(512));
     }
@@ -435,7 +440,7 @@ mod tests {
         let stream = after_windows_of_copies_only(1 << 17, WRITTEN);
         let work = WorkMeter::allowing(1 << 20);
 
-        let stopped = decompressed(&stream, work.clone(), &mut |_| Ok(()));
+        let stopped = decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(()));
 
         assert!(matches!(stopped, Err(InputError::WorkSpent)));
         assert!(work.spent() <= (1 << 20) + PARTS_CHARGED_AT_ONCE / PARTS_OF_A_WORK_UNIT);
@@ -477,7 +482,8 @@ mod tests {
         let stream = ending_in_a_copy_flag_with_no_token(&longest_copies_under_one_batch());
         let work = WorkMeter::unlimited();
 
-        let damaged = decompressed(&stream, work.clone(), &mut |_| Ok(())).unwrap();
+        let damaged =
+            decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
 
         assert_eq!(damaged, Records::Unreadable);
         assert!(
@@ -499,7 +505,8 @@ mod tests {
         stream.pop();
         let work = WorkMeter::unlimited();
 
-        let damaged = decompressed(&stream, work.clone(), &mut |_| Ok(())).unwrap();
+        let damaged =
+            decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())).unwrap();
 
         assert_eq!(damaged, Records::Unreadable);
         assert!(
@@ -514,7 +521,7 @@ mod tests {
         let stream = stream_of(&copies_then_a_closed_window());
         let work = WorkMeter::unlimited();
 
-        let refused = decompressed(&stream, work.clone(), &mut |_| {
+        let refused = decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| {
             Err(Limit::MostProducedBytesHeld)
         })
         .unwrap();
@@ -552,7 +559,7 @@ mod tests {
 
         let ran_out_after = (0..1000).position(|_| {
             matches!(
-                decompressed(&stream, work.clone(), &mut |_| Ok(())),
+                decompressed(&mut HeldContainer(&stream), work.clone(), &mut |_| Ok(())),
                 Err(InputError::WorkSpent)
             )
         });
@@ -585,12 +592,17 @@ mod tests {
         assert!(at_two_to_the_thirty_two.len() < 3 << 20);
 
         let wrapped = decompressed(
-            &at_two_to_the_thirty_two,
+            &mut HeldContainer(&at_two_to_the_thirty_two),
             WorkMeter::unlimited(),
             &mut |_| Ok(()),
         )
         .unwrap();
-        let closed = decompressed(&at_one_window, WorkMeter::unlimited(), &mut |_| Ok(())).unwrap();
+        let closed = decompressed(
+            &mut HeldContainer(&at_one_window),
+            WorkMeter::unlimited(),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(wrapped, Records::Written(b"X".to_vec()));
         assert_eq!(closed, Records::Unreadable);
