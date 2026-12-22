@@ -14,8 +14,7 @@ use debar_platform::filesystem::{FilesystemError, PreparedFile, read_file, regul
 pub use account_report::account_report;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
-pub const PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX: &str =
-    "debar-compiler: the publisher's signatures left out: ";
+pub const PUBLISHERS_SIGNATURES_LEFT_OUT: &str = "the publisher's signatures left out: ";
 const MOST_FILES_NAMED: usize = 10;
 
 #[derive(Debug)]

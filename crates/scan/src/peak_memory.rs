@@ -1,4 +1,4 @@
-use debar_formats::WALK_STATE_HELD_PER_LEVEL_BYTES;
+use debar_formats::{PDF_STREAM_DECODING_HELD_BYTES, WALK_STATE_HELD_PER_LEVEL_BYTES};
 use debar_matching::{largest_armed_search_bytes, one_pass_hits_bytes};
 use debar_platform::spill::PAGE_BYTES;
 
@@ -47,6 +47,7 @@ impl ScanSettings<'_> {
                 .waiting_candidates
                 .and_then(|count| count.checked_mul(WAITING_CANDIDATE_BYTES)),
             self.held_by_the_levels(),
+            Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
             matching
                 .second_pass_programs
                 .map(largest_armed_search_bytes),

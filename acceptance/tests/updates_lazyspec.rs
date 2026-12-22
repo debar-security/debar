@@ -53,7 +53,7 @@ const MESSAGE_DIGEST_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 
 const DETECTED: i32 = 1;
 
 struct Deployment {
-    root: PathBuf,
+    root: acceptance::ScratchDirectory,
     source: PathBuf,
     image_path: PathBuf,
     directory: PathBuf,
@@ -100,7 +100,7 @@ impl Deployment {
         )
     }
 
-    fn rooted_in(root: PathBuf, files: &[&str]) -> Self {
+    fn rooted_in(root: acceptance::ScratchDirectory, files: &[&str]) -> Self {
         let source = root.join("source");
         let published = root.join("published");
         let directory = root.join("updates");

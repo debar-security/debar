@@ -13,7 +13,7 @@ mod cpio_archive;
 mod rar_archive;
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::bzip2_files::bzip2_file;
@@ -47,7 +47,10 @@ const FILE_TYPES: &str = "\
 1:*:255044462d??2e:PDF:CL_TYPE_ANY:CL_TYPE_PDF:55
 ";
 
-fn databases_with(test: &str, files: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    files: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -311,7 +314,7 @@ fn files_holding(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 struct OwnFolder {
-    directory: PathBuf,
+    directory: acceptance::ScratchDirectory,
     compiled: CompiledImage,
     said: String,
 }

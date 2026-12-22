@@ -10,7 +10,7 @@
 #[path = "builders/rar_archive.rs"]
 mod rar_archive;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::ole2_document::{Node, ole2_document};
@@ -41,7 +41,11 @@ const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 const UNRELATED_SIGNATURE: &[u8] = b"Test.Unrelated:0:*:554e52454c415445445f424f4459\n";
 
-fn databases(test: &str, member: &[u8], inner: &[u8]) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    member: &[u8],
+    inner: &[u8],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

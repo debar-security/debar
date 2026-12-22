@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::{
@@ -26,7 +26,11 @@ fn signature(name: &str, target: u8, offset: &str, bytes: &[u8]) -> String {
     format!("{name}:{target}:{offset}:{}\n", lowercase_hex(bytes))
 }
 
-fn databases(test: &str, file_types: &str, files: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    file_types: &str,
+    files: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -42,7 +46,7 @@ fn pattern_databases(
     test: &str,
     file_types: &str,
     signatures: &[String],
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases(test, file_types, &[("local.ndb", signatures.concat())])
 }
 

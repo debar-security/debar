@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::charged_list::ChargedList;
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{
     byte_at_signed, is_digit, is_structure_space, read_long, structure_space_back,
@@ -9,11 +11,9 @@ pub const MOST_OBJECTS: usize = 64 * 1024;
 pub const MOST_FILTERS: usize = 64;
 const INDICES_HELD_PER_ID: usize = 4;
 const ID_MAP_ENTRY_BYTES: usize = 64;
-pub const OBJECT_TABLE_HELD_BYTES: usize = MOST_OBJECTS
-    * (size_of::<PdfObject>()
-        + MOST_FILTERS * size_of::<Filter>()
-        + INDICES_HELD_PER_ID * size_of::<usize>()
-        + ID_MAP_ENTRY_BYTES);
+const HELD_BESIDE_EACH_OBJECT: usize = MOST_FILTERS * size_of::<Filter>()
+    + INDICES_HELD_PER_ID * size_of::<usize>()
+    + ID_MAP_ENTRY_BYTES;
 const OBJECT_KEYWORD: &[u8] = b"obj";
 const END_OBJECT_KEYWORD: &[u8] = b"endobj";
 const END_OF_FILE_MARK: &[u8] = b"%%EOF";
@@ -177,15 +177,36 @@ impl PdfObject {
     }
 }
 
-#[derive(Debug, Default)]
 pub struct ObjectTable {
-    objects: Vec<PdfObject>,
+    objects: ChargedList<PdfObject>,
     by_id: BTreeMap<u32, Vec<usize>>,
+    held_beside_the_objects: GrowingRoom,
+    refused_for_memory: bool,
+}
+
+#[cfg(test)]
+impl Default for ObjectTable {
+    fn default() -> Self {
+        Self::within(&BoundedMemory::bounded_by(None))
+    }
 }
 
 impl ObjectTable {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            objects: ChargedList::within(memory),
+            by_id: BTreeMap::new(),
+            held_beside_the_objects: memory.growing_room(),
+            refused_for_memory: false,
+        }
+    }
+
     pub fn is_full(&self) -> bool {
-        self.objects.len() >= MOST_OBJECTS
+        self.refused_for_memory || self.objects.len() >= MOST_OBJECTS
+    }
+
+    pub const fn refused_for_memory(&self) -> bool {
+        self.refused_for_memory
     }
 
     pub fn len(&self) -> usize {
@@ -193,7 +214,7 @@ impl ObjectTable {
     }
 
     pub fn get(&self, index: usize) -> Option<&PdfObject> {
-        self.objects.get(index)
+        self.objects.as_slice().get(index)
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut PdfObject> {
@@ -201,15 +222,24 @@ impl ObjectTable {
     }
 
     pub fn objects(&self) -> &[PdfObject] {
-        &self.objects
+        self.objects.as_slice()
     }
 
     pub fn push(&mut self, id: u32, start: u64, size: u64, home: Home) -> Option<usize> {
         if self.is_full() {
             return None;
         }
+        let held_beside = u64::try_from(HELD_BESIDE_EACH_OBJECT).unwrap_or(u64::MAX);
+        if !self.objects.room_for_one_more() || !self.held_beside_the_objects.grown_by(held_beside)
+        {
+            self.refused_for_memory = true;
+            return None;
+        }
         let index = self.objects.len();
-        self.objects.push(PdfObject::new(id, start, size, home));
+        if !self.objects.pushed(PdfObject::new(id, start, size, home)) {
+            self.refused_for_memory = true;
+            return None;
+        }
         self.by_id.entry(id).or_default().push(index);
         Some(index)
     }

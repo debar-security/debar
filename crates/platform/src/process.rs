@@ -28,7 +28,7 @@ use crate::filesystem::PlainFileName;
 use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
-pub(crate) use confinement::any_restriction_installed;
+pub(crate) use confinement::making_directories_refused;
 pub use confinement::{
     Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,

@@ -1,6 +1,13 @@
 [profile.default]
 fail-fast = false
 
+[test-groups]
+memory-filesystem = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "package(acceptance) & (binary(auto_sizing_lazyspec) | binary(serverless_lazyspec) | (binary(start_and_memory_lazyspec) & (test(opening_a_newer_image) | test(holding_a_newer_image))))"
+test-group = "memory-filesystem"
+
 [[profile.default.overrides]]
 filter = "package(acceptance)"
 slow-timeout = { period = "120s" }

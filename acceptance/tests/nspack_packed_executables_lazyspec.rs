@@ -15,7 +15,7 @@ mod nspack_packed;
 mod upx_packed;
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ fn databases(
     test: &str,
     whole_images: &[ReferenceChild],
     switches: Option<&[u8]>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

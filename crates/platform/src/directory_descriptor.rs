@@ -173,13 +173,12 @@ impl DirectoryDescriptor {
         PathBuf::from(format!("/proc/self/fd/{}", self.opened.as_raw_fd()))
     }
 
-    pub(crate) fn open_child_without_waiting(&self, name: &OsStr) -> io::Result<File> {
-        self.open_at(name, libc::O_RDONLY | NOT_WAITING_ON_A_PIPE)
-            .map(File::from)
+    pub(crate) fn reach_child(&self, name: &OsStr) -> io::Result<File> {
+        self.open_at(name, libc::O_PATH).map(File::from)
     }
 
     pub(crate) fn identity_of_child_reached(&self, name: &OsStr) -> io::Result<Metadata> {
-        File::from(self.open_at(name, libc::O_PATH)?).metadata()
+        self.reach_child(name)?.metadata()
     }
 
     pub(crate) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
@@ -275,6 +274,13 @@ fn has_no_unnamed_files(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
     )
+}
+
+pub(crate) fn reopened_for_reading(reached: &File) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | NOT_WAITING_ON_A_PIPE)
+        .open(format!("/proc/self/fd/{}", reached.as_raw_fd()))
 }
 
 #[cfg(test)]

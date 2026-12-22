@@ -1,9 +1,11 @@
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions, ReadDir};
+use std::fs::{DirEntry, File, Metadata, OpenOptions, ReadDir};
 use std::io;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{DirEntryExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+
+use crate::filesystem::FileIdentity;
 
 const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
 
@@ -85,6 +87,7 @@ pub struct Unwalked {
 pub enum SkipReason {
     Link,
     NotAFile,
+    TheScansOwnSpillDirectory,
 }
 
 pub enum Walked {
@@ -97,6 +100,29 @@ pub struct Walk {
     named: std::vec::IntoIter<PathBuf>,
     open_directories: Vec<OpenDirectory>,
     deepest_level: u64,
+    scans_own_directory: Option<ScansOwnDirectory>,
+}
+
+pub struct ScansOwnDirectory {
+    _held_so_its_identity_stays_its_own: File,
+    identity: FileIdentity,
+}
+
+impl ScansOwnDirectory {
+    pub(crate) fn held(held: File) -> io::Result<Self> {
+        let identity = FileIdentity::of(&held.metadata()?);
+        Ok(Self {
+            _held_so_its_identity_stays_its_own: held,
+            identity,
+        })
+    }
+
+    fn is(&self, entry: &DirEntry) -> bool {
+        entry.ino() == self.identity.file()
+            && entry
+                .metadata()
+                .is_ok_and(|found| FileIdentity::of(&found) == self.identity)
+    }
 }
 
 struct OpenDirectory {
@@ -107,11 +133,16 @@ struct OpenDirectory {
 }
 
 #[must_use]
-pub fn walk(named: Vec<PathBuf>, deepest_level: u64) -> Walk {
+pub fn walk(
+    named: Vec<PathBuf>,
+    deepest_level: u64,
+    scans_own_directory: Option<ScansOwnDirectory>,
+) -> Walk {
     Walk {
         named: named.into_iter(),
         open_directories: Vec::new(),
         deepest_level,
+        scans_own_directory,
     }
 }
 
@@ -159,6 +190,17 @@ impl Iterator for Walk {
                 return Some(Walked::Skipped {
                     path,
                     reason: SkipReason::NotAFile,
+                });
+            }
+            if kind.is_dir()
+                && self
+                    .scans_own_directory
+                    .as_ref()
+                    .is_some_and(|own| own.is(&entry))
+            {
+                return Some(Walked::Skipped {
+                    path,
+                    reason: SkipReason::TheScansOwnSpillDirectory,
                 });
             }
             if kind.is_dir() && level > self.deepest_level {
@@ -281,13 +323,17 @@ mod tests {
         unwalked: Vec<PathBuf>,
     }
 
-    fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
+    fn reached_passing_over(
+        named: Vec<PathBuf>,
+        deepest_level: u64,
+        passed_over: Option<ScansOwnDirectory>,
+    ) -> Reached {
         let mut reached = Reached {
             files: Vec::new(),
             skipped: Vec::new(),
             unwalked: Vec::new(),
         };
-        for walked in walk(named, deepest_level) {
+        for walked in walk(named, deepest_level, passed_over) {
             match walked {
                 Walked::File(file) => reached.files.push(file.path),
                 Walked::Skipped { path, reason } => reached.skipped.push((path, reason)),
@@ -298,6 +344,41 @@ mod tests {
         reached.skipped.sort_by(|left, right| left.0.cmp(&right.0));
         reached.unwalked.sort();
         reached
+    }
+
+    fn reached(named: Vec<PathBuf>, deepest_level: u64) -> Reached {
+        reached_passing_over(named, deepest_level, None)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_walk_skips_the_scan_s_own_directory_at_every_depth_and_says_so() {
+        let root = scratch("own-directory");
+        std::fs::create_dir_all(root.join("tree/spill/own")).unwrap();
+        std::fs::create_dir_all(root.join("tree/spill/another")).unwrap();
+        std::fs::write(root.join("tree/spill/own/lock"), b"").unwrap();
+        std::fs::write(root.join("tree/spill/another/lock"), b"").unwrap();
+        std::fs::write(root.join("tree/a"), b"a").unwrap();
+        let own = || {
+            Some(ScansOwnDirectory::held(File::open(root.join("tree/spill/own")).unwrap()).unwrap())
+        };
+        let skipped_own = [(
+            root.join("tree/spill/own"),
+            SkipReason::TheScansOwnSpillDirectory,
+        )];
+
+        let at_the_default = reached_passing_over(vec![root.join("tree")], 8, own());
+        assert_eq!(
+            at_the_default.files,
+            [root.join("tree/a"), root.join("tree/spill/another/lock")]
+        );
+        assert_eq!(at_the_default.skipped, skipped_own);
+        assert_eq!(at_the_default.unwalked, Vec::<PathBuf>::new());
+
+        let named_itself = reached_passing_over(vec![root.join("tree/spill")], 0, own());
+        assert_eq!(named_itself.files, Vec::<PathBuf>::new());
+        assert_eq!(named_itself.skipped, skipped_own);
+        assert_eq!(named_itself.unwalked, [root.join("tree/spill/another")]);
     }
 
     #[test]
@@ -336,7 +417,7 @@ mod tests {
         std::fs::write(root.join("secret"), b"secret").unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], 8);
+        let mut walking = walk(vec![root.join("tree")], 8, None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -381,7 +462,7 @@ mod tests {
         let socket = root.join("socket");
         let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
 
-        let walked: Vec<Walked> = walk(vec![socket.clone()], 8).collect();
+        let walked: Vec<Walked> = walk(vec![socket.clone()], 8, None).collect();
 
         assert!(matches!(
             walked.as_slice(),
@@ -396,7 +477,7 @@ mod tests {
         std::fs::create_dir_all(root.join("tree")).unwrap();
         std::fs::write(root.join("tree/first"), b"first").unwrap();
         std::fs::write(root.join("tree/second"), b"second").unwrap();
-        let mut walking = walk(vec![root.join("tree")], 8);
+        let mut walking = walk(vec![root.join("tree")], 8, None);
         let Some(Walked::File(first)) = walking.next() else {
             panic!("the first entry is a file");
         };
@@ -432,7 +513,7 @@ mod tests {
             .unwrap();
         assert!(made.success());
 
-        let walked: Vec<Walked> = walk(vec![fifo.clone()], 8).collect();
+        let walked: Vec<Walked> = walk(vec![fifo.clone()], 8, None).collect();
 
         assert!(matches!(
             walked.as_slice(),

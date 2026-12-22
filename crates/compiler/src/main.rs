@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CompileRules, Outputs, PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX,
+    CONFINEMENT_LINE_PREFIX, CompileRules, Outputs, PUBLISHERS_SIGNATURES_LEFT_OUT,
     UnsupportedSignatures, WhenUnfinished, compile_to_files, publishers_signatures_left_out,
 };
 use debar_image::{
@@ -18,6 +19,7 @@ use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
     limit_each_file_this_process_writes, limit_this_process_memory,
 };
+use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
@@ -93,7 +95,7 @@ fn main() -> ExitCode {
     let outputs = match Outputs::prepare(&request.image, &request.account) {
         Ok(outputs) => outputs,
         Err(error) => {
-            eprintln!("debar-compiler: {error}");
+            say(&error);
             return ExitCode::FAILURE;
         }
     };
@@ -118,13 +120,15 @@ fn end_without_compiling(outputs: Outputs, when_unfinished: WhenUnfinished) {
     match when_unfinished {
         WhenUnfinished::RemoveThem => {
             if let Err(removal) = outputs.abandon() {
-                eprintln!("debar-compiler: its unfinished outputs could not be removed: {removal}");
+                say(&format!(
+                    "its unfinished outputs could not be removed: {removal}"
+                ));
             }
         }
-        WhenUnfinished::LeaveThem => eprintln!(
-            "debar-compiler: its unfinished outputs are left for whoever ran it to remove: {}",
+        WhenUnfinished::LeaveThem => say(&format!(
+            "its unfinished outputs are left for whoever ran it to remove: {}",
             outputs.unfinished_files()
-        ),
+        )),
     }
 }
 
@@ -144,28 +148,28 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                 .iter()
                 .map(|file| file.count(LineOutcome::Compiled))
                 .sum();
-            eprintln!(
-                "debar-compiler: {compiled} signatures compiled into {} ({} bytes); account in {}",
+            say(&format!(
+                "{compiled} signatures compiled into {} ({} bytes); account in {}",
                 image.display(),
                 compilation.image.len(),
                 account.display()
-            );
+            ));
             if let Some(left_out) = publishers_signatures_left_out(&compilation.account) {
-                eprintln!("{PUBLISHERS_SIGNATURES_LEFT_OUT_LINE_PREFIX}{left_out}");
+                say(&format!("{PUBLISHERS_SIGNATURES_LEFT_OUT}{left_out}"));
             }
             if compilation.account.uses_the_default_file_types() {
-                eprintln!(
-                    "debar-compiler: no database lists a file magic, so the signature format's default types are used"
+                say(
+                    &"no database lists a file magic, so the signature format's default types are used",
                 );
             }
             ExitCode::SUCCESS
         }
         Err(error) if error.is_larger_than_allowed() => {
-            eprintln!("debar-compiler: {error}");
+            say(&error);
             ExitCode::from(LARGER_THAN_ALLOWED)
         }
         Err(error) => {
-            eprintln!("debar-compiler: {error}");
+            say(&error);
             ExitCode::FAILURE
         }
     }
@@ -179,7 +183,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
                 eprintln!("debar-compiler: this system does not enforce a memory limit");
             }
             Err(error) => {
-                eprintln!("debar-compiler: {error}");
+                say(&error);
                 return Err(ExitCode::FAILURE);
             }
         }
@@ -191,7 +195,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
                 eprintln!("debar-compiler: this system does not enforce a file-size limit");
             }
             Err(error) => {
-                eprintln!("debar-compiler: {error}");
+                say(&error);
                 return Err(ExitCode::FAILURE);
             }
         }
@@ -224,7 +228,7 @@ fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refu
             refuse_unless_optional(request.confinement, when_unfinished)
         }
         Err(error) => {
-            eprintln!("debar-compiler: {error}");
+            say(&error);
             Err(Refused {
                 code: ExitCode::FAILURE,
                 when_unfinished: WhenUnfinished::RemoveThem,
@@ -326,4 +330,8 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         },
         confinement,
     })
+}
+
+fn say(message: &impl fmt::Display) {
+    eprintln!("debar-compiler: {}", terminal_safe(&message.to_string()));
 }
