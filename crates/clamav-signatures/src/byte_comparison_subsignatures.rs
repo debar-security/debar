@@ -6,9 +6,9 @@ const OPENING: u8 = b'(';
 const CLOSING: u8 = b')';
 const FIELD_SEPARATOR: u8 = b'#';
 const COMPARISON_SEPARATOR: u8 = b',';
-const HIGHEST_REFERENCE: i64 = 64;
-const LONGEST_HEXADECIMAL: u32 = 18;
-const BINARY_LENGTHS: [u32; 4] = [1, 2, 4, 8];
+const HIGHEST_REFERENCE: i16 = 64;
+const LONGEST_HEXADECIMAL: u64 = 18;
+const BINARY_LENGTHS: [u64; 4] = [1, 2, 4, 8];
 const MOST_COMPARISONS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,7 @@ pub fn read_byte_comparison(field: &[u8]) -> Result<ByteComparison, MalformedByt
         .position(|byte| *byte == OPENING)
         .ok_or(MalformedByteComparison::Reference)?;
     let reference = c_integer(field.get(..opening).unwrap_or_default(), 10)
+        .map(lowest_16_bits)
         .ok_or(MalformedByteComparison::Reference)?;
     if reference > HIGHEST_REFERENCE {
         return Err(MalformedByteComparison::ReferenceBeyondSixtyFour);
@@ -149,7 +150,7 @@ fn read_options(field: &[u8]) -> Result<(ByteEncoding, u32, bool), MalformedByte
         base = Some(chosen);
     }
     let length = c_integer(field.get(letters..).unwrap_or_default(), 0)
-        .and_then(|length| u32::try_from(length).ok())
+        .and_then(|length| u64::try_from(length).ok())
         .filter(|length| *length > 0)
         .ok_or(MalformedByteComparison::Length)?;
     match base {
@@ -161,7 +162,10 @@ fn read_options(field: &[u8]) -> Result<(ByteEncoding, u32, bool), MalformedByte
         }
         _ => {}
     }
+    let [first, second, third, fourth, ..] = length.to_le_bytes();
+    let length = u32::from_le_bytes([first, second, third, fourth]);
     let encoding = match (base, order) {
+        _ if length == 0 => ByteEncoding::NeverMatches,
         (Some(Base::Decimal), _) => ByteEncoding::DecimalText,
         (Some(Base::Hexadecimal), Some(order)) => ByteEncoding::HexadecimalText(order),
         (Some(Base::Binary), Some(order)) => ByteEncoding::Binary(order),
@@ -191,6 +195,11 @@ fn read_comparisons(field: &[u8]) -> Result<Vec<ValueComparison>, MalformedByteC
             }
         })
         .collect()
+}
+
+fn lowest_16_bits(value: i64) -> i16 {
+    let [first, second, ..] = value.to_le_bytes();
+    i16::from_le_bytes([first, second])
 }
 
 fn c_integer(text: &[u8], base: u32) -> Option<i64> {

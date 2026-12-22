@@ -2,9 +2,9 @@ use std::fmt;
 
 use debar_image::{CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::hex_value;
 use crate::name_classes::indicator_named;
+use crate::numbers::{leading_number, outside_the_functionality_level, whole_number};
 
 const COMMENT_MARK: u8 = b'#';
 const SEPARATOR: u8 = b';';
@@ -88,22 +88,17 @@ impl CertificateFile {
             return Err(MalformedCertificateLine::FieldCount(fields.len()));
         }
         let field = |index: usize| fields.get(index).copied().unwrap_or_default();
-        let level = i64::from(u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX));
         if fields.len() > FEWEST_FIELDS {
-            let lowest = field(11);
-            if !lowest.iter().all(u8::is_ascii_digit) {
-                return Err(MalformedCertificateLine::LowestLevelNotANumber);
-            }
-            if decimal(lowest) > level {
+            let lowest =
+                whole_number(field(11)).ok_or(MalformedCertificateLine::LowestLevelNotANumber)?;
+            if outside_the_functionality_level(Some(lowest), None) {
                 return Ok(ReadCertificateLine::OutsideFunctionalityLevel);
             }
         }
         if fields.len() == MOST_FIELDS {
-            let highest = field(12);
-            if !highest.iter().all(u8::is_ascii_digit) {
-                return Err(MalformedCertificateLine::HighestLevelNotANumber);
-            }
-            if decimal(highest) < level {
+            let highest =
+                whole_number(field(12)).ok_or(MalformedCertificateLine::HighestLevelNotANumber)?;
+            if outside_the_functionality_level(None, Some(highest)) {
                 return Ok(ReadCertificateLine::OutsideFunctionalityLevel);
             }
         }
@@ -140,7 +135,7 @@ impl CertificateFile {
             sign_flag(8, MalformedCertificateLine::CertificateSigningNotOneOrZero)?;
         let name = field(0);
         if !field(9).is_empty() {
-            self.not_before = leading_signed_decimal(field(9));
+            self.not_before = i64::from(leading_number(field(9)).cast_signed());
         }
         let reported_name = if name.is_empty() {
             UNNAMED_RULE.to_owned()
@@ -228,35 +223,4 @@ fn leading_hexadecimal_number(text: &[u8]) -> Option<Vec<u8>> {
         bytes.push(high.wrapping_shl(4) | low);
     }
     Some(bytes)
-}
-
-fn decimal(text: &[u8]) -> i64 {
-    text.iter().fold(0i64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(i64::from(digit.saturating_sub(b'0')))
-    })
-}
-
-fn leading_signed_decimal(text: &[u8]) -> i64 {
-    let text = text
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .and_then(|start| text.get(start..))
-        .unwrap_or_default();
-    let (negative, digits) = match text.split_first() {
-        Some((b'-', rest)) => (true, rest),
-        Some((b'+', rest)) => (false, rest),
-        _ => (false, text),
-    };
-    let length = digits
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    let magnitude = decimal(digits.get(..length).unwrap_or_default());
-    if negative {
-        magnitude.saturating_neg()
-    } else {
-        magnitude
-    }
 }
