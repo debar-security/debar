@@ -204,8 +204,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660, UDF and HFS+ file systems, DMG images and partition tables (MBR, GPT and APM).
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported not wholly scanned, naming the image or table, such as `iso-9660-image` or `mbr-partition-table` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 

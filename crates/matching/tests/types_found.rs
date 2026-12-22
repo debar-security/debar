@@ -109,6 +109,47 @@ fn finds_of_kinds_at_every_offset_keep_those_within_one_count_of_every_kind_and_
     );
 }
 
+#[test]
+fn a_mark_looked_for_over_a_range_of_starts_is_found_where_it_starts() {
+    let placed = |distance, shift| Placement::FromStart { distance, shift };
+    let mut either_length = exactly(b"RS");
+    either_length.push(PatternElement::Choice(vec![
+        b"FX".map(MaskedByte::exactly).to_vec(),
+        b"FXFX".map(MaskedByte::exactly).to_vec(),
+    ]));
+    for mark in [exactly(b"RSFX"), either_length] {
+        let marks = [(mark, CAPPED_BY_THE_TYPING_RULES)];
+        for (placement, starts) in [
+            (placed(0, 32_768), &[1, 1_100, 20_000, 32_768][..]),
+            (placed(900, 400), &[900, 1_100, 1_300]),
+            (placed(32_768, 0), &[32_768]),
+            (
+                Placement::BeforeEnd {
+                    distance: 40_000,
+                    shift: 20_000,
+                },
+                &[10_000, 25_000, 30_000],
+            ),
+        ] {
+            let image_bytes = image_finding_at(placement, &marks, MOST_FOUND_AT_OFFSETS);
+            let image = Image::open(&image_bytes).unwrap();
+            for start in starts {
+                let mut object = vec![0u8; 50_000];
+                object[*start..start + 4].copy_from_slice(b"RSFX");
+                assert_eq!(
+                    types_found(&image, &object),
+                    [(
+                        CAPPED_BY_THE_TYPING_RULES,
+                        *start as u64,
+                        Recording::WithinTheCount
+                    )],
+                    "{placement:?} at {start}"
+                );
+            }
+        }
+    }
+}
+
 fn exactly(mark: &[u8]) -> Vec<PatternElement> {
     mark.iter()
         .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
@@ -143,13 +184,21 @@ fn image_finding(
     marks: &[(Vec<PatternElement>, ObjectKind)],
     most_found_at_offsets: u32,
 ) -> Vec<u8> {
+    image_finding_at(Placement::Anywhere, marks, most_found_at_offsets)
+}
+
+fn image_finding_at(
+    placement: Placement,
+    marks: &[(Vec<PatternElement>, ObjectKind)],
+    most_found_at_offsets: u32,
+) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     for (elements, found) in marks {
         builder
             .add_pattern_signature(&PatternSignature {
                 group: RECOGNITION,
                 category: Category::Malware,
-                placement: Placement::Anywhere,
+                placement,
                 report_rank: 0,
                 pattern: &Pattern {
                     before: None,
