@@ -13,6 +13,7 @@ use std::process::Command;
 #[allow(dead_code)]
 mod lzma_symbols;
 
+use acceptance::produced_bytes::BYTES_NO_TEXT_HOLDS;
 use acceptance::xz_files::{
     Check, lzma2_block_with_filter_properties, stored_block, stored_block_with_dictionary,
     stored_block_with_filters, xz_file, xz_stream,
@@ -477,6 +478,7 @@ fn an_xz_files_content_is_scanned_as_one_object() {
 fn xz_referring_back_beyond_64_mebibytes(filter: Option<&PreFilter>) -> (Vec<u8>, Vec<u8>) {
     let mut chunks = Lzma2Chunks::new();
     let mut referred_to = lcg(REFERRED_TO_BYTES, 7);
+    referred_to[..BYTES_NO_TEXT_HOLDS.len()].copy_from_slice(&BYTES_NO_TEXT_HOLDS);
     let mark_at = referred_to.len() - FAR_REFERENCE_MARK.len();
     referred_to[mark_at..].copy_from_slice(FAR_REFERENCE_MARK);
     let planted_at = (mark_at - PLANTED_BRANCHES_BEFORE_THE_MARK) / PLANTED_BRANCHES_BYTES
