@@ -72,6 +72,20 @@ const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 18;
+const INSTRUCTIONS_FOR_A_PAGE_BYTE_NORMALISED: u64 = 100;
+const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED: u64 = 60;
+const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED: u64 = 30;
+const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED: u64 = 25;
+const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 2;
+const INSTRUCTIONS_FOR_A_NAME_COMPARED: u64 = 30;
+const INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED: u64 = 1;
+const INSTRUCTIONS_FOR_A_SCOPE_CROSSED: u64 = 40;
+const INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED: u64 = 15;
+const INSTRUCTIONS_FOR_A_FLOAT_CONVERTED: u64 = 800;
+const INSTRUCTIONS_FOR_A_VIEW_BYTE_WRITTEN: u64 = 4;
+const INSTRUCTIONS_FOR_A_STYLE_SEARCH: u64 = 300;
+const INSTRUCTIONS_FOR_A_STYLE_BYTE_SEARCHED: u64 = 4;
+const INSTRUCTIONS_FOR_A_STYLE_CLUSTER_VISITED: u64 = 250;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -192,6 +206,50 @@ pub enum SetupWork {
     TextNormalised {
         bytes: u64,
     },
+    PageSteps {
+        instructions: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStep {
+    PageByteNormalised,
+    ScriptByteTokenised,
+    ScriptByteDecoded,
+    ScriptTokenVisited,
+    ScriptTextByteStored,
+    NameCompared,
+    NameByteCompared,
+    ScopeCrossed,
+    DeclarationExchanged,
+    FloatConverted,
+    ViewByteWritten,
+    StyleSearch,
+    StyleByteSearched,
+    StyleClusterVisited,
+}
+
+impl PageStep {
+    #[inline]
+    #[must_use]
+    pub fn instructions(self, count: usize) -> u64 {
+        as_count(count).saturating_mul(match self {
+            Self::PageByteNormalised => INSTRUCTIONS_FOR_A_PAGE_BYTE_NORMALISED,
+            Self::ScriptByteTokenised => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED,
+            Self::ScriptByteDecoded => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED,
+            Self::ScriptTokenVisited => INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED,
+            Self::ScriptTextByteStored => INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED,
+            Self::NameCompared => INSTRUCTIONS_FOR_A_NAME_COMPARED,
+            Self::NameByteCompared => INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED,
+            Self::ScopeCrossed => INSTRUCTIONS_FOR_A_SCOPE_CROSSED,
+            Self::DeclarationExchanged => INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED,
+            Self::FloatConverted => INSTRUCTIONS_FOR_A_FLOAT_CONVERTED,
+            Self::ViewByteWritten => INSTRUCTIONS_FOR_A_VIEW_BYTE_WRITTEN,
+            Self::StyleSearch => INSTRUCTIONS_FOR_A_STYLE_SEARCH,
+            Self::StyleByteSearched => INSTRUCTIONS_FOR_A_STYLE_BYTE_SEARCHED,
+            Self::StyleClusterVisited => INSTRUCTIONS_FOR_A_STYLE_CLUSTER_VISITED,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +388,7 @@ impl SetupWork {
             Self::TextNormalised { bytes } => parts_for_instructions(
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED),
             ),
+            Self::PageSteps { instructions } => parts_for_instructions(instructions),
         }
     }
 }

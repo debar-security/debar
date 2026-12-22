@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use debar_matching::PageStep;
+
 use crate::html::script_escapes::Unescaping;
 use crate::html::script_memory::{held_reading, most_held_to_read};
 use crate::html::script_normaliser::Script;
@@ -32,10 +34,10 @@ impl Script {
         if !self.may_hold_a_call_to_decode() {
             return;
         }
-        let mut tokens = std::mem::take(&mut self.tokens);
+        let mut tokens = self.taken_tokens();
         let mut at = 0usize;
         let mut most_decoded = self.most_decoded(&tokens);
-        while at < tokens.len() {
+        while at < tokens.len() && !self.work.ran_out() {
             let reading = Reading {
                 tokens: &tokens,
                 text: &self.text,
@@ -115,7 +117,8 @@ impl Script {
             end = end.saturating_add(1);
         }
         let decoded = self.within_the_decoding_allowance(decoded);
-        let mut fresh = TokenList::default();
+        self.work.take(PageStep::ScriptByteDecoded, decoded.len());
+        let mut fresh = TokenList::new(self.work.clone());
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));

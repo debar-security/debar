@@ -4,6 +4,7 @@ use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -214,7 +215,7 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(without_comments: Output, without_tags: Output) -> Self {
+    pub fn new(work: &ViewWork) -> Self {
         Self {
             state: State::Text,
             element: Element::None,
@@ -226,10 +227,10 @@ impl PageNormaliser {
             entity_value: 0,
             script_text_awaited: false,
             script_edges: ScriptEdges::default(),
-            without_comments,
-            without_tags,
+            without_comments: Output::new(work.clone()),
+            without_tags: Output::new(work.clone()),
             media_type: Vec::new(),
-            data_uri_files: DataUriFiles::default(),
+            data_uri_files: DataUriFiles::new(work.clone()),
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
             style: StyleText::default(),

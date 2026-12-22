@@ -78,6 +78,16 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Decoded text beyond the limit is left out of the page's scripts.
 - A limit of 0 takes in all of it.
 
+## Making A Web Page's Views Never Costs More Than Twice What It Is Charged
+
+- Every byte of a page read to make its views, every byte of a script read, decoded or unpacked, every step over a script's tokens, names and functions, every byte of a view written and every step of a search through a page's style counts against the scan time limit, each time it is done.
+- Pages built to need the most work for their size take at most twice the instructions the work they are charged stands for, beyond a small clean file.
+- An ordinary page is charged at most twice the instructions its scan takes.
+
+## A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There
+
+- A page of 1 MiB, whose script would keep a scan going for many times `limits.scan-time`, stops at that limit; `scan-time` is named and, with nothing detected, the page is `incomplete`.
+
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 
 - A `data:` URI starting a tag's argument value is written as a mail message: `From html-normalise`, `Content-type: ` and the URI's media type lowercased, `Content-transfer-encoding: base64` when that media type holds `;base64`, an empty line, then the URI's data.

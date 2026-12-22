@@ -1,6 +1,9 @@
+use debar_matching::PageStep;
+
 use crate::html::growing::{grown_for, pushed};
 use crate::html::script_memory::{held_by, widened};
 use crate::html::script_tokens::NameId;
+use crate::html::view_work::ViewWork;
 
 const NO_NAME: u32 = u32::MAX;
 const STEPS_DOWN_A_BALANCED_TREE: usize = 64;
@@ -28,16 +31,18 @@ pub struct NameTable {
     heights: Vec<u8>,
     root: u32,
     remembered: Box<[u32]>,
+    work: ViewWork,
 }
 
 impl NameTable {
-    pub fn new() -> Self {
+    pub fn new(work: ViewWork) -> Self {
         Self {
             bytes: Vec::new(),
             entries: Vec::new(),
             heights: Vec::new(),
             root: NO_NAME,
             remembered: Box::default(),
+            work,
         }
     }
 
@@ -67,7 +72,7 @@ impl NameTable {
     pub fn holds(&self, name: &[u8]) -> bool {
         let mut at = self.root;
         while let Some(entry) = self.entries.get(index_of(at)) {
-            at = match name.cmp(self.text(NameId(at))) {
+            at = match self.compared(name, at) {
                 std::cmp::Ordering::Less => entry.before,
                 std::cmp::Ordering::Equal => return true,
                 std::cmp::Ordering::Greater => entry.after,
@@ -86,7 +91,7 @@ impl NameTable {
         let slot = remembered_at(name);
         if let Some(&known) = self.remembered.get(slot)
             && known != NO_NAME
-            && self.text(NameId(known)) == name
+            && self.compared(name, known).is_eq()
         {
             return NameId(known);
         }
@@ -97,12 +102,20 @@ impl NameTable {
         NameId(id)
     }
 
+    fn compared(&self, name: &[u8], at: u32) -> std::cmp::Ordering {
+        let known = self.text(NameId(at));
+        self.work.take(PageStep::NameCompared, 1);
+        self.work
+            .take(PageStep::NameByteCompared, name.len().min(known.len()));
+        name.cmp(known)
+    }
+
     fn found_or_added(&mut self, name: &[u8]) -> u32 {
         let mut path = [(NO_NAME, Side::Before); STEPS_DOWN_A_BALANCED_TREE];
         let mut depth = 0usize;
         let mut at = self.root;
         while let Some(entry) = self.entries.get(index_of(at)) {
-            let (side, next) = match name.cmp(self.text(NameId(at))) {
+            let (side, next) = match self.compared(name, at) {
                 std::cmp::Ordering::Less => (Side::Before, entry.before),
                 std::cmp::Ordering::Equal => return at,
                 std::cmp::Ordering::Greater => (Side::After, entry.after),
@@ -212,6 +225,8 @@ mod tests {
 
     use std::collections::BTreeMap;
 
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     fn deepest(names: &NameTable) -> u8 {
@@ -225,7 +240,7 @@ mod tests {
             index.wrapping_mul(2_654_435_761) % 1_000
         }];
         for order in orders {
-            let mut table = NameTable::new();
+            let mut table = NameTable::new(ViewWork::charged_to(WorkMeter::unlimited()));
             let mut expected = BTreeMap::new();
             for index in 0..NAMES {
                 let name = format!("name{:08}", order(index)).into_bytes();

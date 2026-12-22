@@ -1,7 +1,10 @@
+use debar_matching::PageStep;
+
 use crate::html::growing::grown_for;
 use crate::html::name_table::NameTable;
 use crate::html::script_memory::widened;
 use crate::html::script_tokeniser::{Keyword, Operator};
+use crate::html::view_work::ViewWork;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeId(pub u32);
@@ -45,13 +48,15 @@ impl Token {
 pub struct ScriptText {
     bytes: Vec<u8>,
     names: NameTable,
+    work: ViewWork,
 }
 
 impl ScriptText {
-    pub fn new() -> Self {
+    pub fn new(work: ViewWork) -> Self {
         Self {
             bytes: Vec::new(),
-            names: NameTable::new(),
+            names: NameTable::new(work.clone()),
+            work,
         }
     }
 
@@ -86,6 +91,7 @@ impl ScriptText {
     pub fn store(&mut self, bytes: &[u8]) -> TextRef {
         let kept = bytes.len().min(self.addressable_bytes_left());
         let start = self.bytes.len();
+        self.work.take(PageStep::ScriptTextByteStored, kept);
         grown_for(&mut self.bytes, kept);
         self.bytes
             .extend_from_slice(bytes.get(..kept).unwrap_or_default());

@@ -1,6 +1,9 @@
+use debar_matching::PageStep;
+
 use crate::html::growing::pushed;
 use crate::html::script_memory::held_by;
 use crate::html::script_tokens::{NameId, ScopeId};
+use crate::html::view_work::ViewWork;
 
 pub const GLOBAL: ScopeId = ScopeId(0);
 
@@ -105,7 +108,7 @@ impl Scopes {
         .fold(0, u64::saturating_add)
     }
 
-    pub fn into_names_in_view(self, distinct_names: usize) -> NamesInView {
+    pub fn into_names_in_view(self, distinct_names: usize, work: ViewWork) -> NamesInView {
         let mut first_in_scope = vec![0u32; self.scopes.len().saturating_add(1)];
         for declaration in &self.declarations {
             if let Some(count) =
@@ -141,6 +144,7 @@ impl Scopes {
             by_scope,
             numbers_in_view: vec![0u32; distinct_names],
             current: GLOBAL,
+            work,
         };
         names.enter(GLOBAL);
         names
@@ -176,6 +180,7 @@ pub struct NamesInView {
     by_scope: Vec<Declared>,
     numbers_in_view: Vec<u32>,
     current: ScopeId,
+    work: ViewWork,
 }
 
 impl NamesInView {
@@ -230,14 +235,22 @@ impl NamesInView {
         start..end
     }
 
+    fn crossed(&self, scope: ScopeId) -> std::ops::Range<usize> {
+        let declared = self.declared_in(scope);
+        self.work.take(PageStep::ScopeCrossed, 1);
+        self.work
+            .take(PageStep::DeclarationExchanged, declared.len());
+        declared
+    }
+
     fn enter(&mut self, scope: ScopeId) {
-        for at in self.declared_in(scope) {
+        for at in self.crossed(scope) {
             self.exchange_with_the_number_in_view(at);
         }
     }
 
     fn leave(&mut self, scope: ScopeId) {
-        for at in self.declared_in(scope).rev() {
+        for at in self.crossed(scope).rev() {
             self.exchange_with_the_number_in_view(at);
         }
     }

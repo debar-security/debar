@@ -1,0 +1,260 @@
+const PAGE: usize = 96 * 1024;
+const PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN: usize = 24 * 1024;
+const PACKED_PARAMETERS: &str = "(p,a,c,k,e,d)";
+const UNPACKED_TIMES: usize = 200;
+
+pub struct HostilePage {
+    pub name: &'static str,
+    bytes: usize,
+    content: fn(usize) -> String,
+}
+
+impl HostilePage {
+    #[must_use]
+    pub fn page(&self) -> String {
+        self.page_of(self.bytes)
+    }
+
+    #[must_use]
+    pub fn page_of(&self, bytes: usize) -> String {
+        format!("<html>{}", (self.content)(bytes))
+    }
+}
+
+fn filled(bytes: usize, unit: &str) -> String {
+    unit.repeat(bytes.checked_div(unit.len()).unwrap_or(0))
+}
+
+fn numbered(bytes: usize, unit: impl Fn(usize) -> String) -> String {
+    let mut content = String::new();
+    for number in 0.. {
+        if content.len() >= bytes {
+            break;
+        }
+        content.push_str(&unit(number));
+    }
+    content
+}
+
+fn script(text: &str) -> String {
+    format!("<script>{text}</script>")
+}
+
+fn scripted(bytes: usize, unit: &str) -> String {
+    script(&filled(bytes, unit))
+}
+
+fn styled(bytes: usize, unit: &str) -> String {
+    format!(
+        "<style>a{{b:url(data:x;base64,QUJD)}}{}</style>",
+        filled(bytes, unit)
+    )
+}
+
+fn unpacking_far_more_than_its_size() -> String {
+    script(&format!(
+        "eval(function{PACKED_PARAMETERS}{{return p}}('{}',9,1,'{}'.split('|'),0,{{}}));",
+        "0 ".repeat(UNPACKED_TIMES),
+        "x;".repeat(UNPACKED_TIMES)
+    ))
+}
+
+pub const HOSTILE_PAGES: [HostilePage; 38] = [
+    HostilePage {
+        name: "plain words",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "word "),
+    },
+    HostilePage {
+        name: "runs of whitespace between letters",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "a \t"),
+    },
+    HostilePage {
+        name: "control bytes",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "\u{1}"),
+    },
+    HostilePage {
+        name: "letters beyond ASCII, each in a group of its own",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "\u{e9}a"),
+    },
+    HostilePage {
+        name: "named references",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "&a;"),
+    },
+    HostilePage {
+        name: "numeric references written back in hexadecimal",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "&#999;"),
+    },
+    HostilePage {
+        name: "references that never end",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "&"),
+    },
+    HostilePage {
+        name: "tags of one letter",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<b>"),
+    },
+    HostilePage {
+        name: "comments",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<!>"),
+    },
+    HostilePage {
+        name: "links",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<a href=x>"),
+    },
+    HostilePage {
+        name: "one tag of many arguments",
+        bytes: PAGE,
+        content: |bytes| format!("<a{}>", filled(bytes, " b")),
+    },
+    HostilePage {
+        name: "one tag of many quoted values",
+        bytes: PAGE,
+        content: |bytes| format!("<a{}>", filled(bytes, " b=\"\"")),
+    },
+    HostilePage {
+        name: "encoded script tags written again",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<script language=jscript.encode a=b c=d e></script>"),
+    },
+    HostilePage {
+        name: "empty data URIs",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<a b=data:,>"),
+    },
+    HostilePage {
+        name: "one data URI of escapes",
+        bytes: PAGE,
+        content: |bytes| format!("<img src=\"data:,{}\">", filled(bytes, "%41")),
+    },
+    HostilePage {
+        name: "empty scripts",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<script></script>"),
+    },
+    HostilePage {
+        name: "scripts of one token",
+        bytes: PAGE,
+        content: |bytes| filled(bytes, "<script>a</script>"),
+    },
+    HostilePage {
+        name: "a script of punctuation",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "([;"),
+    },
+    HostilePage {
+        name: "a script of operators",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "~"),
+    },
+    HostilePage {
+        name: "a script of one name",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "a;"),
+    },
+    HostilePage {
+        name: "a script of distinct variables",
+        bytes: PAGE,
+        content: |bytes| script(&numbered(bytes, |number| format!("var a{number:x};"))),
+    },
+    HostilePage {
+        name: "a script of long names alike to their ends",
+        bytes: PAGE,
+        content: |bytes| {
+            script(&numbered(bytes, |number| {
+                format!("{}{number:x};", "a".repeat(200))
+            }))
+        },
+    },
+    HostilePage {
+        name: "a script of integers",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "1;"),
+    },
+    HostilePage {
+        name: "a script of fractions",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "1.;"),
+    },
+    HostilePage {
+        name: "a script of empty strings",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "'',"),
+    },
+    HostilePage {
+        name: "a script of strings added together",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "'a'+"),
+    },
+    HostilePage {
+        name: "a script of functions side by side",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "function a(b){b}"),
+    },
+    HostilePage {
+        name: "a script of functions inside one another",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "function(a){"),
+    },
+    HostilePage {
+        name: "a script of escaped strings",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "unescape('%41');"),
+    },
+    HostilePage {
+        name: "a script of evaluated strings",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "eval('a');"),
+    },
+    HostilePage {
+        name: "a script of shifted strings",
+        bytes: PAGE,
+        content: |bytes| scripted(bytes, "dF('b1');"),
+    },
+    HostilePage {
+        name: "packed scripts",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| filled(bytes, &unpacking_far_more_than_its_size()),
+    },
+    HostilePage {
+        name: "packed functions inside one another, never closed",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| scripted(bytes, &format!("function{PACKED_PARAMETERS}{{")),
+    },
+    HostilePage {
+        name: "packed functions never called",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| scripted(bytes, &format!("function x{PACKED_PARAMETERS}{{}}")),
+    },
+    HostilePage {
+        name: "packed functions whose calls never end",
+        bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
+        content: |bytes| {
+            let functions = filled(bytes / 2, &format!("function{PACKED_PARAMETERS}{{}}"));
+            script(&format!("{functions}{}", filled(bytes / 2, "a;")))
+        },
+    },
+    HostilePage {
+        name: "a style of functions that hold no data",
+        bytes: PAGE,
+        content: |bytes| styled(bytes, "url()"),
+    },
+    HostilePage {
+        name: "a style of parentheses never closed",
+        bytes: PAGE,
+        content: |bytes| styled(bytes, "url("),
+    },
+    HostilePage {
+        name: "a style of marks combining with the letter before",
+        bytes: PAGE,
+        content: |bytes| styled(bytes, "url(a\u{301}\u{302}\u{303})"),
+    },
+];

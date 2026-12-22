@@ -1,8 +1,11 @@
+use debar_matching::PageStep;
+
 use crate::html::output::Output;
 use crate::html::script_numbers::{float_text, integer_text};
 use crate::html::script_scopes::NamesInView;
 use crate::html::script_token_list::TokensInOrder;
 use crate::html::script_tokens::{NameId, ScriptText, TextRef, Token};
+use crate::html::view_work::ViewWork;
 
 const SCRIPT_START: &[u8] = b"<script>";
 const SCRIPT_END: &[u8] = b"</script>";
@@ -22,6 +25,7 @@ pub struct ScriptWriter {
     piece: Vec<u8>,
     written: usize,
     started: bool,
+    work: ViewWork,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +65,12 @@ pub enum Written {
 }
 
 impl ScriptWriter {
-    pub const fn new(tokens: TokensInOrder, text: ScriptText, names: NamesInView) -> Self {
+    pub const fn new(
+        tokens: TokensInOrder,
+        text: ScriptText,
+        names: NamesInView,
+        work: ViewWork,
+    ) -> Self {
         Self {
             tokens,
             text,
@@ -71,6 +80,7 @@ impl ScriptWriter {
             piece: Vec::new(),
             written: 0,
             started: false,
+            work,
         }
     }
 
@@ -147,7 +157,10 @@ impl ScriptWriter {
             ),
             Token::String(content) => WrittenAs::Quoted(self.text.text(content)),
             Token::Integer(value) => WrittenAs::Number(integer_text(value)),
-            Token::Float(value) => WrittenAs::Number(float_text(value)),
+            Token::Float(value) => {
+                self.work.take(PageStep::FloatConverted, 1);
+                WrittenAs::Number(float_text(value))
+            }
             Token::MemberName(name) => WrittenAs::Itself(self.text.text(name)),
             Token::Keyword(keyword) => WrittenAs::Itself(keyword.text()),
             Token::Var => WrittenAs::Itself(b"var"),

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::data_uri_files::DataUriFiles;
@@ -7,6 +8,7 @@ use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
 use crate::html::script_writer::Written;
+use crate::html::view_work::ViewWork;
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -38,6 +40,7 @@ pub struct PageInChunks<'o> {
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
     read_to_the_end: bool,
+    work: ViewWork,
 }
 
 struct OpenScript {
@@ -46,27 +49,23 @@ struct OpenScript {
 }
 
 impl<'o> PageInChunks<'o> {
-    pub fn new(
-        page: Object<'o>,
-        without_comments: Output,
-        without_tags: Output,
-        scripts: Output,
-        scripts_of_the_page: ScriptsOfThePage,
-    ) -> Self {
+    pub fn new(page: Object<'o>, scripts_of_the_page: ScriptsOfThePage) -> Self {
+        let work = ViewWork::charged_to(page.work());
         Self {
             page,
             next_chunk_at: 0,
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(without_comments, without_tags),
+            normaliser: PageNormaliser::new(&work),
             open_script: None,
-            scripts,
+            scripts: Output::new(work.clone()),
             being_written: VecDeque::new(),
             scripts_of_the_page,
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
             read_to_the_end: false,
+            work,
         }
     }
 
@@ -106,6 +105,12 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub fn normalise_a_chunk(&mut self, reread: Reread) -> Result<bool, InputError> {
+        let normalised = self.normalise_the_next(reread)?;
+        self.work.paid()?;
+        Ok(normalised)
+    }
+
+    fn normalise_the_next(&mut self, reread: Reread) -> Result<bool, InputError> {
         if self.is_finished() {
             return Ok(false);
         }
@@ -203,7 +208,7 @@ impl<'o> PageInChunks<'o> {
         {
             let bounds = self.within_what_the_waiting_scripts_leave(script_bounds);
             self.open_script = Some(OpenScript {
-                script: Script::new(bounds),
+                script: Script::new(bounds, self.work.clone()),
                 text_started: false,
             });
         }
@@ -280,6 +285,7 @@ impl<'o> PageInChunks<'o> {
                 Reread::No => self.page.read_at(read_to, &mut self.raw)?,
                 Reread::Yes => self.page.read_again_at(read_to, &mut self.raw)?,
             }
+            self.work.take(PageStep::PageByteNormalised, take);
             read_to = read_to.saturating_add(as_offset(take));
             self.chunk
                 .extend(self.raw.iter().copied().filter(|&byte| byte != 0));

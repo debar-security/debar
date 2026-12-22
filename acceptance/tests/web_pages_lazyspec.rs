@@ -5,12 +5,14 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::hostile_pages::HOSTILE_PAGES;
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    native_scan_within_memory, release_binaries, scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
+    lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1008,4 +1010,130 @@ fn page_stopped_at_its_style_end(head: &[u8]) -> Vec<u8> {
     let end = b"</style>".as_slice();
     let filler = vec![b'c'; PIECE - head.len() - end.len()];
     [head, &filler, end, b" after"].concat()
+}
+
+const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+const MOST_TIMES_WHAT_IS_CHARGED: u64 = 2;
+const SMALL_CLEAN_PAGE: &str = "<html>a";
+
+fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
+fn ordinary_page() -> String {
+    let rows: String = (0..1_000)
+        .map(|row| {
+            format!(
+                "<tr class=\"row\"><td><a href=\"/item/{row}\">Item {row}</a></td>\
+                 <td>A few words that say what the item is &amp; does.</td></tr>\n"
+            )
+        })
+        .collect();
+    let script: String = (0..200)
+        .map(|item| {
+            format!(
+                "function show{item}(event) {{ var row = event.target; \
+                 if (row.id == \"item{item}\") {{ row.className = 'open'; }} }}\n"
+            )
+        })
+        .collect();
+    format!("<html><head><title>Items</title><script>{script}</script></head><table>{rows}</table>")
+}
+
+#[test]
+fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
+    const REQUIREMENT: &str =
+        "Making A Web Page's Views Never Costs More Than Twice What It Is Charged";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-work",
+        TYPED_FROM_FIRST_BYTES,
+        &[signature("Test.Absent", 0, "*", b"debar measurement")],
+    );
+    let input = directory.join("page");
+    let spent_and_charged = |page: &str| {
+        write_file(&input, page.as_bytes()).unwrap();
+        let spent = instructions_to_measure_scan(
+            &compiled.image,
+            std::slice::from_ref(&input),
+            &directory,
+        )
+        .unwrap();
+        (spent, work_units_to_scan(&compiled.image, &input))
+    };
+    let (small_spent, small_charged) = spent_and_charged(SMALL_CLEAN_PAGE);
+    let beyond_a_small_page = |page: &str| {
+        let (spent, charged) = spent_and_charged(page);
+        (
+            spent.saturating_sub(small_spent),
+            charged.saturating_sub(small_charged) * INSTRUCTIONS_A_UNIT_STANDS_FOR,
+        )
+    };
+
+    let mut measured = String::new();
+    let mut undercharged = Vec::new();
+    for hostile in HOSTILE_PAGES {
+        let (spent, charged) = beyond_a_small_page(&hostile.page());
+        writeln!(
+            measured,
+            "{}: {spent} instructions, charged as {charged}, {} hundredths",
+            hostile.name,
+            spent * 100 / charged.max(1)
+        )
+        .unwrap();
+        if spent > charged * MOST_TIMES_WHAT_IS_CHARGED {
+            undercharged.push(hostile.name);
+        }
+    }
+    let (spent, charged) = beyond_a_small_page(&ordinary_page());
+    writeln!(
+        measured,
+        "an ordinary page: {spent} instructions, charged as {charged}"
+    )
+    .unwrap();
+    assert_eq!(
+        undercharged,
+        Vec::<&str>::new(),
+        "{REQUIREMENT}:\n{measured}"
+    );
+    assert!(
+        charged <= spent * MOST_TIMES_WHAT_IS_CHARGED,
+        "{REQUIREMENT}: an ordinary page is overcharged:\n{measured}"
+    );
+}
+
+#[test]
+fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
+    const REQUIREMENT: &str =
+        "A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There";
+    const PAGE_BYTES: usize = 1024 * 1024;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-stopped",
+        TYPED_FROM_FIRST_BYTES,
+        &[signature("Test.Absent", 0, "*", b"debar measurement")],
+    );
+    for hostile in HOSTILE_PAGES
+        .iter()
+        .filter(|hostile| hostile.name.starts_with("packed functions"))
+    {
+        let name = hostile.name;
+        let result = native_result(
+            &directory,
+            &compiled.image,
+            &["--limits.scan-time=2000ms"],
+            hostile.page_of(PAGE_BYTES).as_bytes(),
+        );
+        assert_eq!(result.verdict, "incomplete", "{REQUIREMENT}: {name}");
+        assert_eq!(
+            result.not_scanned,
+            [json!({"kind": "not-scanned", "limit": "scan-time", "setting": "limits.scan-time"})],
+            "{REQUIREMENT}: {name}"
+        );
+    }
 }

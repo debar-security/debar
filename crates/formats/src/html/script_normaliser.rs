@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
 
+use debar_matching::PageStep;
+
 use crate::html::script_escapes::unescaped;
 use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
 use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::ScriptWriter;
+use crate::html::view_work::ViewWork;
 
 pub const UNESCAPE: &[u8] = b"unescape";
 const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
@@ -39,14 +42,15 @@ pub struct Script {
     pub open_parentheses: usize,
     pub most_held: Option<u64>,
     pub left_out_for_its_memory: bool,
+    pub work: ViewWork,
 }
 
 impl Script {
-    pub fn new(bounds: ScriptBounds) -> Self {
+    pub fn new(bounds: ScriptBounds, work: ViewWork) -> Self {
         Self {
             tokeniser: Tokeniser::new(),
-            tokens: TokenList::default(),
-            text: ScriptText::new(),
+            tokens: TokenList::new(work.clone()),
+            text: ScriptText::new(work.clone()),
             scopes: Scopes::new(),
             current: GLOBAL,
             decoding_allowance: bounds.decoding_allowance,
@@ -54,6 +58,7 @@ impl Script {
             open_parentheses: 0,
             most_held: bounds.most_held,
             left_out_for_its_memory: false,
+            work,
         }
     }
 
@@ -61,13 +66,17 @@ impl Script {
         if self.left_out_for_its_memory {
             return;
         }
-        let mut tokens = std::mem::take(&mut self.tokens);
+        let mut tokens = self.taken_tokens();
         self.tokenise(piece, &mut tokens, 0);
         if self.left_out_for_its_memory {
             return;
         }
         self.tokens = tokens;
         self.leave_out_if_past_its_memory(self.most_held_to_its_end());
+    }
+
+    pub fn taken_tokens(&mut self) -> TokenList {
+        std::mem::replace(&mut self.tokens, TokenList::new(self.work.clone()))
     }
 
     pub fn leave_out_if_past_its_memory(&mut self, held: u64) {
@@ -79,8 +88,8 @@ impl Script {
     fn leave_out(&mut self) {
         self.left_out_for_its_memory = true;
         self.tokeniser = Tokeniser::new();
-        self.tokens = TokenList::default();
-        self.text = ScriptText::new();
+        self.tokens = TokenList::new(self.work.clone());
+        self.text = ScriptText::new(self.work.clone());
         self.scopes = Scopes::new();
         self.open_parentheses = 0;
     }
@@ -98,15 +107,19 @@ impl Script {
         if self.left_out_for_its_memory {
             return ScriptEnd::LeftOutForItsMemory;
         }
-        let names = self.scopes.into_names_in_view(self.text.distinct_names());
+        let distinct_names = self.text.distinct_names();
+        let names = self
+            .scopes
+            .into_names_in_view(distinct_names, self.work.clone());
         ScriptEnd::Finished(Box::new(FinishedScript {
-            writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names),
+            writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names, self.work),
             held,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
         }))
     }
 
     pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList, held_beside: u64) {
+        self.work.take(PageStep::ScriptByteTokenised, piece.len());
         let room = self
             .most_held
             .map(|most_held| most_held.saturating_sub(held_beside));
@@ -116,6 +129,7 @@ impl Script {
             scopes,
             current,
             open_parentheses,
+            work,
             ..
         } = self;
         let mut recording = Recording {
@@ -127,6 +141,7 @@ impl Script {
             room,
             lexemes_to_the_next_look: LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY,
             past_its_room: false,
+            work,
         };
         tokeniser.read(piece, &mut |lexeme| {
             recording.record_within_its_room(lexeme);
@@ -147,15 +162,16 @@ impl Script {
             return;
         }
         let mut waiting = VecDeque::with_capacity(TOKENS_OF_AN_UNESCAPE_CALL);
-        let mut folded = TokenList::default();
-        for token in std::mem::take(&mut self.tokens).into_tokens() {
+        let mut folded = TokenList::new(self.work.clone());
+        for token in self.taken_tokens().into_tokens() {
             waiting.push_back(token);
             if waiting.len() < TOKENS_OF_AN_UNESCAPE_CALL {
                 continue;
             }
-            if let Some(unescaped) = unescaped_call(&waiting, &self.text) {
+            if let Some(text) = unescaped_call(&waiting, &self.text) {
                 waiting.clear();
-                folded.push(Token::String(self.text.store(&unescaped)));
+                self.work.take(PageStep::ScriptByteDecoded, text.len());
+                folded.push(Token::String(self.text.store(&text)));
             } else if let Some(first) = waiting.pop_front() {
                 folded.push(first);
             }
@@ -186,11 +202,12 @@ struct Recording<'s> {
     room: Option<u64>,
     lexemes_to_the_next_look: usize,
     past_its_room: bool,
+    work: &'s ViewWork,
 }
 
 impl Recording<'_> {
     fn record_within_its_room(&mut self, lexeme: Lexeme<'_>) {
-        if self.past_its_room {
+        if self.past_its_room || self.work.ran_out() {
             return;
         }
         self.record(lexeme);
@@ -228,7 +245,10 @@ impl Recording<'_> {
                 Token::String(self.text.store(content))
             }
             Lexeme::Integer(value) => Token::Integer(value),
-            Lexeme::Float(value) => Token::Float(value),
+            Lexeme::Float(value) => {
+                self.work.take(PageStep::FloatConverted, 1);
+                Token::Float(value)
+            }
             Lexeme::Keyword(keyword) => Token::Keyword(keyword),
             Lexeme::Operator(operator) => Token::Operator(operator),
             Lexeme::Punctuation(b'}') => {
@@ -362,17 +382,21 @@ impl Recording<'_> {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::*;
     use crate::html::output::{Output, Ready};
     use crate::html::script_writer::Written;
 
     fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
-        let mut reading = Script::new(ScriptBounds {
+        let work = ViewWork::charged_to(WorkMeter::unlimited());
+        let bounds = ScriptBounds {
             decoding_allowance: allowance,
             most_held: None,
-        });
+        };
+        let mut reading = Script::new(bounds, work.clone());
         reading.read(script.as_bytes());
-        let mut output = Output::new();
+        let mut output = Output::new(work);
         let ScriptEnd::Finished(finished) = reading.finish() else {
             return (String::new(), false);
         };

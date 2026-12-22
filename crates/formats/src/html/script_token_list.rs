@@ -2,13 +2,17 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use debar_matching::PageStep;
+
 use crate::html::growing::pushed;
 use crate::html::script_memory::{held_by, widened};
 use crate::html::script_tokeniser::{KEYWORDS, Keyword, OPERATORS, Operator};
 use crate::html::script_tokens::{NameId, ScopeId, TextRef, Token};
+use crate::html::view_work::ViewWork;
 
 const TOKENS_IN_A_BLOCK: usize = 512;
 const TOKENS_LEFT_OPEN: usize = 2;
+const TOKENS_SHIFTED_AT_THE_COST_OF_A_VISIT: usize = 8;
 const TOKENS_OPEN_BEFORE_A_SPLIT: usize = 1024;
 
 const FIRST_OPERATOR: u8 = 0x80;
@@ -169,7 +173,8 @@ impl Decoder<'_> {
 }
 
 impl Block {
-    fn of(tokens: &[Token]) -> Self {
+    fn of(tokens: &[Token], work: &ViewWork) -> Self {
+        work.take(PageStep::ScriptTokenVisited, tokens.len());
         let mut encoder = Encoder {
             encoded: Vec::with_capacity(tokens.len().saturating_mul(4)),
             text_ends_at: 0,
@@ -187,7 +192,8 @@ impl Block {
         usize::try_from(self.count).unwrap_or(usize::MAX)
     }
 
-    fn decoded(&self) -> Vec<Token> {
+    fn decoded(&self, work: &ViewWork) -> Vec<Token> {
+        work.take(PageStep::ScriptTokenVisited, self.len());
         let mut decoder = Decoder {
             encoded: &self.encoded,
             text_ends_at: 0,
@@ -203,7 +209,6 @@ struct LookedAt {
     tokens: Vec<Token>,
 }
 
-#[derive(Default)]
 pub struct TokenList {
     before: Vec<Block>,
     tokens_before: usize,
@@ -213,9 +218,24 @@ pub struct TokenList {
     last: Vec<Token>,
     encoded_bytes: usize,
     looked_at: RefCell<LookedAt>,
+    work: ViewWork,
 }
 
 impl TokenList {
+    pub fn new(work: ViewWork) -> Self {
+        Self {
+            before: Vec::new(),
+            tokens_before: 0,
+            open: Vec::new(),
+            after: VecDeque::new(),
+            tokens_after: 0,
+            last: Vec::new(),
+            encoded_bytes: 0,
+            looked_at: RefCell::default(),
+            work,
+        }
+    }
+
     pub fn most_held_in_order(&self) -> u64 {
         widened(self.encoded_bytes)
             .saturating_add(held_by::<[Block; 3]>(self.before.capacity()))
@@ -231,8 +251,12 @@ impl TokenList {
     }
 
     pub fn push(&mut self, token: Token) {
+        self.work.take(PageStep::ScriptTokenVisited, 1);
         if self.last.len() >= TOKENS_IN_A_BLOCK.saturating_add(TOKENS_LEFT_OPEN) {
-            let block = Block::of(self.last.get(..TOKENS_IN_A_BLOCK).unwrap_or_default());
+            let block = Block::of(
+                self.last.get(..TOKENS_IN_A_BLOCK).unwrap_or_default(),
+                &self.work,
+            );
             self.last.drain(..TOKENS_IN_A_BLOCK);
             self.tokens_after = self.tokens_after.saturating_add(block.len());
             self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
@@ -253,6 +277,10 @@ impl TokenList {
     }
 
     pub fn get(&self, index: usize) -> Option<Token> {
+        self.work.take(PageStep::ScriptTokenVisited, 1);
+        if self.work.ran_out() {
+            return None;
+        }
         let Some(from_the_open) = index.checked_sub(self.tokens_before) else {
             return self.get_before(index);
         };
@@ -286,12 +314,13 @@ impl TokenList {
 
     pub fn into_tokens(self) -> TokensInOrder {
         let mut blocks = VecDeque::from(self.before);
-        blocks.push_back(Block::of(&self.open));
+        blocks.push_back(Block::of(&self.open, &self.work));
         blocks.extend(self.after);
         TokensInOrder {
             blocks,
             decoded: Vec::new().into_iter(),
             last: self.last.into_iter(),
+            work: self.work,
         }
     }
 
@@ -302,9 +331,13 @@ impl TokenList {
     fn get_before(&self, index: usize) -> Option<Token> {
         let mut first = self.tokens_before;
         for block in self.before.iter().rev() {
+            self.work.take(PageStep::ScriptTokenVisited, 1);
             first = first.saturating_sub(block.len());
             if first <= index {
-                return block.decoded().get(index.saturating_sub(first)).copied();
+                return block
+                    .decoded(&self.work)
+                    .get(index.saturating_sub(first))
+                    .copied();
             }
         }
         None
@@ -322,8 +355,9 @@ impl TokenList {
             }
             let block = self.after.get(looked_at.block)?;
             if within < block.len() {
-                looked_at.tokens = block.decoded();
+                looked_at.tokens = block.decoded(&self.work);
             } else {
+                self.work.take(PageStep::ScriptTokenVisited, 1);
                 looked_at.tokens.clear();
                 looked_at.first_token = looked_at.first_token.saturating_add(block.len());
                 looked_at.block = looked_at.block.saturating_add(1);
@@ -332,6 +366,7 @@ impl TokenList {
     }
 
     fn put_before(&mut self, block: Block) {
+        self.work.take(PageStep::ScriptTokenVisited, 1);
         if block.count > 0 {
             self.tokens_before = self.tokens_before.saturating_add(block.len());
             self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
@@ -340,6 +375,7 @@ impl TokenList {
     }
 
     fn put_after(&mut self, block: Block) {
+        self.work.take(PageStep::ScriptTokenVisited, 1);
         if block.count > 0 {
             self.tokens_after = self.tokens_after.saturating_add(block.len());
             self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
@@ -357,7 +393,7 @@ impl TokenList {
     fn open_at(&mut self, index: usize) {
         *self.looked_at.get_mut() = LookedAt::default();
         if index < self.tokens_before {
-            let open = Block::of(&std::mem::take(&mut self.open));
+            let open = Block::of(&std::mem::take(&mut self.open), &self.work);
             self.put_after(open);
             while index < self.tokens_before
                 && let Some(block) = self.before.pop()
@@ -368,13 +404,13 @@ impl TokenList {
             }
         }
         while index > self.end_of_the_open() {
-            let open = Block::of(&std::mem::take(&mut self.open));
+            let open = Block::of(&std::mem::take(&mut self.open), &self.work);
             self.put_before(open);
             match self.taken_from_after() {
                 Some(block) if index >= self.tokens_before.saturating_add(block.len()) => {
                     self.put_before(block);
                 }
-                Some(block) => self.open = block.decoded(),
+                Some(block) => self.open = block.decoded(&self.work),
                 None if self.last.is_empty() => return,
                 None => self.open = std::mem::take(&mut self.last),
             }
@@ -383,7 +419,7 @@ impl TokenList {
 
     fn open_the_next(&mut self) -> bool {
         if let Some(block) = self.taken_from_after() {
-            self.open.extend(block.decoded());
+            self.open.extend(block.decoded(&self.work));
             return true;
         }
         self.open.append(&mut self.last);
@@ -395,6 +431,7 @@ impl TokenList {
         let start = range.start.saturating_sub(self.tokens_before);
         let mut left = range.end.saturating_sub(range.start);
         loop {
+            self.pay_for_shifting_the_open();
             let cut = left.min(self.open.len().saturating_sub(start));
             self.open.drain(start..start.saturating_add(cut));
             left = left.saturating_sub(cut);
@@ -405,17 +442,24 @@ impl TokenList {
         }
     }
 
+    fn pay_for_shifting_the_open(&self) {
+        let shifted = self.open.len() / TOKENS_SHIFTED_AT_THE_COST_OF_A_VISIT;
+        self.work
+            .take(PageStep::ScriptTokenVisited, shifted.saturating_add(1));
+    }
+
     fn insert_at(&mut self, index: usize, tokens: Self) {
         let start = index.saturating_sub(self.tokens_before);
         if tokens.after.is_empty() && self.open.len() < TOKENS_OPEN_BEFORE_A_SPLIT {
+            self.pay_for_shifting_the_open();
             self.open.splice(start..start, tokens.last);
             return;
         }
         let rest = self.open.split_off(start.min(self.open.len()));
-        let open = Block::of(&std::mem::take(&mut self.open));
+        let open = Block::of(&std::mem::take(&mut self.open), &self.work);
         self.put_before(open);
-        self.put_after(Block::of(&rest));
-        self.put_after(Block::of(&tokens.last));
+        self.put_after(Block::of(&rest, &self.work));
+        self.put_after(Block::of(&tokens.last, &self.work));
         for block in tokens.after.into_iter().rev() {
             self.put_after(block);
         }
@@ -426,18 +470,23 @@ pub struct TokensInOrder {
     blocks: VecDeque<Block>,
     decoded: std::vec::IntoIter<Token>,
     last: std::vec::IntoIter<Token>,
+    work: ViewWork,
 }
 
 impl Iterator for TokensInOrder {
     type Item = Token;
 
     fn next(&mut self) -> Option<Token> {
+        self.work.take(PageStep::ScriptTokenVisited, 1);
+        if self.work.ran_out() {
+            return None;
+        }
         loop {
             if let Some(token) = self.decoded.next() {
                 return Some(token);
             }
             match self.blocks.pop_front() {
-                Some(block) => self.decoded = block.decoded().into_iter(),
+                Some(block) => self.decoded = block.decoded(&self.work).into_iter(),
                 None => return self.last.next(),
             }
         }
@@ -446,10 +495,12 @@ impl Iterator for TokensInOrder {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     fn list(tokens: impl IntoIterator<Item = Token>) -> TokenList {
-        let mut list = TokenList::default();
+        let mut list = TokenList::new(ViewWork::charged_to(WorkMeter::unlimited()));
         for token in tokens {
             list.push(token);
         }

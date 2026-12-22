@@ -19,6 +19,7 @@ mod script_tokens;
 mod script_writer;
 mod style_images;
 mod style_text;
+mod view_work;
 
 use std::rc::Rc;
 
@@ -30,7 +31,7 @@ use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
-use crate::html::output::{Output, Ready};
+use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
@@ -499,13 +500,7 @@ fn produce_a_view(
         Normalising::First { .. } => Reread::No,
         Normalising::Again => Reread::Yes,
     };
-    let mut chunks = PageInChunks::new(
-        page.clone(),
-        Output::new(),
-        Output::new(),
-        Output::new(),
-        ScriptsOfThePage::Normalised(script_bounds),
-    );
+    let mut chunks = PageInChunks::new(page.clone(), ScriptsOfThePage::Normalised(script_bounds));
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
@@ -598,14 +593,13 @@ mod tests {
         page
     }
 
+    fn in_chunks(page: Object<'_>) -> PageInChunks<'_> {
+        let scripts = ScriptsOfThePage::Normalised(ScriptBounds::default());
+        PageInChunks::new(page, scripts)
+    }
+
     fn every_view_in_one_pass(page: &Object<'_>) -> [Vec<u8>; 3] {
-        let mut chunks = PageInChunks::new(
-            page.clone(),
-            Output::new(),
-            Output::new(),
-            Output::new(),
-            ScriptsOfThePage::Normalised(ScriptBounds::default()),
-        );
+        let mut chunks = in_chunks(page.clone());
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec())
     }
@@ -645,13 +639,7 @@ mod tests {
     }
 
     fn data_uri_files_of(page: &[u8]) -> Vec<Vec<u8>> {
-        let mut chunks = PageInChunks::new(
-            Object::held(page.to_vec(), WorkMeter::unlimited()),
-            Output::new(),
-            Output::new(),
-            Output::new(),
-            ScriptsOfThePage::Normalised(ScriptBounds::default()),
-        );
+        let mut chunks = in_chunks(Object::held(page.to_vec(), WorkMeter::unlimited()));
         let mut files = vec![Vec::new()];
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
             for bytes in chunks.data_uri_files().written() {
@@ -671,13 +659,7 @@ mod tests {
     }
 
     fn collected_style(page: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
-        let mut chunks = PageInChunks::new(
-            Object::held(page.to_vec(), WorkMeter::unlimited()),
-            Output::new(),
-            Output::new(),
-            Output::new(),
-            ScriptsOfThePage::Normalised(ScriptBounds::default()),
-        );
+        let mut chunks = in_chunks(Object::held(page.to_vec(), WorkMeter::unlimited()));
         let mut style = Vec::new();
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
             style.extend_from_slice(chunks.style_text());
