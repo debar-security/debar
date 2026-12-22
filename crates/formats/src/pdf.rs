@@ -1,6 +1,9 @@
 mod ciphers;
+mod closed_literals;
 mod document;
 mod document_parts;
+#[cfg(test)]
+mod drawn_texts;
 mod encryption;
 mod extraction;
 mod file_key;
@@ -12,10 +15,12 @@ mod object_dictionary;
 mod object_streams;
 mod objects;
 mod page_text;
+mod script_walk;
 mod searchable;
 mod security_handler;
 mod stream_length;
 mod string_values;
+mod token_walk;
 mod tokens;
 mod two_way_search;
 

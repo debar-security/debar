@@ -2,15 +2,14 @@ use std::fmt;
 
 use debar_image::{Category, Digest, HashPurpose, HashedSize, Indicator};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::{IgnoreList, hex_value};
 use crate::name_classes::indicator_named;
-use crate::numbers::{leading_integer, whole_unsigned_decimal};
+use crate::numbers::{leading_number, outside_the_functionality_level, whole_unsigned_decimal};
 
 const FIELD_SEPARATOR: u8 = b':';
 const MOST_FIELDS: usize = 5;
 const ANY_SIZE: &[u8] = b"*";
-const LOWEST_LEVEL_FOR_ANY_SIZE: i64 = 73;
+const LOWEST_LEVEL_FOR_ANY_SIZE: u32 = 73;
 const LARGEST_SIZE_EXCLUSIVE: u64 = 4_294_967_295;
 const NAME_TRAILER: &[u8] = b" (Clam)";
 const COMMENT_MARK: u8 = b'#';
@@ -37,7 +36,6 @@ pub enum MalformedLine {
     HashNotHex,
     HashOfUnknownLength,
     EmptyName,
-    NameNotText,
 }
 
 impl fmt::Display for MalformedLine {
@@ -52,7 +50,6 @@ impl fmt::Display for MalformedLine {
             Self::HashNotHex => "the hash is not hexadecimal",
             Self::HashOfUnknownLength => "the hash is not 32, 40 or 64 hexadecimal digits",
             Self::EmptyName => "the signature name is empty",
-            Self::NameNotText => "the signature name is not UTF-8 text",
         })
     }
 }
@@ -62,6 +59,7 @@ pub enum ReadLine<'a> {
     Comment,
     OutsideFunctionalityLevel,
     Ignored,
+    NameNotText,
     Signature(LineSignature<'a>),
 }
 
@@ -92,11 +90,9 @@ pub fn read_line<'a>(
     if fields.len() > MOST_FIELDS {
         return Err(MalformedLine::TooManyFields);
     }
-    let lowest_level = fields.get(3).map(|field| leading_integer(field));
-    let highest_level = fields.get(4).map(|field| leading_integer(field));
-    if lowest_level.is_some_and(|lowest| FUNCTIONALITY_LEVEL < lowest)
-        || highest_level.is_some_and(|highest| FUNCTIONALITY_LEVEL > highest)
-    {
+    let lowest_level = fields.get(3).map(|field| leading_number(field));
+    let highest_level = fields.get(4).map(|field| leading_number(field));
+    if outside_the_functionality_level(lowest_level, highest_level) {
         return Ok(ReadLine::OutsideFunctionalityLevel);
     }
     let (hash_field, size_field) = match file.field_order {
@@ -116,8 +112,13 @@ pub fn read_line<'a>(
     if name_field.is_empty() {
         return Err(MalformedLine::EmptyName);
     }
-    let name =
-        std::str::from_utf8(without_trailer(name_field)).map_err(|_| MalformedLine::NameNotText)?;
+    let name = match (text_of_name(without_trailer(name_field)), file.purpose) {
+        (NameText::Whole(name), _) | (NameText::Until(name), HashPurpose::WholeObjectTrust) => name,
+        (
+            NameText::Until(_),
+            HashPurpose::WholeObjectDetection | HashPurpose::ExecutableSectionDetection,
+        ) => return Ok(ReadLine::NameNotText),
+    };
     Ok(ReadLine::Signature(LineSignature {
         purpose: file.purpose,
         category: file.category,
@@ -128,7 +129,23 @@ pub fn read_line<'a>(
     }))
 }
 
-fn read_size(field: &[u8], lowest_level: Option<i64>) -> Result<HashedSize, MalformedLine> {
+enum NameText<'a> {
+    Whole(&'a str),
+    Until(&'a str),
+}
+
+fn text_of_name(name: &[u8]) -> NameText<'_> {
+    match std::str::from_utf8(name) {
+        Ok(name) => NameText::Whole(name),
+        Err(error) => NameText::Until(
+            name.get(..error.valid_up_to())
+                .and_then(|text| std::str::from_utf8(text).ok())
+                .unwrap_or_default(),
+        ),
+    }
+}
+
+fn read_size(field: &[u8], lowest_level: Option<u32>) -> Result<HashedSize, MalformedLine> {
     if field == ANY_SIZE {
         return if lowest_level.is_some_and(|lowest| lowest >= LOWEST_LEVEL_FOR_ANY_SIZE) {
             Ok(HashedSize::Any)

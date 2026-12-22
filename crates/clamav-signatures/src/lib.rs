@@ -7,6 +7,7 @@ mod certificate_lines;
 mod container;
 mod container_lines;
 mod database_files;
+mod default_file_types;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
@@ -33,7 +34,7 @@ mod type_names;
 mod url_lines;
 
 pub use account::{
-    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 pub use body_pattern::MalformedBody;
 pub use byte_comparison_subsignatures::MalformedByteComparison;
@@ -41,7 +42,9 @@ pub use certificate_lines::MalformedCertificateLine;
 pub use container::ContainerError;
 pub use container_lines::MalformedContainerLine;
 pub use database_files::{DatabaseError, DatabaseFile, compile, compile_within};
-pub use debar_clamav_update_rules::{DetachedSignatureInvalid, FUNCTIONALITY_LEVEL};
+pub use debar_clamav_update_rules::{
+    DetachedSignatureInvalid, FUNCTIONALITY_LEVEL, NamedAs, named_as,
+};
 pub use engine_switches::MalformedSwitchLine;
 pub use extended_lines::MalformedExtendedLine;
 pub use file_type_lines::MalformedFileTypeLine;

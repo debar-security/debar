@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
@@ -12,12 +13,18 @@ use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Embedding {
+    FragmentOfAMemberAPartScanned,
+    ObjectOfItsOwn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
     TopLevel,
     Part,
     NormalisedPart,
     View,
-    Embedded,
+    Embedded(Embedding),
     Retyped,
 }
 
@@ -25,7 +32,7 @@ impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
-            Self::TopLevel | Self::Embedded | Self::Retyped => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
 }
@@ -56,6 +63,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
+    pub(crate) members_scanned_where_they_start: Vec<u64>,
+    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -108,6 +117,8 @@ impl<'o> Layer<'o> {
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
+            members_scanned_where_they_start: Vec::new(),
+            fragments_of_what_its_parts_scanned: BTreeSet::new(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
@@ -218,6 +229,10 @@ impl<'o> Layers<'o> {
         for popped in &self.popped_producers {
             popped.release_if_still_held();
         }
+    }
+
+    pub(crate) fn current_is_a_fragment(&self) -> bool {
+        self.current().arrival == Arrival::Embedded(Embedding::FragmentOfAMemberAPartScanned)
     }
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {

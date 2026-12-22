@@ -110,7 +110,7 @@ pub struct Sectors<'o> {
     reading_refused: Cell<bool>,
     tables_kept: TablesKept,
     _held_while_streams_wait: Option<ChargedRoom>,
-    a_stream_ended_early: Cell<bool>,
+    a_stream_not_read_whole: Cell<bool>,
 }
 
 impl<'o> Sectors<'o> {
@@ -128,7 +128,7 @@ impl<'o> Sectors<'o> {
             reading_refused: Cell::new(false),
             tables_kept: TablesKept::WhileTheDocumentIsRead,
             _held_while_streams_wait: None,
-            a_stream_ended_early: Cell::new(false),
+            a_stream_not_read_whole: Cell::new(false),
         }
     }
 
@@ -239,12 +239,12 @@ impl<'o> Sectors<'o> {
         self.reading_refused.set(true);
     }
 
-    pub fn note_a_stream_ending_early(&self) {
-        self.a_stream_ended_early.set(true);
+    pub fn note_a_stream_not_read_whole(&self) {
+        self.a_stream_not_read_whole.set(true);
     }
 
-    pub const fn a_stream_ended_early(&self) -> bool {
-        self.a_stream_ended_early.get()
+    pub const fn a_stream_was_not_read_whole(&self) -> bool {
+        self.a_stream_not_read_whole.get()
     }
 
     pub const fn memory(&self) -> &BoundedMemory {

@@ -16,7 +16,7 @@ pub fn packaged_file(
     charged_to: &Object<'_>,
 ) -> Result<PackagedFile, InputError> {
     Ok(
-        match ole1_package::packaged_file(native, 0, Some(charged_to))? {
+        match ole1_package::packaged_file(native, 0, charged_to)? {
             Some(ole1_package::PackagedFile {
                 start,
                 declared_length,

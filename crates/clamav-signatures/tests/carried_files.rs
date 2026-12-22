@@ -10,11 +10,12 @@
 
 use debar_clamav_signatures::{
     Account, DatabaseError, DatabaseFile, LineOutcome, MalformedCertificateLine, MalformedIconLine,
-    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, compile,
+    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, ProgramReadiness, compile,
+    compile_within,
 };
 use debar_image::{
     CertificateTrust, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    RecordedUrlPattern, UrlList, UrlVerdict,
+    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
 };
 
 struct Compiled {
@@ -125,6 +126,77 @@ fn certificate_line(
     levels: &str,
 ) -> String {
     format!("{name};{trusted};{SUBJECT};{serial};{modulus};010001;1;0;0;;comment{levels}\n")
+}
+
+fn html_and_pdf_after(value: &str) -> Result<(bool, bool), DatabaseError> {
+    let line = format!("DOCUMENT:{value}\n");
+    let compiled = compile_files(&[("daily.cfg", line.as_bytes())])?;
+    let image = Image::open(&compiled.image).unwrap();
+    let features = image.engine_features().unwrap().unwrap();
+    Ok((
+        features.contains(EngineFeature::DocumentHtml),
+        features.contains(EngineFeature::DocumentPdf),
+    ))
+}
+
+#[test]
+fn a_switch_value_is_hexadecimal_after_0x_with_spaces_a_sign_or_a_second_0x_before_it() {
+    let neither = Some((false, false));
+    let html_alone = Some((true, false));
+    let both = Some((true, true));
+    for (value, on) in [
+        ("0x0", neither),
+        ("0x1", html_alone),
+        ("0x+1", html_alone),
+        ("0x 1", html_alone),
+        ("0x0x1", html_alone),
+        ("0x+0X1", html_alone),
+        ("0x1z", html_alone),
+        ("0x100000001", html_alone),
+        ("0x-1", both),
+        ("0xffffffffffffffff", both),
+        ("0x10000000000000000", both),
+        ("0x-10000000000000000", both),
+        ("0x100000000", neither),
+        ("0x0x", neither),
+        ("0x0xz", neither),
+        ("0x", None),
+        ("0xz", None),
+        ("0x+", None),
+        ("0x- 1", None),
+        ("0x+-1", None),
+        ("0X1", None),
+        ("1", None),
+        (" 0x1", None),
+    ] {
+        assert_eq!(html_and_pdf_after(value).ok(), on, "{value}");
+    }
+}
+
+#[test]
+fn a_switch_applies_only_when_each_level_it_gives_starts_with_a_digit_and_holds() {
+    let applied = Some((true, false));
+    let left_as_it_was = Some((true, true));
+    for (levels, on) in [
+        ("", applied),
+        (":1", applied),
+        (":1x", applied),
+        (":1:234", applied),
+        ("::1", applied),
+        (":4294967296", applied),
+        (":x", left_as_it_was),
+        (": 1", left_as_it_was),
+        (":+1", left_as_it_was),
+        (":1:x", left_as_it_was),
+        (":235", left_as_it_was),
+        (":1:233", left_as_it_was),
+    ] {
+        assert_eq!(
+            html_and_pdf_after(&format!("0x1{levels}")).ok(),
+            on,
+            "{levels}"
+        );
+    }
 }
 
 #[test]
@@ -733,5 +805,84 @@ fn a_malformed_signature_program_fails_the_compile() {
             program(256, (51, 0), &TRIGGER.replace("51-255", "51-60"), 19).as_bytes()
         )]),
         Err(DatabaseError::ProgramTriggerNotLoaded { .. })
+    ));
+}
+
+#[test]
+fn a_signature_program_runs_whatever_bytes_its_trigger_s_name_holds() {
+    let text = program(256, (51, 0), TRIGGER, 19);
+    let mut text = text.into_bytes();
+    let name_at = text
+        .windows(TRIGGER.len())
+        .position(|bytes| bytes == TRIGGER.as_bytes())
+        .unwrap();
+    text[name_at] = 0xe4;
+
+    let compiled = compile_files(&[("test.cbc", &text)]).unwrap();
+
+    assert!(
+        outcomes(&compiled, "test.cbc")
+            .iter()
+            .all(|outcome| *outcome == LineOutcome::Compiled)
+    );
+    let image = Image::open(&compiled.image).unwrap();
+    let logical = image
+        .logical_group(debar_image::SignatureGroup(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(logical.signature_count(), 1);
+}
+
+fn holds_a_signature(files: &[(&str, &[u8])]) -> bool {
+    holds_a_signature_within(files, ProgramProofBounds::DEFAULT)
+}
+
+fn holds_a_signature_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> bool {
+    let files: Vec<DatabaseFile<'_>> = files
+        .iter()
+        .map(|(name, contents)| DatabaseFile { name, contents })
+        .collect();
+    let mut builder = ImageBuilder::new();
+    compile_within(&files, &mut builder, proof_bounds).unwrap();
+    let image = builder.finish().unwrap();
+    Image::open(&image).unwrap().holds_a_signature().unwrap()
+}
+
+#[test]
+fn a_blocked_certificate_or_a_container_signature_alone_is_a_signature() {
+    let blocked = certificate_line("Own.Blocked", "0", SERIAL_A, "C0FFEE", "");
+    let trusted = certificate_line("Own.Trusted", "1", SERIAL_A, "C0FFEE", "");
+    for (file, contents, holds) in [
+        ("own.crb", blocked.as_bytes(), true),
+        ("own.crb", trusted.as_bytes(), false),
+        (
+            "own.cdb",
+            b"Test.Zip:CL_TYPE_ZIP:*:a.txt:*:*:*:*:*:*\n",
+            true,
+        ),
+    ] {
+        assert_eq!(holds_a_signature(&[(file, contents)]), holds, "{file}");
+    }
+}
+
+#[test]
+fn a_program_is_a_signature_unless_it_is_proven_to_report_nothing() {
+    let block = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let inert = program_of_one_block(256, (51, 0), TRIGGER, 1, &block);
+
+    let compiled = compile_files(&[("own.cbc", inert.as_bytes())]).unwrap();
+
+    assert_eq!(
+        compiled.account.programs[0].readiness,
+        ProgramReadiness::Inert
+    );
+    assert!(!holds_a_signature(&[("own.cbc", inert.as_bytes())]));
+    assert!(holds_a_signature_within(
+        &[("own.cbc", inert.as_bytes())],
+        ProgramProofBounds {
+            known_values: 1,
+            steps_per_instruction: 0,
+            steps_per_database: 0,
+        }
     ));
 }

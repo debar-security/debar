@@ -214,6 +214,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Residence {
+    Held,
+    MadeAgain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewSizeBound {
     NormalisedPage,
     PageWithoutTags,
@@ -223,7 +229,8 @@ pub enum ViewSizeBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartOutcome {
     Scanned,
-    Trusted,
+    TrustedAlone,
+    TrustedWithItsObject,
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
@@ -407,8 +414,45 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
-    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
-        self.reading_beyond_the_reference.as_ref()
+    pub(crate) fn beyond_the_reference(&self) -> Option<Self> {
+        if !self.content_the_reference_passes_over_is_scanned() {
+            return None;
+        }
+        let work = self.work_beyond_the_reference()?;
+        let memory = self.reading_beyond_the_reference.clone()?;
+        Some(Self {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: self.largest_file(),
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: memory.most().unwrap_or(u64::MAX),
+            most_files: None,
+            live_room: None,
+            work,
+            produced_bytes_held: memory.counts().clone(),
+            regenerated_reading: memory,
+            store: self.store_beyond_the_reference,
+            refusals: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn name_what_was_left_out_of(&mut self, beyond: Self) {
+        for reached in beyond.into_refusals() {
+            match reached {
+                Reached::Alerting(limit)
+                | Reached::Silently(limit)
+                | Reached::BeyondTheReference(limit) => {
+                    self.reached_beyond_the_reference(match limit {
+                        Limit::RegeneratedReadingMemory => Limit::ExtraSize,
+                        limit => limit.of_extra_content(),
+                    });
+                }
+                Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
+            }
+        }
     }
 
     #[must_use]
@@ -601,7 +645,35 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub fn room_to_produce(&self) -> u64 {
+    pub fn residence_of(&self, bytes: u64) -> Residence {
+        if bytes <= self.room_to_produce() {
+            Residence::Held
+        } else {
+            Residence::MadeAgain
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn charge_what_can_be_made_again(
+        &self,
+        bytes: u64,
+        left_free_beside: u64,
+    ) -> Option<ChargedRoom> {
+        match self.residence_of(bytes.saturating_add(left_free_beside)) {
+            Residence::Held => self.charge(bytes),
+            Residence::MadeAgain => None,
+        }
+    }
+
+    pub(crate) fn charge_or_name_the_limit(&mut self, bytes: u64) -> Result<ChargedRoom, Limit> {
+        self.charge(bytes).ok_or_else(|| {
+            let limit = Limit::MostProducedBytesHeld;
+            self.reached_silently(limit);
+            limit
+        })
+    }
+
+    fn room_to_produce(&self) -> u64 {
         self.room_free_now()
             .saturating_add(self.store.map_or(0, ByteStore::memory_it_can_give_back))
     }
@@ -621,13 +693,7 @@ impl<'s> ModuleContext<'s> {
         bytes <= self.room_free_now()
     }
 
-    #[must_use]
-    pub fn room_to_produce_a_part(&self) -> u64 {
-        self.room_to_produce()
-            .min(self.room_to_decode().unwrap_or(u64::MAX))
-    }
-
-    pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
+    fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
         self.room_made_for(bytes)
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }

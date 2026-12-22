@@ -1,4 +1,4 @@
-use debar_formats::{ChargedRoom, ObjectWindow};
+use debar_formats::{ChargedRoom, Object, ObjectWindow};
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
@@ -21,9 +21,19 @@ pub(crate) struct EmbeddedObjectFound {
     pub(crate) scanned_as: ObjectKind,
 }
 
+pub(crate) struct LastPart<'o> {
+    pub(crate) searched: PartSearched,
+    pub(crate) scanned_in_it: ScannedInAPart<'o>,
+}
+
 pub(crate) struct PartSearched {
     pub(crate) search: OwnBytesSearch,
     pub(crate) objects_found: Vec<EmbeddedObjectFound>,
+}
+
+pub(crate) struct ScannedInAPart<'o> {
+    pub(crate) members: Vec<u64>,
+    pub(crate) part: Object<'o>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

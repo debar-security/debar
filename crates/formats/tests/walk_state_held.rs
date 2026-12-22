@@ -772,6 +772,41 @@ fn hexadecimal(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn finding_an_objects_scripts_takes_work_in_proportion_to_the_object() -> Outcome {
+    const ROUNDED_BY_AT_MOST_ONE_PART_IN: u64 = 50;
+    for (shape, repeated) in [
+        ("names with no script", "/JavaScript "),
+        ("literal strings that never close", "/JavaScript/JS("),
+        ("hexadecimal strings that never close", "/JavaScript/JS<41 "),
+        ("names on one line of comment", "/JavaScript/JS%"),
+        ("references on one line of comment", "/Contents %"),
+    ] {
+        let work_of = |times: usize| -> Result<u64, Box<dyn std::error::Error>> {
+            let object = repeated.repeat(times);
+            let pdf = format!(
+                "%PDF-1.5\n1 0 obj\n<</S/JavaScript {object}\n1 0 R>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n"
+            );
+            Ok(walked(
+                &PDF_DOCUMENTS,
+                pdf.into_bytes(),
+                &Settings::unbounded(ObjectKind::Pdf),
+            )?
+            .work_spent)
+        };
+        let mut work = work_of(4_000)?;
+        for times in [8_000, 16_000, 32_000] {
+            let doubled = work_of(times)?;
+            assert!(
+                doubled <= 2 * work + work / ROUNDED_BY_AT_MOST_ONE_PART_IN,
+                "{shape}: {doubled} work units for {times}, {work} for half as many"
+            );
+            work = doubled;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_encrypted_pdfs_object_streams_are_deciphered_again_without_a_buffer_of_their_own() -> Outcome
 {
     const LESS_THAN_ANOTHER_BUFFER: usize = 16 * KIBIBYTE;
@@ -1075,6 +1110,25 @@ fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_read
         "{} bytes held at once reading a project of {modules} modules",
         walked.most_held_at_once
     );
+    Ok(())
+}
+
+#[test]
+fn a_vba_projects_dir_stream_takes_no_room_beside_the_records_it_holds() -> Outcome {
+    let modules = 30;
+    let names: Vec<String> = (0..modules)
+        .map(|number| format!("Module{number}"))
+        .collect();
+    let file = vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(modules, 2 * MEBIBYTE)?;
+    let settings = Settings {
+        room_to_produce: u64::try_from(dir_stream_of_modules(&names).len())?,
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+
+    assert!(walked.refusals.is_empty(), "{:?}", walked.refusals);
+    assert!(walked.views > 0);
     Ok(())
 }
 

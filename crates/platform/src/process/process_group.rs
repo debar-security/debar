@@ -148,7 +148,26 @@ pub(super) fn adopt_orphaned_descendants() -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::Result<()> {
+fn end_with_the_parent(parent: u32) -> io::Result<()> {
+    let unused: libc::c_ulong = 0;
+    let signal = libc::c_ulong::from(libc::SIGKILL.unsigned_abs());
+    // SAFETY: PR_SET_PDEATHSIG reads no memory; it only has the kernel send this process
+    // the signal when the thread that started it ends.
+    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal, unused, unused, unused) };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if std::os::unix::process::parent_id() == parent {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(libc::ESRCH))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn bind_every_descendant_to_this_process_and_the_group(
+    command: &mut Command,
+) -> io::Result<()> {
     use std::os::unix::process::CommandExt as _;
 
     use super::no_new_privileges::forbid_new_privileges;
@@ -156,12 +175,14 @@ pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::R
 
     let filter = SystemCallFilter::keeping_every_process_in_its_group()
         .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
+    let parent = std::process::id();
     // SAFETY: the closure runs in the child between fork and exec, where only
-    // async-signal-safe calls are sound; it makes one prctl and one seccomp system call
-    // with a filter built before the fork, allocates nothing, takes no lock and touches no
-    // memory shared with the parent.
+    // async-signal-safe calls are sound; it makes two prctl, one getppid and one seccomp
+    // system call with a number and a filter taken before the fork, allocates nothing,
+    // takes no lock and touches no memory shared with the parent.
     unsafe {
         command.pre_exec(move || {
+            end_with_the_parent(parent)?;
             forbid_new_privileges()?;
             filter.install_on_every_thread_of_this_process()
         })
@@ -170,7 +191,9 @@ pub(super) fn keep_every_descendant_in_the_group(command: &mut Command) -> io::R
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn keep_every_descendant_in_the_group(_command: &mut Command) -> io::Result<()> {
+pub(super) fn bind_every_descendant_to_this_process_and_the_group(
+    _command: &mut Command,
+) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 

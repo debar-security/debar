@@ -23,7 +23,7 @@ pub fn file_packaged_in<'o>(stream: &Object<'o>) -> Result<FileOfAPackage<'o>, I
     if native_size.saturating_add(NATIVE_SIZE_BYTES) > length {
         return cut_short(stream, NATIVE_SIZE_BYTES);
     }
-    let Some(file) = packaged_file(stream, NATIVE_SIZE_BYTES, None)? else {
+    let Some(file) = packaged_file(stream, NATIVE_SIZE_BYTES, stream)? else {
         return Ok(FileOfAPackage {
             bytes: None,
             damaged: says_it_is_a_package(stream, NATIVE_SIZE_BYTES)?,

@@ -19,7 +19,7 @@ pub struct PackagedFile {
 pub fn packaged_file(
     native: &dyn ObjectBytes,
     package_at: u64,
-    charged_to: Option<&Object<'_>>,
+    charged_to: &Object<'_>,
 ) -> Result<Option<PackagedFile>, InputError> {
     let mut reader = Reader {
         native,
@@ -32,16 +32,21 @@ pub fn packaged_file(
     }))
 }
 
-pub fn says_it_is_a_package(native: &dyn ObjectBytes, package_at: u64) -> Result<bool, InputError> {
+pub fn says_it_is_a_package(native: &Object<'_>, package_at: u64) -> Result<bool, InputError> {
     let mut reader = Reader {
         native,
-        charged_to: None,
+        charged_to: native,
         at: package_at,
     };
-    Ok(reader.next_bytes()? == Some(PACKAGE_TYPE)
-        && reader.skip_past_a_name()?
-        && reader.skip_past_a_name()?
-        && matches!(reader.next_bytes()?, Some(FILE_LINKED | FILE_EMBEDDED)))
+    let is_typed_as_a_package = reader.next_bytes()? == Some(PACKAGE_TYPE);
+    if !(reader.skip_past_a_name()? && reader.skip_past_a_name()?) {
+        return Ok(false);
+    }
+    Ok(match reader.next_bytes()? {
+        Some(FILE_EMBEDDED) => true,
+        Some(FILE_LINKED) => is_typed_as_a_package,
+        Some(_) | None => false,
+    })
 }
 
 pub fn whole_blocks_of(bytes: u64) -> u64 {
@@ -53,7 +58,7 @@ pub fn whole_blocks_of(bytes: u64) -> u64 {
 
 struct Reader<'n, 'o> {
     native: &'n dyn ObjectBytes,
-    charged_to: Option<&'n Object<'o>>,
+    charged_to: &'n Object<'o>,
     at: u64,
 }
 
@@ -80,9 +85,7 @@ impl Reader<'_, '_> {
             let Some(into) = chunk.get_mut(..now) else {
                 return Ok(false);
             };
-            if let Some(charged_to) = self.charged_to {
-                charged_to.charge_decoded(now)?;
-            }
+            self.charged_to.charge_decoded(now)?;
             self.native.read_at(self.at, into)?;
             if let Some(end) = into.iter().position(|&byte| byte == 0) {
                 self.at = self
