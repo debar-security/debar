@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T08:20:33Z",
+ "generatedAt": "2026-12-22T08:33:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -843,7 +843,7 @@
     "open": 23,
     "closed14d": 2,
     "active": 3,
-    "waiting": 7
+    "waiting": 8
    },
    "measurement": null,
    "issues": [
@@ -862,7 +862,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -883,7 +883,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -984,7 +984,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "none"
       }
@@ -1048,8 +1048,11 @@
      "url": "https://github.com/debar-security/debar/issues/775",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "feat/775-large-text-and-pages-matched-whole",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1099,12 +1102,20 @@
      "url": "https://github.com/debar-security/debar/issues/789",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/789-disk-images-marked-past-the-first-bytes",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 798,
+      "title": "Name every disk image and whole-file volume as not opened, wherever its mark lies",
+      "url": "https://github.com/debar-security/debar/pull/798",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 793,
@@ -1156,7 +1167,7 @@
      "title": "Scan every part of a mail message, or report it as not wholly scanned",
      "url": "https://github.com/debar-security/debar/pull/776",
      "draft": false,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pass",
       "review": "pending",
