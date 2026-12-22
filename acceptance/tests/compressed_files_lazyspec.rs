@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[path = "builders/lzma_symbols.rs"]
@@ -183,7 +183,7 @@ fn pre_filters() -> Vec<PreFilter> {
     ]
 }
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -527,6 +527,7 @@ fn xz_referring_back_beyond_64_mebibytes(filter: Option<&PreFilter>) -> (Vec<u8>
 
 fn matched_content(image: &Path, input: &Path, settings: &[&str]) -> Vec<Value> {
     let output = run(Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
         .arg("matched-content")
         .arg("--image")
         .arg(image)

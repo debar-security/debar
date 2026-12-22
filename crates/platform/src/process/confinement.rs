@@ -1,6 +1,4 @@
-#[cfg(not(target_os = "linux"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
@@ -51,18 +49,18 @@ pub enum InheritedDescriptors {
 }
 
 static LATEST_CONFINEMENT_WHOLE: AtomicBool = AtomicBool::new(false);
-static ANY_RESTRICTION_INSTALLED: AtomicBool = AtomicBool::new(false);
+static MAKING_DIRECTORIES_REFUSED: AtomicBool = AtomicBool::new(false);
 
 #[must_use]
-pub(crate) fn any_restriction_installed() -> bool {
-    ANY_RESTRICTION_INSTALLED.load(Ordering::SeqCst)
+pub(crate) fn making_directories_refused() -> bool {
+    MAKING_DIRECTORIES_REFUSED.load(Ordering::SeqCst)
 }
 
-fn restriction_installed() {
-    ANY_RESTRICTION_INSTALLED.store(true, Ordering::SeqCst);
+fn a_filter_refusing_to_make_directories_installed() {
+    MAKING_DIRECTORIES_REFUSED.store(true, Ordering::SeqCst);
 }
 
-const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd/", "/proc/self/fd/"];
+const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd", "/proc/self/fd"];
 
 pub fn close_the_inherited_descriptors(
     named: &[PathBuf],
@@ -71,14 +69,29 @@ pub fn close_the_inherited_descriptors(
     Ok(inherited_closing::closed_or_started_again(&kept))
 }
 
+fn descriptor_named_by(path: &Path) -> Option<libc::c_uint> {
+    let folder = path.parent()?;
+    if !DESCRIPTOR_FOLDERS
+        .iter()
+        .any(|descriptors| folder == Path::new(descriptors))
+    {
+        return None;
+    }
+    let number = path.file_name()?.to_str()?;
+    let as_the_system_writes_it = !number.is_empty()
+        && number.bytes().all(|digit| digit.is_ascii_digit())
+        && (number == "0" || !number.starts_with('0'));
+    if as_the_system_writes_it {
+        number.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn descriptors_named(named: &[PathBuf]) -> Result<Vec<libc::c_uint>, ProcessError> {
     let mut kept = Vec::new();
     for path in named {
-        let Some(descriptor) = path.to_str().and_then(|text| {
-            DESCRIPTOR_FOLDERS
-                .iter()
-                .find_map(|folder| text.strip_prefix(folder)?.parse::<libc::c_uint>().ok())
-        }) else {
+        let Some(descriptor) = descriptor_named_by(path) else {
             continue;
         };
         match inherited_closing::readable_regular_file(descriptor) {
@@ -101,11 +114,11 @@ fn left_open(step: &str, reason: &std::io::Error) -> InheritedDescriptors {
 #[cfg(target_os = "linux")]
 mod inherited_closing {
     use std::ffi::{OsStr, OsString};
-    use std::io;
-    use std::os::unix::ffi::OsStrExt as _;
+    use std::fs::File;
+    use std::io::{self, Seek as _, SeekFrom};
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use super::super::inherited_descriptors::mark_close_on_start_all_but;
     use super::{InheritedDescriptors, OnlyTheStandardStreams, left_open};
@@ -119,9 +132,11 @@ mod inherited_closing {
     const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
     const OPEN_FOR: libc::c_int = libc::O_ACCMODE;
     const OPEN_FOR_READING_ONLY: libc::c_int = libc::O_RDONLY;
+    const OPEN_FOR_READING_AND_WRITING: libc::c_int = libc::O_RDWR;
     const CLOSED_ON_START: libc::c_int = libc::O_CLOEXEC;
     const ONLY_A_PLACE: libc::c_int = libc::O_PATH;
-    const STARTED_AGAIN: &[u8] = b" (started again without inherited descriptors)";
+    const STANDARD_INPUT: libc::c_uint = 0;
+    const STARTED_AGAIN: &str = "DEBAR_STARTED_AGAIN_WITHOUT_INHERITED_DESCRIPTORS";
 
     pub(super) fn closed_or_started_again(kept: &[libc::c_uint]) -> InheritedDescriptors {
         let open = match open_descriptors() {
@@ -134,7 +149,13 @@ mod inherited_closing {
                 *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS && !kept.contains(descriptor)
             })
             .collect();
-        if others.is_empty() {
+        let input_reopened = match standard_input_for_reading_only() {
+            Ok(reopened) => reopened,
+            Err(reason) => {
+                return left_open("reopen standard input for reading only", &reason);
+            }
+        };
+        if others.is_empty() && input_reopened.is_none() {
             return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
         }
         match this_program_is_the_one_running() {
@@ -149,20 +170,21 @@ mod inherited_closing {
             }
             Err(reason) => return left_open("tell which program is running", &reason),
         }
-        let mut arguments = std::env::args_os();
-        let name = arguments
-            .next()
-            .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
-        if name.as_bytes().ends_with(STARTED_AGAIN) {
-            return left_open(
-                "close the descriptors open at start",
-                &io::Error::other(format!(
+        if started_again_already() {
+            let found_again = if others.is_empty() {
+                "standard input is open for writing again after starting once with it given for reading only".to_owned()
+            } else {
+                format!(
                     "{} open again after starting once without them, so something opens them at every start",
                     descriptor_list(&others)
-                )),
+                )
+            };
+            return left_open(
+                "close the descriptors open at start",
+                &io::Error::other(found_again),
             );
         }
-        let mut inherited = false;
+        let mut inherited = input_reopened.is_some();
         for descriptor in &others {
             match flags_of(*descriptor) {
                 Ok(flags) => inherited |= flags & CLOSED_ON_START == 0,
@@ -193,13 +215,52 @@ mod inherited_closing {
                 Err(reason) => return left_open("read a descriptor's flags", &reason),
             }
         }
-        let mut marked = name;
-        marked.push(OsStr::from_bytes(STARTED_AGAIN));
-        let failed = Command::new(THIS_PROGRAM)
-            .arg0(marked)
+        let mut arguments = std::env::args_os();
+        let name = arguments
+            .next()
+            .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
+        let mut again = Command::new(THIS_PROGRAM);
+        again
+            .arg0(name)
             .args(arguments)
-            .exec();
+            .env(STARTED_AGAIN, std::process::id().to_string());
+        if let Some(input) = input_reopened {
+            again.stdin(input);
+        }
+        let failed = again.exec();
         left_open("start this program again without them", &failed)
+    }
+
+    fn started_again_already() -> bool {
+        std::env::var_os(STARTED_AGAIN)
+            .is_some_and(|process| process == OsStr::new(&std::process::id().to_string()))
+    }
+
+    fn standard_input_for_reading_only() -> io::Result<Option<Stdio>> {
+        let named = PathBuf::from(THIS_PROCESS_DESCRIPTORS).join(STANDARD_INPUT.to_string());
+        if std::fs::symlink_metadata(&named).is_err() {
+            return Ok(None);
+        }
+        let Ok(found) = std::fs::metadata(&named) else {
+            return Ok(None);
+        };
+        if !found.is_file() {
+            return Ok(None);
+        }
+        match flags_of(STANDARD_INPUT)? & OPEN_FOR {
+            OPEN_FOR_READING_ONLY => Ok(None),
+            OPEN_FOR_READING_AND_WRITING => {
+                let position = position_of(STANDARD_INPUT)?;
+                let mut reopened = File::open(&named).map_err(|reason| {
+                    io::Error::other(format!(
+                        "it is a file opened for reading and writing, and opening that file for reading only failed: {reason}"
+                    ))
+                })?;
+                reopened.seek(SeekFrom::Start(position))?;
+                Ok(Some(Stdio::from(reopened)))
+            }
+            _ => Ok(Some(Stdio::null())),
+        }
     }
 
     fn descriptor_list(descriptors: &[libc::c_uint]) -> String {
@@ -317,6 +378,18 @@ mod inherited_closing {
             .and_then(|flags| libc::c_int::from_str_radix(flags.trim(), 8).ok())
             .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no flags")))
     }
+
+    fn position_of(descriptor: libc::c_uint) -> io::Result<u64> {
+        let described = std::fs::read_to_string(
+            PathBuf::from(THIS_PROCESS_DESCRIPTOR_FLAGS).join(descriptor.to_string()),
+        )?;
+        described
+            .lines()
+            .find_map(|line| line.strip_prefix("pos:"))
+            .and_then(|position| position.trim().parse().ok())
+            .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no position")))
+    }
+
     #[cfg(test)]
     mod tests {
         #![allow(clippy::unwrap_used)]
@@ -452,8 +525,8 @@ mod on_linux {
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
     use super::{
-        Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused, recorded,
-        restriction_installed, with_the_descriptors,
+        Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused,
+        a_filter_refusing_to_make_directories_installed, recorded, with_the_descriptors,
     };
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
@@ -567,7 +640,7 @@ mod on_linux {
             ruleset
                 .restrict_this_process()
                 .map_err(failed("apply the filesystem rules"))?;
-            restriction_installed();
+            a_filter_refusing_to_make_directories_installed();
             Some(version)
         } else {
             missing.push(MissingFilter::FilesystemRules);
@@ -575,7 +648,7 @@ mod on_linux {
         };
         match filter {
             Some(filter) => match filter.install_on_every_thread_of_this_process() {
-                Ok(()) => restriction_installed(),
+                Ok(()) => a_filter_refusing_to_make_directories_installed(),
                 Err(reason)
                     if matches!(reason.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) =>
                 {
@@ -645,5 +718,45 @@ fn nothing_to_confine_with() -> Confinement {
             MissingFilter::FilesystemRules,
             MissingFilter::SystemCallFilter,
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::descriptor_named_by;
+
+    #[test]
+    fn a_descriptor_path_names_its_descriptor_however_its_slashes_are_written() {
+        for named in [
+            "/dev/fd/7",
+            "/dev/fd//7",
+            "/dev//fd/7",
+            "//dev/fd/7",
+            "/dev/fd/./7",
+            "/proc/self/fd/7",
+            "/proc/self/fd//7",
+        ] {
+            assert_eq!(descriptor_named_by(Path::new(named)), Some(7), "{named}");
+        }
+        assert_eq!(descriptor_named_by(Path::new("/dev/fd/0")), Some(0));
+        for not_a_descriptor in [
+            "/dev/fd",
+            "/dev/fd/",
+            "/dev/fd/07",
+            "/dev/fd/+7",
+            "/dev/fd/seven",
+            "/dev/fd/../fd/7",
+            "/dev/fdx/7",
+            "dev/fd/7",
+            "/tmp/dev/fd/7",
+        ] {
+            assert_eq!(
+                descriptor_named_by(Path::new(not_a_descriptor)),
+                None,
+                "{not_a_descriptor}"
+            );
+        }
     }
 }

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::seven_zip_archive::{
@@ -35,7 +35,10 @@ const INVALID_LZMA2_CONTROL: u8 = 0x03;
 const TWO_GIBIBYTE_MODEL: u32 = 1 << 31;
 const MODEL_OVER_THE_DEFAULT_DECODER_LIMIT: u32 = 128 << 20;
 
-fn databases(test: &str, container_signatures: &str) -> Outcome<(PathBuf, CompiledImage)> {
+fn databases(
+    test: &str,
+    container_signatures: &str,
+) -> Outcome<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;

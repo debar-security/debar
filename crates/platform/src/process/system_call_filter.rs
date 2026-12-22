@@ -27,6 +27,13 @@ const STARTING_A_THREAD: u32 = 0x0001_0000;
 const TRUNCATING: u32 = 0o1000;
 const CREATING: u32 = 0o100;
 const CREATING_ONLY_ANEW: u32 = 0o200;
+const DESCRIPTOR_COMMANDS_A_SCAN_USES: [libc::c_int; 5] = [
+    libc::F_DUPFD,
+    libc::F_DUPFD_CLOEXEC,
+    libc::F_GETFD,
+    libc::F_SETFD,
+    libc::F_GETFL,
+];
 
 #[cfg(target_arch = "x86_64")]
 const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
@@ -60,7 +67,6 @@ enum Need {
     Signals,
     Time,
     Identity,
-    Locking,
     MakingAndRemoving,
 }
 
@@ -72,6 +78,7 @@ enum Only {
     WithinThisProcess,
     StartingAThread,
     WithoutTruncatingOrReplacing,
+    OnItsOwnDescriptor,
 }
 
 const NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
@@ -106,7 +113,7 @@ const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
-const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
+const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 52] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -127,7 +134,7 @@ const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
         Need::Opening,
         Only::WithoutTruncatingOrReplacing,
     ),
-    (libc::SYS_fcntl, Need::Opening, Only::Always),
+    (libc::SYS_fcntl, Need::Opening, Only::OnItsOwnDescriptor),
     (libc::SYS_close, Need::Closing, Only::Always),
     (libc::SYS_statx, Need::Inspecting, Only::Always),
     (libc::SYS_fstat, Need::Inspecting, Only::Always),
@@ -137,7 +144,6 @@ const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
     (libc::SYS_fsync, Need::Syncing, Only::Always),
     (libc::SYS_fdatasync, Need::Syncing, Only::Always),
     (libc::SYS_unlinkat, Need::MakingAndRemoving, Only::Always),
-    (libc::SYS_flock, Need::Locking, Only::Always),
     (libc::SYS_clone, Need::Threads, Only::StartingAThread),
     (libc::SYS_set_robust_list, Need::Threads, Only::Always),
     (libc::SYS_rseq, Need::Threads, Only::Always),
@@ -308,6 +314,7 @@ enum Target {
     CheckingTheProcessAlone,
     CheckingTheThread,
     CheckingTheCreation,
+    CheckingTheDescriptorCommand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -317,6 +324,7 @@ struct Checks {
     the_process_alone: Option<usize>,
     the_thread: Option<usize>,
     the_creation: Option<usize>,
+    descriptor_command: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +376,7 @@ impl Program {
                 Target::CheckingTheProcessAlone => checks.the_process_alone?,
                 Target::CheckingTheThread => checks.the_thread?,
                 Target::CheckingTheCreation => checks.the_creation?,
+                Target::CheckingTheDescriptorCommand => checks.descriptor_command?,
             };
             let distance = u8::try_from(to.checked_sub(at.checked_add(1)?)?).ok()?;
             let instruction = self.instructions.get_mut(at)?;
@@ -420,6 +429,7 @@ fn allowing_only(
             Only::WithinThisProcess => Target::CheckingTheProcessAlone,
             Only::StartingAThread => Target::CheckingTheThread,
             Only::WithoutTruncatingOrReplacing => Target::CheckingTheCreation,
+            Only::OnItsOwnDescriptor => Target::CheckingTheDescriptorCommand,
         };
         program.jump_to(JUMP_IF_EQUAL, *number, target, Branch::IfTrue);
     }
@@ -463,12 +473,24 @@ fn allowing_only(
         Branch::IfTrue,
     );
     program.push(give(REFUSE_AS_NOT_PERMITTED));
+    let descriptor_command_at = program.here();
+    program.push(load(SECOND_ARGUMENT_LOW_WORD_OFFSET));
+    for command in DESCRIPTOR_COMMANDS_A_SCAN_USES {
+        program.jump_to(
+            JUMP_IF_EQUAL,
+            u32::try_from(command).ok()?,
+            Target::Allow,
+            Branch::IfTrue,
+        );
+    }
+    program.push(give(REFUSE_AS_NOT_PERMITTED));
     program.ending_with_the_verdicts(Checks {
         opening: Some(opening_at),
         the_process: Some(the_process_at),
         the_process_alone: Some(the_process_alone_at),
         the_thread: Some(the_thread_at),
         the_creation: Some(the_creation_at),
+        descriptor_command: Some(descriptor_command_at),
     })
 }
 
@@ -542,6 +564,8 @@ mod tests {
     const READ: u32 = 0;
     const OPEN: u32 = 257;
     const SIGNAL_A_THREAD: u32 = 234;
+    const LOCK_EXCLUSIVELY: u32 = 2;
+    const LOCK_SHARED_WITHOUT_WAITING: u32 = 1 | 4;
     const NEEDED: [(u32, Only); 3] = [
         (READ, Only::Always),
         (OPEN, Only::WithoutCreatingOrTruncating),
@@ -739,6 +763,8 @@ mod tests {
         }
     }
 
+    const SIGNALLING_AN_OWNER_THREAD: u32 = 15;
+    const CHOOSING_THE_OWNER_S_SIGNAL: u32 = 10;
     const CLONE: u32 = 220;
     const CLONE3: u32 = 435;
     const STARTING_A_PROCESS: u32 = 0x11;
@@ -834,6 +860,8 @@ mod tests {
             (number(libc::SYS_truncate), [0, 0, 0]),
             (number(libc::SYS_ftruncate), [0, 0, 0]),
             (number(libc::SYS_fallocate), [0, 0, 0]),
+            (number(libc::SYS_flock), [3, LOCK_EXCLUSIVELY, 0]),
+            (number(libc::SYS_flock), [3, LOCK_SHARED_WITHOUT_WAITING, 0]),
             (number(libc::SYS_mkdirat), [0, 0, 0]),
             (number(libc::SYS_renameat2), [0, 0, 0]),
             (number(libc::SYS_linkat), [0, 0, 0]),
@@ -850,7 +878,7 @@ mod tests {
             assert_eq!(
                 verdict_with(&program, architecture.audit_code, call, arguments),
                 REFUSE_AS_NOT_PERMITTED,
-                "{call}"
+                "{call}: {arguments:?}"
             );
         }
         assert_eq!(
@@ -874,7 +902,87 @@ mod tests {
             assert_eq!(
                 verdict_with(&program, architecture.audit_code, call, arguments),
                 ALLOW,
-                "{call}"
+                "{call}: {arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn this_machine_s_scan_filter_lets_a_descriptor_command_reach_only_that_descriptor() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let this_process = std::process::id();
+        let program = installed(&SystemCallFilter::confining_a_scan(this_process).unwrap());
+        let another_process = this_process + 1;
+        let command = |command: libc::c_int| u32::try_from(command).unwrap();
+        let controlling = |arguments| {
+            verdict_with(
+                &program,
+                architecture.audit_code,
+                u32::try_from(libc::SYS_fcntl).unwrap(),
+                arguments,
+            )
+        };
+        let reaching_beyond_its_descriptor = [
+            [1, command(libc::F_SETOWN), another_process],
+            [1, SIGNALLING_AN_OWNER_THREAD, 0],
+            [1, CHOOSING_THE_OWNER_S_SIGNAL, 9],
+            [1, command(libc::F_SETFL), command(libc::O_ASYNC)],
+            [3, command(libc::F_SETLEASE), command(libc::F_RDLCK)],
+            [3, command(libc::F_NOTIFY), 0],
+            [3, command(libc::F_SETLK), 0],
+            [3, command(libc::F_SETLKW), 0],
+            [3, command(libc::F_OFD_SETLK), 0],
+            [3, command(libc::F_OFD_SETLKW), 0],
+            [1, command(libc::F_SETPIPE_SZ), 1 << 20],
+            [3, command(libc::F_ADD_SEALS), 0],
+        ];
+        for arguments in reaching_beyond_its_descriptor {
+            assert_eq!(
+                controlling(arguments),
+                REFUSE_AS_NOT_PERMITTED,
+                "{arguments:?}"
+            );
+        }
+        for allowed in [
+            libc::F_DUPFD,
+            libc::F_DUPFD_CLOEXEC,
+            libc::F_GETFD,
+            libc::F_SETFD,
+            libc::F_GETFL,
+        ] {
+            assert_eq!(controlling([3, command(allowed), 3]), ALLOW, "{allowed}");
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn this_machine_s_scan_filter_refuses_every_descriptor_command_but_the_five_a_scan_uses() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program = installed(&SystemCallFilter::confining_a_scan(std::process::id()).unwrap());
+        let used: Vec<u32> = DESCRIPTOR_COMMANDS_A_SCAN_USES
+            .iter()
+            .map(|command| u32::try_from(*command).unwrap())
+            .collect();
+        let fcntl = u32::try_from(libc::SYS_fcntl).unwrap();
+        let every_command = (0..=1100_u32).flat_map(|command| {
+            [
+                command,
+                command | 0x8000_0000,
+                command | 0x0001_0000,
+                command | 0x0400_0000,
+            ]
+        });
+        for command in every_command.chain([u32::MAX]) {
+            let expected = if used.contains(&command) {
+                ALLOW
+            } else {
+                REFUSE_AS_NOT_PERMITTED
+            };
+            assert_eq!(
+                verdict_with(&program, architecture.audit_code, fcntl, [3, command, 0]),
+                expected,
+                "{command:#x}"
             );
         }
     }
@@ -994,6 +1102,35 @@ mod tests {
                 verdict(&program, architecture.audit_code, refused),
                 REFUSE_AS_NOT_PERMITTED,
                 "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn only_the_confining_filters_refuse_making_a_directory() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let making_a_directory = u32::try_from(libc::SYS_mkdirat).unwrap();
+        let this_process = std::process::id();
+        for confining in [
+            SystemCallFilter::confining_a_scan(this_process),
+            SystemCallFilter::confining_a_compile(this_process),
+        ] {
+            let program = installed(&confining.unwrap());
+            assert_eq!(
+                verdict(&program, architecture.audit_code, making_a_directory),
+                REFUSE_AS_NOT_PERMITTED
+            );
+        }
+        for not_confining in [
+            SystemCallFilter::refusing_the_system_call_filter(),
+            SystemCallFilter::hiding_the_confinement_filters(),
+            SystemCallFilter::keeping_every_process_in_its_group(),
+        ] {
+            let program = installed(&not_confining.unwrap());
+            assert_eq!(
+                verdict(&program, architecture.audit_code, making_a_directory),
+                ALLOW
             );
         }
     }

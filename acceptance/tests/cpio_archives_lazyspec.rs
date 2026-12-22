@@ -8,7 +8,7 @@
 #[path = "builders/cpio_archive.rs"]
 mod cpio_archive;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -32,7 +32,10 @@ Test.Inner:0:*:494e4e4552424f445954455854
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const SYMBOLIC_LINK: u32 = 0o120_777;
 
-fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    container_signatures: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

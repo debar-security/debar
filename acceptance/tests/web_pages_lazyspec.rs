@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::{
@@ -26,7 +26,11 @@ fn signature(name: &str, target: u8, offset: &str, bytes: &[u8]) -> String {
     format!("{name}:{target}:{offset}:{}\n", lowercase_hex(bytes))
 }
 
-fn databases(test: &str, file_types: &str, files: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    file_types: &str,
+    files: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -42,7 +46,7 @@ fn pattern_databases(
     test: &str,
     file_types: &str,
     signatures: &[String],
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases(test, file_types, &[("local.ndb", signatures.concat())])
 }
 
@@ -158,6 +162,44 @@ fn the_page_without_tags_holds_the_pages_text_and_its_links() {
         ["Test.WithoutTagsHash.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn a_link_in_a_tag_closed_by_the_last_byte_of_the_page_is_not_written_to_the_page_without_tags() {
+    const REQUIREMENT: &str = "The Page Without Tags Holds The Page's Text And Its Links";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-link-at-the-end",
+        TYPED_FROM_FIRST_BYTES,
+        &[signature("Test.Link", 3, "*", b"link.gif ")],
+    );
+    for (ending, written) in [
+        (&b"<a href=link.gif>"[..], false),
+        (b"<img src=link.gif>", false),
+        (b"<script src=link.gif>", false),
+        (b"<a href=link.gif>\n", true),
+        (b"<a href=link.gif>\n \t", true),
+        (b"<img src=link.gif> \r\n", true),
+        (b"<a href=link.gif>x", true),
+        (b"<a href=link.gif> x", true),
+        (b"<img src=link.gif>x", true),
+        (b"<img src=link.gif></html>", true),
+    ] {
+        let mut page = b"<html>text ".to_vec();
+        page.extend_from_slice(ending);
+
+        let scanned = top_level(&directory, &compiled.image, EVERY_MATCH, &page);
+
+        assert_eq!(
+            detections(&scanned),
+            if written {
+                vec!["Test.Link.UNOFFICIAL".to_owned()]
+            } else {
+                Vec::new()
+            },
+            "{REQUIREMENT}: a page ending {}",
+            String::from_utf8_lossy(ending)
+        );
+    }
 }
 
 #[test]

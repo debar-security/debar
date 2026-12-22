@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use debar_platform::spill::{PAGE_BYTES, PageInChunk, Seal};
 
@@ -6,7 +6,7 @@ type PageKey = (Seal, PageInChunk);
 
 pub struct OpenPages {
     pages: Vec<OpenPage>,
-    where_open: HashMap<PageKey, usize>,
+    where_open: BTreeMap<PageKey, usize>,
     most_recent: Option<usize>,
     least_recent: Option<usize>,
     most_kept: usize,
@@ -23,7 +23,7 @@ impl OpenPages {
     pub fn keeping(most_kept: usize) -> Self {
         Self {
             pages: Vec::new(),
-            where_open: HashMap::new(),
+            where_open: BTreeMap::new(),
             most_recent: None,
             least_recent: None,
             most_kept,
@@ -148,20 +148,27 @@ mod tests {
     use super::{OpenPage, PageKey};
 
     use crate::peak_memory::BOOKKEEPING_BYTES_PER_OPEN_PAGE as BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED;
-    const HASH_MAP_BUCKETS_PER_ENTRY_AT_MOST: u64 = 3;
-    const HASH_MAP_CONTROL_BYTES_PER_BUCKET: u64 = 1;
-    const ALLOCATOR_OVERHEAD_OF_A_PAGE_AT_MOST: u64 = 32;
+    const ORDERED_MAP_ENTRIES_PER_NODE_AT_MOST: u64 = 11;
+    const ORDERED_MAP_EDGES_PER_NODE_AT_MOST: u64 = 12;
+    const ORDERED_MAP_NODE_HEADER_BYTES_AT_MOST: u64 = 16;
+    const ORDERED_MAP_ENTRIES_PER_NODE_SHARE_AT_LEAST: u64 = 4;
+    const ALLOCATOR_OVERHEAD_OF_AN_ALLOCATION_AT_MOST: u64 = 32;
 
     fn widened(bytes: usize) -> u64 {
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     #[test]
-    fn the_stated_bookkeeping_covers_a_page_entry_its_map_buckets_and_its_allocation() {
-        let map_buckets = HASH_MAP_BUCKETS_PER_ENTRY_AT_MOST
-            * (widened(size_of::<(PageKey, usize)>()) + HASH_MAP_CONTROL_BYTES_PER_BUCKET);
-        let needed =
-            widened(size_of::<OpenPage>()) + map_buckets + ALLOCATOR_OVERHEAD_OF_A_PAGE_AT_MOST;
+    fn the_stated_bookkeeping_covers_a_page_entry_its_map_nodes_and_its_allocation() {
+        let map_node = ORDERED_MAP_ENTRIES_PER_NODE_AT_MOST
+            * widened(size_of::<(PageKey, usize)>())
+            + ORDERED_MAP_EDGES_PER_NODE_AT_MOST * widened(size_of::<usize>())
+            + ORDERED_MAP_NODE_HEADER_BYTES_AT_MOST
+            + ALLOCATOR_OVERHEAD_OF_AN_ALLOCATION_AT_MOST;
+        let map_share = map_node.div_ceil(ORDERED_MAP_ENTRIES_PER_NODE_SHARE_AT_LEAST);
+        let needed = widened(size_of::<OpenPage>())
+            + map_share
+            + ALLOCATOR_OVERHEAD_OF_AN_ALLOCATION_AT_MOST;
         assert!(
             needed <= BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED,
             "{needed} bytes of bookkeeping per open page, more than the {BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED} stated"
