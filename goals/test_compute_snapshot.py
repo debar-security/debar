@@ -67,12 +67,12 @@ class ScanSpeed(unittest.TestCase):
             (root / "acceptance" / "src").mkdir(parents=True)
             (root / "acceptance" / "src" / "scan_speed.rs").write_text((ROOT / snapshot.SPEED_CALIBRATIONS).read_text())
             records = json.loads((ROOT / snapshot.SPEED_RECORDS).read_text())
-            records["x86_64"]["html"] *= 4
+            records["x86_64"]["html"] *= 1000
             (root / snapshot.SPEED_RECORDS).write_text(json.dumps(records))
             measured = snapshot.measure_scan_speed(root)
         self.assertFalse(measured["met"])
         self.assertEqual((measured["weakest"]["kind"], measured["weakest"]["architecture"]), ("html", "x86_64"))
-        self.assertGreater(measured["shortfallPercent"], 70)
+        self.assertGreater(measured["shortfallPercent"], 90)
 
     def test_a_recorded_kind_without_a_calibration_fails_loudly(self):
         with tempfile.TemporaryDirectory() as directory:
