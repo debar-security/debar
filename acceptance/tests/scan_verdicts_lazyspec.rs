@@ -29,7 +29,10 @@ Heuristics.Test.Unwanted:0:*:554e57414e544544424f4459
 Heuristics.Test.LaterUnwanted:0:*:4c41544552554e57414e544544
 ";
 
-fn loose_databases(test: &str, files: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn loose_databases(
+    test: &str,
+    files: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

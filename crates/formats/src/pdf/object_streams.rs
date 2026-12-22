@@ -4,6 +4,8 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::auxiliary_content::AuxiliaryKept;
+use crate::charged_list::ChargedList;
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::kept_window::KeptWindow;
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
@@ -14,7 +16,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::LengthValueWalk;
 mod decoded_again;
 
-pub use decoded_again::DecodedAgain;
+pub use decoded_again::{DecodedAgain, READING_THROUGH_EVERY_FILTER_HELD_BYTES};
 
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
@@ -60,10 +62,18 @@ fn widened(value: i32) -> u64 {
     u64::from_le_bytes(i64::from(value).to_le_bytes())
 }
 
-#[derive(Default)]
 pub struct ObjectStreams<'o> {
-    streams: Vec<StreamText<'o>>,
+    streams: ChargedList<StreamText<'o>>,
+    held_beside_the_streams: GrowingRoom,
+    refused_for_memory: bool,
     reading_again: Option<usize>,
+}
+
+#[cfg(test)]
+impl Default for ObjectStreams<'_> {
+    fn default() -> Self {
+        Self::within(&BoundedMemory::bounded_by(None))
+    }
 }
 
 pub struct KeptObjectStream {
@@ -97,6 +107,37 @@ pub enum MemberText<'o> {
 }
 
 impl<'o> ObjectStreams<'o> {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            streams: ChargedList::within(memory),
+            held_beside_the_streams: memory.growing_room(),
+            refused_for_memory: false,
+            reading_again: None,
+        }
+    }
+
+    pub const fn refused_for_memory(&self) -> bool {
+        self.refused_for_memory
+    }
+
+    fn room_for_one_more(&mut self, held_by_its_entry: usize) -> bool {
+        let held = u64::try_from(held_by_its_entry).unwrap_or(u64::MAX);
+        if !self.refused_for_memory
+            && self.streams.room_for_one_more()
+            && self.held_beside_the_streams.grown_by(held)
+        {
+            return true;
+        }
+        self.refused_for_memory = true;
+        false
+    }
+
+    fn kept(&mut self, text: StreamText<'o>) {
+        if !self.streams.pushed(text) {
+            self.refused_for_memory = true;
+        }
+    }
+
     pub fn add_in_the_document(
         &mut self,
         document: &Object<'_>,
@@ -108,11 +149,13 @@ impl<'o> ObjectStreams<'o> {
         let Some(window) = document.window(offset, length) else {
             return Ok(());
         };
+        if !self.room_for_one_more(0) {
+            return Ok(());
+        }
         let text = DocumentBytes::new(window);
         objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
-        self.streams
-            .push(StreamText::InTheDocument { offset, length });
+        self.kept(StreamText::InTheDocument { offset, length });
         Ok(())
     }
 
@@ -122,10 +165,13 @@ impl<'o> ObjectStreams<'o> {
         layout: ObjectStreamLayout,
         found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
+        if !self.room_for_one_more(0) {
+            return Ok(());
+        }
         let text = DocumentBytes::new(Object::kept(kept.unit(), found.work.clone()));
         objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
-        self.streams.push(StreamText::Kept(kept));
+        self.kept(StreamText::Kept(kept));
         Ok(())
     }
 
@@ -135,13 +181,16 @@ impl<'o> ObjectStreams<'o> {
         layout: ObjectStreamLayout,
         found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
+        if !self.room_for_one_more(decoded.held_by_its_entry()) {
+            return Ok(());
+        }
         let decoded = Rc::new(decoded);
         let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(&decoded);
         let text = DocumentBytes::new(Object::kept(read_again, found.work.clone()));
         objects_found_in(&text, layout, self.streams.len(), found);
         decoded.release_reading();
         text.take_failure()?;
-        self.streams.push(StreamText::DecodedAgain(decoded));
+        self.kept(StreamText::DecodedAgain(decoded));
         Ok(())
     }
 
@@ -156,11 +205,11 @@ impl<'o> ObjectStreams<'o> {
             && let Some(StreamText::DecodedAgain(released)) = self
                 .reading_again
                 .take()
-                .and_then(|previous| self.streams.get(previous))
+                .and_then(|previous| self.streams.as_slice().get(previous))
         {
             released.release_reading();
         }
-        let text = self.streams.get(stream)?;
+        let text = self.streams.as_slice().get(stream)?;
         let whole = match text {
             StreamText::InTheDocument { length, .. } => *length,
             StreamText::Kept(kept) => kept.unit.length(),
@@ -300,12 +349,56 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams};
+    use super::{
+        DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
+    };
     use crate::auxiliary_content::AuxiliaryContentKept;
+    use crate::held_bytes::BoundedMemory;
     use crate::object::Object;
     use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::{Home, ObjectTable};
     use crate::pdf::searchable::Searchable;
+
+    #[test]
+    fn each_stream_decoded_again_is_charged_as_it_is_added_and_refused_once_it_does_not_fit() {
+        let filters = [crate::pdf::objects::Filter::RunLength; 64];
+        let (stream, layout) = object_stream(&[b"<<>>".to_vec()]);
+        let length = u64::try_from(stream.len()).unwrap();
+        let decoded = || {
+            let object = Object::held(stream.clone(), WorkMeter::unlimited());
+            let window = crate::pdf::filter_chain::StreamWindow::new(object, 0, length)
+                .resuming_at(vec![None; filters.len()]);
+            DecodedAgain::new(window, &filters, length, &BoundedMemory::bounded_by(None))
+        };
+        let entry = u64::try_from(decoded().held_by_its_entry()).unwrap();
+        assert!(
+            entry > 1024,
+            "{entry} bytes for an entry through 64 filters"
+        );
+        let room = 8 * entry;
+        let memory = BoundedMemory::bounded_by(Some(room));
+        let mut streams = ObjectStreams::within(&memory);
+        let mut table = ObjectTable::default();
+        let mut added = 0u64;
+        while !streams.refused_for_memory() {
+            let _read_through_filters_its_bytes_do_not_satisfy = streams.add_decoded_again(
+                decoded(),
+                layout,
+                &mut FoundObjects {
+                    table: &mut table,
+                    signs: &mut DocumentSigns::default(),
+                    work: WorkMeter::unlimited(),
+                },
+            );
+            added += 1;
+            assert!(memory.held() >= (added.min(7)) * entry || streams.refused_for_memory());
+            assert!(memory.held() <= room);
+        }
+        assert!(
+            (2..=8).contains(&added),
+            "{added} streams added within {room} bytes"
+        );
+    }
 
     const PARTS_OF_A_WORK_UNIT: u64 = 1024;
     const PARTS_FOR_A_BYTE_READ: u64 = 1;

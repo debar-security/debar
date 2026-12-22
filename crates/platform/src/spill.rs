@@ -22,8 +22,9 @@ pub use spill_file::{Slot, SpillFile, SpillReadError, SpillWriteError};
 use private_directory::PrivateDirectory;
 use spill_file::is_a_shortage_of_disk;
 
-use crate::process::any_restriction_installed;
+use crate::process::making_directories_refused;
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
+use crate::walk::ScansOwnDirectory;
 
 pub const SLOTS_PER_STEP: u64 = 128;
 pub const STEP_BYTES: u64 = 16_842_752;
@@ -146,7 +147,7 @@ impl Spill {
                 let SetUp { directory, swept } = if let Some(made_ahead) = state.made_ahead.take() {
                     made_ahead
                 } else if let Some(not_made) = &state.only_made_ahead
-                    && any_restriction_installed()
+                    && making_directories_refused()
                 {
                     return Err(SpillSetupError::NotMadeAhead(not_made.clone()));
                 } else {
@@ -203,6 +204,17 @@ impl Spill {
             .as_ref()
             .or(state.made_ahead.as_ref())
             .map(|set_up| set_up.directory.path().to_path_buf())
+    }
+
+    #[must_use]
+    pub fn private_directory_for_the_walk(&self) -> Option<ScansOwnDirectory> {
+        let state = self.state();
+        state
+            .set_up
+            .as_ref()
+            .or(state.made_ahead.as_ref())
+            .and_then(|set_up| set_up.directory.descriptor().held_again().ok())
+            .and_then(|held| ScansOwnDirectory::held(held).ok())
     }
 
     #[must_use]
@@ -479,6 +491,18 @@ mod tests {
         std::fs::create_dir(&missing).unwrap();
         assert!(spill.file_for_a_scan().is_ok());
         assert!(spill.private_directory().is_some());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
+    fn an_unconfined_spill_makes_another_directory_after_the_one_made_ahead_vanishes() {
+        let (_, spill) = spill_in("made-ahead-then-vanished", NonZeroUsize::MIN);
+        let made_ahead = spill.make_the_private_directory().unwrap();
+        std::fs::remove_dir_all(made_ahead.path()).unwrap();
+        assert!(spill.file_for_a_scan().is_ok());
+        let made_again = spill.private_directory().unwrap();
+        assert_ne!(made_again, made_ahead.path());
+        assert!(made_again.is_dir());
     }
 
     fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {

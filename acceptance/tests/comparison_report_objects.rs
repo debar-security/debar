@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
@@ -17,7 +17,7 @@ const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const DETECTED_MEMBER: &[u8] = b"a member holding MEMBERBODY in its text\n";
 const CLEAN_MEMBER: &[u8] = b"a member with nothing to find\n";
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
