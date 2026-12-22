@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T15:16:01Z",
+ "generatedAt": "2026-12-22T15:46:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -862,9 +862,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "stale"
       }
@@ -883,9 +883,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "stale"
       }
@@ -984,9 +984,9 @@
       "title": "Report content left out for damage or want of room as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/764",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "stale"
       }
@@ -1195,7 +1195,7 @@
      "draft": false,
      "conflicts": true,
      "gates": {
-      "ci": "pass",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
