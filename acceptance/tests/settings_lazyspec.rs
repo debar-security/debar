@@ -57,10 +57,27 @@ fn refusal(arguments: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, St
     )
 }
 
-fn settings_file(test: &str, contents: &str) -> PathBuf {
-    let path = scratch_directory(test).unwrap().join("settings.toml");
+struct SettingsFile {
+    _directory: acceptance::ScratchDirectory,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for SettingsFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn settings_file(test: &str, contents: &str) -> SettingsFile {
+    let directory = scratch_directory(test).unwrap();
+    let path = directory.join("settings.toml");
     write_file(&path, contents.as_bytes()).unwrap();
-    path
+    SettingsFile {
+        _directory: directory,
+        path,
+    }
 }
 
 fn path_text(path: &Path) -> &str {
@@ -132,8 +149,11 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             ["live", "at restart"].contains(&fields["applies"].as_str()),
             "{REQUIREMENT}"
         );
+        let resolved_from_auto =
+            fields["default"] == "\"auto\"" && fields["line"].contains(" # default; auto: ");
         assert!(
-            fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
+            resolved_from_auto
+                || fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
         if fields["type"] == "moment" {
@@ -403,9 +423,8 @@ fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from(
     let read_back = listed(&["--settings-file", path_text(&file)], &[]);
     assert_eq!(read_back["limits.files"].value, "7", "{REQUIREMENT}");
 
-    let breaking = scratch_directory("settings-path-with-a-line-break")
-        .unwrap()
-        .join("x\n[matching]\nevery-match = true\n#");
+    let line_break_scratch = scratch_directory("settings-path-with-a-line-break").unwrap();
+    let breaking = line_break_scratch.join("x\n[matching]\nevery-match = true\n#");
     std::fs::create_dir_all(&breaking).unwrap();
     let file = breaking.join("settings.toml");
     write_file(&file, b"[limits]\ndepth = 3\n").unwrap();
@@ -767,6 +786,18 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         );
     }
 
+    let warned = warned_by_settings(
+        "auto",
+        &[
+            "--limits.scan-size=1048576TiB",
+            "--limits.file-size=1048576TiB",
+        ],
+    );
+    assert!(
+        warned.contains("warning") && warned.contains("auto") && warned.contains("spill.directory"),
+        "{REQUIREMENT}: auto below the worst case: {warned}"
+    );
+
     let directory = scratch_directory("spill-space-warning").unwrap();
     let missing_image = directory.join("no-image");
     let scanned = directory.join("scanned");
@@ -815,14 +846,14 @@ fn debar_scan_and_debar_settings_warn_when_spill_directory_has_less_free_space_t
 
     let warned = warned_by_default_limits(&[&format!("--limits.scan-size={MORE_THAN_ANY_DISK}")]);
     assert!(
-        warned.contains("spill.directory") && warned.contains("auto"),
-        "{REQUIREMENT}: auto: {warned}"
+        !warned.contains("bytes free"),
+        "{REQUIREMENT}: auto is resolved within the free space: {warned}"
     );
 
     let directory = scratch_directory("spill-free-space-warning").unwrap();
     let missing_spill = directory.join("no-spill-directory");
     let missing_setting = format!("--spill.directory={}", missing_spill.display());
-    let warned = warned_by_default_limits(&[&missing_setting]);
+    let warned = warned_by_default_limits(&[&missing_setting, "--spill.space=16842752B"]);
     assert!(
         warned.contains("spill.directory") && warned.contains(path_text(&missing_spill)),
         "{REQUIREMENT}: unreadable: {warned}"

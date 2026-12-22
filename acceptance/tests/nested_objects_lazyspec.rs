@@ -6,7 +6,7 @@
 )]
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[allow(dead_code)]
@@ -45,7 +45,10 @@ Test.Rescanned;Engine:51-255,Target:0,HandlerType:CL_TYPE_PDF;0;52455343414e424f
 Test.InsideBinary;Engine:51-255,Target:0,Container:CL_TYPE_BINARY_DATA;0;494e5349444542494e415259424f4459
 ";
 
-fn databases(test: &str, extra: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    extra: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -331,7 +334,7 @@ fn generated(name: &str) -> Case {
     cases().into_iter().find(|case| case.name == name).unwrap()
 }
 
-fn executable_databases(test: &str, case: &Case) -> (PathBuf, CompiledImage) {
+fn executable_databases(test: &str, case: &Case) -> (acceptance::ScratchDirectory, CompiledImage) {
     let mut extra = vec![("types.ftm", EXECUTABLE_TYPES.to_owned())];
     extra.extend(case.databases.iter().cloned());
     databases(test, &extra)

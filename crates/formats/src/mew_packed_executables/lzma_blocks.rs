@@ -11,6 +11,7 @@ const SMALLEST_CALL_FIX: u32 = 5;
 const CALLS: u8 = 0xe8;
 const JUMPS: u8 = 0xe9;
 const OPERAND_BYTES: u32 = 4;
+const CALL_FIX_BYTES_BETWEEN_CHARGES: u32 = 64 * 1024;
 const TOP_OF_THE_RANGE: u32 = 1 << 24;
 const PROBABILITY_BITS: u32 = 11;
 const PROBABILITY_ONE: i32 = 1 << PROBABILITY_BITS;
@@ -188,9 +189,16 @@ impl Buffer<'_, '_, '_> {
         if length < SMALLEST_CALL_FIX || !self.holds(destination, u64::from(length)) {
             return Some(());
         }
-        self.image.charge(u64::from(length))?;
         let mut at = 0u32;
+        let mut charged_up_to = 0u32;
         while at < length.wrapping_sub(SMALLEST_CALL_FIX) {
+            if at >= charged_up_to {
+                let piece = length
+                    .saturating_sub(charged_up_to)
+                    .min(CALL_FIX_BYTES_BETWEEN_CHARGES);
+                self.image.charge(u64::from(piece))?;
+                charged_up_to = charged_up_to.saturating_add(piece);
+            }
             let byte = self.byte(destination.checked_add(u64::from(at))?)?;
             if byte == CALLS || byte == JUMPS {
                 let operand_at = destination.checked_add(u64::from(at))?.checked_add(1)?;
@@ -539,5 +547,50 @@ impl Block<'_, '_, '_> {
         self.coder.range <<= 8;
         self.coder.next = self.coder.next.checked_add(1)?;
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+
+    const FIXED_BYTES: usize = 8 << 20;
+    const ALLOWED_UNITS: u64 = 4_096;
+    const UNITS_FOR_A_PIECE: u64 = 256;
+    const PIECE_BYTES: u32 = 1 << 16;
+    const CALL_TARGET: u32 = 0x0001_0000;
+
+    #[test]
+    fn fixing_calls_stops_within_one_piece_of_its_allowance() {
+        let object = Object::held(Vec::new(), WorkMeter::allowing(ALLOWED_UNITS));
+        let mut image = WorkingImage::zeroed(FIXED_BYTES, &object);
+        let mut buffer = Buffer { image: &mut image };
+        assert!(
+            buffer
+                .calls_fixed(0, u32::try_from(FIXED_BYTES).unwrap())
+                .is_none()
+        );
+        let unspent = ALLOWED_UNITS - object.work().spent();
+        assert!(unspent < UNITS_FOR_A_PIECE, "{unspent} units left unspent");
+    }
+
+    #[test]
+    fn fixing_calls_rewrites_a_call_across_a_piece_boundary() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let length = PIECE_BYTES * 3;
+        let length_in_memory = usize::try_from(length).unwrap();
+        let call_at = PIECE_BYTES - 2;
+        let call_in_memory = usize::try_from(call_at).unwrap();
+        let mut image = WorkingImage::zeroed(length_in_memory, &object);
+        image.bytes_mut()[call_in_memory] = CALLS;
+        image.bytes_mut()[call_in_memory + 1..call_in_memory + 5]
+            .copy_from_slice(&CALL_TARGET.to_be_bytes());
+        let mut buffer = Buffer { image: &mut image };
+        assert!(buffer.calls_fixed(0, length).is_some());
+        let target = CALL_TARGET.wrapping_sub(call_at).wrapping_sub(1);
+        assert_eq!(image.word(call_in_memory + 1), Some(target));
     }
 }

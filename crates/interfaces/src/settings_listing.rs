@@ -18,13 +18,17 @@ pub fn settings_listing(effective: &EffectiveSettings, listing: Listing) -> Stri
         if listing == Listing::Described {
             text.push_str(&description(entry));
         }
-        let _ = writeln!(
+        let _ = write!(
             text,
             "{} = {} # {}",
             entry.setting.name(),
             entry.setting.kind.written(entry.value.clone()),
             entry.source
         );
+        if let Some(resolved) = entry.resolved() {
+            let _ = write!(text, "; {resolved}");
+        }
+        text.push('\n');
         if listing == Listing::Described {
             text.push('\n');
         }
