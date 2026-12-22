@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T13:43:02Z",
+ "generatedAt": "2026-12-22T14:01:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -808,7 +808,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pass-merges"
       }
@@ -1060,7 +1060,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "stale"
       }
      }
@@ -1267,10 +1267,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 36,
+    "open": 37,
     "closed14d": 1,
     "active": 9,
-    "waiting": 4
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -1604,7 +1604,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "pass"
       }
      }
@@ -1625,7 +1625,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "pass"
       }
      }
@@ -1719,6 +1719,18 @@
       "ci": "fail",
       "review": "none",
       "harness": "none"
+     }
+    },
+    {
+     "number": 811,
+     "title": "Results that never depend on feeding, PDF script work in proportion to the document, and every workbook stream scanned",
+     "url": "https://github.com/debar-security/debar/pull/811",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass-merges",
+      "harness": "pass-merges"
      }
     }
    ]
@@ -2118,9 +2130,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "5884c85f03d43dcff239465f04f7ab28710933cc",
-     "committedAt": "2026-12-22T12:55:48Z",
-     "commitsBehindMain": 1,
+     "sha": "2e0a0777e0d248a3d8b0b441d09342351f9e0bf9",
+     "committedAt": "2026-12-22T13:37:57Z",
+     "commitsBehindMain": 0,
      "mainHead": "2e0a0777e0d248a3d8b0b441d09342351f9e0bf9"
     },
     "checks": {
