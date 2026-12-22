@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T20:32:17Z",
+ "generatedAt": "2026-12-22T21:07:27Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -965,7 +965,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -2088,9 +2088,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "28488deaf4052f00a1ab49ec12130e4be0ae4b46",
-     "committedAt": "2026-12-22T17:33:46Z",
-     "commitsBehindMain": 1,
+     "sha": "c500429f8ba15cc827d86ce47ae8e68f5883fec3",
+     "committedAt": "2026-12-22T19:55:43Z",
+     "commitsBehindMain": 0,
      "mainHead": "c500429f8ba15cc827d86ce47ae8e68f5883fec3"
     },
     "checks": {
@@ -2267,7 +2267,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
