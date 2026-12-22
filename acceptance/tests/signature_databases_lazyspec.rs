@@ -903,6 +903,17 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
         );
     }
 
+    let magic = |offset: &str| {
+        let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");
+        names_detected_with(&directory, "own.ftm", &line)
+    };
+    assert_eq!(magic("10"), Ok(names(&[])), "{REQUIREMENT}");
+    assert_eq!(
+        magic("4294967295"),
+        Ok(names(&["Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}: a file magic at the offset that stands for any elsewhere"
+    );
+
     for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
         assert_eq!(
             names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),

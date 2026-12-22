@@ -731,7 +731,7 @@ fn hashes_a_false_positive_cancels_are_no_signature_and_any_other_is() {
                 .holds_a_signature()
                 .unwrap(),
             holds,
-            "{file}: {hashes}{trusted}"
+            "{file}, holding a signature: {holds}"
         );
     }
 }

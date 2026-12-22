@@ -78,7 +78,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A field that holds a whole number may start with zeros, and an empty one is 0.
 - Such a field takes digits alone: a sign, a space or any other character in it fails the compile, naming the file and line.
 - A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
-- An offset, a size or a position of 4,294,967,295 stands for any.
+- A signature's offset, a size or a position of 4,294,967,295 stands for any; a file magic's offset of 4,294,967,295 is that offset.
 - The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
 - A number in a logical expression ends at the first character that is no digit, spaces included, and what follows it up to the next operator is not read.
 - An engine switch's value is hexadecimal after `0x`, and may carry a sign or spaces before its digits.
