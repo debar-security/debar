@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use acceptance::{release_binaries, scratch_directory, write_file};
+use debar::{
+    EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Listing, MemorySetBy,
+    MemoryThisProcessMayUse, settings_listing,
+};
 
 struct Listed {
     value: String,
@@ -583,12 +587,43 @@ fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
     );
 }
 
+const SPILL_DIRECTORY_OF_THE_FUNCTION: &str = "/function/tmp";
+const FREE_BYTES_OF_THE_FUNCTION: u64 = 1 << 50;
+
+struct FunctionWithRoomToSpare;
+
+impl Environment for FunctionWithRoomToSpare {
+    fn memory_this_process_may_use(&self) -> Result<MemoryThisProcessMayUse, String> {
+        Ok(MemoryThisProcessMayUse {
+            bytes: 1 << 42,
+            set_by: MemorySetBy::MachineMemory,
+        })
+    }
+
+    fn free_bytes_for_this_user(&self, _directory: &Path) -> Result<u64, FreeSpaceUnread> {
+        Ok(FREE_BYTES_OF_THE_FUNCTION)
+    }
+}
+
 fn one_scans_room(arguments: &[&str]) -> BTreeMap<String, String> {
-    let mut described = vec!["--describe"];
-    described.extend_from_slice(arguments);
-    let output = debar_settings(&described, &[]);
-    assert!(output.status.success());
-    let printed = String::from_utf8(output.stdout).unwrap();
+    let mut command_line = vec![(
+        "spill.directory".to_owned(),
+        SPILL_DIRECTORY_OF_THE_FUNCTION.to_owned(),
+    )];
+    command_line.extend(arguments.iter().map(|argument| {
+        let (name, value) = argument
+            .strip_prefix("--")
+            .and_then(|argument| argument.split_once('='))
+            .unwrap();
+        (name.to_owned(), value.to_owned())
+    }));
+    let given = GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    };
+    let effective = EffectiveSettings::from_given_in(&given, &FunctionWithRoomToSpare).unwrap();
+    let printed = settings_listing(&effective, Listing::Described);
     let ending: Vec<&str> = printed.lines().rev().take(3).collect();
     ending
         .into_iter()
@@ -610,6 +645,7 @@ fn bytes_of(amount: &str) -> u64 {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temporary_space() {
     const REQUIREMENT: &str = "debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space";
     const PEAK: &str = "one scan's peak memory";
@@ -620,6 +656,14 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     assert_eq!(
         defaults.keys().collect::<Vec<_>>(),
         [KEPT, PEAK, TEMPORARY].iter().collect::<Vec<_>>(),
+        "{REQUIREMENT}"
+    );
+    let printed = String::from_utf8(debar_settings(&["--describe"], &[]).stdout).unwrap();
+    let ending: Vec<&str> = printed.lines().rev().take(3).collect();
+    assert!(
+        ending[0].starts_with(&format!("# {TEMPORARY}: "))
+            && ending[1].starts_with(&format!("# {KEPT}: "))
+            && ending[2].starts_with(&format!("# {PEAK}: ")),
         "{REQUIREMENT}"
     );
     let picture_lowered = one_scans_room(&["--memory.picture=1GiB"]);
@@ -641,9 +685,13 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         "{REQUIREMENT}"
     );
 
-    let unbounded = one_scans_room(&["--limits.scan-size=unbounded"]);
+    let unbounded = one_scans_room(&["--limits.scan-size=unbounded", "--threads.scans=1"]);
     assert_eq!(unbounded[KEPT], "unbounded", "{REQUIREMENT}");
-    assert_eq!(unbounded[TEMPORARY], "unbounded", "{REQUIREMENT}");
+    assert_eq!(
+        bytes_of(&unbounded[TEMPORARY]),
+        FREE_BYTES_OF_THE_FUNCTION / 8 * 7 / STEP * STEP,
+        "{REQUIREMENT}"
+    );
     let unbounded = one_scans_room(&["--limits.files=unbounded"]);
     assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
 
