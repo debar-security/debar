@@ -668,6 +668,10 @@ mod tests {
             self.bytes.count_an_object_read();
         }
 
+        fn count_bytes_examined(&self, bytes: u64) {
+            self.bytes.count_bytes_examined(bytes);
+        }
+
         fn length(&self) -> u64 {
             Searchable::length(self.bytes)
         }

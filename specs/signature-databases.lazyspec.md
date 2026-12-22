@@ -40,12 +40,51 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A file-type database that is empty, or holds only comments, entries outside the functionality level or entries of a kind the signature format does not use, fails the compile, naming the file.
 - No image is written.
 
+## Databases That Hold No Signature Fail The Compile
+
+- A folder that is empty, or holds only files that are no database, fails the compile.
+- So does a folder whose databases load nothing that detects: comments, signatures outside the functionality level, for an unknown target or dropped by an ignore list, and lists of false positives, ignored names, file types or engine switches.
+- So does a folder holding only hashes that a false positive of the same hash cancels, or only signature programs proven to report nothing.
+- A folder whose every signature needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
+- The refusal names the folder and what was found in it.
+- No image is written.
+
+## A Folder Of Databases Holding Anything But Files Fails The Compile
+
+- A symbolic link, a folder or any other entry that is not a file fails the compile, naming it and what it is, whatever else the folder holds.
+- No image is written.
+
+## A File Named Almost Like A Database Fails The Compile, And Any Other Left Unread Is Named
+
+- A file whose name holds a database's extension but does not end with it, such as `own.ndb.txt`, `own.ndb.gz` or `own.ndb` with a space after it, fails the compile, naming it, whatever else the folder holds. No image is written.
+- A file whose name holds no database's extension, such as `README.txt`, is not read, and the compiler names it.
+- A container's detached signature is neither refused nor named.
+
+## An Image That Holds No Signature Is Refused
+
+- Debar refuses an image that holds no signature, naming the image, and scans nothing.
+
+## An Operator's Own Signature That Debar Does Not Support Fails The Compile
+
+- A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- The refusal names each such file, what it holds and how many lines are concerned.
+- No image is written.
+- With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
+- Every scan result, whatever its verdict, then gives in `signatures_left_out` how many files and lines were left out, the first three files, and where the full list is.
+- With it, databases that hold no other signature still fail the compile.
+- A YARA file that holds only comments leaves nothing out and does not fail the compile.
+
+## A Signature The Signature Format Loads But Never Reports Does Not Fail The Compile
+
+- A signature whose name is not UTF-8 text, one for an unknown target and one with an unknown attribute never detect, and the others in the file are compiled.
+- The account counts each.
+
 ## A Number In A Database Line Is Read As The Signature Format Reads It
 
 - A field that holds a whole number may start with zeros, and an empty one is 0.
 - Such a field takes digits alone: a sign, a space or any other character in it fails the compile, naming the file and line.
 - A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
-- An offset, a size or a position of 4,294,967,295 stands for any.
+- A signature's offset, a size or a position of 4,294,967,295 stands for any; a file magic's offset of 4,294,967,295 is that offset.
 - The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
 - A number in a logical expression ends at the first character that is no digit, spaces included, and what follows it up to the next operator is not read.
 - An engine switch's value is hexadecimal after `0x`, and may carry a sign or spaces before its digits.

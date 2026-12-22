@@ -59,18 +59,25 @@ pub struct ModuleSource {
     pub codepage: Codepage,
 }
 
-pub fn project_text(dir: &[u8]) -> Option<Vec<ProjectSegment>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectUnread {
+    Damaged,
+    WithoutUnicodeModuleNames,
+}
+
+pub fn project_text(dir: &[u8]) -> Result<Vec<ProjectSegment>, ProjectUnread> {
     let mut writer = Writer {
         records: Records { bytes: dir, at: 0 },
         text: BANNER.to_vec(),
         segments: Vec::new(),
         codepage: LATIN_1,
+        unread: ProjectUnread::Damaged,
     };
     if !writer.project() {
-        return None;
+        return Err(writer.unread);
     }
     writer.end_the_text();
-    Some(writer.segments)
+    Ok(writer.segments)
 }
 
 struct Records<'d> {
@@ -100,6 +107,11 @@ impl<'d> Records<'d> {
 
     fn peek_id(&self) -> Option<u16> {
         self.u16_at(self.at)
+    }
+
+    fn holds_next_a_whole(&self, id: u16) -> bool {
+        let mut ahead = Records { ..*self };
+        ahead.next().is_some_and(|record| record.id == id)
     }
 
     fn next(&mut self) -> Option<Record<'d>> {
@@ -132,6 +144,7 @@ struct Writer<'d> {
     text: Vec<u8>,
     segments: Vec<ProjectSegment>,
     codepage: Codepage,
+    unread: ProjectUnread,
 }
 
 impl<'d> Writer<'d> {
@@ -300,6 +313,10 @@ impl<'d> Writer<'d> {
     fn module(&mut self, name: &'d [u8]) -> bool {
         self.text.extend_from_slice(b"\n\nREM MODULENAME: ");
         let name_text = self.converted(name, self.codepage);
+        if self.records.holds_next_a_whole(MODULE_STREAM_NAME) {
+            self.unread = ProjectUnread::WithoutUnicodeModuleNames;
+            return false;
+        }
         let Some(unicode) = self.sub_record(MODULE_NAME_UNICODE) else {
             return false;
         };
