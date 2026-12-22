@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T07:24:16Z",
+ "generatedAt": "2026-12-22T07:35:24Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -830,7 +830,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 24,
+    "open": 25,
     "closed14d": 1,
     "active": 3,
     "waiting": 7
@@ -996,7 +996,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1066,7 +1066,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pass"
       }
@@ -1106,6 +1106,16 @@
       "branch": "ole2-reachable-streams",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 796,
+     "title": "Some mail messages are not recognised as mail, and their encoded parts are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/796",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
@@ -1173,7 +1183,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 35,
+    "open": 36,
     "closed14d": 1,
     "active": 9,
     "waiting": 3
@@ -1540,6 +1550,16 @@
      "number": 790,
      "title": "Matching many signatures that begin alike is charged far less than it costs",
      "url": "https://github.com/debar-security/debar/issues/790",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 795,
+     "title": "Walking a mail message is charged far less than it costs, so the scan time limit does not end it",
+     "url": "https://github.com/debar-security/debar/issues/795",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
