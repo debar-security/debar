@@ -35,12 +35,12 @@ copy-directory = "/tmp"
 
 **The defaults fit a function with 4 GiB of memory and the default 512 MiB `/tmp`.** Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
 
-- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 4 GiB that is 3,699,376,128 bytes, above one scan's peak at the defaults, 2,819,184,772 bytes. At 10 GiB it is 9,336,520,704.
+- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 4 GiB that is 3,699,376,128 bytes, above one scan's peak at the defaults, 2,819,186,820 bytes. At 10 GiB it is 9,336,520,704.
 - `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, and `spill-space` is named among the limits reached.
 
 `debar settings` prints both resolved values and where they came from. A result's settings digest covers them, so a verdict is reproduced elsewhere by setting those bytes explicitly.
 
-**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,883,012 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
+**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,885,060 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
 
 ```toml
 [limits]
@@ -59,9 +59,12 @@ To find what a set of settings needs, run `debar settings --describe` with them 
 
 ## The handler
 
-The function's handler, outside Debar, fetches the object with the platform's own client, runs `debar scan --settings-file /var/task/debar.toml` on it, and returns the result line it writes on standard output. Debar opens no network connection. The exit code says the outcome: 0 clean, 1 detected, 2 not wholly scanned, 3 could not be scanned, 4 refused at start, 5 the result could not be written.
+The function's handler, outside Debar, fetches the object with the platform's own client, runs `debar scan --settings-file /var/task/debar.toml` on it, as below, and returns the result line it writes on standard output. Debar opens no network connection. The exit code says the outcome: 0 clean, 1 detected, 2 not wholly scanned, 3 could not be scanned, 4 refused at start, 5 the result could not be written.
 
-Until `debar scan` reads a stream from standard input ([#692](https://github.com/debar-security/debar/issues/692)), the handler writes the object to `/tmp` and scans it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`.
+How the handler gives Debar the object depends on its size:
+
+- **Up to 16 MiB**: run `debar scan --settings-file /var/task/debar.toml --stdin-length "$LENGTH" -`, with `LENGTH` the object's size in bytes, write the object to its standard input and close it. Nothing of the object is written to `/tmp`. A stream that ends before that length or goes on past it gets an error record and exit code 3, never a verdict. Close standard input even when the object has been written whole: Debar reads one byte past the length to tell a stream that ends there, and waits for as long as the stream stays open.
+- **Larger**: write the object to `/tmp` and scan it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`. Given as a stream, it gets a `stream-too-large` error record and exit code 3, never a verdict; reading larger streams is open work ([#692](https://github.com/debar-security/debar/issues/692)).
 
 ## Isolation
 

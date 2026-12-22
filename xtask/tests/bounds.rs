@@ -697,7 +697,7 @@ fn the_unsettled_bounds_are_only_ever_the_fourteen_that_predate_the_check() {
         ),
     ];
 
-    for bound in &UNSETTLED {
+    for bound in UNSETTLED {
         assert!(
             predating.contains(&(bound.path, bound.name)),
             "{} in {} is not one of the bounds that predate the check; make it a setting or record its basis",
