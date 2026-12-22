@@ -5,8 +5,9 @@ use debar_image::{
     BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, EmbeddedObject,
     FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, Image,
     ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded,
-    OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup, TypeFinding, TypingRules,
+    OwnBytes, PartitionKey, PartitionMalformed, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, Provenance, RecognitionRank, SecondsSinceTheEpoch, SectionKind,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -270,6 +271,42 @@ fn a_changed_byte_in_a_section_fails_verification_but_not_opening() {
         image.verify_sections(),
         Err(ImageError::SectionChecksumMismatch { .. })
     ));
+}
+
+#[test]
+fn a_damaged_hash_entry_is_an_error_and_never_counts_as_a_signature() {
+    const FIRST_ENTRY_START: usize = 24;
+    for purpose in [
+        HashPurpose::WholeObjectDetection,
+        HashPurpose::ExecutableSectionDetection,
+    ] {
+        let mut bytes = image_of(&[HashSignature {
+            purpose,
+            ..signature(HashedSize::Exactly(10), md5(4), "Damaged")
+        }]);
+        assert_eq!(Image::open(&bytes).unwrap().holds_a_signature(), Ok(true));
+        let sizes = Image::open(&bytes)
+            .unwrap()
+            .sections()
+            .iter()
+            .find(|section| section.kind == SectionKind::HashSizes)
+            .unwrap()
+            .range
+            .start;
+        let at = sizes.wrapping_add(FIRST_ENTRY_START);
+        bytes[at..at.wrapping_add(4)].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert_eq!(
+            Image::open(&bytes).unwrap().holds_a_signature(),
+            Err(ImageError::HashPartitionMalformed {
+                key: PartitionKey {
+                    purpose,
+                    ..WHOLE_OBJECT_MD5
+                },
+                reason: PartitionMalformed::Sizes,
+            })
+        );
+    }
 }
 
 #[test]
