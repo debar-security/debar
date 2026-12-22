@@ -10,6 +10,7 @@ mod executable_layout;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
+mod kept_in_order;
 mod logical_state;
 mod matching_bounds;
 mod matching_state_bound;
@@ -21,6 +22,7 @@ mod released_bytes;
 mod scan_stop;
 mod searched_work;
 mod second_pass_search;
+mod settled_bytes;
 mod types_found;
 
 mod verification;

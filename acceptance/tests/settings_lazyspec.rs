@@ -666,7 +666,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
             && ending[2].starts_with(&format!("# {PEAK}: ")),
         "{REQUIREMENT}"
     );
-    let picture_lowered = one_scans_room(&["--memory.picture=1GiB"]);
+    let picture_lowered = one_scans_room(&["--memory.picture-or-script=1GiB"]);
     assert_eq!(
         bytes_of(&defaults[PEAK]) - bytes_of(&picture_lowered[PEAK]),
         1 << 30,

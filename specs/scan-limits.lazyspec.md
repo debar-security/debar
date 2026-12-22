@@ -103,6 +103,13 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
 - This holds for PDFs of many objects with no dictionary, with a one-name dictionary, with a dictionary of 40 names, with a one-byte stream, and with a one-byte stream after a dictionary of 40 names.
 
+## Finding A PDF's Scripts And References Takes Work In Proportion To The Document
+
+- Twice as many script names, script strings or references in one object of a PDF are charged at most twice the work units to `limits.scan-time`, but for the rounding of a charge and for the text of the scripts that is written out to be scanned, which is charged by its length.
+- Script text that `limits.file-size` or `limits.scan-size` would refuse is not written out beyond about the length of its object.
+- The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged beyond that file, at the instructions a unit stands for.
+- This holds for names with a script and without one, for strings that end and strings that do not, and for names and references within a comment.
+
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.

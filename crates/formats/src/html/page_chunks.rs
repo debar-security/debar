@@ -3,18 +3,25 @@ use std::collections::VecDeque;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::data_uri_files::DataUriFiles;
-use crate::html::output::Output;
+use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
-use crate::html::script_normaliser::Script;
-use crate::html::script_writer::{ScriptWriter, Written};
+use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
+use crate::html::script_writer::Written;
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
+const SCRIPTS_WRITTEN_IN_ONE_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum Reread {
     No,
     Yes,
+}
+
+#[derive(Clone, Copy)]
+pub enum ScriptsOfThePage {
+    Normalised(ScriptBounds),
+    PassedOver,
 }
 
 pub struct PageInChunks<'o> {
@@ -26,9 +33,10 @@ pub struct PageInChunks<'o> {
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
-    being_written: VecDeque<ScriptWriter>,
-    decoding_allowance: Option<u64>,
+    being_written: VecDeque<Box<FinishedScript>>,
+    scripts_of_the_page: ScriptsOfThePage,
     a_script_was_cut_by_the_decoding_allowance: bool,
+    a_script_was_left_out_for_its_memory: bool,
     read_to_the_end: bool,
 }
 
@@ -43,7 +51,7 @@ impl<'o> PageInChunks<'o> {
         without_comments: Output,
         without_tags: Output,
         scripts: Output,
-        decoding_allowance: Option<u64>,
+        scripts_of_the_page: ScriptsOfThePage,
     ) -> Self {
         Self {
             page,
@@ -55,8 +63,9 @@ impl<'o> PageInChunks<'o> {
             open_script: None,
             scripts,
             being_written: VecDeque::new(),
-            decoding_allowance,
+            scripts_of_the_page,
             a_script_was_cut_by_the_decoding_allowance: false,
+            a_script_was_left_out_for_its_memory: false,
             read_to_the_end: false,
         }
     }
@@ -84,6 +93,10 @@ impl<'o> PageInChunks<'o> {
         self.a_script_was_cut_by_the_decoding_allowance
     }
 
+    pub const fn a_script_was_left_out_for_its_memory(&self) -> bool {
+        self.a_script_was_left_out_for_its_memory
+    }
+
     pub fn left_to_read(&self) -> u64 {
         self.page.length().saturating_sub(self.next_chunk_at)
     }
@@ -97,12 +110,13 @@ impl<'o> PageInChunks<'o> {
             return Ok(false);
         }
         self.style_text.clear();
-        if let Some(writer) = self.being_written.front_mut() {
-            if writer.write_a_piece(&mut self.scripts) == Written::Whole {
+        if let Some(script) = self.being_written.front_mut() {
+            if script.writer.write_a_piece(&mut self.scripts) == Written::Whole {
                 self.being_written.pop_front();
             }
             return Ok(true);
         }
+        self.let_the_open_script_hold_what_the_written_ones_held();
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
             self.finish_the_open_script();
@@ -183,9 +197,13 @@ impl<'o> PageInChunks<'o> {
         at: usize,
         script_text_from: &mut Option<usize>,
     ) {
-        if edges.opened && self.open_script.is_none() {
+        if let ScriptsOfThePage::Normalised(script_bounds) = self.scripts_of_the_page
+            && edges.opened
+            && self.open_script.is_none()
+        {
+            let bounds = self.within_what_the_waiting_scripts_leave(script_bounds);
             self.open_script = Some(OpenScript {
-                script: Script::new(self.decoding_allowance),
+                script: Script::new(bounds),
                 text_started: false,
             });
         }
@@ -207,15 +225,40 @@ impl<'o> PageInChunks<'o> {
 
     fn finish_the_open_script(&mut self) {
         if let Some(open) = self.open_script.take() {
-            let finished = open.script.finish();
-            self.a_script_was_cut_by_the_decoding_allowance |=
-                finished.cut_by_the_decoding_allowance;
-            let mut writer = finished.writer;
-            if !self.being_written.is_empty()
-                || writer.write_a_piece(&mut self.scripts) == Written::InPart
-            {
-                self.being_written.push_back(writer);
+            match open.script.finish() {
+                ScriptEnd::Finished(finished) => self.write_the_script(finished),
+                ScriptEnd::LeftOutForItsMemory => self.a_script_was_left_out_for_its_memory = true,
             }
+        }
+    }
+
+    fn write_the_script(&mut self, mut finished: Box<FinishedScript>) {
+        self.a_script_was_cut_by_the_decoding_allowance |= finished.cut_by_the_decoding_allowance;
+        let must_wait = !self.being_written.is_empty()
+            || self.scripts.ready(Ready::Every).len() >= SCRIPTS_WRITTEN_IN_ONE_CHUNK;
+        if must_wait || finished.writer.write_a_piece(&mut self.scripts) == Written::InPart {
+            self.being_written.push_back(finished);
+        }
+    }
+
+    fn within_what_the_waiting_scripts_leave(&self, bounds: ScriptBounds) -> ScriptBounds {
+        let held_by_the_waiting = self
+            .being_written
+            .iter()
+            .fold(0u64, |held, script| held.saturating_add(script.held));
+        ScriptBounds {
+            most_held: bounds
+                .most_held
+                .map(|most| most.saturating_sub(held_by_the_waiting)),
+            ..bounds
+        }
+    }
+
+    fn let_the_open_script_hold_what_the_written_ones_held(&mut self) {
+        if let (ScriptsOfThePage::Normalised(bounds), Some(open)) =
+            (self.scripts_of_the_page, self.open_script.as_mut())
+        {
+            open.script.most_held = bounds.most_held;
         }
     }
 

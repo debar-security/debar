@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use debar_clamav_update_rules::TEST_OBJECT;
+use debar_image::{SignaturesLeftOut, first_and_how_many_more};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
@@ -57,10 +58,13 @@ pub struct UpdateSettings {
     pub shared_image_folder: bool,
     pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
+    pub skip_unsupported_signatures: bool,
     pub program_proof_values: u64,
     pub program_proof_steps: u64,
     pub program_proof_database_steps: u64,
 }
+
+const MOST_FILES_NAMED: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Publication {
@@ -68,6 +72,7 @@ pub struct Publication {
     pub databases: Vec<DatabaseRecord>,
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
+    pub own_files_not_read: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -78,6 +83,7 @@ pub enum AfterPublishing {
     EarlierGenerationsNotRemoved(Box<UpdateError>),
     ImagePathNotRecorded(Box<UpdateError>),
     MirrorPassedOver(MirrorFailure),
+    PublishersSignaturesLeftOut(Vec<SignaturesLeftOut>),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -102,6 +108,11 @@ impl fmt::Display for AfterPublishing {
             Self::MirrorPassedOver(failure) => write!(
                 formatter,
                 "a mirror failed and was passed over for the next: {failure}"
+            ),
+            Self::PublishersSignaturesLeftOut(files) => write!(
+                formatter,
+                "the image was compiled without signatures its publisher signed that Debar does not support, which every scan result names: {}",
+                first_and_how_many_more(files, MOST_FILES_NAMED)
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -131,7 +142,7 @@ pub enum UpdateOutcome {
     },
 }
 
-pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<(), String>;
+pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<Vec<SignaturesLeftOut>, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaccountedImage {
@@ -248,9 +259,11 @@ fn update_through(
         Some(current) => current.own_databases_match(&own_databases)?,
         None => false,
     };
-    let unreadable = current
-        .and_then(|current| why_this_scanner_cannot_read(current, check_image_as_a_scanner_would));
-    if !set.takes_anything() && own_unchanged && unreadable.is_none() {
+    let held = match current {
+        Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
+        None => HeldImage::ToBeCompiled,
+    };
+    if !set.takes_anything() && own_unchanged && matches!(held, HeldImage::AsTheSettingsAsk) {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
             warnings: passed_over
@@ -272,10 +285,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings: Vec<AfterPublishing> = passed_over
-        .into_iter()
-        .map(AfterPublishing::MirrorPassedOver)
-        .collect();
+    let mut warnings = warnings_known_before_publishing(passed_over, &finished);
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -323,7 +333,11 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
-        replaced_unreadable_image: unreadable,
+        replaced_unreadable_image: match held {
+            HeldImage::Unreadable(reason) => Some(reason),
+            HeldImage::AsTheSettingsAsk | HeldImage::ToBeCompiled => None,
+        },
+        own_files_not_read: own_databases.not_read(),
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -333,6 +347,25 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn warnings_known_before_publishing(
+    passed_over: Vec<MirrorFailure>,
+    finished: &generations::FinishedGeneration,
+) -> Vec<AfterPublishing> {
+    let publishers: Vec<SignaturesLeftOut> = finished
+        .signatures_left_out()
+        .iter()
+        .filter(|left_out| left_out.signed_by_the_publisher)
+        .cloned()
+        .collect();
+    let left_out = (!publishers.is_empty())
+        .then_some(AfterPublishing::PublishersSignaturesLeftOut(publishers));
+    passed_over
+        .into_iter()
+        .map(AfterPublishing::MirrorPassedOver)
+        .chain(left_out)
+        .collect()
 }
 
 fn take_from(
@@ -406,11 +439,30 @@ fn waiting_outcome(
     })
 }
 
-fn why_this_scanner_cannot_read(
+enum HeldImage {
+    AsTheSettingsAsk,
+    ToBeCompiled,
+    Unreadable(String),
+}
+
+fn held_image(
     current: &generations::Generation,
+    settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
-) -> Option<String> {
-    check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT).err()
+) -> HeldImage {
+    match check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT) {
+        Err(reason) => HeldImage::Unreadable(reason),
+        Ok(left_out) => {
+            let leaves_out_the_operators = left_out
+                .iter()
+                .any(|left_out| !left_out.signed_by_the_publisher);
+            if leaves_out_the_operators && !settings.skip_unsupported_signatures {
+                HeldImage::ToBeCompiled
+            } else {
+                HeldImage::AsTheSettingsAsk
+            }
+        }
+    }
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(
@@ -559,5 +611,43 @@ mod tests {
             Err(UpdateError::NoRoom { needed: refused, free, .. })
                 if refused == needed && free == needed - 1
         ));
+    }
+
+    fn left_out(member: &str, signed_by_the_publisher: bool) -> SignaturesLeftOut {
+        SignaturesLeftOut {
+            file: "daily.cvd".to_owned(),
+            member: Some(member.to_owned()),
+            holds: "logical signatures".to_owned(),
+            lines: 2,
+            signed_by_the_publisher,
+        }
+    }
+
+    fn warned(signatures_left_out: Vec<SignaturesLeftOut>) -> Vec<String> {
+        let finished = generations::FinishedGeneration::leaving_out(signatures_left_out);
+        warnings_known_before_publishing(Vec::new(), &finished)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn an_update_warns_of_the_signatures_its_publisher_signed_that_were_left_out_and_no_others() {
+        let warnings = warned(vec![
+            left_out("own.ldb", false),
+            left_out("daily.ldb", true),
+        ]);
+
+        assert!(
+            matches!(warnings.as_slice(), [warning]
+                if warning.ends_with("daily.ldb in daily.cvd (logical signatures, 2 lines)")
+                    && !warning.contains("own.ldb")),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warned(vec![left_out("own.ldb", false)]),
+            Vec::<String>::new()
+        );
+        assert_eq!(warned(Vec::new()), Vec::<String>::new());
     }
 }

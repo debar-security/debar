@@ -369,6 +369,66 @@ fn limits_page_without_tags_size_bounds_the_web_pages_matched_through_their_page
     }
 }
 
+const IN_SCRIPTS: &str = "Test.InScripts";
+
+#[test]
+fn memory_picture_bounds_the_memory_held_to_normalise_a_web_pages_script() {
+    const REQUIREMENT: &str =
+        "memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script";
+    let mut builder = builder_typing(b"<html>", ObjectKind::Html);
+    describe(&mut builder, ObjectKind::Html, vec![RAW]);
+    describe(&mut builder, ObjectKind::Text, vec![RAW]);
+    add_body(&mut builder, RAW, WITHOUT_TAGS, b"alpha beta");
+    add_body(&mut builder, RAW, IN_SCRIPTS, b"n000=\"ab\"");
+    let image = builder.finish().unwrap();
+    let small = "<script>var One = 'ab';</script>";
+    let large = format!("<script>{}</script>", "a;".repeat(64 * 1024));
+    let page = format!("<html>ALPHA <b>BETA</b>{large}{small}");
+    let page_alone = format!("<html>ALPHA <b>BETA</b>{small}");
+    let packed = format!(
+        "eval(function(p,a,c,k,e,d){{return p}}('{}',9,1,'{}'.split('|'),0,{{}}));",
+        "0 ".repeat(512),
+        "a;".repeat(256)
+    );
+    let page_packed = format!("<html>ALPHA <b>BETA</b><script>{packed}</script>{small}");
+    let setting = "memory.picture-or-script";
+
+    for (object, value, wanted) in [
+        (&page, "64MiB", expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[])),
+        (
+            &page,
+            "64KiB",
+            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[Limit::ScriptMemory]),
+        ),
+        (
+            &page_packed,
+            "64MiB",
+            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[]),
+        ),
+        (
+            &page_packed,
+            "64KiB",
+            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[Limit::ScriptMemory]),
+        ),
+        (
+            &page_alone,
+            "64KiB",
+            expected(&[IN_SCRIPTS, WITHOUT_TAGS], &[]),
+        ),
+        (
+            &page_alone,
+            "0B",
+            expected(&[WITHOUT_TAGS], &[Limit::ScriptMemory]),
+        ),
+    ] {
+        assert_eq!(
+            views_matched(&image, object.as_bytes(), &[(setting, value.to_owned())]),
+            wanted,
+            "{REQUIREMENT}: {value}"
+        );
+    }
+}
+
 #[test]
 fn limits_normalised_text_size_bounds_the_text_matched_through_its_normalised_text() {
     const REQUIREMENT: &str =

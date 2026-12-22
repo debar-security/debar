@@ -1,6 +1,7 @@
 const DECODED_ZERO: u8 = 0x01;
 const UNREADABLE_BYTE: u8 = 0xff;
 const UNREADABLE_UNIT: u16 = 0xffff;
+const LONGEST_PERCENT_ESCAPE: usize = 6;
 
 pub fn decode_string_part(part: &[u8], into: &mut Vec<u8>) {
     let mut at = 0usize;
@@ -96,6 +97,51 @@ pub fn unescaped(text: &[u8]) -> Vec<u8> {
     decoded
 }
 
+pub struct Unescaping<I> {
+    text: I,
+    ahead: Vec<u8>,
+    decoded_last_first: Vec<u8>,
+}
+
+impl<I> Unescaping<I> {
+    pub const fn new(text: I) -> Self {
+        Self {
+            text,
+            ahead: Vec::new(),
+            decoded_last_first: Vec::new(),
+        }
+    }
+}
+
+impl<I: Iterator<Item = u8>> Iterator for Unescaping<I> {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<u8> {
+        if let Some(byte) = self.decoded_last_first.pop() {
+            return Some(byte);
+        }
+        while self.ahead.len() < LONGEST_PERCENT_ESCAPE
+            && let Some(byte) = self.text.next()
+        {
+            self.ahead.push(byte);
+        }
+        let first = *self.ahead.first()?;
+        let read = if let Some(unit) = percent_unit(&self.ahead) {
+            push_utf8(unit, &mut self.decoded_last_first);
+            self.decoded_last_first.reverse();
+            6
+        } else if let Some(value) = percent_byte(&self.ahead) {
+            self.decoded_last_first.push(nonzero(value));
+            3
+        } else {
+            self.decoded_last_first.push(first);
+            1
+        };
+        self.ahead.drain(..read);
+        self.decoded_last_first.pop()
+    }
+}
+
 fn percent_unit(rest: &[u8]) -> Option<u16> {
     let digits = rest.strip_prefix(b"%u")?.get(..4)?;
     let mut unit = 0u16;
@@ -170,9 +216,10 @@ mod tests {
 
     #[test]
     fn percent_escapes_unescape_and_others_stay() {
-        assert_eq!(
-            unescaped(b"%41%u0042%4%zz%u00e9%00%u0000%%41%u004"),
-            b"AB%4%zz\xc3\xa9\x01\x01%A%u004".to_vec()
-        );
+        const ESCAPED: &[u8] = b"%41%u0042%4%zz%u00e9%00%u0000%%41%u004";
+        const DECODED: &[u8] = b"AB%4%zz\xc3\xa9\x01\x01%A%u004";
+        assert_eq!(unescaped(ESCAPED), DECODED);
+        let a_byte_at_a_time: Vec<u8> = Unescaping::new(ESCAPED.iter().copied()).collect();
+        assert_eq!(a_byte_at_a_time, DECODED);
     }
 }

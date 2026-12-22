@@ -60,7 +60,10 @@ impl ScanSettings<'_> {
             limits.most_regenerated_reading_memory,
             limits.most_signature_trust_memory,
             limits.largest_program_state,
-            limits.largest_picture,
+            limits
+                .largest_picture
+                .zip(limits.most_held_for_a_script)
+                .map(|(picture, script)| picture.max(script)),
             Some(limits.extra_content.most_bytes_held),
         ]
         .into_iter()

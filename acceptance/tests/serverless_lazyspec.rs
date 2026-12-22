@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,6 +11,7 @@ use acceptance::{
     write_file,
 };
 use md5::{Digest as _, Md5};
+use serde_json::Value;
 
 const SETTINGS_REFUSED: i32 = 4;
 const DETECTED: i32 = 1;
@@ -18,7 +20,9 @@ const RECIPE: &str = "docs/serverless.md";
 const MORE_THAN_ANY_DISK: &str = "--spill.space=1048576TiB";
 const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
 const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
+const TYPED_AS_A_WEB_PAGE: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
 const DETECTED_CONTENTS: &[u8] = b"an object a serverless function was handed to scan";
+const SCRIPT_OF_AN_APPLICATION: usize = 10 * 1024 * 1024;
 const SIGNATURE_NAME: &str = "Serverless.Test.Detected";
 const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     CHECK_AT_START,
@@ -29,7 +33,7 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     "--limits.files=1000",
     "--limits.extra-files=1000",
     "--limits.solid-blocks-kept=128MiB",
-    "--memory.picture=64MiB",
+    "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
 ];
 
@@ -42,19 +46,21 @@ struct Function {
 
 impl Function {
     fn in_scratch(name: &str) -> Self {
+        let hash = format!(
+            "{}:{}:{SIGNATURE_NAME}\n",
+            lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
+            DETECTED_CONTENTS.len()
+        );
+        Self::with_the_databases(name, &[("serverless.hdb", hash.as_str())])
+    }
+
+    fn with_the_databases(name: &str, files: &[(&str, &str)]) -> Self {
         let directory = scratch_directory(name).unwrap();
         let databases = directory.join("databases");
         std::fs::create_dir(&databases).unwrap();
-        write_file(
-            &databases.join("serverless.hdb"),
-            format!(
-                "{}:{}:{SIGNATURE_NAME}\n",
-                lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
-                DETECTED_CONTENTS.len()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
+        for (file, contents) in files {
+            write_file(&databases.join(file), contents.as_bytes()).unwrap();
+        }
         let image = compile(&databases, &directory, "serverless").unwrap();
         let object = directory.join("object");
         write_file(&object, DETECTED_CONTENTS).unwrap();
@@ -304,4 +310,44 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
         "{REQUIREMENT}: off: {listing}"
     );
     std::fs::remove_dir_all(&small).unwrap();
+}
+
+fn page_with_a_large_script_declaring(value: &str) -> String {
+    let mut script = String::new();
+    let mut number = 0;
+    while script.len() < SCRIPT_OF_AN_APPLICATION {
+        write!(
+            script,
+            "function f{number}(a,b){{var c=a.items[{number}]||\"key{number}\";\
+             if(c&&b!==null){{return c.map(function(d){{return d+{number}}})}}return b}}"
+        )
+        .unwrap();
+        number += 1;
+    }
+    format!("<html><p>text</p><script>var One={value};{script}</script></html>")
+}
+
+#[test]
+fn the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_every_view() {
+    const REQUIREMENT: &str =
+        "The Recipe's Settings Match A Web Page With A Script Of 10 MiB Through Every View";
+    let in_the_script = lowercase_hex(b"var n000=\"ab\"");
+    let signature = format!("{SIGNATURE_NAME}:7:*:{in_the_script}\n");
+    let function = Function::with_the_databases(
+        "serverless-large-script",
+        &[
+            ("types.ftm", TYPED_AS_A_WEB_PAGE),
+            ("local.ndb", signature.as_str()),
+        ],
+    );
+
+    let detected = page_with_a_large_script_declaring("'ab'");
+    write_file(&function.object, detected.as_bytes()).unwrap();
+    assert_detected(REQUIREMENT, &function.scan(SIZED_FOR_ANY_TEST_MACHINE));
+
+    let clean = page_with_a_large_script_declaring("'cd'");
+    write_file(&function.object, clean.as_bytes()).unwrap();
+    let scanned = function.scan(SIZED_FOR_ANY_TEST_MACHINE);
+    let result: Value = serde_json::from_slice(&scanned.stdout).unwrap();
+    assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
 }

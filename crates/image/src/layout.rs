@@ -2,7 +2,7 @@ use zerocopy::little_endian::{I64, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 8] = *b"DEBARIMG";
-pub const LAYOUT_VERSION: u32 = 19;
+pub const LAYOUT_VERSION: u32 = 20;
 pub const BYTE_ORDER_MARK: u32 = 0x0403_0201;
 pub const SECTION_ALIGNMENT: usize = 4096;
 pub const CHECKSUM_LENGTH: usize = 32;
@@ -66,6 +66,7 @@ pub enum SectionKind {
     UrlRules,
     SignaturePrograms,
     EngineAlerts,
+    SignaturesLeftOut,
 }
 
 impl SectionKind {
@@ -91,6 +92,7 @@ impl SectionKind {
             Self::UrlRules => 17,
             Self::SignaturePrograms => 18,
             Self::EngineAlerts => 19,
+            Self::SignaturesLeftOut => 20,
         }
     }
 
@@ -116,6 +118,7 @@ impl SectionKind {
             17 => Some(Self::UrlRules),
             18 => Some(Self::SignaturePrograms),
             19 => Some(Self::EngineAlerts),
+            20 => Some(Self::SignaturesLeftOut),
             _ => None,
         }
     }

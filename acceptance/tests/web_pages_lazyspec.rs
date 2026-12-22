@@ -9,10 +9,10 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    native_scan_within_memory, release_binaries, scratch_directory, write_file,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const TYPED_FROM_FIRST_BYTES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
@@ -21,6 +21,8 @@ const EVERY_MATCH: &[&str] = &["--every-match"];
 const FIRST_MATCH: &[&str] = &[];
 const LARGEST_PAGE_NORMALISED: usize = 40 * 1024 * 1024;
 const LARGEST_PAGE_WITHOUT_TAGS: usize = 8 * 1024 * 1024;
+const LARGEST_FILE: usize = 100 * 1024 * 1024;
+const MOST_KIBIBYTES: u64 = 512 * 1024;
 
 fn signature(name: &str, target: u8, offset: &str, bytes: &[u8]) -> String {
     format!("{name}:{target}:{offset}:{}\n", lowercase_hex(bytes))
@@ -279,10 +281,95 @@ fn padded_page_signatures() -> [String; 2] {
     ]
 }
 
+fn names_detected(result: &Value) -> Vec<String> {
+    let mut names: Vec<String> = result["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn a_page_larger_than_the_normalised_page_size_is_not_matched_at_all() {
+fn a_page_of_any_size_the_file_size_admits_is_matched_through_every_view() {
     const REQUIREMENT: &str =
-        "A Page Larger Than limits.normalised-page-size, 40 MiB By Default, Is Not Matched At All";
+        "A Page Of Any Size limits.file-size Admits Is Matched Through Every View";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-any-size",
+        TYPED_FROM_FIRST_BYTES,
+        &[
+            padded_page_signatures().concat(),
+            signature("Test.ScriptsAsText", 7, "*", b"n000=\"ab\""),
+        ],
+    );
+    let page_ending = |length: usize, ending: &[u8]| {
+        let mut page = b"<html>".to_vec();
+        page.extend(b"<p>row</p> ".repeat(length / 11));
+        page.truncate(length - ending.len());
+        page.extend_from_slice(ending);
+        page
+    };
+    for (length, settings) in [
+        (LARGEST_FILE, ["--matching.every-match=true"].as_slice()),
+        (
+            LARGEST_FILE + 1,
+            &["--matching.every-match=true", "--limits.file-size=101MiB"],
+        ),
+    ] {
+        for (ending, verdict, names) in [
+            (
+                b"> alpha <b>beta</b> <script>var One = 'ab';</script></html>".as_slice(),
+                "detected",
+                [
+                    "Test.ScriptsAsText",
+                    "Test.WithoutComments",
+                    "Test.WithoutTags",
+                ]
+                .as_slice(),
+            ),
+            (
+                b"> alpha <b>gamma</b> <script>var One = 'cd';</script></html>",
+                "clean",
+                &[],
+            ),
+        ] {
+            let input = directory.join("page");
+            write_file(&input, &page_ending(length, ending)).unwrap();
+            let result =
+                native_scan_within_memory(MOST_KIBIBYTES, &compiled.image, settings, &input)
+                    .unwrap();
+            assert_eq!(result["verdict"], verdict, "{REQUIREMENT}: {result}");
+            assert_eq!(
+                names_detected(&result),
+                unofficial(names),
+                "{REQUIREMENT}: {result}"
+            );
+        }
+    }
+
+    let script = format!("<b>gamma</b> <script>{}</script></html>", "a;".repeat(64 * 1024));
+    let input = directory.join("page");
+    write_file(&input, &page_ending(LARGEST_FILE, script.as_bytes())).unwrap();
+    let result = native_scan_within_memory(
+        MOST_KIBIBYTES,
+        &compiled.image,
+        &["--memory.picture-or-script=64KiB"],
+        &input,
+    )
+    .unwrap();
+    assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {result}");
+    assert_eq!(
+        result["findings"],
+        json!([{"kind": "not-scanned", "limit": "script", "setting": "memory.picture-or-script"}]),
+        "{REQUIREMENT}: {result}"
+    );
+}
+
+#[test]
+fn the_comparison_report_does_not_match_a_page_larger_than_40_mebibytes() {
+    const REQUIREMENT: &str = "The Comparison Report Does Not Match A Page Larger Than 40 MiB";
     let (directory, compiled) = pattern_databases(
         "web-pages-largest",
         TYPED_FROM_FIRST_BYTES,
@@ -301,11 +388,17 @@ fn a_page_larger_than_the_normalised_page_size_is_not_matched_at_all() {
 
     assert_eq!(beyond["type"], "CL_TYPE_HTML", "{REQUIREMENT}");
     assert!(detections(&beyond).is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        beyond["limits"],
+        json!(["normalised-page-size"]),
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]
-fn a_page_larger_than_the_page_without_tags_size_is_not_matched_through_its_page_without_tags() {
-    const REQUIREMENT: &str = "A Page Larger Than limits.page-without-tags-size, 8 MiB By Default, Is Not Matched Through Its Page Without Tags";
+fn the_comparison_report_does_not_match_a_page_larger_than_8_mebibytes_through_its_page_without_tags()
+ {
+    const REQUIREMENT: &str = "The Comparison Report Does Not Match A Page Larger Than 8 MiB Through Its Page Without Tags";
     let (directory, compiled) = pattern_databases(
         "web-pages-without-tags-largest",
         TYPED_FROM_FIRST_BYTES,
@@ -333,6 +426,12 @@ fn a_page_larger_than_the_page_without_tags_size_is_not_matched_through_its_page
     assert_eq!(
         detections(&beyond),
         ["Test.WithoutComments.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(largest["limits"], json!([]), "{REQUIREMENT}");
+    assert_eq!(
+        beyond["limits"],
+        json!(["page-without-tags-size"]),
         "{REQUIREMENT}"
     );
 }

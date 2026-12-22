@@ -23,9 +23,6 @@ pub const DEFAULT_LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE: u64 = 4;
 pub const DEFAULT_MOST_ICON_GROUP_ENTRIES: u64 = 100;
 pub const DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS: u64 = 100 * MEBIBYTE;
-pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
-pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
-pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_MOST_REGENERATED_READING_MEMORY: u64 = 40 * MEBIBYTE;
@@ -214,6 +211,7 @@ pub struct Limits {
     pub largest_program_state: Option<u64>,
     pub most_program_buffer_bytes: u64,
     pub largest_picture: Option<u64>,
+    pub most_held_for_a_script: Option<u64>,
     pub largest_embedded_executable: Option<u64>,
     pub largest_matching_state: Option<u64>,
     pub matching: MatchingBounds,
@@ -246,9 +244,9 @@ impl Default for Limits {
             most_files: Some(DEFAULT_MOST_FILES),
             deepest_level: DEFAULT_DEEPEST_LEVEL,
             most_decoded_script_bytes: Some(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
-            largest_page_normalised: Some(DEFAULT_LARGEST_PAGE_NORMALISED),
-            largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
-            largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             read_ahead: DEFAULT_READ_AHEAD,
             most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
@@ -267,6 +265,7 @@ impl Default for Limits {
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
             most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             largest_picture: Some(DEFAULT_LARGEST_PICTURE),
+            most_held_for_a_script: Some(DEFAULT_LARGEST_PICTURE),
             largest_embedded_executable: Some(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
             largest_matching_state: Some(DEFAULT_MATCHING_STATE_BYTES),
             matching: MatchingBounds::default(),

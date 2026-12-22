@@ -31,6 +31,10 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - A spill directory an ended process left in `spill.directory`, such as one made by an invocation killed at its time limit, is removed with everything in it before the scan starts, and the scan's result is the one it gets without it.
 
+## The Recipe's Settings Match A Web Page With A Script Of 10 MiB Through Every View
+
+- At the settings `docs/serverless.md` gives for a function of 1 GiB, what only the normalised script of such a page shows is detected, and such a page with nothing to detect is `clean`.
+
 ## spill.check-at-start Is Off By Default, And Off It Refuses Nothing
 
 - `spill.check-at-start` is `false` by default.

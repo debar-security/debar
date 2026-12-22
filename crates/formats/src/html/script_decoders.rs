@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use crate::html::script_escapes::unescaped;
+use crate::html::script_escapes::Unescaping;
+use crate::html::script_memory::{held_reading, most_held_to_read};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_tokens::{ScriptText, Token};
@@ -13,6 +14,7 @@ const SHIFTED_CALL: &[u8] = b"dF";
 const PACKED_ARGUMENTS: usize = 6;
 const PACKED_WORD_SEPARATOR: u8 = b'|';
 const DIGIT_SHIFT_BASE: u8 = b'0';
+const PACKED_WORDS_BLOCK_BYTES: usize = 256;
 
 enum Placement {
     Replacing,
@@ -32,11 +34,12 @@ impl Script {
         }
         let mut tokens = std::mem::take(&mut self.tokens);
         let mut at = 0usize;
+        let mut most_decoded = self.most_decoded(&tokens);
         while at < tokens.len() {
             let reading = Reading {
                 tokens: &tokens,
                 text: &self.text,
-                most_decoded: self.most_decoded(),
+                most_decoded,
             };
             let replacement = match tokens.get(at) {
                 Some(Token::Function(_) | Token::FunctionEnd)
@@ -61,7 +64,11 @@ impl Script {
             };
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
+                if self.left_out_for_its_memory {
+                    return;
+                }
                 tokens.open_if_behind(at);
+                most_decoded = self.most_decoded(&tokens);
             }
             match tokens.get(at) {
                 Some(Token::Function(scope)) => self.current = scope,
@@ -82,10 +89,11 @@ impl Script {
         DECODING_CALLS.iter().any(holds) || PACKED_PARAMETERS.iter().all(holds)
     }
 
-    fn most_decoded(&self) -> usize {
+    fn most_decoded(&self, tokens: &TokenList) -> usize {
         self.decoding_allowance
             .and_then(|allowance| usize::try_from(allowance).ok())
             .map_or(usize::MAX, |allowance| allowance.saturating_add(1))
+            .min(self.most_decoded_within_its_memory(tokens))
     }
 
     fn apply(&mut self, tokens: &mut TokenList, replacement: Replacement) {
@@ -94,6 +102,11 @@ impl Script {
             decoded,
             placement,
         } = replacement;
+        let held = self.most_held_with(tokens);
+        self.leave_out_if_past_its_memory(held.saturating_add(most_held_to_read(&decoded)));
+        if self.left_out_for_its_memory {
+            return;
+        }
         let mut end = range.end.min(tokens.len());
         if tokens
             .get(end)
@@ -103,7 +116,10 @@ impl Script {
         }
         let decoded = self.within_the_decoding_allowance(decoded);
         let mut fresh = TokenList::default();
-        self.tokenise(&decoded, &mut fresh);
+        let held_beside = tokens
+            .most_held_in_order()
+            .saturating_add(held_reading(&decoded));
+        self.tokenise(&decoded, &mut fresh, held_beside);
         let start = range.start.min(end);
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
@@ -180,14 +196,13 @@ impl<'s> Reading<'s> {
         self.tokens.get(end.checked_sub(1)?)?;
         let (&shift_digit, shifted) = encoded.split_last()?;
         let shift = shift_digit.wrapping_sub(DIGIT_SHIFT_BASE);
-        let unshifted: Vec<u8> = unescaped(shifted)
-            .into_iter()
+        let unshifted = Unescaping::new(shifted.iter().copied())
             .map(|byte| byte.wrapping_sub(shift))
-            .take_while(|&byte| byte != 0)
-            .collect();
+            .take_while(|&byte| byte != 0);
+        let decoded = Unescaping::new(unshifted).take(self.most_decoded);
         Some(Replacement {
             tokens: at..end,
-            decoded: unescaped(&unshifted),
+            decoded: decoded.collect(),
             placement: Placement::Appending,
         })
     }
@@ -197,34 +212,30 @@ impl<'s> Reading<'s> {
             return None;
         }
         let function_end = self.end_of_the_function_from(at)?;
-        let calls = match name {
+        let mut unpacked = Unpacked::default();
+        match name {
             None => {
                 let opening = (function_end..self.tokens.len()).find(|&index| {
                     self.tokens
                         .get(index)
                         .is_some_and(|token| token.is_punctuation(b'('))
                 })?;
-                self.packed_arguments_from(opening.saturating_add(1))
-                    .into_iter()
-                    .collect::<Vec<_>>()
+                if let Some(call) = self.packed_arguments_from(opening.saturating_add(1)) {
+                    self.unpack(&call, &mut unpacked);
+                }
             }
-            Some(name) => self.named_packed_calls_from(function_end, name),
-        };
-        let first = calls.first()?;
-        let last = calls.last()?;
-        let mut decoded = Vec::new();
-        for call in &calls {
-            self.unpack_into(call, &mut decoded);
+            Some(name) => self.unpack_the_calls_of(name, function_end, &mut unpacked),
         }
-        let after_the_arguments = last.last_argument.saturating_add(1);
+        let (first_argument, last_argument) = unpacked.arguments?;
+        let after_the_arguments = last_argument.saturating_add(1);
         let trailing = if self.tokens_are(after_the_arguments, b"[])") {
             3
         } else {
             1
         };
         Some(Replacement {
-            tokens: first.first_argument..after_the_arguments.saturating_add(trailing),
-            decoded,
+            tokens: first_argument..after_the_arguments.saturating_add(trailing),
+            decoded: unpacked.decoded,
             placement: Placement::Replacing,
         })
     }
@@ -262,8 +273,7 @@ impl<'s> Reading<'s> {
         None
     }
 
-    fn named_packed_calls_from(&self, from: usize, name: &[u8]) -> Vec<PackedCall> {
-        let mut calls = Vec::new();
+    fn unpack_the_calls_of(&self, name: &[u8], from: usize, unpacked: &mut Unpacked) {
         let mut at = from;
         while self.tokens.len().saturating_sub(at) >= 3 {
             let is_a_call = matches!(self.tokens.get(at), Some(Token::Name(id)) if self.text.name_text(id) == name)
@@ -273,12 +283,19 @@ impl<'s> Reading<'s> {
                     .is_some_and(|token| token.is_punctuation(b'('));
             if is_a_call && let Some(call) = self.packed_arguments_from(at.saturating_add(2)) {
                 at = call.closing.saturating_add(2);
-                calls.push(call);
+                self.unpack(&call, unpacked);
                 continue;
             }
             at = at.saturating_add(1);
         }
-        calls
+    }
+
+    fn unpack(&self, call: &PackedCall, unpacked: &mut Unpacked) {
+        let first_argument = unpacked
+            .arguments
+            .map_or(call.first_argument, |(first_argument, _)| first_argument);
+        unpacked.arguments = Some((first_argument, call.last_argument));
+        self.unpack_into(call, &mut unpacked.decoded);
     }
 
     fn packed_arguments_from(&self, mut at: usize) -> Option<PackedCall> {
@@ -330,7 +347,7 @@ impl<'s> Reading<'s> {
             Some(Token::Integer(value)) => value,
             _ => -1,
         };
-        let words: Vec<&[u8]> = words.split(|&byte| byte == PACKED_WORD_SEPARATOR).collect();
+        let words = PackedWords::of(words);
         let [first, second, third, fourth, ..] = radix.to_le_bytes();
         let radix = u32::from_le_bytes([first, second, third, fourth]);
         let mut at = 0usize;
@@ -390,6 +407,59 @@ impl<'s> Reading<'s> {
     }
 }
 
+#[derive(Default)]
+struct Unpacked {
+    arguments: Option<(usize, usize)>,
+    decoded: Vec<u8>,
+}
+
+struct PackedWords<'t> {
+    text: &'t [u8],
+    separators_before_each_block: Vec<u32>,
+}
+
+impl<'t> PackedWords<'t> {
+    fn of(text: &'t [u8]) -> Self {
+        let blocks = text.chunks(PACKED_WORDS_BLOCK_BYTES);
+        let mut separators_before_each_block = Vec::with_capacity(blocks.len());
+        let mut separators = 0u32;
+        for block in blocks {
+            separators_before_each_block.push(separators);
+            let within = memchr::memchr_iter(PACKED_WORD_SEPARATOR, block).count();
+            separators = separators.saturating_add(u32::try_from(within).unwrap_or(u32::MAX));
+        }
+        Self {
+            text,
+            separators_before_each_block,
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<&'t [u8]> {
+        let start = match index.checked_sub(1) {
+            Some(separator) => self.after_the_separator(separator)?,
+            None => 0,
+        };
+        let rest = self.text.get(start..)?;
+        let length = memchr::memchr(PACKED_WORD_SEPARATOR, rest).unwrap_or(rest.len());
+        rest.get(..length)
+    }
+
+    fn after_the_separator(&self, index: usize) -> Option<usize> {
+        let index = u32::try_from(index).ok()?;
+        let block = self
+            .separators_before_each_block
+            .partition_point(|&before| before <= index)
+            .checked_sub(1)?;
+        let before = *self.separators_before_each_block.get(block)?;
+        let within = usize::try_from(index.saturating_sub(before)).ok()?;
+        let start = block.saturating_mul(PACKED_WORDS_BLOCK_BYTES);
+        let from_the_block = self.text.get(start..)?;
+        let mut separators = memchr::memchr_iter(PACKED_WORD_SEPARATOR, from_the_block);
+        let at = separators.nth(within)?;
+        Some(start.saturating_add(at).saturating_add(1))
+    }
+}
+
 struct PackedCall {
     arguments: [usize; PACKED_ARGUMENTS],
     first_argument: usize,
@@ -405,4 +475,27 @@ fn digit_value(digit: u8) -> u32 {
         _ => return 0,
     };
     u32::from(digit.wrapping_sub(base).wrapping_add(first_value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_words_are_found_as_splitting_at_every_separator_finds_them() {
+        let long = "word|".repeat(500);
+        let separators = "|".repeat(1_000);
+        let uneven = format!("{}|b||{}|", "a".repeat(700), "c".repeat(256));
+        for text in ["", "|", "a", "a|b||c", &long, &separators, &uneven] {
+            let split: Vec<&[u8]> = text
+                .as_bytes()
+                .split(|&byte| byte == PACKED_WORD_SEPARATOR)
+                .collect();
+            let words = PackedWords::of(text.as_bytes());
+            for (index, word) in split.iter().enumerate() {
+                assert_eq!(words.get(index), Some(*word), "word {index} of {text:?}");
+            }
+            assert_eq!(words.get(split.len()), None, "past the end of {text:?}");
+        }
+    }
 }

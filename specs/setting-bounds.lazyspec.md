@@ -12,18 +12,20 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A page larger than it is not matched through its page without comments or its page without tags.
 - A page of exactly it is matched through its page without comments, and through its page without tags when `limits.page-without-tags-size` also allows it.
-- `unbounded` normalises a page of any size.
+- `unbounded`, its default, normalises a page of any size.
 - A page it leaves unnormalised names the limit `normalised-page-size`, so the scan is not wholly scanned.
 
 ## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
 
 - A page larger than it is not matched through its page without tags, and is matched through its page without comments when `limits.normalised-page-size` allows it.
 - A page of exactly it is matched through both when `limits.normalised-page-size` allows it, and through neither when it does not.
+- `unbounded` is its default.
 - A page it leaves unmatched through its page without tags names the limit `page-without-tags-size`, so the scan is not wholly scanned.
 
 ## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
 
 - Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
+- `unbounded` is its default.
 - Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
 ## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
@@ -215,6 +217,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A 7z folder is decoded to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
 - A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
 - Its default is 2 GiB, whatever `limits.scan-size` is; it takes `unbounded`.
+
+## memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script
+
+- A script that needs more memory than `memory.picture-or-script` to be normalised, what decoding or unpacking it takes included, is left out of the page's scripts; the page's other views and its other scripts are still matched.
+- Scripts of one page held at the same time share it.
+- `script` is then named among the limits reached and the scan is not wholly scanned.
+- One scan never holds memory for a picture and for a script at once, so its peak counts `memory.picture-or-script` once.
 
 ## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 

@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use crate::html::growing::pushed;
+use crate::html::script_memory::{held_by, widened};
 use crate::html::script_tokeniser::{KEYWORDS, Keyword, OPERATORS, Operator};
 use crate::html::script_tokens::{NameId, ScopeId, TextRef, Token};
 
@@ -210,10 +211,19 @@ pub struct TokenList {
     after: VecDeque<Block>,
     tokens_after: usize,
     last: Vec<Token>,
+    encoded_bytes: usize,
     looked_at: RefCell<LookedAt>,
 }
 
 impl TokenList {
+    pub fn most_held_in_order(&self) -> u64 {
+        widened(self.encoded_bytes)
+            .saturating_add(held_by::<[Block; 3]>(self.before.capacity()))
+            .saturating_add(held_by::<[Block; 3]>(self.after.capacity()))
+            .saturating_add(held_by::<Token>(self.open.capacity()))
+            .saturating_add(held_by::<Token>(self.last.capacity()))
+    }
+
     pub fn len(&self) -> usize {
         self.end_of_the_open()
             .saturating_add(self.tokens_after)
@@ -225,6 +235,7 @@ impl TokenList {
             let block = Block::of(self.last.get(..TOKENS_IN_A_BLOCK).unwrap_or_default());
             self.last.drain(..TOKENS_IN_A_BLOCK);
             self.tokens_after = self.tokens_after.saturating_add(block.len());
+            self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
             self.after.push_back(block);
         }
         self.last.push(token);
@@ -323,6 +334,7 @@ impl TokenList {
     fn put_before(&mut self, block: Block) {
         if block.count > 0 {
             self.tokens_before = self.tokens_before.saturating_add(block.len());
+            self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
             pushed(&mut self.before, block);
         }
     }
@@ -330,6 +342,7 @@ impl TokenList {
     fn put_after(&mut self, block: Block) {
         if block.count > 0 {
             self.tokens_after = self.tokens_after.saturating_add(block.len());
+            self.encoded_bytes = self.encoded_bytes.saturating_add(block.encoded.len());
             self.after.push_front(block);
         }
     }
@@ -337,6 +350,7 @@ impl TokenList {
     fn taken_from_after(&mut self) -> Option<Block> {
         let block = self.after.pop_front()?;
         self.tokens_after = self.tokens_after.saturating_sub(block.len());
+        self.encoded_bytes = self.encoded_bytes.saturating_sub(block.encoded.len());
         Some(block)
     }
 
@@ -349,6 +363,7 @@ impl TokenList {
                 && let Some(block) = self.before.pop()
             {
                 self.tokens_before = self.tokens_before.saturating_sub(block.len());
+                self.encoded_bytes = self.encoded_bytes.saturating_sub(block.encoded.len());
                 self.put_after(block);
             }
         }

@@ -10,11 +10,12 @@
 
 use debar_clamav_signatures::{
     Account, DatabaseError, DatabaseFile, LineOutcome, MalformedCertificateLine, MalformedIconLine,
-    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, compile,
+    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, ProgramReadiness, compile,
+    compile_within,
 };
 use debar_image::{
     CertificateTrust, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
-    RecordedUrlPattern, UrlList, UrlVerdict,
+    ProgramProofBounds, RecordedUrlPattern, UrlList, UrlVerdict,
 };
 
 struct Compiled {
@@ -804,5 +805,84 @@ fn a_malformed_signature_program_fails_the_compile() {
             program(256, (51, 0), &TRIGGER.replace("51-255", "51-60"), 19).as_bytes()
         )]),
         Err(DatabaseError::ProgramTriggerNotLoaded { .. })
+    ));
+}
+
+#[test]
+fn a_signature_program_runs_whatever_bytes_its_trigger_s_name_holds() {
+    let text = program(256, (51, 0), TRIGGER, 19);
+    let mut text = text.into_bytes();
+    let name_at = text
+        .windows(TRIGGER.len())
+        .position(|bytes| bytes == TRIGGER.as_bytes())
+        .unwrap();
+    text[name_at] = 0xe4;
+
+    let compiled = compile_files(&[("test.cbc", &text)]).unwrap();
+
+    assert!(
+        outcomes(&compiled, "test.cbc")
+            .iter()
+            .all(|outcome| *outcome == LineOutcome::Compiled)
+    );
+    let image = Image::open(&compiled.image).unwrap();
+    let logical = image
+        .logical_group(debar_image::SignatureGroup(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(logical.signature_count(), 1);
+}
+
+fn holds_a_signature(files: &[(&str, &[u8])]) -> bool {
+    holds_a_signature_within(files, ProgramProofBounds::DEFAULT)
+}
+
+fn holds_a_signature_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> bool {
+    let files: Vec<DatabaseFile<'_>> = files
+        .iter()
+        .map(|(name, contents)| DatabaseFile { name, contents })
+        .collect();
+    let mut builder = ImageBuilder::new();
+    compile_within(&files, &mut builder, proof_bounds).unwrap();
+    let image = builder.finish().unwrap();
+    Image::open(&image).unwrap().holds_a_signature().unwrap()
+}
+
+#[test]
+fn a_blocked_certificate_or_a_container_signature_alone_is_a_signature() {
+    let blocked = certificate_line("Own.Blocked", "0", SERIAL_A, "C0FFEE", "");
+    let trusted = certificate_line("Own.Trusted", "1", SERIAL_A, "C0FFEE", "");
+    for (file, contents, holds) in [
+        ("own.crb", blocked.as_bytes(), true),
+        ("own.crb", trusted.as_bytes(), false),
+        (
+            "own.cdb",
+            b"Test.Zip:CL_TYPE_ZIP:*:a.txt:*:*:*:*:*:*\n",
+            true,
+        ),
+    ] {
+        assert_eq!(holds_a_signature(&[(file, contents)]), holds, "{file}");
+    }
+}
+
+#[test]
+fn a_program_is_a_signature_unless_it_is_proven_to_report_nothing() {
+    let block = format!("BT{}E", fixed(RETURN_VOID, 2));
+    let inert = program_of_one_block(256, (51, 0), TRIGGER, 1, &block);
+
+    let compiled = compile_files(&[("own.cbc", inert.as_bytes())]).unwrap();
+
+    assert_eq!(
+        compiled.account.programs[0].readiness,
+        ProgramReadiness::Inert
+    );
+    assert!(!holds_a_signature(&[("own.cbc", inert.as_bytes())]));
+    assert!(holds_a_signature_within(
+        &[("own.cbc", inert.as_bytes())],
+        ProgramProofBounds {
+            known_values: 1,
+            steps_per_instruction: 0,
+            steps_per_database: 0,
+        }
     ));
 }

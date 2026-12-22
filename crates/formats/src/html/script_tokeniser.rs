@@ -69,6 +69,7 @@ pub const OPERATORS: [&[u8]; 39] = [
 
 pub const PLUS: Operator = Operator(1);
 const LONGEST_OPERATOR: usize = 4;
+const CAPACITY_KEPT_BETWEEN_TOKENS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keyword(pub u8);
@@ -165,6 +166,20 @@ impl Tokeniser {
         }
     }
 
+    pub const fn token_text_held(&self) -> usize {
+        self.text.capacity()
+    }
+
+    pub const fn token_text_read(&self) -> usize {
+        self.text.len()
+    }
+
+    fn start_a_token(&mut self, reading: Reading) {
+        self.text.clear();
+        self.text.shrink_to(CAPACITY_KEPT_BETWEEN_TOKENS);
+        self.reading = reading;
+    }
+
     pub fn read(&mut self, piece: &[u8], lexemes: &mut dyn FnMut(Lexeme<'_>)) {
         let mut at = 0usize;
         while at < piece.len() {
@@ -192,18 +207,15 @@ impl Tokeniser {
         match byte_class(byte) {
             ByteClass::Skipped => next,
             ByteClass::NameStart => {
-                self.text.clear();
-                self.reading = Reading::Name;
+                self.start_a_token(Reading::Name);
                 at
             }
             ByteClass::Digit => {
-                self.text.clear();
-                self.reading = Reading::Number { float: false };
+                self.start_a_token(Reading::Number { float: false });
                 at
             }
             ByteClass::Quote => {
-                self.text.clear();
-                self.reading = Reading::String { quote: byte };
+                self.start_a_token(Reading::String { quote: byte });
                 next
             }
             ByteClass::Slash => match piece.get(next) {
@@ -263,8 +275,7 @@ impl Tokeniser {
                 match piece.get(at.saturating_add(1)) {
                     None => {
                         self.finish_number(true, lexemes);
-                        self.text.clear();
-                        self.reading = Reading::Name;
+                        self.start_a_token(Reading::Name);
                         return at;
                     }
                     Some(&sign_or_digit @ (b'+' | b'-' | b'0'..=b'9')) => {

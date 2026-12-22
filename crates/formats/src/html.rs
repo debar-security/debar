@@ -9,6 +9,7 @@ mod page_chunks;
 mod page_normaliser;
 mod script_decoders;
 mod script_escapes;
+mod script_memory;
 mod script_normaliser;
 mod script_numbers;
 mod script_scopes;
@@ -30,8 +31,9 @@ use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
-use crate::html::page_chunks::{PageInChunks, Reread};
+use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
+pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
 use crate::module::{
@@ -222,7 +224,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     return Ok(None);
                 }
                 if scripts.length == 0 {
-                    *self = data_uris_next(page, data_uris, context);
+                    *self = data_uris_next(page, data_uris);
                     return self.next(context);
                 }
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
@@ -235,7 +237,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
                 }
-                *self = data_uris_next(page, data_uris, context);
+                *self = data_uris_next(page, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
             }
             PageViews::DataUrisNext(mut data_uris) => {
@@ -250,17 +252,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     }
 }
 
-fn data_uris_next<'o>(
-    page: Object<'o>,
-    data_uris: DataUrisFound,
-    context: &ModuleContext,
-) -> PageViews<'o> {
+fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
-        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(
-            page,
-            context.most_decoded_script_bytes(),
-        ))),
+        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(page))),
     }
 }
 
@@ -296,7 +291,7 @@ fn kept_first_view(
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        context.most_decoded_script_bytes(),
+        context.script_bounds(),
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| {
@@ -308,6 +303,9 @@ fn kept_first_view(
     )?;
     if produced.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);
+    }
+    if produced.a_script_was_left_out_for_its_memory {
+        context.reached_silently(Limit::ScriptMemory);
     }
     let kept = admitted(production.finished(), produced.length, context);
     let [without_tags, scripts] = produced.later.map(|later| LaterView {
@@ -344,7 +342,7 @@ fn kept_later_view(
                 page,
                 view,
                 Normalising::Again,
-                context.most_decoded_script_bytes(),
+                context.script_bounds(),
                 production.as_mut(),
                 most_written,
                 &|_| None,
@@ -385,6 +383,7 @@ const LATER_VIEWS: [View; 2] = [View::WithoutTags, View::Scripts];
 struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
+    a_script_was_left_out_for_its_memory: bool,
     data_uris: u64,
     style: StyleDataUris,
     later: [MeasuredView; 2],
@@ -450,7 +449,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    decoding_allowance: Option<u64>,
+    script_bounds: ScriptBounds,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -464,7 +463,7 @@ fn produce_a_view(
         Output::new(),
         Output::new(),
         Output::new(),
-        decoding_allowance,
+        ScriptsOfThePage::Normalised(script_bounds),
     );
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
@@ -492,6 +491,7 @@ fn produce_a_view(
         length: chunks.output(view).length(),
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
+        a_script_was_left_out_for_its_memory: chunks.a_script_was_left_out_for_its_memory(),
         data_uris: chunks.data_uri_files().opened(),
         style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
             (true, _) => StyleDataUris::CutShortAtAStyleEnd,
@@ -563,7 +563,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec())
@@ -585,7 +585,7 @@ mod tests {
             page,
             view,
             normalising,
-            None,
+            ScriptBounds::default(),
             &mut production,
             most_written,
             charge,
@@ -609,7 +609,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         let mut files = vec![Vec::new()];
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -635,7 +635,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            ScriptsOfThePage::Normalised(ScriptBounds::default()),
         );
         let mut style = Vec::new();
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -905,7 +905,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            None,
+            ScriptBounds::default(),
             &mut production,
             u64::MAX,
             &no_room,

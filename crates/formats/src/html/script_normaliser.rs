@@ -7,11 +7,24 @@ use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::ScriptWriter;
 
-const UNESCAPE: &[u8] = b"unescape";
+pub const UNESCAPE: &[u8] = b"unescape";
 const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
+const LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY: usize = 1024;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptBounds {
+    pub decoding_allowance: Option<u64>,
+    pub most_held: Option<u64>,
+}
+
+pub enum ScriptEnd {
+    Finished(Box<FinishedScript>),
+    LeftOutForItsMemory,
+}
 
 pub struct FinishedScript {
     pub writer: ScriptWriter,
+    pub held: u64,
     pub cut_by_the_decoding_allowance: bool,
 }
 
@@ -24,43 +37,79 @@ pub struct Script {
     pub decoding_allowance: Option<u64>,
     pub cut_by_the_decoding_allowance: bool,
     pub open_parentheses: usize,
+    pub most_held: Option<u64>,
+    pub left_out_for_its_memory: bool,
 }
 
 impl Script {
-    pub fn new(decoding_allowance: Option<u64>) -> Self {
+    pub fn new(bounds: ScriptBounds) -> Self {
         Self {
             tokeniser: Tokeniser::new(),
             tokens: TokenList::default(),
             text: ScriptText::new(),
             scopes: Scopes::new(),
             current: GLOBAL,
-            decoding_allowance,
+            decoding_allowance: bounds.decoding_allowance,
             cut_by_the_decoding_allowance: false,
             open_parentheses: 0,
+            most_held: bounds.most_held,
+            left_out_for_its_memory: false,
         }
     }
 
     pub fn read(&mut self, piece: &[u8]) {
+        if self.left_out_for_its_memory {
+            return;
+        }
         let mut tokens = std::mem::take(&mut self.tokens);
-        self.tokenise(piece, &mut tokens);
+        self.tokenise(piece, &mut tokens, 0);
+        if self.left_out_for_its_memory {
+            return;
+        }
         self.tokens = tokens;
+        self.leave_out_if_past_its_memory(self.most_held_to_its_end());
     }
 
-    pub fn finish(mut self) -> FinishedScript {
+    pub fn leave_out_if_past_its_memory(&mut self, held: u64) {
+        if self.most_held.is_some_and(|most| held > most) {
+            self.leave_out();
+        }
+    }
+
+    fn leave_out(&mut self) {
+        self.left_out_for_its_memory = true;
+        self.tokeniser = Tokeniser::new();
+        self.tokens = TokenList::default();
+        self.text = ScriptText::new();
+        self.scopes = Scopes::new();
+        self.open_parentheses = 0;
+    }
+
+    pub fn finish(mut self) -> ScriptEnd {
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
         self.close_open_parentheses();
+        self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
         self.decode();
-        let names = self.scopes.into_names_in_view(self.text.distinct_names());
-        FinishedScript {
-            writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names),
-            cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
+        let held = self.most_held_with(&self.tokens);
+        self.leave_out_if_past_its_memory(held);
+        if self.left_out_for_its_memory {
+            return ScriptEnd::LeftOutForItsMemory;
         }
+        let names = self.scopes.into_names_in_view(self.text.distinct_names());
+        ScriptEnd::Finished(Box::new(FinishedScript {
+            writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names),
+            held,
+            cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
+        }))
     }
 
-    pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList) {
+    pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList, held_beside: u64) {
+        let room = self
+            .most_held
+            .map(|most_held| most_held.saturating_sub(held_beside));
         let Self {
             tokeniser,
             text,
@@ -75,8 +124,16 @@ impl Script {
             scopes,
             current,
             open_parentheses,
+            room,
+            lexemes_to_the_next_look: LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY,
+            past_its_room: false,
         };
-        tokeniser.read(piece, &mut |lexeme| recording.record(lexeme));
+        tokeniser.read(piece, &mut |lexeme| {
+            recording.record_within_its_room(lexeme);
+        });
+        if recording.past_its_room {
+            self.leave_out();
+        }
     }
 
     fn close_open_parentheses(&mut self) {
@@ -126,9 +183,31 @@ struct Recording<'s> {
     scopes: &'s mut Scopes,
     current: &'s mut ScopeId,
     open_parentheses: &'s mut usize,
+    room: Option<u64>,
+    lexemes_to_the_next_look: usize,
+    past_its_room: bool,
 }
 
 impl Recording<'_> {
+    fn record_within_its_room(&mut self, lexeme: Lexeme<'_>) {
+        if self.past_its_room {
+            return;
+        }
+        self.record(lexeme);
+        self.lexemes_to_the_next_look = self.lexemes_to_the_next_look.saturating_sub(1);
+        if self.lexemes_to_the_next_look == 0 {
+            self.lexemes_to_the_next_look = LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY;
+            self.past_its_room = self.room.is_some_and(|room| self.most_held() > room);
+        }
+    }
+
+    fn most_held(&self) -> u64 {
+        self.text
+            .held()
+            .saturating_add(self.scopes.most_held_to_number(self.text.distinct_names()))
+            .saturating_add(self.into.most_held_in_order())
+    }
+
     fn record(&mut self, lexeme: Lexeme<'_>) {
         let token = match lexeme {
             Lexeme::Var => {
@@ -288,13 +367,20 @@ mod tests {
     use crate::html::script_writer::Written;
 
     fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
-        let mut reading = Script::new(allowance);
+        let mut reading = Script::new(ScriptBounds {
+            decoding_allowance: allowance,
+            most_held: None,
+        });
         reading.read(script.as_bytes());
+        let mut output = Output::new();
+        let ScriptEnd::Finished(finished) = reading.finish() else {
+            return (String::new(), false);
+        };
         let FinishedScript {
             mut writer,
             cut_by_the_decoding_allowance,
-        } = reading.finish();
-        let mut output = Output::new();
+            ..
+        } = *finished;
         while writer.write_a_piece(&mut output) == Written::InPart {}
         (
             String::from_utf8_lossy(output.ready(Ready::Every)).into_owned(),

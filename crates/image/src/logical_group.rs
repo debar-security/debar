@@ -601,6 +601,16 @@ impl<'m> LogicalGroup<'m> {
             .map(|id| LogicalSignatureId(id.get()))
     }
 
+    pub fn holds_a_detection(&self) -> Result<bool, LogicalGroupMalformed> {
+        for index in 0..self.signatures.len() {
+            let id = LogicalSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            if self.signature(id)?.outcome == LogicalOutcome::Detection {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn signature(
         &self,
         id: LogicalSignatureId,

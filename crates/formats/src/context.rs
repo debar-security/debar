@@ -12,6 +12,7 @@ use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, 
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
+use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
@@ -48,12 +49,14 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
+    most_held_for_a_script: Option<u64>,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
@@ -140,6 +143,31 @@ pub enum UnprovedExtraContent {
     #[default]
     LeftOut,
     Scanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScannedFor {
+    #[default]
+    NativeMode,
+    AComparisonReport(UnprovedExtraContent),
+}
+
+impl ScannedFor {
+    #[must_use]
+    pub const fn unproved_extra_content(self) -> UnprovedExtraContent {
+        match self {
+            Self::NativeMode => UnprovedExtraContent::LeftOut,
+            Self::AComparisonReport(unproved) => unproved,
+        }
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(self) -> bool {
+        match self {
+            Self::NativeMode | Self::AComparisonReport(UnprovedExtraContent::Scanned) => true,
+            Self::AComparisonReport(UnprovedExtraContent::LeftOut) => false,
+        }
+    }
 }
 
 pub trait WorkBeyondTheReference {
@@ -241,12 +269,14 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
+            most_held_for_a_script: None,
             auxiliary_content_kept: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
+            reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
-            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
@@ -291,17 +321,20 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn treating_unproved_extra_content(
-        mut self,
-        unproved_extra_content: UnprovedExtraContent,
-    ) -> Self {
-        self.unproved_extra_content = unproved_extra_content;
+    pub const fn scanned_for(mut self, scanned_for: ScannedFor) -> Self {
+        self.scanned_for = scanned_for;
         self
     }
 
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
-        self.unproved_extra_content
+        self.scanned_for.unproved_extra_content()
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
     }
 
     #[must_use]
@@ -327,6 +360,12 @@ impl<'s> ModuleContext<'s> {
     pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
         self.work_beyond_the_reference
             .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
+    pub const fn holding_a_script_within(mut self, most_held: Option<u64>) -> Self {
+        self.most_held_for_a_script = most_held;
+        self
     }
 
     #[must_use]
@@ -369,6 +408,16 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store_beyond_the_reference = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.reading_beyond_the_reference = Some(memory);
+        self
+    }
+
+    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
+        self.reading_beyond_the_reference.as_ref()
     }
 
     #[must_use]
@@ -419,8 +468,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
-        self.most_decoded_script_bytes
+    pub(crate) const fn script_bounds(&self) -> ScriptBounds {
+        ScriptBounds {
+            decoding_allowance: self.most_decoded_script_bytes,
+            most_held: self.most_held_for_a_script,
+        }
     }
 
     pub fn admit_a_view_bounded_by(

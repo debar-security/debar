@@ -1,4 +1,5 @@
 use crate::html::growing::pushed;
+use crate::html::script_memory::held_by;
 use crate::html::script_tokens::{NameId, ScopeId};
 
 pub const GLOBAL: ScopeId = ScopeId(0);
@@ -89,6 +90,19 @@ impl Scopes {
                 },
             );
         }
+    }
+
+    pub fn most_held_to_number(&self, distinct_names: usize) -> u64 {
+        let scopes_to_walk = self.scopes.len().saturating_add(2);
+        [
+            held_by::<Scope>(self.scopes.capacity()),
+            held_by::<Declaration>(self.declarations.capacity()),
+            held_by::<Declared>(self.declarations.len()),
+            held_by::<[u32; 3]>(scopes_to_walk),
+            held_by::<u32>(distinct_names),
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 
     pub fn into_names_in_view(self, distinct_names: usize) -> NamesInView {

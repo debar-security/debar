@@ -7,7 +7,7 @@ use self_cell::self_cell;
 
 use crate::comparison_report::{ReadyImageError, ready_image};
 use crate::database_versions::{DatabaseDowngrade, DatabaseVersions};
-use crate::file_results::image_digest;
+use crate::file_results::{SignaturesLeftOut, image_digest};
 
 enum ImageBytes {
     Mapped(MappedFile),
@@ -34,6 +34,7 @@ self_cell!(
 pub(crate) struct HeldImage {
     parsed: ParsedImage,
     digest: String,
+    signatures_left_out: Option<SignaturesLeftOut>,
     databases: DatabaseVersions,
     source: FileIdentity,
     placement: Placement,
@@ -45,14 +46,26 @@ impl HeldImage {
             .source_identity(path)
             .map_err(ReadyImageError::Mapping)?;
         let placement = mapped.placement();
-        let parsed = ParsedImage::try_new(ImageBytes::Mapped(mapped), opened)?;
+        Self::holding(ImageBytes::Mapped(mapped), source, placement)
+    }
+
+    fn holding(
+        bytes: ImageBytes,
+        source: FileIdentity,
+        placement: Placement,
+    ) -> Result<Self, ReadyImageError> {
+        let parsed = ParsedImage::try_new(bytes, opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
+        let signatures_left_out = parsed
+            .with_dependent(|_, image| SignaturesLeftOut::recorded_in(image))
+            .map_err(ReadyImageError::Image)?;
         let databases = parsed
             .with_dependent(|_, image| DatabaseVersions::recorded_in(image))
             .map_err(ReadyImageError::Image)?;
         Ok(Self {
             parsed,
             digest,
+            signatures_left_out,
             databases,
             source,
             placement,
@@ -86,18 +99,7 @@ impl HeldImage {
         source: FileIdentity,
         placement: Placement,
     ) -> Result<Self, ReadyImageError> {
-        let parsed = ParsedImage::try_new(ImageBytes::Built(bytes), opened)?;
-        let digest = parsed.with_dependent(|_, image| image_digest(image));
-        let databases = parsed
-            .with_dependent(|_, image| DatabaseVersions::recorded_in(image))
-            .map_err(ReadyImageError::Image)?;
-        Ok(Self {
-            parsed,
-            digest,
-            databases,
-            source,
-            placement,
-        })
+        Self::holding(ImageBytes::Built(bytes), source, placement)
     }
 
     pub(crate) fn mapped_from_a_shared_folder(&self) -> bool {
@@ -109,6 +111,10 @@ impl HeldImage {
 
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    pub(crate) fn signatures_left_out(&self) -> Option<&SignaturesLeftOut> {
+        self.signatures_left_out.as_ref()
     }
 
     pub(crate) fn first_database_downgrade_from(&self, held: &Self) -> Option<DatabaseDowngrade> {

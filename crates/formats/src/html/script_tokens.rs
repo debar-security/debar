@@ -1,5 +1,6 @@
 use crate::html::growing::grown_for;
 use crate::html::name_table::NameTable;
+use crate::html::script_memory::widened;
 use crate::html::script_tokeniser::{Keyword, Operator};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,10 @@ impl ScriptText {
 
     pub fn distinct_names(&self) -> usize {
         self.names.count()
+    }
+
+    pub fn held(&self) -> u64 {
+        widened(self.bytes.capacity()).saturating_add(self.names.held())
     }
 
     pub fn text(&self, text: TextRef) -> &[u8] {

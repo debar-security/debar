@@ -37,7 +37,10 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   not matched in an object larger than BYTES (default 104857600; 0 matches them in any object).\n\
   SCAN OPTION is --raw-only, which types each object and matches it once against the\n\
   signatures for any kind, with no other pass, no object found inside it and no limit alert,\n\
-  or a limit: --max-scan-time MILLISECONDS (default 120000, counted as work done, never on a\n\
+  or a limit, in place of its default. No option changes three defaults, those of the scanner\n\
+  the signatures were written for: a web page over 40 MiB is not matched, one over 8 MiB is\n\
+  not matched without its tags, and text over 20 MiB is not normalised. The limits are\n\
+  --max-scan-time MILLISECONDS (default 120000, counted as work done, never on a\n\
   clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
   --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
   default 16777216) (0 switches each off),\n\
@@ -121,12 +124,36 @@ impl Unwanted {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+const MEBIBYTE: u64 = 1024 * 1024;
+const LARGEST_PAGE_THE_FORMATS_SCANNER_NORMALISES: u64 = 40 * MEBIBYTE;
+const LARGEST_PAGE_THE_FORMATS_SCANNER_MATCHES_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
+const LARGEST_TEXT_THE_FORMATS_SCANNER_NORMALISES: u64 = 20 * MEBIBYTE;
+
+#[derive(Clone, Copy)]
 struct ScanLimits {
     limits: Limits,
     alert_on_limits: bool,
     object_steps: ObjectSteps,
     unproved_extra_content: UnprovedExtraContent,
+}
+
+impl ScanLimits {
+    fn of_the_formats_scanner() -> Self {
+        Self {
+            limits: Limits {
+                largest_page_normalised: Some(LARGEST_PAGE_THE_FORMATS_SCANNER_NORMALISES),
+                largest_page_without_tags: Some(
+                    LARGEST_PAGE_THE_FORMATS_SCANNER_MATCHES_WITHOUT_TAGS,
+                ),
+                largest_text_normalised: Some(LARGEST_TEXT_THE_FORMATS_SCANNER_NORMALISES),
+                most_held_for_a_script: None,
+                ..Limits::default()
+            },
+            alert_on_limits: false,
+            object_steps: ObjectSteps::default(),
+            unproved_extra_content: UnprovedExtraContent::default(),
+        }
+    }
 }
 
 enum Request {
@@ -406,7 +433,7 @@ fn regular_expression_limit(options: &[OsString]) -> Option<(Option<u64>, &[OsSt
 }
 
 fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString])> {
-    let mut scan_limits = ScanLimits::default();
+    let mut scan_limits = ScanLimits::of_the_formats_scanner();
     loop {
         match options {
             [flag, rest @ ..] if flag == "--alert-exceeds-max" => {

@@ -1,4 +1,5 @@
 use crate::html::growing::{grown_for, pushed};
+use crate::html::script_memory::{held_by, widened};
 use crate::html::script_tokens::NameId;
 
 const NO_NAME: u32 = u32::MAX;
@@ -42,6 +43,13 @@ impl NameTable {
 
     pub fn count(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn held(&self) -> u64 {
+        widened(self.bytes.capacity())
+            .saturating_add(held_by::<Entry>(self.entries.capacity()))
+            .saturating_add(widened(self.heights.capacity()))
+            .saturating_add(held_by::<u32>(self.remembered.len()))
     }
 
     pub fn text(&self, name: NameId) -> &[u8] {

@@ -40,7 +40,14 @@ pub enum FolderOutput {
 pub struct FolderSteps {
     pub projects_are_read: bool,
     pub workbooks_are_listed: bool,
-    pub streams_are_scanned: bool,
+    pub streams_are_scanned: StreamsScanned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamsScanned {
+    OnceMoreForEachStorage,
+    Once,
+    Never,
 }
 
 impl Folders {
@@ -202,7 +209,11 @@ impl Iterator for FolderScan {
                     let subfolders = self.folders.subfolders(folder);
                     self.tasks
                         .extend(subfolders.into_iter().rev().map(Task::Process));
-                    if self.steps.streams_are_scanned {
+                    if match self.steps.streams_are_scanned {
+                        StreamsScanned::OnceMoreForEachStorage => true,
+                        StreamsScanned::Once => folder == TOP_FOLDER,
+                        StreamsScanned::Never => false,
+                    } {
                         self.tasks.push(Task::Scan { folder, item: 0 });
                     }
                     if self.steps.workbooks_are_listed {

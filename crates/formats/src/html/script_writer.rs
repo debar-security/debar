@@ -2,7 +2,7 @@ use crate::html::output::Output;
 use crate::html::script_numbers::{float_text, integer_text};
 use crate::html::script_scopes::NamesInView;
 use crate::html::script_token_list::TokensInOrder;
-use crate::html::script_tokens::{ScriptText, Token};
+use crate::html::script_tokens::{NameId, ScriptText, TextRef, Token};
 
 const SCRIPT_START: &[u8] = b"<script>";
 const SCRIPT_END: &[u8] = b"</script>";
@@ -18,9 +18,39 @@ pub struct ScriptWriter {
     text: ScriptText,
     names: NamesInView,
     last_edge: Option<u8>,
+    being_written: Option<LongText>,
     piece: Vec<u8>,
     written: usize,
     started: bool,
+}
+
+#[derive(Clone, Copy)]
+enum StoredText {
+    Name(NameId),
+    Text(TextRef),
+}
+
+impl StoredText {
+    const fn of(token: Token) -> Option<Self> {
+        match token {
+            Token::Name(name) => Some(Self::Name(name)),
+            Token::MemberName(text) | Token::String(text) => Some(Self::Text(text)),
+            _ => None,
+        }
+    }
+
+    fn bytes(self, text: &ScriptText) -> &[u8] {
+        match self {
+            Self::Name(name) => text.name_text(name),
+            Self::Text(stored) => text.text(stored),
+        }
+    }
+}
+
+struct LongText {
+    text: StoredText,
+    written: usize,
+    quoted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +66,7 @@ impl ScriptWriter {
             text,
             names,
             last_edge: None,
+            being_written: None,
             piece: Vec::new(),
             written: 0,
             started: false,
@@ -51,6 +82,10 @@ impl ScriptWriter {
             self.piece.extend_from_slice(SCRIPT_START);
         }
         while self.piece.len() < WRITE_BUFFER_BYTES {
+            if let Some(long) = self.being_written.take() {
+                self.write_more_of(long);
+                continue;
+            }
             let Some(token) = self.tokens.next() else {
                 if self.needs_a_closing_tag() {
                     self.piece.extend_from_slice(SCRIPT_END);
@@ -71,6 +106,26 @@ impl ScriptWriter {
     fn needs_a_closing_tag(&self) -> bool {
         let still_buffered = self.written.saturating_add(self.piece.len()) % WRITE_BUFFER_BYTES;
         still_buffered < SCRIPT_END.len() || !self.piece.ends_with(SCRIPT_END)
+    }
+
+    fn write_more_of(&mut self, long: LongText) {
+        let unwritten = long
+            .text
+            .bytes(&self.text)
+            .get(long.written..)
+            .unwrap_or_default();
+        let now = unwritten
+            .get(..unwritten.len().min(WRITE_BUFFER_BYTES))
+            .unwrap_or_default();
+        write_filtered(now, &mut self.piece);
+        if now.len() < unwritten.len() {
+            self.being_written = Some(LongText {
+                written: long.written.saturating_add(now.len()),
+                ..long
+            });
+        } else if long.quoted {
+            self.piece.push(b'"');
+        }
     }
 
     fn write(&mut self, token: Token) {
@@ -108,7 +163,20 @@ impl ScriptWriter {
             self.piece.push(b' ');
         }
         self.last_edge = written_as.last_edge();
-        written_as.write_into(&mut self.piece);
+        match StoredText::of(token) {
+            Some(text) if written_as.stored_length() > WRITE_BUFFER_BYTES => {
+                let quoted = matches!(written_as, WrittenAs::Quoted(_));
+                if quoted {
+                    self.piece.push(b'"');
+                }
+                self.being_written = Some(LongText {
+                    text,
+                    written: 0,
+                    quoted,
+                });
+            }
+            _ => written_as.write_into(&mut self.piece),
+        }
     }
 }
 
@@ -121,6 +189,13 @@ enum WrittenAs<'t> {
 }
 
 impl WrittenAs<'_> {
+    const fn stored_length(&self) -> usize {
+        match self {
+            Self::Name(bytes) | Self::Quoted(bytes) | Self::Itself(bytes) => bytes.len(),
+            Self::Numbered(_) | Self::Number(_) => 0,
+        }
+    }
+
     fn first_edge(&self) -> Option<u8> {
         match self {
             Self::Name(_) | Self::Numbered(_) => Some(NAME_STANDING_FOR_LETTERS),

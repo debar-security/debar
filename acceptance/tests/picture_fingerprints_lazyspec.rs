@@ -755,19 +755,18 @@ fn a_picture_is_decoded_only_when_a_loaded_signature_tests_its_fingerprint() {
 
 #[test]
 fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is_named() {
-    const REQUIREMENT: &str =
-        "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named";
+    const REQUIREMENT: &str = "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named";
     let (directory, compiled) = databases("picture-fingerprint-memory");
     let record = native(
         &compiled.image,
         &directory,
         &study_fixture(STUDY_PNG),
-        &["--memory.picture=1KiB"],
+        &["--memory.picture-or-script=1KiB"],
     );
     assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
     assert_eq!(
         not_scanned(&record),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
 }
@@ -780,7 +779,7 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(false),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(streamed["verdict"], "clean", "{REQUIREMENT}: {streamed}");
     assert_eq!(
@@ -792,18 +791,18 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(true),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: interlaced: {held}"
     );
     let streamed = native(
         &compiled.image,
         &directory,
         &tall_bmp(false),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&streamed),
@@ -814,18 +813,18 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_bmp(true),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: coded in runs: {held}"
     );
     let streamed = native(
         &compiled.image,
         &directory,
         &tall_tiff(false),
-        &["--memory.picture=1MiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&streamed),
@@ -836,11 +835,11 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_tiff(true),
-        &["--memory.picture=1MiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: in one strip: {held}"
     );
 }
@@ -849,7 +848,7 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
 fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture() {
     const REQUIREMENT: &str =
         "A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture";
-    const MEMORY: &str = "--memory.picture=12MiB";
+    const MEMORY: &str = "--memory.picture-or-script=12MiB";
     const MEMORY_BYTES: usize = 12 << 20;
     let grey = jpegs::grey(4096, 4096);
     let colour = jpegs::colour(2560, 2048, (2, 2));
@@ -895,7 +894,9 @@ fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_pict
         let refused = native(&compiled.image, &directory, &held, &[MEMORY]);
         assert_eq!(
             not_scanned(&refused),
-            [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
             "{REQUIREMENT}: {name}: {refused}"
         );
     }
