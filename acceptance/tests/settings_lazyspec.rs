@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use acceptance::{release_binaries, scratch_directory, write_file};
+use debar::{
+    EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Listing, MemorySetBy,
+    MemoryThisProcessMayUse, settings_listing,
+};
 
 struct Listed {
     value: String,
@@ -105,6 +109,7 @@ fn described() -> Vec<BTreeMap<String, String>> {
             }
             fields
         })
+        .filter(|fields| fields.contains_key("line"))
         .collect()
 }
 
@@ -578,6 +583,174 @@ fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
         String::from_utf8(help.stdout)
             .unwrap()
             .starts_with("usage: debar settings"),
+        "{REQUIREMENT}"
+    );
+}
+
+const SPILL_DIRECTORY_OF_THE_FUNCTION: &str = "/function/tmp";
+const FREE_BYTES_OF_THE_FUNCTION: u64 = 1 << 50;
+
+struct FunctionWithRoomToSpare;
+
+impl Environment for FunctionWithRoomToSpare {
+    fn memory_this_process_may_use(&self) -> Result<MemoryThisProcessMayUse, String> {
+        Ok(MemoryThisProcessMayUse {
+            bytes: 1 << 42,
+            set_by: MemorySetBy::MachineMemory,
+        })
+    }
+
+    fn free_bytes_for_this_user(&self, _directory: &Path) -> Result<u64, FreeSpaceUnread> {
+        Ok(FREE_BYTES_OF_THE_FUNCTION)
+    }
+}
+
+fn one_scans_room(arguments: &[&str]) -> BTreeMap<String, String> {
+    let mut command_line = vec![(
+        "spill.directory".to_owned(),
+        SPILL_DIRECTORY_OF_THE_FUNCTION.to_owned(),
+    )];
+    command_line.extend(arguments.iter().map(|argument| {
+        let (name, value) = argument
+            .strip_prefix("--")
+            .and_then(|argument| argument.split_once('='))
+            .unwrap();
+        (name.to_owned(), value.to_owned())
+    }));
+    let given = GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    };
+    let effective = EffectiveSettings::from_given_in(&given, &FunctionWithRoomToSpare).unwrap();
+    let printed = settings_listing(&effective, Listing::Described);
+    let ending: Vec<&str> = printed.lines().rev().take(3).collect();
+    ending
+        .into_iter()
+        .map(|line| {
+            let (name, amount) = line
+                .strip_prefix("# ")
+                .and_then(|line| line.split_once(": "))
+                .unwrap();
+            (name.to_owned(), amount.to_owned())
+        })
+        .collect()
+}
+
+fn bytes_of(amount: &str) -> u64 {
+    amount
+        .strip_suffix(" bytes")
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temporary_space() {
+    const REQUIREMENT: &str = "debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space";
+    const PEAK: &str = "one scan's peak memory";
+    const KEPT: &str = "one scan's kept content, in memory and its spill together";
+    const TEMPORARY: &str = "one scan's temporary space, its spill";
+    const STEP: u64 = 16_842_752;
+    let defaults = one_scans_room(&[]);
+    assert_eq!(
+        defaults.keys().collect::<Vec<_>>(),
+        [KEPT, PEAK, TEMPORARY].iter().collect::<Vec<_>>(),
+        "{REQUIREMENT}"
+    );
+    let printed = String::from_utf8(debar_settings(&["--describe"], &[]).stdout).unwrap();
+    let ending: Vec<&str> = printed.lines().rev().take(3).collect();
+    assert!(
+        ending[0].starts_with(&format!("# {TEMPORARY}: "))
+            && ending[1].starts_with(&format!("# {KEPT}: "))
+            && ending[2].starts_with(&format!("# {PEAK}: ")),
+        "{REQUIREMENT}"
+    );
+    let picture_lowered = one_scans_room(&["--memory.picture=1GiB"]);
+    assert_eq!(
+        bytes_of(&defaults[PEAK]) - bytes_of(&picture_lowered[PEAK]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let solid_blocks_lowered = one_scans_room(&["--limits.solid-blocks-kept=1GiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&solid_blocks_lowered[KEPT]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let spill_space = one_scans_room(&["--spill.space=1GiB"]);
+    assert_eq!(bytes_of(&spill_space[TEMPORARY]), 1 << 30, "{REQUIREMENT}");
+    assert!(
+        bytes_of(&spill_space[TEMPORARY]) < bytes_of(&defaults[TEMPORARY]),
+        "{REQUIREMENT}"
+    );
+
+    let unbounded = one_scans_room(&["--limits.scan-size=unbounded", "--threads.scans=1"]);
+    assert_eq!(unbounded[KEPT], "unbounded", "{REQUIREMENT}");
+    assert_eq!(
+        bytes_of(&unbounded[TEMPORARY]),
+        FREE_BYTES_OF_THE_FUNCTION / 8 * 7 / STEP * STEP,
+        "{REQUIREMENT}"
+    );
+    let unbounded = one_scans_room(&["--limits.files=unbounded"]);
+    assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
+
+    let sized_spill_with_unbounded_limit =
+        one_scans_room(&["--limits.scan-size=unbounded", "--spill.space=1GiB"]);
+    assert_eq!(
+        sized_spill_with_unbounded_limit[KEPT], "unbounded",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        bytes_of(&sized_spill_with_unbounded_limit[TEMPORARY]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let unbounded_spill = one_scans_room(&["--spill.space=unbounded"]);
+    assert_eq!(unbounded_spill[TEMPORARY], "unbounded", "{REQUIREMENT}");
+    let nothing_spills = one_scans_room(&["--memory.produced-bytes=unbounded"]);
+    assert_eq!(nothing_spills[PEAK], "unbounded", "{REQUIREMENT}");
+    assert_eq!(nothing_spills[TEMPORARY], "0 bytes", "{REQUIREMENT}");
+    let nothing_spills_to_a_sized_spill =
+        one_scans_room(&["--memory.produced-bytes=unbounded", "--spill.space=1GiB"]);
+    assert_eq!(
+        nothing_spills_to_a_sized_spill[TEMPORARY], "0 bytes",
+        "{REQUIREMENT}"
+    );
+    let everything_held = one_scans_room(&["--memory.produced-bytes=10GiB"]);
+    assert_eq!(everything_held[KEPT], defaults[KEPT], "{REQUIREMENT}");
+    assert_eq!(everything_held[TEMPORARY], "0 bytes", "{REQUIREMENT}");
+
+    let scan_size_lowered = one_scans_room(&["--limits.scan-size=399MiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&scan_size_lowered[KEPT]),
+        2 << 20,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        scan_size_lowered[TEMPORARY], defaults[TEMPORARY],
+        "{REQUIREMENT}"
+    );
+    let scan_size_lowered_by_steps = one_scans_room(&["--limits.scan-size=300MiB"]);
+    let lowered_by =
+        bytes_of(&defaults[TEMPORARY]) - bytes_of(&scan_size_lowered_by_steps[TEMPORARY]);
+    assert!(
+        lowered_by > 0 && lowered_by.is_multiple_of(STEP),
+        "{REQUIREMENT}"
+    );
+    let file_size_lowered = one_scans_room(&["--limits.file-size=99MiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&file_size_lowered[KEPT]),
+        9 << 20,
+        "{REQUIREMENT}"
+    );
+
+    let many_scans_at_once = one_scans_room(&["--threads.scans=8"]);
+    assert_eq!(many_scans_at_once, defaults, "{REQUIREMENT}");
+    let many_scans_at_once_with_a_sized_spill =
+        one_scans_room(&["--threads.scans=8", "--spill.space=1GiB"]);
+    assert_eq!(
+        many_scans_at_once_with_a_sized_spill[TEMPORARY], spill_space[TEMPORARY],
         "{REQUIREMENT}"
     );
 }
