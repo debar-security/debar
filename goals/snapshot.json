@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T11:00:22Z",
+ "generatedAt": "2026-12-22T11:13:33Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -102,11 +102,11 @@
     "Other document formats"
    ],
    "label": "goal: Detection: office documents",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 6,
     "closed14d": 1,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -167,8 +167,11 @@
      "url": "https://github.com/debar-security/debar/issues/797",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "ole1-packages",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -840,10 +843,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 24,
+    "open": 25,
     "closed14d": 2,
     "active": 3,
-    "waiting": 9
+    "waiting": 10
    },
    "measurement": null,
    "issues": [
@@ -1205,6 +1208,18 @@
       "ci": "pass",
       "review": "none",
       "harness": "none"
+     }
+    },
+    {
+     "number": 802,
+     "title": "Scan every stream an OLE2 document holds, and name what cannot be read",
+     "url": "https://github.com/debar-security/debar/pull/802",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
