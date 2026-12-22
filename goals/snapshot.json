@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T03:48:05Z",
+ "generatedAt": "2026-12-22T04:08:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -241,7 +241,7 @@
       "draft": false,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -1081,9 +1081,9 @@
      "title": "Refuse a folder with no signature, and an operator's signatures Debar would silently drop",
      "url": "https://github.com/debar-security/debar/pull/779",
      "draft": false,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "none"
      }
@@ -1105,10 +1105,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 34,
+    "open": 35,
     "closed14d": 1,
     "active": 9,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -1504,6 +1504,18 @@
       "ci": "fail",
       "review": "none",
       "harness": "none"
+     }
+    },
+    {
+     "number": 783,
+     "title": "Find a PDF's scripts in work proportional to the document, and settle the fuzz oracle's scan-time false alarm",
+     "url": "https://github.com/debar-security/debar/pull/783",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
