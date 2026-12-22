@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T11:28:18Z",
+ "generatedAt": "2026-12-22T11:32:22Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1575,7 +1575,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1596,7 +1596,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1992,7 +1992,7 @@
    "label": "goal: debar scan and the library",
    "state": "not-started",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 1,
     "active": 0,
     "waiting": 0
@@ -2023,6 +2023,16 @@
      "number": 331,
      "title": "Design docs: streamed input's spill concurrency and admission refusal after per-scan spill keys",
      "url": "https://github.com/debar-security/debar/issues/331",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 803,
+     "title": "Some settings only repeat others, or bound what newer work already bounds",
+     "url": "https://github.com/debar-security/debar/issues/803",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
