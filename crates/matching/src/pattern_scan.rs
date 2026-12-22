@@ -42,6 +42,7 @@ use crate::verification::{
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
 
+const STARTS_SEARCHED_IN_A_BLOCK: u64 = 4096;
 const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const HITS_HELD_PER_PASS: usize = 65_536;
 pub(crate) const TABLE_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS / 2;
@@ -2960,16 +2961,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(first_start) = starts.first() else {
             return Ok(());
         };
+        if matches!(record.outcome, RecordedOutcome::TypeFound(_))
+            && candidate.spans_a_placed_range()
+        {
+            return self.queue_each_type_mark_of_the_first_block(candidate, header, &program);
+        }
         let earliest = self.earliest_end_of(candidate, header, &program, &starts)?;
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
-        if matches!(record.outcome, RecordedOutcome::TypeFound(_))
-            && candidate.spans_a_placed_range()
-        {
-            let found = (&program, &starts, earliest_end);
-            return self.queue_a_type_mark_where_it_starts(candidate, header, found);
-        }
         if record.segment_count > 1 && self.reports_part_starts(candidate.group, record.outcome)? {
             let held_starts = self.held_starts_of(record.outcome)?;
             let chained = self.chain_trigger_part(
@@ -3014,27 +3014,37 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     #[inline(never)]
-    fn queue_a_type_mark_where_it_starts(
+    fn queue_each_type_mark_of_the_first_block(
         &mut self,
         range: &Candidate,
         header: &ProgramHeader,
-        (program, starts, end): (&ProgramView<'_>, &PositionSet, u64),
+        program: &ProgramView<'_>,
     ) -> Result<(), PatternScanError> {
-        let start = self.start_of_a_type_mark(range, header, program, starts, end)?;
-        let of_one_length = header.shortest.get() == header.longest.get();
-        let before = (!of_one_length)
-            .then(|| start.checked_sub(1))
-            .flatten()
-            .map(|last| (range.first_start, last));
-        let after = start.checked_add(1).map(|first| (first, range.last_start));
-        for (first_start, last_start) in [before, Some((start, start)), after]
-            .into_iter()
-            .flatten()
-            .filter(|(first, last)| first <= last)
-        {
-            self.work
-                .charge_candidates_within_the_budget(CandidateWork::Found { candidates: 1 })
-                .map_err(PatternScanError::Input)?;
+        let after_the_block = range
+            .first_start
+            .saturating_add(STARTS_SEARCHED_IN_A_BLOCK);
+        let last_in_the_block = after_the_block.saturating_sub(1).min(range.last_start);
+        let mut starts = Vec::new();
+        each_start_matching(
+            (program, range.program),
+            &self.retained_bytes(),
+            &self.object,
+            self.reach_of(header),
+            &PositionSet::between(range.first_start, last_in_the_block),
+            |start| {
+                starts.push((start, start));
+                ControlFlow::Continue(())
+            },
+        )?;
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Found {
+                candidates: as_count(starts.len()),
+            })
+            .map_err(PatternScanError::Input)?;
+        if after_the_block <= range.last_start {
+            starts.push((after_the_block, range.last_start));
+        }
+        for (first_start, last_start) in starts {
             self.queue_in_position_order(Candidate {
                 anchor: first_start,
                 first_start,
@@ -4169,20 +4179,46 @@ fn starts_counted(
     left: &StartsLeftToCount<'_>,
 ) -> Result<Vec<u64>, PatternScanError> {
     let mut counted = Vec::new();
-    let mut stopped = None;
-    each_window_of_starts(retained, object, reach, starts, |window, starts| {
-        let searched = each_run_start(program, window, starts, |start| {
-            if counted.len() >= left.left {
-                return ControlFlow::Break(());
-            }
+    if left.left == 0 {
+        return Ok(counted);
+    }
+    each_start_matching(
+        (program, program_id),
+        retained,
+        object,
+        reach,
+        starts,
+        |start| {
             if !left.already_recorded(start) {
                 counted.push(start);
             }
-            ControlFlow::Continue(())
+            if counted.len() >= left.left {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    )?;
+    Ok(counted)
+}
+
+fn each_start_matching(
+    (program, program_id): (&ProgramView<'_>, ProgramId),
+    retained: &RetainedBytes<'_>,
+    object: &dyn ObjectBytes,
+    reach: Reach,
+    starts: &PositionSet,
+    mut matching: impl FnMut(u64) -> ControlFlow<()>,
+) -> Result<(), PatternScanError> {
+    let mut stopped = None;
+    each_window_of_starts(retained, object, reach, starts, |window, starts| {
+        let mut wanted = ControlFlow::Continue(());
+        let searched = each_run_start(program, window, starts, |start| {
+            wanted = matching(start);
+            wanted
         });
         match searched {
-            StartsFound::Searched if counted.len() >= left.left => return ControlFlow::Break(()),
-            StartsFound::Searched => return ControlFlow::Continue(()),
+            StartsFound::Searched => return wanted,
             StartsFound::WorkSpent => {
                 stopped = Some(Unverified::WorkSpent);
                 return ControlFlow::Break(());
@@ -4198,12 +4234,9 @@ fn starts_counted(
             }
         }
         for start in starts.positions() {
-            if counted.len() >= left.left {
-                return ControlFlow::Break(());
-            }
             match earliest_end(program, window, &PositionSet::between(start, start)) {
-                Ok(Some(_)) if !left.already_recorded(start) => counted.push(start),
-                Ok(_) => {}
+                Ok(Some(_)) => matching(start)?,
+                Ok(None) => {}
                 Err(reason) => {
                     stopped = Some(reason);
                     return ControlFlow::Break(());
@@ -4212,10 +4245,10 @@ fn starts_counted(
         }
         ControlFlow::Continue(())
     })?;
-    if let Some(reason) = stopped {
-        return Err(unverified(program_id, reason));
+    match stopped {
+        Some(reason) => Err(unverified(program_id, reason)),
+        None => Ok(()),
     }
-    Ok(counted)
 }
 
 fn match_start(
