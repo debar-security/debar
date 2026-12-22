@@ -52,8 +52,9 @@ pub struct ModuleContext<'s> {
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
@@ -142,6 +143,31 @@ pub enum UnprovedExtraContent {
     Scanned,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScannedFor {
+    #[default]
+    NativeMode,
+    AComparisonReport(UnprovedExtraContent),
+}
+
+impl ScannedFor {
+    #[must_use]
+    pub const fn unproved_extra_content(self) -> UnprovedExtraContent {
+        match self {
+            Self::NativeMode => UnprovedExtraContent::LeftOut,
+            Self::AComparisonReport(unproved) => unproved,
+        }
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(self) -> bool {
+        match self {
+            Self::NativeMode | Self::AComparisonReport(UnprovedExtraContent::Scanned) => true,
+            Self::AComparisonReport(UnprovedExtraContent::LeftOut) => false,
+        }
+    }
+}
+
 pub trait WorkBeyondTheReference {
     fn meter(&self) -> WorkMeter;
 }
@@ -188,6 +214,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Residence {
+    Held,
+    MadeAgain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewSizeBound {
     NormalisedPage,
     PageWithoutTags,
@@ -197,7 +229,8 @@ pub enum ViewSizeBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartOutcome {
     Scanned,
-    Trusted,
+    TrustedAlone,
+    TrustedWithItsObject,
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
@@ -245,8 +278,9 @@ impl<'s> ModuleContext<'s> {
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
+            reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
-            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
@@ -291,17 +325,20 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn treating_unproved_extra_content(
-        mut self,
-        unproved_extra_content: UnprovedExtraContent,
-    ) -> Self {
-        self.unproved_extra_content = unproved_extra_content;
+    pub const fn scanned_for(mut self, scanned_for: ScannedFor) -> Self {
+        self.scanned_for = scanned_for;
         self
     }
 
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
-        self.unproved_extra_content
+        self.scanned_for.unproved_extra_content()
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
     }
 
     #[must_use]
@@ -369,6 +406,16 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store_beyond_the_reference = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.reading_beyond_the_reference = Some(memory);
+        self
+    }
+
+    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
+        self.reading_beyond_the_reference.as_ref()
     }
 
     #[must_use]
@@ -561,7 +608,35 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub fn room_to_produce(&self) -> u64 {
+    pub fn residence_of(&self, bytes: u64) -> Residence {
+        if bytes <= self.room_to_produce() {
+            Residence::Held
+        } else {
+            Residence::MadeAgain
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn charge_what_can_be_made_again(
+        &self,
+        bytes: u64,
+        left_free_beside: u64,
+    ) -> Option<ChargedRoom> {
+        match self.residence_of(bytes.saturating_add(left_free_beside)) {
+            Residence::Held => self.charge(bytes),
+            Residence::MadeAgain => None,
+        }
+    }
+
+    pub(crate) fn charge_or_name_the_limit(&mut self, bytes: u64) -> Result<ChargedRoom, Limit> {
+        self.charge(bytes).ok_or_else(|| {
+            let limit = Limit::MostProducedBytesHeld;
+            self.reached_silently(limit);
+            limit
+        })
+    }
+
+    fn room_to_produce(&self) -> u64 {
         self.room_free_now()
             .saturating_add(self.store.map_or(0, ByteStore::memory_it_can_give_back))
     }
@@ -581,13 +656,7 @@ impl<'s> ModuleContext<'s> {
         bytes <= self.room_free_now()
     }
 
-    #[must_use]
-    pub fn room_to_produce_a_part(&self) -> u64 {
-        self.room_to_produce()
-            .min(self.room_to_decode().unwrap_or(u64::MAX))
-    }
-
-    pub(crate) fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
+    fn charge(&self, bytes: u64) -> Option<ChargedRoom> {
         self.room_made_for(bytes)
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }

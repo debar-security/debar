@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Stage, StoreError, StoreFault,
-    TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
+    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage, StoreError,
+    StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -432,8 +432,13 @@ impl<'o> Records<'o> {
     }
 }
 
+fn fits_a_part(bytes: u64, context: &ModuleContext) -> bool {
+    context.room_to_decode().is_none_or(|room| bytes <= room)
+        && context.residence_of(bytes) == Residence::Held
+}
+
 fn within_the_room<'o>(produced: Vec<u8>, context: &ModuleContext) -> PartBytes<'o> {
-    if bytes_held_by(&produced) <= context.room_to_produce_a_part() {
+    if fits_a_part(bytes_held_by(&produced), context) {
         PartBytes::Produced(produced)
     } else {
         PartBytes::Regenerable(Box::new(KeptBytes(produced)))
@@ -685,7 +690,7 @@ impl<'o> Records<'o> {
         let length = unit_length
             .checked_mul(times)
             .ok_or(ModuleError::Damaged { at: record_at })?;
-        let bytes = if length <= context.room_to_produce_a_part() {
+        let bytes = if fits_a_part(length, context) {
             PartBytes::Produced(Repeated { unit, length }.all()?)
         } else {
             PartBytes::Regenerable(Box::new(Repeated { unit, length }))

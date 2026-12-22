@@ -263,7 +263,7 @@ mod tests {
     use std::io::Write as _;
 
     use debar_image::ObjectKind;
-    use debar_matching::{SetupWork, WorkMeter};
+    use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes;
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
@@ -441,40 +441,43 @@ mod tests {
             line = line.saturating_add(1);
         }
         content.truncate(CONTENT_BYTES);
-        let work = WorkMeter::unlimited();
-        let held = ProducedBytesHeld::default();
-        let mut parts =
-            DocumentParts::Unopened(Object::held(page_of_content(&content), work.clone()));
-        let mut kept = 0usize;
+        let kept_and_work_spent = |content: &[u8]| {
+            let work = WorkMeter::unlimited();
+            let held = ProducedBytesHeld::default();
+            let mut parts =
+                DocumentParts::Unopened(Object::held(page_of_content(content), work.clone()));
+            let mut kept = 0usize;
 
-        while let Some(output) = parts
-            .next(&mut context_within(
-                &held,
-                Some(ROOM_FOR_A_PART),
-                ROOM_TO_PRODUCE,
-                work.clone(),
-            ))
-            .unwrap()
-        {
-            if let ModuleOutput::Part(part) = output
-                && matches!(part.bytes, PartBytes::Kept(_))
+            while let Some(output) = parts
+                .next(&mut context_within(
+                    &held,
+                    Some(ROOM_FOR_A_PART),
+                    ROOM_TO_PRODUCE,
+                    work.clone(),
+                ))
+                .unwrap()
             {
-                kept = kept.saturating_add(1);
+                if let ModuleOutput::Part(part) = output
+                    && matches!(part.bytes, PartBytes::Kept(_))
+                {
+                    kept = kept.saturating_add(1);
+                }
             }
-        }
 
-        let one_block = WorkMeter::unlimited();
-        one_block.charge_setup(SetupWork::InflatedBlock);
-        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
-            + one_block.spent();
+            (kept, work.spent())
+        };
+
+        let (kept, spent) = kept_and_work_spent(&content);
+        let (_, spent_with_one_line) = kept_and_work_spent(b"BT (one line) Tj ET\n");
+        let spent_on_the_content = spent - spent_with_one_line;
+        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
         assert_eq!(
             kept, 2,
             "the content and its page text are both kept and handed on"
         );
         assert!(
-            work.spent() < 2 * one_decoding,
-            "{} work units charged, for {one_decoding} a decoding of the content and its one block",
-            work.spent()
+            spent_on_the_content < 2 * one_decoding,
+            "{spent_on_the_content} work units charged, beyond a page of one line, for {one_decoding} a decoding of the content"
         );
     }
 }

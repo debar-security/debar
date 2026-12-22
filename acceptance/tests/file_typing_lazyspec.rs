@@ -82,7 +82,10 @@ fn a_file_is_typed_from_its_first_bytes_as_the_file_type_database_says() {
     const REQUIREMENT: &str = "A File Is Typed From Its First Bytes As The File-Type Database Says";
     let (directory, compiled) = databases_with(
         "typing-first-bytes",
-        &[("types.ftm", FILE_TYPES.to_owned())],
+        &[
+            ("types.ftm", FILE_TYPES.to_owned()),
+            ("own.ndb", OWN_SIGNATURE.to_owned()),
+        ],
     );
     let type_of = |contents: &[u8]| {
         report(&directory, &compiled.image, contents)["type"]
