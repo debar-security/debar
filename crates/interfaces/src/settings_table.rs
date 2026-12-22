@@ -1160,7 +1160,7 @@ pub fn settings_table() -> [Setting; 84] {
             scope: Scope::Update,
             setting: "own-databases",
             kind: Kind::OptionalDirectory,
-            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. It must be owned by this user and writable by no other.",
+            does: "A folder of the operator's own unsigned signature files, copied into each generation and compiled with the publisher's databases. They are taken from nowhere else. A file-type database (`.ftm`) of theirs is refused when none of its entries loads; when no database lists a file magic, files are typed by the signature format's default types. It must be owned by this user and writable by no other.",
             bound: Bound::Ceiling {
                 bounds: "the operator's own files compiled into each image",
                 sizing: "each file is read whole, up to `update.download-size`, and copied into each generation",

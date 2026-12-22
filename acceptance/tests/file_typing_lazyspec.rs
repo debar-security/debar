@@ -8,6 +8,9 @@
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/rar_archive.rs"]
+#[allow(dead_code, clippy::panic)]
+mod rar_archive;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -30,6 +33,7 @@ use cpio_archive::{Variant, cpio_archive};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use md5::Md5;
+use rar_archive::{Format, rar_archive};
 use serde_json::Value;
 use sha2::Digest as _;
 
@@ -38,6 +42,7 @@ const FILE_TYPES: &str = "\
 0:0:5b616c69617365735d:TAR-POSIX-CVE-2012-1419:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:494433:MP3:CL_TYPE_ANY:CL_TYPE_IGNORED
+0:0:000001ba:MPEG sys stream:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
 1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 1:*:255044462d??2e:PDF:CL_TYPE_ANY:CL_TYPE_PDF:55
 ";
@@ -84,6 +89,11 @@ fn a_file_is_typed_from_its_first_bytes_as_the_file_type_database_says() {
         (&binary, "CL_TYPE_BINARY_DATA"),
         (b"a page: <html><body>x</body></html>\n", "CL_TYPE_HTML"),
         (&pdf_in_binary, "CL_TYPE_PDF"),
+        (b"\x00\x00\x01\xba video", "CL_TYPE_BINARY_DATA"),
+        (
+            b"\x00\x00\x01\xba<html><body>x</body></html>",
+            "CL_TYPE_HTML",
+        ),
     ] {
         assert_eq!(
             type_of(contents),
@@ -270,6 +280,10 @@ fn files_holding(contents: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
                 Variant::Newc,
                 &[cpio_archive::Entry::file("a.txt", contents)],
             ),
+        ),
+        (
+            "rar.rar",
+            rar_archive(Format::Rar5, &[rar_archive::Entry::file("a.txt", contents)]),
         ),
         (
             "cabinet.cab",
