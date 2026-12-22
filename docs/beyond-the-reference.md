@@ -259,3 +259,11 @@ Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/d
 - **Settings that matter**: none.
 - **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z File Is Scanned Before Its Folder Is Decoded Far Past It" and "A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded".
 - **Never a false positive because**: the bytes scanned all come before the damage, and they are the bytes the reference scanner scans for that file in the same archive without the later damage.
+
+## A part of a mail message the reference scanner goes past is scanned
+
+- **Debar reports**: every part a mail reader finds in the message that the reference scanner does not scan, as an object one level below the message, and any detection in it, as extra content: scanned after everything else in the file, under `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. A file holding mail content that cannot be scanned, or that can be read in more than one way, names what is left: `damaged-structure`, `recursion`, `binhex-file`, `uuencoded-file`, `s-mime-message`, `encrypted-mail-part` or `mail-message-fragment`. In native mode it is then reported not wholly scanned; the comparison report gives the two limits among them, `damaged-structure` and `recursion`.
+- **The reference scanner reports**: nothing found in the part. The message's own bytes are matched as they are written, so only content that is not encoded can match.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`, which leave extra content out and name themselves.
+- **Proved by**: `specs/mail-messages.lazyspec.md`, "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean" and "An Ordinary Mail Message With Nothing Detected Is Clean", and over generated messages by `crates/scan/tests/mail_content_accounted_for.rs`.
+- **Never a false positive because**: the object is the part as a mail reader shows or saves it, decoded by the encoding its own headers state, and is matched as the reference scanner matches the same file given on its own. An encoded message starting with a header the reference scanner does not take for mail is matched as mail, since the part's type states that it is.

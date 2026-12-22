@@ -165,6 +165,24 @@ pub fn yenc(line: Option<&[u8]>, out: &mut Vec<u8>) {
     }
 }
 
+pub fn yenc_with_both_shifts(text: &[u8], starts_escaped: bool, out: &mut Vec<u8>) -> bool {
+    let mut escaped = starts_escaped;
+    for byte in text {
+        if escaped {
+            out.push(
+                byte.wrapping_sub(YENC_ESCAPED_SHIFT)
+                    .wrapping_sub(YENC_SHIFT),
+            );
+            escaped = false;
+        } else if *byte == b'=' {
+            escaped = true;
+        } else {
+            out.push(byte.wrapping_sub(YENC_SHIFT));
+        }
+    }
+    escaped
+}
+
 pub fn is_yenc_end(line: Option<&[u8]>) -> bool {
     line.is_some_and(|text| text.starts_with(YENC_END))
 }
@@ -192,6 +210,15 @@ pub fn uudecoded_line(line: &[u8], out: &mut Vec<u8>) -> bool {
     }
     out.resize(start.saturating_add(length), 0);
     true
+}
+
+pub fn is_exactly_one_uuencoded_line(line: &[u8]) -> bool {
+    let Some((count, data)) = line.split_first() else {
+        return false;
+    };
+    let bytes = usize::from(count.wrapping_sub(b' '));
+    data.len() == bytes.div_ceil(3).saturating_mul(4)
+        && line.iter().all(|byte| (b' '..=b'`').contains(byte))
 }
 
 fn write_group(first: u8, second: u8, third: u8, fourth: u8, out: &mut Vec<u8>) {

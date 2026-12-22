@@ -71,7 +71,7 @@ impl<'m> LineTyping<'m> {
         }
     }
 
-    fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
+    pub fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
         if !line
             .first()
             .is_some_and(|first| self.first_bytes_of_mail.contains(*first))

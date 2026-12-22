@@ -23,10 +23,12 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## A Message Attached To A Message Is Scanned As A Message Of Its Own
 
 - A `message/rfc822` part whose body names a transfer encoding other than 7bit is an object typed as mail, and its own parts are objects below it.
+- The parts of one whose body names none are scanned as extra content, as objects one level below the message it is attached to.
+- One sent in base64 or quoted-printable is typed as mail whatever header it starts with.
 
 ## A Message Without A Content Header Or Sender Yields No Parts
 
-- A message whose headers hold no `Content-Type`, `Content-Transfer-Encoding`, `Content-Disposition`, `From`, `Received` or `De` header is matched on its own bytes only.
+- A message whose headers hold no `Content-Type`, `Content-Transfer-Encoding`, `Content-Disposition`, `From`, `Received` or `De` header is matched on its own bytes only, except that a uuencoded or yEnc block in it is scanned as extra content.
 
 ## Each Message Of A Mailbox Is Opened
 
@@ -46,6 +48,21 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## Text Found To Be Mail Is Matched As Mail
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
+
+## Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean
+
+- Each part a mail reader finds in a message, attached messages and every message of a mailbox included, is scanned as the bytes its stated encoding decodes to, whatever its content type or disposition.
+- Each yEnc, uuencoded and base64 block in a body is scanned as its decoded bytes.
+- A part the supported signature format's scanner does not scan is scanned as extra content (`specs/extra-content.lazyspec.md`).
+- Lines longer than Debar reads at once decode as if read whole.
+- Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator inside an open section or not after a blank line, and a header block that breaks off.
+- Content that cannot be scanned leaves the message `incomplete`, naming why (`specs/scan-results.lazyspec.md`): a section whose boundary is missing or never appears, an encoded block with a line that does not decode or that never ends, a BinHex file, uuencoded text that is quoted or itself encoded, one fragment of a `message/partial`, an S/MIME message, and an encrypted part or PGP text. A limit reached in any message of a mailbox is named.
+- Reading a message again for this takes time proportional to its length, charged to `limits.added-scan-time`, and what it keeps meanwhile, the boundaries its headers state included, is held within `limits.extra-size`, never within what the message's other parts need; what does not fit is named.
+- What the supported signature format's scanner scans in the message is still scanned.
+
+## An Ordinary Mail Message With Nothing Detected Is Clean
+
+- A message signed with S/MIME or PGP, one with another message attached, a calendar invitation, a bounce, a read receipt, a newsletter and a message with attachments and pictures are each `clean` with nothing detected.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

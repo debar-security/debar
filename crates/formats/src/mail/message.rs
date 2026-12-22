@@ -12,8 +12,8 @@ use crate::mail::stored::{
 };
 use crate::object::Object;
 
-const MOST_HEADER_BYTES: usize = 256 * 1024;
-const MOST_HEADERS: usize = 1024;
+pub const MOST_HEADER_BYTES: usize = 256 * 1024;
+pub const MOST_HEADERS: usize = 1024;
 const WORK_OF_READING_A_HEADER_IN_BYTES: usize = 640;
 const WORK_OF_COMPARING_WITH_AN_ENCODING_NAME_IN_BYTES: usize = 256;
 const TIMES_A_HEADER_IS_READ: usize = 24;

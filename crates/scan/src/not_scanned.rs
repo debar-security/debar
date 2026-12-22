@@ -238,6 +238,13 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "encrypted-document",
             cause: NotScannedCause::Encrypted,
         }),
+        Fact::Encrypted {
+            content: EncryptedContent::MailPart,
+            ..
+        } => Some(LeftUnscanned {
+            what: "encrypted-mail-part",
+            cause: NotScannedCause::Encrypted,
+        }),
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
@@ -278,6 +285,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
+        Fact::Unsupported(Unsupported::SmimeMessage) => Some(not_built("s-mime-message")),
+        Fact::Unsupported(Unsupported::MailMessageFragment) => {
+            Some(not_built("mail-message-fragment"))
+        }
+        Fact::Unsupported(Unsupported::BinhexFile) => Some(not_built("binhex-file")),
+        Fact::Unsupported(Unsupported::UuencodedText) => Some(not_built("uuencoded-file")),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent

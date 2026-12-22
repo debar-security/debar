@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::mail::header_text::field;
-use crate::mail::line_decoding::uudecoded_line;
+use crate::mail::line_decoding::{is_exactly_one_uuencoded_line, uudecoded_line};
 use crate::mail::lines::{LineReader, RawLine, Reading, up_to_the_first_nul, without_line_ends};
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::object::Object;
@@ -180,6 +180,7 @@ pub struct StoredLines<'o> {
     peeked: Option<StoredLine>,
     uuencoded_blocks: Option<UuencodedBlocks>,
     stretches_looked_at: usize,
+    left_other_lines_out: bool,
 }
 
 enum Read {
@@ -197,6 +198,7 @@ impl<'o> StoredLines<'o> {
             peeked: None,
             uuencoded_blocks: None,
             stretches_looked_at: 0,
+            left_other_lines_out: false,
         }
     }
 
@@ -258,6 +260,14 @@ impl<'o> StoredLines<'o> {
         self.ended
     }
 
+    pub const fn gave_every_line_up_to(&self) -> Option<u64> {
+        if self.left_other_lines_out {
+            None
+        } else {
+            Some(self.reader.position())
+        }
+    }
+
     pub const fn take_uuencoded_blocks(&mut self) -> Option<UuencodedBlocks> {
         self.uuencoded_blocks.take()
     }
@@ -302,7 +312,7 @@ impl<'o> StoredLines<'o> {
                 Stored::UuencodedBlock => {
                     let from = self.reader.position();
                     self.note_a_uuencoded_block(mark, from);
-                    skip_uuencoded_block(&mut self.reader)?;
+                    self.left_other_lines_out |= !skip_uuencoded_block(&mut self.reader)?;
                     return Ok(Some(Read::UuencodedBlock(from)));
                 }
                 Stored::Line(text) => {
@@ -334,26 +344,53 @@ impl<'o> StoredLines<'o> {
     }
 }
 
+enum UuencodedLine {
+    Decoded { exactly: bool },
+    EndsTheBlock { as_a_block_ends: bool },
+}
+
 pub fn next_uudecoded_line(
     reader: &mut LineReader<'_>,
     out: &mut Vec<u8>,
 ) -> Result<bool, InputError> {
-    let Some(raw) = reader.next_line_up_to_a_line_feed()? else {
-        return Ok(false);
-    };
-    let line = without_line_ends(up_to_the_first_nul(&raw.text));
-    if line.eq_ignore_ascii_case(UUENCODE_END) || line.is_empty() || is_uuencode_begin(line) {
-        return Ok(false);
-    }
-    Ok(uudecoded_line(line, out))
+    Ok(matches!(
+        next_line_of_a_uuencoded_block(reader, out)?,
+        UuencodedLine::Decoded { .. }
+    ))
 }
 
-fn skip_uuencoded_block(reader: &mut LineReader<'_>) -> Result<(), InputError> {
+fn next_line_of_a_uuencoded_block(
+    reader: &mut LineReader<'_>,
+    out: &mut Vec<u8>,
+) -> Result<UuencodedLine, InputError> {
+    let Some(raw) = reader.next_line_up_to_a_line_feed()? else {
+        return Ok(UuencodedLine::EndsTheBlock {
+            as_a_block_ends: true,
+        });
+    };
+    let line = without_line_ends(up_to_the_first_nul(&raw.text));
+    let as_a_block_ends =
+        line.is_empty() || line.eq_ignore_ascii_case(UUENCODE_END) || matches!(line, [b' ' | b'`']);
+    if as_a_block_ends || is_uuencode_begin(line) || !uudecoded_line(line, out) {
+        return Ok(UuencodedLine::EndsTheBlock { as_a_block_ends });
+    }
+    Ok(UuencodedLine::Decoded {
+        exactly: is_exactly_one_uuencoded_line(line),
+    })
+}
+
+fn skip_uuencoded_block(reader: &mut LineReader<'_>) -> Result<bool, InputError> {
+    let mut every_line_is_uuencoded = true;
     let mut out = Vec::new();
-    while next_uudecoded_line(reader, &mut out)? {
+    loop {
+        match next_line_of_a_uuencoded_block(reader, &mut out)? {
+            UuencodedLine::Decoded { exactly } => every_line_is_uuencoded &= exactly,
+            UuencodedLine::EndsTheBlock { as_a_block_ends } => {
+                return Ok(every_line_is_uuencoded && as_a_block_ends);
+            }
+        }
         out.clear();
     }
-    Ok(())
 }
 
 #[cfg(test)]

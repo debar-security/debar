@@ -39,6 +39,7 @@ pub enum ScriptLanguage {
 pub enum EncryptedContent {
     Archive,
     Document,
+    MailPart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,4 +74,8 @@ pub enum Unsupported {
     WebPageViewsAfterATrustedView,
     Zip64MemberSizes,
     VbaProjectWithoutUnicodeModuleNames,
+    SmimeMessage,
+    MailMessageFragment,
+    BinhexFile,
+    UuencodedText,
 }

@@ -139,12 +139,18 @@ pub enum Output {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub length: u64,
+    pub every_line_up_to: Option<u64>,
+}
+
 pub fn produce(
     object: &Object<'_>,
     output: &Output,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<u64, ModuleError> {
+) -> Result<Written, ModuleError> {
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
     let mut length = 0u64;
     let mut piece = Vec::new();
@@ -153,7 +159,10 @@ pub fn produce(
         write_within(production, &piece, most_written)?;
         piece.clear();
     }
-    Ok(length)
+    Ok(Written {
+        length,
+        every_line_up_to: stream.every_line_up_to,
+    })
 }
 
 struct OutputStream<'o> {
@@ -161,6 +170,7 @@ struct OutputStream<'o> {
     reading: Reading,
     pending: Vec<Source>,
     current: Option<Running<'o>>,
+    every_line_up_to: Option<u64>,
 }
 
 enum Source {
@@ -231,6 +241,7 @@ impl<'o> OutputStream<'o> {
             reading,
             pending,
             current: None,
+            every_line_up_to: None,
         }
     }
 
@@ -240,6 +251,7 @@ impl<'o> OutputStream<'o> {
                 if running.next_piece(piece)? {
                     return Ok(true);
                 }
+                self.every_line_up_to = running.gave_every_line_up_to();
                 self.current = None;
             }
             let Some(source) = self.pending.pop() else {
@@ -293,6 +305,14 @@ impl<'o> OutputStream<'o> {
 }
 
 impl Running<'_> {
+    const fn gave_every_line_up_to(&self) -> Option<u64> {
+        match self {
+            Running::Lines { lines, .. } => lines.gave_every_line_up_to(),
+            Running::Text { .. } => None,
+            Running::Uudecoded { reader, .. } => Some(reader.position()),
+        }
+    }
+
     fn next_piece(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
         match self {
             Running::Lines {
@@ -401,7 +421,7 @@ mod tests {
         );
         let mut production = ProducedInMemory::default();
 
-        let length = produce(
+        let written = produce(
             &object,
             &Output::Uudecoded { from: 0 },
             &mut production,
@@ -409,7 +429,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(length, u64::try_from(45 * LINES).unwrap());
+        assert_eq!(written.length, u64::try_from(45 * LINES).unwrap());
         assert_eq!(production.length(), ROOM);
     }
 }

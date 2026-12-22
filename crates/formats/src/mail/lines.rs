@@ -17,7 +17,26 @@ pub enum Reading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawLine {
     pub start: u64,
+    pub ends: u64,
+    pub cut: bool,
+    pub ended_by: &'static [u8],
     pub text: Vec<u8>,
+}
+
+impl RawLine {
+    pub fn after(&self) -> u64 {
+        self.ends
+            .saturating_add(u64::try_from(self.ended_by.len()).unwrap_or(u64::MAX))
+    }
+
+    pub fn leaves_bytes_out(&self) -> bool {
+        let written = self.ends.saturating_sub(self.start);
+        u64::try_from(self.text.len()).unwrap_or(u64::MAX) != written
+    }
+
+    pub fn is_not_kept_as_written(&self) -> bool {
+        self.ended_by == b"\r" || self.leaves_bytes_out()
+    }
 }
 
 pub struct LineReader<'o> {
@@ -66,60 +85,102 @@ impl<'o> LineReader<'o> {
     pub fn next_line(&mut self) -> Result<Option<RawLine>, InputError> {
         let start = self.at;
         let mut position = start;
-        let mut taken = 0u64;
+        let mut left_to_take = MOST_BYTES_A_LINE_READ_TAKES;
         let mut text = Vec::new();
-        let mut anything_kept = false;
-        while taken < MOST_BYTES_A_LINE_READ_TAKES {
-            let Some(byte) = self.byte(position)? else {
-                if !anything_kept {
+        let mut ended = None;
+        while left_to_take > 0 && ended.is_none() {
+            let bytes = self.bytes_from(position, left_to_take)?;
+            if bytes.is_empty() {
+                if text.is_empty() {
                     return Ok(None);
                 }
                 break;
-            };
-            position = position.saturating_add(1);
-            match byte {
-                0 => {
-                    taken = taken.saturating_add(1);
-                }
-                b'\n' | b'\r' => {
-                    let partner = if byte == b'\n' { b'\r' } else { b'\n' };
-                    if self.byte(position)? == Some(partner) {
-                        position = position.saturating_add(1);
-                    }
-                    break;
-                }
-                other => {
-                    anything_kept = true;
-                    text.push(other);
-                    taken = taken.saturating_add(1);
+            }
+            let line_end = bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
+            let taken = bytes
+                .get(..line_end.unwrap_or(bytes.len()))
+                .unwrap_or_default();
+            if taken.contains(&0) {
+                text.extend(taken.iter().filter(|byte| **byte != 0));
+            } else {
+                text.extend_from_slice(taken);
+            }
+            let length = u64::try_from(taken.len()).unwrap_or(u64::MAX);
+            position = position.saturating_add(length);
+            left_to_take = left_to_take.saturating_sub(length);
+            ended = line_end.and_then(|at| bytes.get(at)).copied();
+        }
+        let ends = position;
+        let ended_by: &[u8] = match ended {
+            None => b"",
+            Some(first) => {
+                position = position.saturating_add(1);
+                let second = self.byte(position)?;
+                let (alone, both, partner): (&[u8], &[u8], u8) = if first == b'\n' {
+                    (b"\n", b"\n\r", b'\r')
+                } else {
+                    (b"\r", b"\r\n", b'\n')
+                };
+                if second == Some(partner) {
+                    position = position.saturating_add(1);
+                    both
+                } else {
+                    alone
                 }
             }
-        }
+        };
         self.at = position;
         self.charge_a_line(start)?;
-        Ok(Some(RawLine { start, text }))
+        Ok(Some(RawLine {
+            start,
+            ends,
+            cut: ended.is_none() && left_to_take == 0,
+            ended_by,
+            text,
+        }))
     }
 
     pub fn next_line_up_to_a_line_feed(&mut self) -> Result<Option<RawLine>, InputError> {
         let start = self.at;
         let mut position = start;
-        let mut taken = Vec::new();
-        while u64::try_from(taken.len()).unwrap_or(u64::MAX) < MOST_BYTES_A_LINE_READ_TAKES {
-            let Some(byte) = self.byte(position)? else {
-                break;
-            };
-            position = position.saturating_add(1);
-            taken.push(byte);
-            if byte == b'\n' {
+        let mut left_to_take = MOST_BYTES_A_LINE_READ_TAKES;
+        let mut text = Vec::new();
+        while left_to_take > 0 && text.last() != Some(&b'\n') {
+            let bytes = self.bytes_from(position, left_to_take)?;
+            if bytes.is_empty() {
                 break;
             }
+            let length = bytes
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(bytes.len(), |at| at.saturating_add(1));
+            text.extend_from_slice(bytes.get(..length).unwrap_or_default());
+            let length = u64::try_from(length).unwrap_or(u64::MAX);
+            position = position.saturating_add(length);
+            left_to_take = left_to_take.saturating_sub(length);
         }
-        if taken.is_empty() {
+        if text.is_empty() {
             return Ok(None);
         }
         self.at = position;
         self.charge_a_line(start)?;
-        Ok(Some(RawLine { start, text: taken }))
+        Ok(Some(RawLine {
+            start,
+            ends: position,
+            cut: false,
+            ended_by: b"",
+            text,
+        }))
+    }
+
+    fn bytes_from(&mut self, offset: u64, most: u64) -> Result<&[u8], InputError> {
+        if self.byte(offset)?.is_none() {
+            return Ok(&[]);
+        }
+        let from = usize::try_from(offset.saturating_sub(self.chunk_start)).unwrap_or(usize::MAX);
+        let bytes = self.chunk.get(from..).unwrap_or_default();
+        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        Ok(bytes.get(..most).unwrap_or(bytes))
     }
 
     fn byte(&mut self, offset: u64) -> Result<Option<u8>, InputError> {
