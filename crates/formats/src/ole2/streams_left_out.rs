@@ -24,6 +24,7 @@ use crate::ole2::walk::{Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
+const BITMAPS_HELD: u64 = 6;
 
 pub enum NotLookedFor {
     PastTheDeepestStorage,
@@ -108,7 +109,7 @@ impl<'o> StreamsLeftOut<'o> {
         let Some(as_the_reference_does) = read_apart(as_the_reference_reads.clone()) else {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
-        let Some(charge) = as_the_reference_does.visited_charge(0) else {
+        let Some(charge) = as_the_reference_does.visited_charge_for_each_of(BITMAPS_HELD) else {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
         let mut reached = Visited::new(&charge);

@@ -26,6 +26,13 @@ impl VisitedCharge {
     }
 }
 
+impl VisitedCharge {
+    pub fn for_each_of(bitmaps: u64, memory: &BoundedMemory, highest: i64) -> Option<Self> {
+        let beside_the_first = most_bytes_held(highest).saturating_mul(bitmaps.saturating_sub(1));
+        Self::within(memory, highest, beside_the_first)
+    }
+}
+
 impl Visited {
     pub fn new(charge: &VisitedCharge) -> Self {
         Self {
@@ -69,4 +76,27 @@ fn most_bytes_held(highest: i64) -> u64 {
         .div_ceil(64)
         .max(1)
         .saturating_mul(WORD_BYTES)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_charge_for_several_bitmaps_holds_room_for_each_of_them() {
+        const HIGHEST: i64 = 64 * 1000;
+        let memory = BoundedMemory::bounded_by(None);
+
+        let one = VisitedCharge::within(&memory, HIGHEST, 0).unwrap();
+        let for_one = memory.held();
+        drop(one);
+        let six = VisitedCharge::for_each_of(6, &memory, HIGHEST).unwrap();
+
+        assert_eq!(memory.held(), 6 * for_one);
+        let within_five = BoundedMemory::bounded_by(Some(5 * for_one));
+        assert!(VisitedCharge::for_each_of(6, &within_five, HIGHEST).is_none());
+        drop(six);
+    }
 }

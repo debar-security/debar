@@ -187,6 +187,11 @@ impl<'o> Sectors<'o> {
         &self.document
     }
 
+    pub fn visited_charge_for_each_of(&self, bitmaps: u64) -> Option<VisitedCharge> {
+        let highest = self.geometry.highest_unit_number;
+        self.required(|| VisitedCharge::for_each_of(bitmaps, &self.memory, highest))
+    }
+
     pub fn visited_charge(&self, held_beside: u64) -> Option<VisitedCharge> {
         let highest = self.geometry.highest_unit_number;
         self.required(|| VisitedCharge::within(&self.memory, highest, held_beside))
