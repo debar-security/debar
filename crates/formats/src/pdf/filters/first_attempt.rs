@@ -72,6 +72,12 @@ pub struct FirstAttempt<I> {
     capacity: Capacity,
     finished: Option<StageOutcome>,
     cut_short_by_damage: bool,
+    given_only_white_space: bool,
+    first_line_blank: bool,
+}
+
+const fn is_white_space(byte: u8) -> bool {
+    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
 impl<I: Inflater> FirstAttempt<I> {
@@ -88,6 +94,8 @@ impl<I: Inflater> FirstAttempt<I> {
             capacity: Capacity::new(limit),
             finished: None,
             cut_short_by_damage: false,
+            given_only_white_space: true,
+            first_line_blank: true,
         }
     }
 
@@ -132,7 +140,9 @@ impl<I: Inflater> FirstAttempt<I> {
                 (SecondLine::AfterALineEnd, false) => {
                     self.second_line = SecondLine::StartsAt(at);
                 }
-                (SecondLine::NoLineEndYet, false) => {}
+                (SecondLine::NoLineEndYet, false) => {
+                    self.first_line_blank &= is_white_space(*byte);
+                }
             }
         }
     }
@@ -155,11 +165,14 @@ impl<I: Inflater> FirstAttempt<I> {
 
     fn finish(&mut self, outcome: StageOutcome, met_damage: bool) {
         self.finished = Some(outcome);
-        self.cut_short_by_damage = match self.earlier_attempt {
-            FirstAttemptWithoutOutput::NotSeen => met_damage,
-            FirstAttemptWithoutOutput::NotDamaged => met_damage && self.produced > 0,
-            FirstAttemptWithoutOutput::Damaged => met_damage || self.produced == 0,
-        };
+        self.cut_short_by_damage = !self.given_only_white_space
+            && match self.earlier_attempt {
+                FirstAttemptWithoutOutput::NotSeen => met_damage,
+                FirstAttemptWithoutOutput::NotDamaged => met_damage && self.produced > 0,
+                FirstAttemptWithoutOutput::Damaged => {
+                    met_damage || self.produced == 0 && !self.first_line_blank
+                }
+            };
     }
 
     fn retry(&mut self) {
@@ -190,6 +203,8 @@ impl<I: Inflater> FirstAttempt<I> {
             } else if after_a_line_end {
                 self.phase = Phase::Decoding(Attempt::Second);
                 return at;
+            } else {
+                self.first_line_blank &= is_white_space(*byte);
             }
         }
         self.phase = Phase::FindingTheNextLine { after_a_line_end };
@@ -204,6 +219,7 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
+        self.given_only_white_space &= input.iter().copied().all(is_white_space);
         let consumed = self.decode_within(input, last, output)?;
         if self.read_again_from.is_none() {
             self.consumed = self

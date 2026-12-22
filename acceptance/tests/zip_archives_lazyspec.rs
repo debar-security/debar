@@ -9,7 +9,9 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-use acceptance::coded_streams::{ImplodeShape, deflate64_fixed, imploded};
+use acceptance::coded_streams::{
+    ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
+};
 use acceptance::zip_archive::{Member, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -337,6 +339,11 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
     };
     let mut wrong_check_value = hex_bytes(BZIP2_STREAM);
     *wrong_check_value.last_mut().unwrap() ^= 0x80;
+    let imploded = DamagedMember {
+        case: "an imploded copy of a length no code gives",
+        code: IMPLODED,
+        data: imploded_with_a_copy_of_no_length(&text),
+    };
     let bzip2 = DamagedMember {
         case: "a bzip2 stream failing its last check",
         code: BZIP2,
@@ -346,7 +353,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
     for (member, before_the_damage) in members_damaged_after(&text)
         .iter()
         .map(|member| (member, text.as_slice()))
-        .chain([(&bzip2, BZIP2_TEXT)])
+        .chain([(&bzip2, BZIP2_TEXT), (&imploded, text.as_slice())])
     {
         let case = member.case;
         let coded = Member::coded("m.txt", member.code, 0, &member.data, before_the_damage);

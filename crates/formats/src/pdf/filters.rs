@@ -721,6 +721,10 @@ mod tests {
     #[test]
     fn a_flate_stream_not_decoded_whole_says_so_whether_or_not_it_made_anything() {
         let whole = zlib(b"the contents of the stream");
+        let mut flushing = ZlibEncoder::new(Vec::new(), Compression::default());
+        flushing.write_all(b"the contents of the stream").unwrap();
+        flushing.flush().unwrap();
+        let flushed = flushing.get_ref().clone();
         let on_the_next_line = |first: &[u8], second: &[u8]| [first, b"\n", second].concat();
         let refused_at_once = [&[0x78, 0x01], RESERVED_BLOCK].concat();
         for (stream, cut_short, case) in [
@@ -742,6 +746,36 @@ mod tests {
                 "short of its last block's end",
             ),
             (whole[..1].to_vec(), true, "one byte long"),
+            (flushed.clone(), false, "flushed, with no last block"),
+            (
+                [&flushed[..], b"\r\n"].concat(),
+                false,
+                "flushed, before a line end",
+            ),
+            (
+                flushed[..flushed.len() / 2].to_vec(),
+                true,
+                "flushed, and cut short",
+            ),
+            (b"\n".to_vec(), false, "empty but for a line feed"),
+            (b"\r\n".to_vec(), false, "empty but for a line end"),
+            (b" \r\n\n".to_vec(), false, "empty but for white space"),
+            (b" \nx".to_vec(), true, "white space and one byte"),
+            (
+                [b" \n", &zlib(b"")[..]].concat(),
+                false,
+                "whole and empty, after a blank line",
+            ),
+            (
+                [b"x\n", &zlib(b"")[..]].concat(),
+                true,
+                "whole and empty, after a line that is refused",
+            ),
+            (
+                [b"  x\n", &zlib(b"")[..]].concat(),
+                true,
+                "whole and empty, after a line refused at its blank start",
+            ),
             (refused_at_once.clone(), true, "refused at its first block"),
             (
                 zlib_of_a_stored_block(b"before", RESERVED_BLOCK),

@@ -269,3 +269,136 @@ fn name_the_damage_of(record: &Record, context: &mut ModuleContext) {
         context.reached_silently(Limit::DamagedStructure);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use debar_image::{FoundBy, ObjectKind};
+    use debar_matching::WorkMeter;
+
+    use super::Members;
+    use crate::byte_store::{ByteStore, ProducedInMemory, Production, StoreError};
+    use crate::context::{
+        ContextOfTheObject, ModuleContext, ScannedFor, UnprovedExtraContent, WorkBeyondTheReference,
+    };
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::Room;
+    use crate::module::{ModuleOutput, Part, PartRole, PartSource as _};
+    use crate::object::Object;
+    use crate::zip::headers::LOCAL_HEADER_MAGIC;
+
+    const DEFLATED: u16 = 8;
+    const BLOCK_OF_NO_KIND: u8 = 0b111;
+    const DECODED_BYTES: usize = 300_000;
+
+    struct InMemory;
+
+    impl ByteStore for InMemory {
+        fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+            Ok(Box::new(ProducedInMemory::default()))
+        }
+
+        fn memory_it_can_give_back(&self) -> u64 {
+            0
+        }
+
+        fn give_back_memory(&self, _bytes: u64) {}
+    }
+
+    struct ExtraWork(WorkMeter);
+
+    impl WorkBeyondTheReference for ExtraWork {
+        fn meter(&self) -> WorkMeter {
+            self.0.clone()
+        }
+    }
+
+    fn one_member_damaged_after_its_first_block() -> Vec<u8> {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
+        encoder.flush().unwrap();
+        let data = [&encoder.get_ref()[..], &[BLOCK_OF_NO_KIND]].concat();
+        let sizes = [data.len(), DECODED_BYTES].map(|size| u32::try_from(size).unwrap());
+        [
+            &LOCAL_HEADER_MAGIC[..],
+            &[20, 0, 0, 0],
+            &DEFLATED.to_le_bytes(),
+            &[0; 8],
+            &sizes[0].to_le_bytes(),
+            &sizes[1].to_le_bytes(),
+            &[1, 0, 0, 0, b'm'],
+            &data,
+        ]
+        .concat()
+    }
+
+    fn found_and_work_spent(scanned_for: ScannedFor) -> (Vec<FoundBy>, u64, u64) {
+        let (work, extra_work) = (WorkMeter::unlimited(), ExtraWork(WorkMeter::unlimited()));
+        let held = ProducedBytesHeld::default();
+        let mut context = ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: 0,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+                largest_decoder_history: 0,
+                found_inside_another: true,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: ObjectKind::Zip,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            work.clone(),
+            &held,
+            &crate::DecoderHistoryHeld::default(),
+            &crate::BoundedMemory::default(),
+        )
+        .keeping_produced_bytes_in(&InMemory)
+        .keeping_bytes_beyond_the_reference_in(&InMemory)
+        .metering_work_beyond_the_reference_by(&extra_work)
+        .scanned_for(scanned_for);
+        let archive = Object::held(one_member_damaged_after_its_first_block(), work.clone());
+        let mut members = Members::new(archive, &context);
+        let mut found = Vec::new();
+        while let Some(output) = members.next(&mut context).unwrap() {
+            if let ModuleOutput::Part(Part {
+                role: PartRole::Child { found_by, .. },
+                ..
+            }) = output
+            {
+                found.push(found_by);
+            }
+        }
+        (found, work.spent(), extra_work.0.spent())
+    }
+
+    #[test]
+    fn what_a_damaged_member_held_is_debars_find_and_costs_the_scans_own_work_nothing() {
+        let (found, spent, extra_spent) = found_and_work_spent(ScannedFor::NativeMode);
+        let (found_for_a_report, spent_for_a_report, extra_spent_for_a_report) =
+            found_and_work_spent(ScannedFor::AComparisonReport(UnprovedExtraContent::LeftOut));
+
+        assert_eq!(found, [FoundBy::DebarAlone]);
+        assert_eq!(found_for_a_report, []);
+        assert_eq!(spent, spent_for_a_report);
+        assert_eq!(extra_spent_for_a_report, 0);
+        assert!(
+            extra_spent >= spent / 2,
+            "{extra_spent} units to decode again what took {spent}"
+        );
+    }
+}

@@ -55,6 +55,6 @@ impl Inflater for ZlibInflater {
     }
 
     fn ran_out_inside_its_data(&self) -> bool {
-        !self.decompress.lacks_only_its_checksum()
+        !self.decompress.ran_out_with_its_data_whole()
     }
 }

@@ -26,7 +26,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - Deflate data is corrupt where zlib refuses it, such as at a copy from before the start of the member or at a block with no code to end it. Data that only ends early is scanned as any member's.
 - The member's damage is named whether or not what came before it is scanned.
 - Nothing is scanned of such a member flagged as encrypted, or of one stored in fewer bytes than its size.
-- A member one of an OLE2 document's streams already scanned is not decoded again from the document's raw bytes.
+- A member found in an OLE2 document's raw bytes with its data split, because the sectors of the stream holding it lie out of order, is not decoded again when that stream's own scan scanned it.
 - `debar comparison-report` scans none of it, unless it is given `--unproved-extra-content`.
 
 ## An Office Open XML Document Is Typed As Its Kind And Its Members Are Scanned

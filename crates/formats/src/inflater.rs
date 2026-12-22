@@ -1,4 +1,5 @@
 mod end_of_block_check;
+mod since_the_last_block;
 
 use debar_matching::{SetupWork, WorkMeter};
 use miniz_oxide::inflate::TINFLStatus;
@@ -7,6 +8,7 @@ use miniz_oxide::inflate::core::{
 };
 
 use crate::inflater::end_of_block_check::{BlockHeader, EndOfBlockCheck};
+use crate::inflater::since_the_last_block::SinceTheLastBlock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InflatedFormat {
@@ -32,6 +34,7 @@ pub struct Inflater {
     last_status: TINFLStatus,
     first_block_charged: bool,
     header_check: Option<EndOfBlockCheck>,
+    since_the_last_block: Option<SinceTheLastBlock>,
     refused: bool,
     total_in: u64,
     total_out: u64,
@@ -50,6 +53,7 @@ impl Inflater {
             last_status: TINFLStatus::NeedsMoreInput,
             first_block_charged: false,
             header_check: Some(header_check_of_the_first_block(format)),
+            since_the_last_block: None,
             refused: false,
             total_in: 0,
             total_out: 0,
@@ -66,6 +70,7 @@ impl Inflater {
         self.last_status = TINFLStatus::NeedsMoreInput;
         self.first_block_charged = false;
         self.header_check = Some(header_check_of_the_first_block(format));
+        self.since_the_last_block = None;
         self.refused = false;
         self.total_in = 0;
         self.total_out = 0;
@@ -92,11 +97,16 @@ impl Inflater {
     }
 
     #[must_use]
-    pub fn lacks_only_its_checksum(&self) -> bool {
+    pub fn ran_out_with_its_data_whole(&self) -> bool {
+        self.last_status == TINFLStatus::NeedsMoreInput
+            && (self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum()
+                || self
+                    .since_the_last_block
+                    .is_some_and(SinceTheLastBlock::holds_no_data))
+    }
+
+    fn lacks_only_its_checksum(&self) -> bool {
         const BYTES_OF_ANY_CHECKSUM: [u8; 4] = [0; 4];
-        if self.last_status != TINFLStatus::NeedsMoreInput {
-            return false;
-        }
         let mut given_a_checksum = self.decompressor.clone();
         let (status, _, _) = decompress(
             &mut given_a_checksum,
@@ -173,7 +183,7 @@ impl Inflater {
             match self.next_block_header(unread) {
                 BlockHeader::HasNoEndOfBlockCode => return Some((TINFLStatus::Failed, taken)),
                 BlockHeader::WillHaveNoEndOfBlockCode => {
-                    self.total_in = self.total_in.saturating_add(as_count(unread.len()));
+                    self.taken_since_the_last_block(unread);
                     return Some((TINFLStatus::NeedsMoreInput, input.len()));
                 }
                 BlockHeader::NeedsInput | BlockHeader::LeftToTheDecoder => {}
@@ -187,20 +197,31 @@ impl Inflater {
                 flags,
             );
             taken = taken.saturating_add(taken_now);
-            self.total_in = self.total_in.saturating_add(as_count(taken_now));
+            self.taken_since_the_last_block(unread.get(..taken_now).unwrap_or_default());
             self.window_held = self.window_held.saturating_add(made);
             if status != TINFLStatus::BlockBoundary {
                 return Some((status, taken));
             }
-            self.header_check = self.decompressor.block_boundary_state().map(|left_over| {
+            let left_over = self.decompressor.block_boundary_state();
+            self.header_check = left_over.as_ref().map(|left_over| {
                 EndOfBlockCheck::of_the_block_after(
                     u64::from(left_over.bit_buf),
                     u32::from(left_over.num_bits),
                 )
             });
+            self.since_the_last_block = left_over.map(|left_over| {
+                SinceTheLastBlock::ending_with(left_over.bit_buf, left_over.num_bits)
+            });
             if self.block_refused() {
                 return None;
             }
+        }
+    }
+
+    fn taken_since_the_last_block(&mut self, taken: &[u8]) {
+        self.total_in = self.total_in.saturating_add(as_count(taken.len()));
+        if let Some(since) = self.since_the_last_block.as_mut() {
+            since.take(taken);
         }
     }
 
@@ -1004,24 +1025,84 @@ mod tests {
     }
 
     #[test]
-    fn a_zlib_stream_cut_anywhere_says_whether_only_its_checksum_is_missing() {
+    fn a_zlib_stream_cut_anywhere_has_its_data_whole_only_once_every_byte_is_made() {
         const CHECKSUM_BYTES: usize = 4;
         let mut sequence = Sequence(0xc075);
-        for (length, level) in [(0usize, 6), (1, 6), (300, 0), (300, 1), (3000, 9)] {
+        for (length, level) in [(1, 6), (300, 0), (300, 1), (3000, 9)] {
             let body = body(&mut sequence, length, 7);
-            let stream = deflated(&[body], Compression::new(level), true);
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(level));
+            encoder.write_all(&body).unwrap();
+            encoder.flush().unwrap();
+            let flushed = encoder.get_ref().len();
+            let stream = encoder.finish().unwrap();
             for cut in 0..=stream.len() {
                 let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
-                by_the_inflater(&mut inflater, &stream[..cut], 100, &[1000]);
-                let only_the_checksum =
-                    (stream.len() - CHECKSUM_BYTES..stream.len()).contains(&cut);
-
-                assert_eq!(
-                    inflater.lacks_only_its_checksum(),
-                    only_the_checksum,
+                let (output, _) = by_the_inflater(&mut inflater, &stream[..cut], 100, &[1000]);
+                let whole = inflater.ran_out_with_its_data_whole();
+                let case = format!(
                     "{length} bytes at level {level}, {cut} of {} bytes",
                     stream.len()
                 );
+
+                assert!(!whole || output == body, "{case}");
+                if cut == flushed || (stream.len() - CHECKSUM_BYTES..stream.len()).contains(&cut) {
+                    assert!(whole, "{case}");
+                }
+                if cut == stream.len() {
+                    assert!(!whole, "{case}: it did not run out");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_that_runs_out_after_a_blocks_end_has_its_data_whole() {
+        const SYNC_FLUSH: &[u8] = &[0, 0, 0xff, 0xff];
+        let one_block = || BitWriter::default().fixed_block_of(b"abcd", 0);
+        let flushed = [&one_block().bytes, SYNC_FLUSH].concat();
+        let after_the_flush = |more: &[u8]| [&flushed, more].concat();
+        let flushed_with_an_empty_fixed_block =
+            |bits| one_block().bits(0, 1).bits(1, 2).bits(0, bits).bytes;
+        for (stream, whole, case) in [
+            (after_the_flush(b""), true, "a flush"),
+            (after_the_flush(b"\n"), true, "a flush and a line feed"),
+            (after_the_flush(b"\r\n"), true, "a flush and a line end"),
+            (after_the_flush(b"\r"), true, "a flush and a return"),
+            (
+                after_the_flush(b"\n\n"),
+                false,
+                "a flush and two line feeds",
+            ),
+            (after_the_flush(&[0]), false, "a flush and part of a block"),
+            (after_the_flush(&[2]), true, "a flush and an empty block"),
+            (after_the_flush(&[4]), false, "a flush and a block's start"),
+            (one_block().bytes, true, "a block"),
+            (one_block().bits(0b101, 3).bytes, false, "a block and more"),
+            (
+                flushed_with_an_empty_fixed_block(3),
+                true,
+                "a partial flush",
+            ),
+            (
+                BitWriter::default().bits(1, 1).bits(1, 2).bytes,
+                false,
+                "a block's first bits",
+            ),
+            (
+                [&flushed_with_an_empty_fixed_block(3)[..], b"\r\n"].concat(),
+                true,
+                "a partial flush and a line end",
+            ),
+        ] {
+            for piece in [1, 2, 100] {
+                let mut inflater = Inflater::new(InflatedFormat::Raw, WorkMeter::unlimited());
+                let (_, last) = by_the_inflater(&mut inflater, &stream, piece, &[100]);
+                assert_eq!(last, Last::Stalled, "{case}");
+                assert_eq!(inflater.ran_out_with_its_data_whole(), whole, "{case}");
+
+                inflater.reset(InflatedFormat::Raw);
+                by_the_inflater(&mut inflater, b"", piece, &[100]);
+                assert!(!inflater.ran_out_with_its_data_whole(), "after {case}");
             }
         }
     }

@@ -2972,6 +2972,13 @@ fn stored_deflate_block(contents: &[u8], is_the_last: bool) -> Checked<Vec<u8>> 
     .concat())
 }
 
+fn flushed_zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), GzipCompression::best());
+    encoder.write_all(contents)?;
+    encoder.flush()?;
+    Ok(encoder.get_ref().clone())
+}
+
 fn zlib_refused_at_its_first_block() -> Vec<u8> {
     [&[0x78, 0x01], RESERVED_BLOCK].concat()
 }
@@ -3670,6 +3677,19 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             whole: pdf_with_a_flate_stream(&zlib_stream(b"")?),
         },
         DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-cut-inside-a-block",
+            damaged: pdf_with_a_flate_stream(&cut_short_by(
+                flushed_zlib_stream(&contents)?,
+                contents.len().div_euclid(2),
+            )),
+            whole: pdf_with_a_flate_stream(&flushed_zlib_stream(&contents)?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-holds-one-byte",
+            damaged: pdf_with_a_flate_stream(b"x"),
+            whole: pdf_with_a_flate_stream(b""),
+        },
+        DamagedAndWhole {
             name: "pdf-naming-its-flate-filter-twice",
             damaged: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
                 &contents,
@@ -3684,7 +3704,9 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             name: "pdf-whose-flate-stream-ends-before-its-data",
             damaged: pdf_with_a_flate_stream(&cut_short_by(
                 zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
-                ZLIB_CHECK_BYTES.saturating_add(LAST_EMPTY_BLOCK.len()),
+                ZLIB_CHECK_BYTES
+                    .saturating_add(LAST_EMPTY_BLOCK.len())
+                    .saturating_add(1),
             )),
             whole: pdf_with_a_flate_stream(&cut_short_by(
                 zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
