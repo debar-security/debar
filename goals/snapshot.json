@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T22:49:59Z",
+ "generatedAt": "2026-12-22T23:05:42Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -842,7 +842,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 25,
+    "open": 26,
     "closed14d": 8,
     "active": 2,
     "waiting": 7
@@ -1100,7 +1100,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
@@ -1163,6 +1163,16 @@
      "number": 822,
      "title": "Signature programs attached to Windows executables cannot run because their hook points are not built",
      "url": "https://github.com/debar-security/debar/issues/822",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 824,
+     "title": "Macros written in some languages are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/824",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1259,7 +1269,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "pending",
+      "review": "pass",
       "harness": "pass"
      }
     }
@@ -1280,9 +1290,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 38,
+    "open": 39,
     "closed14d": 3,
-    "active": 10,
+    "active": 11,
     "waiting": 2
    },
    "measurement": null,
@@ -1660,6 +1670,19 @@
      "closedAt": null,
      "progress": "Open",
      "claim": null,
+     "pr": null
+    },
+    {
+     "number": 825,
+     "title": "Nothing searches for files that cost more than they are charged",
+     "url": "https://github.com/debar-security/debar/issues/825",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "t3/find-uncharged-work-search",
+      "stale": false
+     },
      "pr": null
     },
     {
