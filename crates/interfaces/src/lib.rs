@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+mod auto_from_the_environment;
 mod comparison_report;
 pub mod confinement;
 pub mod directory;
@@ -35,6 +36,11 @@ pub mod command_line {
     }
 }
 
+pub use auto_from_the_environment::{
+    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, FreeSpaceUnread,
+    MemoryThisProcessMayUse, READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare,
+    SpillShareBelowOneStep, ThisProcess,
+};
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,
     SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
@@ -48,8 +54,8 @@ pub use image_handle::{Image, ImageCheck, ImageError};
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
-    Amount, Kind, Level, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace, Threads,
-    ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
+    Amount, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace,
+    Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{

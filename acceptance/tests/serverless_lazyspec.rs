@@ -184,6 +184,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_directory_ha
         .arg("--confinement.required=false")
         .arg(CHECK_AT_START)
         .arg(format!("--spill.directory={}", missing.display()))
+        .arg("--spill.space=64MiB")
         .arg(&function.object)
         .output()
         .unwrap();
@@ -235,4 +236,77 @@ fn spill_check_at_start_is_off_by_default_and_off_it_refuses_nothing() {
 
 fn path_text(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+const SPILL_STEP: u64 = 16_842_752;
+const MOST_SCANS_AT_ONCE: u64 = 4096;
+const SMALL_MEMORY_FILESYSTEM: &str = "/dev/shm";
+
+fn free_bytes_for_this_user(directory: &Path) -> u64 {
+    let output = Command::new("df")
+        .args(["-B1", "--output=avail"])
+        .arg(directory)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_auto_gives_each_scan_less_than_one_spill_step()
+ {
+    const REQUIREMENT: &str = "With spill.check-at-start, debar scan Refuses To Start When spill.space At auto Gives Each Scan Less Than One Spill Step";
+    let function = Function::in_scratch("serverless-below-one-step");
+    let small = Path::new(SMALL_MEMORY_FILESYSTEM)
+        .join(format!("debar-below-one-step-{}", std::process::id()));
+    std::fs::create_dir(&small).unwrap();
+    std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let steps_the_whole_share_holds = free_bytes_for_this_user(&small) / 8 * 7 / SPILL_STEP;
+    let scans_at_once = steps_the_whole_share_holds + 16;
+    assert!(
+        scans_at_once <= MOST_SCANS_AT_ONCE,
+        "{REQUIREMENT}: {SMALL_MEMORY_FILESYSTEM} is too large to share below one step"
+    );
+    let spill_directory = format!("--spill.directory={}", small.display());
+    let threads = format!("--threads.scans={scans_at_once}");
+
+    let refused = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&function.image.image)
+        .args(["--confinement.required=false", CHECK_AT_START])
+        .args([&spill_directory, &threads])
+        .arg(&function.object)
+        .output()
+        .unwrap();
+    assert_refused(
+        REQUIREMENT,
+        &refused,
+        &[
+            "spill.space",
+            "spill.directory",
+            "bytes free",
+            "threads.scans",
+            path_text(&small),
+        ],
+    );
+
+    let listed = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .args(["settings", &spill_directory, &threads])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed.status.success() && listing.contains("auto: 0 steps"),
+        "{REQUIREMENT}: off: {listing}"
+    );
+    std::fs::remove_dir_all(&small).unwrap();
 }

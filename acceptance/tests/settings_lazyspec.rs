@@ -131,8 +131,11 @@ fn every_setting_has_a_scoped_name_a_type_a_default_a_unit_and_a_description() {
             ["live", "at restart"].contains(&fields["applies"].as_str()),
             "{REQUIREMENT}"
         );
+        let resolved_from_auto =
+            fields["default"] == "\"auto\"" && fields["line"].contains(" # default; auto: ");
         assert!(
-            fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
+            resolved_from_auto
+                || fields["line"].starts_with(&format!("{name} = {} # ", fields["default"])),
             "{REQUIREMENT}: {name}"
         );
         if fields["type"] == "moment" {
@@ -642,6 +645,18 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         );
     }
 
+    let warned = warned_by_settings(
+        "auto",
+        &[
+            "--limits.scan-size=1048576TiB",
+            "--limits.file-size=1048576TiB",
+        ],
+    );
+    assert!(
+        warned.contains("warning") && warned.contains("auto") && warned.contains("spill.directory"),
+        "{REQUIREMENT}: auto below the worst case: {warned}"
+    );
+
     let directory = scratch_directory("spill-space-warning").unwrap();
     let missing_image = directory.join("no-image");
     let scanned = directory.join("scanned");
@@ -690,14 +705,14 @@ fn debar_scan_and_debar_settings_warn_when_spill_directory_has_less_free_space_t
 
     let warned = warned_by_default_limits(&[&format!("--limits.scan-size={MORE_THAN_ANY_DISK}")]);
     assert!(
-        warned.contains("spill.directory") && warned.contains("auto"),
-        "{REQUIREMENT}: auto: {warned}"
+        !warned.contains("bytes free"),
+        "{REQUIREMENT}: auto is resolved within the free space: {warned}"
     );
 
     let directory = scratch_directory("spill-free-space-warning").unwrap();
     let missing_spill = directory.join("no-spill-directory");
     let missing_setting = format!("--spill.directory={}", missing_spill.display());
-    let warned = warned_by_default_limits(&[&missing_setting]);
+    let warned = warned_by_default_limits(&[&missing_setting, "--spill.space=16842752B"]);
     assert!(
         warned.contains("spill.directory") && warned.contains(path_text(&missing_spill)),
         "{REQUIREMENT}: unreadable: {warned}"

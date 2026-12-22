@@ -4,14 +4,17 @@ use std::path::PathBuf;
 use debar_platform::filesystem::{
     MemoryLimitSetBy, free_bytes_for_this_user, memory_this_process_may_use,
 };
+use debar_platform::spill::STEP_BYTES;
 
+use crate::auto_from_the_environment::SpillShareBelowOneStep;
 use crate::confinement::SpillSetupError;
-use crate::effective_settings::PeakMemory;
+use crate::effective_settings::{PeakMemory, control_characters_escaped};
 use crate::scanner::Scanner;
 
 pub const SERVERLESS_RECIPE: &str = "docs/serverless.md";
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StartRefusal {
     SpillNotMade(SpillSetupError),
     MemoryUnread {
@@ -31,12 +34,22 @@ pub enum StartRefusal {
         free_bytes: u64,
         need: SpillNeeded,
     },
+    SpillDirectoryBelowOneStepForEachScan(SpillShareBelowOneStep),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemorySetBy {
     ControlGroup(PathBuf),
     MachineMemory,
+}
+
+impl MemorySetBy {
+    pub(crate) fn from_the_platform(set_by: MemoryLimitSetBy) -> Self {
+        match set_by {
+            MemoryLimitSetBy::ControlGroup(limit_file) => Self::ControlGroup(limit_file),
+            MemoryLimitSetBy::MachineMemory => Self::MachineMemory,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +105,9 @@ impl Scanner {
             scans_at_once,
             memory_budget: process.memory_budget,
         })?;
+        if let Some(below) = self.settings().spill_share_below_one_step() {
+            return Err(StartRefusal::SpillDirectoryBelowOneStepForEachScan(below));
+        }
         let Some(one_scans_spill) = self.settings().disk_one_scans_spill_may_take() else {
             return Ok(());
         };
@@ -114,10 +130,7 @@ fn refuse_memory_below_what_the_scans_need(need: MemoryNeeded) -> Result<(), Sta
     }
     Err(StartRefusal::MemoryBelowWhatTheScansNeed {
         may_use: may_use.bytes,
-        set_by: match may_use.set_by {
-            MemoryLimitSetBy::ControlGroup(limit_file) => MemorySetBy::ControlGroup(limit_file),
-            MemoryLimitSetBy::MachineMemory => MemorySetBy::MachineMemory,
-        },
+        set_by: MemorySetBy::from_the_platform(may_use.set_by),
         need,
     })
 }
@@ -176,6 +189,13 @@ impl fmt::Display for StartRefusal {
                     need.scans_at_once
                 )?;
             }
+            Self::SpillDirectoryBelowOneStepForEachScan(below) => write!(
+                formatter,
+                "spill.space is auto, and 7/8 of the {} bytes free for this user in spill.directory {}, shared by the {} scans threads.scans runs at once, gives each scan less than one spill step of {STEP_BYTES} bytes",
+                below.free_bytes,
+                control_characters_escaped(&below.spill_directory.display().to_string()),
+                below.scans_at_once
+            )?,
             Self::SpillSpaceUnread {
                 spill_directory,
                 reason,

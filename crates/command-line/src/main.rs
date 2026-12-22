@@ -104,7 +104,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    match EffectiveSettings::from_given(&given) {
+    match EffectiveSettings::listed_from_given(&given) {
         Ok(effective) => {
             warn_of(&effective);
             let listed: Vec<String> = settings_listing(&effective, listing)
