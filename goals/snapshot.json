@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T12:09:54Z",
+ "generatedAt": "2026-12-22T12:17:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1249,7 +1249,7 @@
    "counts": {
     "open": 36,
     "closed14d": 1,
-    "active": 9,
+    "active": 10,
     "waiting": 3
    },
    "measurement": null,
@@ -1626,8 +1626,11 @@
      "url": "https://github.com/debar-security/debar/issues/795",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "t3/mail-walk-charged-for-its-lines",
+      "stale": false
+     },
      "pr": null
     },
     {
