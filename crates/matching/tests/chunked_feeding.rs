@@ -9,10 +9,11 @@
 )]
 
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
-    Indicator, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, PartMemory,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    ReportWindows, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, ContentSubsignature, CountComparison, CountTest, EmbeddedObject, Expression,
+    FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder, Indicator, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, ReportWindows, SignatureGroup, Subsignature, TypeFinding, TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
@@ -857,6 +858,26 @@ fn image_of_far_reaching_later_parts(
     (builder.finish().unwrap(), parts_of)
 }
 
+fn realise(random: &mut Random, elements: &[PatternElement], object: &mut Vec<u8>) {
+    for element in elements {
+        match element {
+            PatternElement::Byte(byte) => object.push(byte.value),
+            PatternElement::Gap { minimum, maximum } => {
+                let most = maximum.unwrap_or(*minimum);
+                let length = *minimum + random.below(u64::from(most - *minimum) + 1) as u32;
+                for _ in 0..length {
+                    object.push(if random.below(8) == 0 {
+                        random.byte()
+                    } else {
+                        BYTE_NO_PATTERN_HOLDS
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn object_of_scattered_parts(
     random: &mut Random,
     parts_of: &[Vec<Vec<PatternElement>>],
@@ -865,23 +886,8 @@ fn object_of_scattered_parts(
     let mut object = Vec::new();
     while object.len() < target {
         let parts = &parts_of[random.below(parts_of.len() as u64) as usize];
-        for element in &parts[random.below(parts.len() as u64) as usize] {
-            match element {
-                PatternElement::Byte(byte) => object.push(byte.value),
-                PatternElement::Gap { minimum, maximum } => {
-                    let most = maximum.unwrap_or(*minimum);
-                    let length = *minimum + random.below(u64::from(most - *minimum) + 1) as u32;
-                    for _ in 0..length {
-                        object.push(if random.below(8) == 0 {
-                            random.byte()
-                        } else {
-                            BYTE_NO_PATTERN_HOLDS
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
+        let part = &parts[random.below(parts.len() as u64) as usize];
+        realise(random, part, &mut object);
         let filler = [0, 3, 30, 300, 2500][random.below(5) as usize];
         object.resize(
             object.len() + random.below(filler + 1) as usize,
@@ -1019,9 +1025,7 @@ fn add_detection(builder: &mut ImageBuilder, name: &str, elements: Vec<PatternEl
         .unwrap();
 }
 
-fn image_waiting_far_for_its_last_part() -> Vec<u8> {
-    let mut builder = ImageBuilder::new();
-    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+fn elements_waiting_far_for_the_last_part() -> Vec<PatternElement> {
     let mut elements = exact_run(b"HEAD");
     elements.push(PatternElement::PartBreak {
         minimum: 0,
@@ -1038,7 +1042,17 @@ fn image_waiting_far_for_its_last_part() -> Vec<u8> {
         maximum: Some(200),
     });
     elements.push(exactly(b'Q'));
-    add_detection(&mut builder, "Test.WaitsFar-1", elements);
+    elements
+}
+
+fn image_waiting_far_for_its_last_part() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    add_detection(
+        &mut builder,
+        "Test.WaitsFar-1",
+        elements_waiting_far_for_the_last_part(),
+    );
     recognising(&mut builder);
     builder.finish().unwrap()
 }
@@ -1160,10 +1174,7 @@ fn a_candidate_found_past_the_stop_is_never_counted_as_waiting_whatever_the_chun
     ));
 }
 
-#[test]
-fn a_first_part_at_rest_when_its_signature_is_detected_is_never_held_again_whatever_the_chunks() {
-    let bytes = image_waiting_far_for_its_last_part();
-    let image = Image::open(&bytes).unwrap();
+fn first_parts_left_after_a_detection() -> Vec<u8> {
     let mut object = object_holding(&[
         (0, &b"HEAD"[..]),
         (14, b"MIDL"),
@@ -1180,6 +1191,14 @@ fn a_first_part_at_rest_when_its_signature_is_detected_is_never_held_again_whate
         object.len() + ROOM_FOR_PROGRAMS_TO_REST,
         BYTE_NO_PATTERN_HOLDS,
     );
+    object
+}
+
+#[test]
+fn a_first_part_at_rest_when_its_signature_is_detected_is_never_held_again_whatever_the_chunks() {
+    let bytes = image_waiting_far_for_its_last_part();
+    let image = Image::open(&bytes).unwrap();
+    let object = first_parts_left_after_a_detection();
     let bounds = MatchingBounds {
         queued_reach: Some(128),
         waiting_candidates: Some(2),
@@ -1195,4 +1214,559 @@ fn a_first_part_at_rest_when_its_signature_is_detected_is_never_held_again_whate
             );
         }
     }
+}
+
+const LETTERS_IN_BOTH_CASES: [u8; 5] = *b"AaBb.";
+const VARIED_ROUNDS: u32 = if cfg!(debug_assertions) { 150 } else { 4_000 };
+
+fn one_of<T: Copy>(random: &mut Random, choices: &[T]) -> T {
+    choices[random.below(choices.len() as u64) as usize]
+}
+
+fn varied_part(random: &mut Random, alphabet: &[u8]) -> Vec<PatternElement> {
+    let folded = random.below(5) == 0;
+    let mut elements = vec![exactly(one_of(random, alphabet))];
+    for _ in 1..one_of(random, &[1, 2, 2, 4, 5, 6, 9]) {
+        let byte = one_of(random, alphabet);
+        elements.push(if folded && byte.is_ascii_alphabetic() {
+            PatternElement::Byte(MaskedByte {
+                value: byte & 0xdf,
+                mask: 0xdf,
+            })
+        } else {
+            exactly(byte)
+        });
+    }
+    for _ in 0..one_of(random, &[0, 0, 1, 1, 2]) {
+        let minimum = random.below(4) as u32;
+        let further = one_of(random, &[4, 30, 130, 400]);
+        elements.push(PatternElement::Gap {
+            minimum,
+            maximum: Some(minimum + random.below(further) as u32),
+        });
+        for _ in 0..one_of(random, &[1, 1, 2, 4]) {
+            elements.push(exactly(one_of(random, alphabet)));
+        }
+    }
+    elements
+}
+
+fn varied_pattern(random: &mut Random, parts: &[Vec<PatternElement>]) -> Vec<PatternElement> {
+    let mut elements = Vec::new();
+    for at in 0..one_of(random, &[1, 2, 2, 3, 3, 4]) {
+        if at > 0 {
+            let least_below = one_of(random, &[1, 4, 40, 300, 300]);
+            let minimum = random.below(least_below) as u32;
+            let further = one_of(random, &[2, 2, 5, 60, 400, 3000]);
+            elements.push(PatternElement::PartBreak {
+                minimum,
+                maximum: (random.below(3) != 0).then(|| minimum + random.below(further) as u32),
+            });
+        }
+        elements.extend_from_slice(&parts[random.below(parts.len() as u64) as usize]);
+    }
+    elements
+}
+
+fn varied_placement(random: &mut Random) -> Placement {
+    match random.below(6) {
+        0 => Placement::FromStart {
+            distance: random.below(300) as u32,
+            shift: one_of(random, &[0, 0, 3, 500]),
+        },
+        1 => Placement::BeforeEnd {
+            distance: 20 + random.below(900) as u32,
+            shift: random.below(300) as u32,
+        },
+        _ => Placement::Anywhere,
+    }
+}
+
+fn varied_image(random: &mut Random) -> (Vec<u8>, Vec<Vec<PatternElement>>) {
+    let alphabet = if random.below(2) == 0 {
+        ALPHABET
+    } else {
+        LETTERS_IN_BOTH_CASES
+    };
+    loop {
+        let parts: Vec<Vec<PatternElement>> = (0..1 + random.below(6))
+            .map(|_| varied_part(random, &alphabet))
+            .collect();
+        let mut builder = ImageBuilder::new();
+        builder.set_part_memory(
+            GENERIC,
+            if random.below(4) == 0 {
+                PartMemory::EarliestEnd
+            } else {
+                PartMemory::FirstAndLatestEnds {
+                    latest: 1 + random.below(5) as u32,
+                }
+            },
+        );
+        if random.below(2) == 0 {
+            builder.set_report_windows(
+                GENERIC,
+                ReportWindows {
+                    length: 40 + random.below(2000) as u32,
+                    overlap: 1 + random.below(30) as u32,
+                },
+            );
+        }
+        let mut patterns = Vec::new();
+        let mut accepted = true;
+        for index in 0..one_of(random, &[1, 2, 3, 6, 12]) {
+            let elements = varied_pattern(random, &parts);
+            accepted &= builder
+                .add_pattern_signature(&PatternSignature {
+                    group: GENERIC,
+                    category: one_of(
+                        random,
+                        &[
+                            Category::Malware,
+                            Category::Malware,
+                            Category::Malware,
+                            Category::PotentiallyUnwanted,
+                        ],
+                    ),
+                    placement: varied_placement(random),
+                    report_rank: 0,
+                    pattern: &pattern(elements.clone()),
+                    outcome: PatternOutcome::Detection {
+                        name: &format!("Test.Varied-{index}"),
+                        indicator: one_of(random, &[Indicator::Strong, Indicator::Weak]),
+                    },
+                })
+                .is_ok();
+            patterns.push(elements);
+        }
+        for index in 0..random.below(3) {
+            let counted: Vec<Vec<PatternElement>> =
+                (0..2).map(|_| varied_pattern(random, &parts)).collect();
+            accepted &= builder
+                .add_logical_signature(&LogicalSignature {
+                    group: GENERIC,
+                    category: Category::Malware,
+                    name: &format!("Test.Counted-{index}"),
+                    indicator: Indicator::Strong,
+                    outcome: LogicalOutcome::Detection,
+                    expression: &both_counted_past(random.below(3) as u32),
+                    subsignatures: &counted
+                        .iter()
+                        .map(|elements| anywhere(elements.clone()))
+                        .collect::<Vec<_>>(),
+                    conditions: &LogicalConditions::default(),
+                })
+                .is_ok();
+            patterns.extend(counted);
+        }
+        recognising(&mut builder);
+        if accepted && let Ok(image) = builder.finish() {
+            return (image, patterns);
+        }
+    }
+}
+
+fn anywhere(elements: Vec<PatternElement>) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![pattern(elements)],
+    })
+}
+
+fn both_counted_past(count: u32) -> Expression {
+    let counted = |index| {
+        Box::new(Expression::Subsignature {
+            index,
+            count: Some(CountTest {
+                comparison: CountComparison::MoreThan(count),
+                distinct_at_least: 0,
+            }),
+        })
+    };
+    Expression::All(counted(0), counted(1))
+}
+
+fn varied_object(random: &mut Random, patterns: &[Vec<PatternElement>]) -> Vec<u8> {
+    let most = one_of(random, &[60, 400, 2000, 6000]);
+    let target = random.below(most) as usize;
+    let most_filler = one_of(random, &[0, 3, 30, 700]);
+    let mut object = Vec::new();
+    while object.len() < target {
+        let elements = &patterns[random.below(patterns.len() as u64) as usize];
+        let whole = random.below(3) == 0;
+        for part in elements.split(|element| matches!(element, PatternElement::PartBreak { .. })) {
+            if whole || random.below(2) == 0 {
+                realise(random, part, &mut object);
+            }
+            let filler = random.below(most_filler + 1) as usize;
+            object.resize(object.len() + filler, BYTE_NO_PATTERN_HOLDS);
+        }
+    }
+    if random.below(2) == 0 {
+        object.truncate(target);
+    }
+    let damaged_one_in = one_of(random, &[12, 60, u64::MAX, u64::MAX]);
+    for byte in &mut object {
+        if random.below(damaged_one_in) == 0 {
+            *byte = BYTE_NO_PATTERN_HOLDS;
+        }
+    }
+    if random.below(3) == 0 {
+        object.resize(
+            object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+            BYTE_NO_PATTERN_HOLDS,
+        );
+    }
+    object.push(BYTE_NO_PATTERN_HOLDS);
+    object
+}
+
+fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random) {
+    let state = random.0;
+    let (bytes, patterns) = varied_image(random);
+    let image = Image::open(&bytes).unwrap();
+    let object = varied_object(random, &patterns);
+    let bounds = MatchingBounds {
+        queued_reach: Some(one_of(random, &[8, 16, 64, 256, 4096])),
+        waiting_candidates: one_of(random, &[Some(1), Some(2), Some(5), Some(40), None]),
+        ..MatchingBounds::DEFAULT
+    };
+    let random_chunks = [
+        1 + random.below(64) as usize,
+        1 + random.below(5000) as usize,
+    ];
+    for every_match in [true, false] {
+        let described = |chunks: &[usize]| {
+            outcomes_and_waiting_limit_described(&image, &object, chunks, every_match, &bounds)
+        };
+        let whole = described(&[object.len()]);
+        for chunks in [&[1][..], &[5], &[250], &random_chunks, &[4096], &[4099]] {
+            assert_eq!(
+                described(chunks),
+                whole,
+                "state {state:#x}, {} bytes, chunks {chunks:?}, every_match {every_match}, {bounds:?}",
+                object.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn varied_signatures_give_the_whole_object_outcome_whatever_the_chunks() {
+    let mut random = Random(0x000f_eed5);
+    for _ in 0..VARIED_ROUNDS {
+        assert_a_varied_scan_is_the_same_whatever_the_chunks(&mut random);
+    }
+}
+
+fn assert_tightly_bounded_in_chunks_of_every_size(
+    image: &[u8],
+    object: &[u8],
+    queued_reach: u64,
+    waiting_candidates: u64,
+    given_up: bool,
+) {
+    let image = Image::open(image).unwrap();
+    let bounds = MatchingBounds {
+        queued_reach: Some(queued_reach),
+        waiting_candidates: Some(waiting_candidates),
+        ..MatchingBounds::DEFAULT
+    };
+    for every_match in [true, false] {
+        for size in 1..=object.len() {
+            assert_eq!(
+                outcomes_fed_in_chunks(&image, object, &[size], every_match, &bounds)
+                    .waiting_candidates_given_up,
+                given_up,
+                "chunks of {size}, every_match {every_match}"
+            );
+        }
+    }
+}
+
+fn image_detecting(placed: &[(Placement, Vec<PatternElement>)]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    for (index, (placement, elements)) in placed.iter().enumerate() {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: *placement,
+                report_rank: 0,
+                pattern: &pattern(elements.clone()),
+                outcome: PatternOutcome::Detection {
+                    name: &format!("Test.Placed-{index}"),
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    recognising(&mut builder);
+    builder.finish().unwrap()
+}
+
+fn gap(minimum: u32, maximum: u32) -> PatternElement {
+    PatternElement::Gap {
+        minimum,
+        maximum: Some(maximum),
+    }
+}
+
+fn part_break(minimum: u32, maximum: u32) -> PatternElement {
+    PatternElement::PartBreak {
+        minimum,
+        maximum: Some(maximum),
+    }
+}
+
+#[test]
+fn a_position_whose_neighbours_differ_never_becomes_a_candidate_whatever_the_chunks() {
+    let mut elements = exact_run(b"BBBBB");
+    elements.extend([gap(3, 188), exactly(b'Q')]);
+    let image = image_detecting(&[(Placement::Anywhere, elements)]);
+    let mut object = b"BBBBB".to_vec();
+    object.resize(17, BYTE_NO_PATTERN_HOLDS);
+    assert_tightly_bounded_in_chunks_of_every_size(&image, &object, 16, 1, false);
+}
+
+#[test]
+fn a_run_of_near_misses_past_the_default_bound_hides_no_detection_whatever_the_chunks() {
+    let mut elements = exact_run(b"BBBBB");
+    elements.extend([gap(0, 210_000), exactly(b'Q')]);
+    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = b"BBBBBz".repeat(32_753);
+    object.resize(object.len() + 5000, BYTE_NO_PATTERN_HOLDS);
+    object.push(b'Q');
+    object.resize(object.len() + 20, BYTE_NO_PATTERN_HOLDS);
+    for chunk in [object.len(), 131_072, 4096, 1460] {
+        let found = outcomes_and_waiting_limit_described(
+            &image,
+            &object,
+            &[chunk],
+            true,
+            &MatchingBounds::DEFAULT,
+        );
+        assert!(
+            found.contains("Test.Placed-0") && found.ends_with("given up false"),
+            "chunks of {chunk}: {found}"
+        );
+    }
+}
+
+#[test]
+fn a_position_between_two_stretches_a_later_part_may_start_in_is_treated_alike_whatever_the_chunks()
+{
+    let mut elements = exact_run(b"HEAD");
+    elements.push(part_break(100, 101));
+    elements.extend(exact_run(b"XY"));
+    elements.extend([gap(0, 200), exactly(b'Q')]);
+    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = object_holding(&[
+        (0, b"HEAD"),
+        (50, b"HEAD"),
+        (120, b"XY"),
+        (130, b"XY"),
+        (155, b"XY"),
+    ]);
+    object.resize(600, BYTE_NO_PATTERN_HOLDS);
+    let bounds = MatchingBounds {
+        queued_reach: Some(64),
+        waiting_candidates: Some(1),
+        ..MatchingBounds::DEFAULT
+    };
+    for every_match in [true, false] {
+        let whole = outcomes_and_waiting_limit_described(
+            &image,
+            &object,
+            &[object.len()],
+            every_match,
+            &bounds,
+        );
+        assert_the_same_in_chunks_of_every_size(&image, &object, &bounds, every_match, &whole);
+    }
+}
+
+#[test]
+fn a_placed_signature_whose_anchor_is_absent_never_waits_whatever_the_chunks() {
+    let placed: Vec<(Placement, Vec<PatternElement>)> = [10, 20]
+        .map(|distance| {
+            let mut elements = exact_run(b"ABCD");
+            elements.extend([gap(0, 100), exactly(b'Q')]);
+            (Placement::FromStart { distance, shift: 0 }, elements)
+        })
+        .into();
+    let image = image_detecting(&placed);
+    assert_tightly_bounded_in_chunks_of_every_size(
+        &image,
+        &[BYTE_NO_PATTERN_HOLDS; 200],
+        16,
+        1,
+        false,
+    );
+}
+
+#[test]
+fn a_scan_that_stops_at_its_first_detection_stops_when_only_far_reaching_candidates_follow() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    builder.set_report_windows(
+        GENERIC,
+        ReportWindows {
+            length: 5000,
+            overlap: 100,
+        },
+    );
+    add_detection(&mut builder, "Test.Near-1", exact_run(b"NEAR"));
+    let mut far = exact_run(b"FARX");
+    far.extend([gap(0, 9000), exactly(b'Q')]);
+    add_detection(&mut builder, "Test.Far-1", far);
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let mut object = b"NEAR".to_vec();
+    object.extend(b"FARXzzzzzzzz".repeat(20_000));
+    let request = PatternRequest {
+        selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: false,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut scan = PatternScan::new(&image, request, &object[..], || Ok(None)).unwrap();
+    let fed = object
+        .chunks(4096)
+        .position(|chunk| scan.feed(chunk).unwrap() == ScanProgress::Stopped)
+        .map(|chunk| (chunk + 1) * 4096);
+    assert!(
+        fed.is_some_and(|fed| fed <= 5 * 4096),
+        "stopped after {fed:?}"
+    );
+}
+
+const LEAST_LEFT_FOR_A_PROGRAM_TO_REST: usize = 1 << 14;
+const CHUNKS_WITHIN_AND_PAST_A_STRETCH: [&[usize]; 6] =
+    [&[1 << 20], &[1], &[7, 3], &[300], &[4096], &[5000]];
+
+fn assert_never_given_up(image: &[u8], object: &[u8]) {
+    let image = Image::open(image).unwrap();
+    let bounds = MatchingBounds {
+        queued_reach: Some(128),
+        waiting_candidates: Some(2),
+        ..MatchingBounds::DEFAULT
+    };
+    for every_match in [true, false] {
+        for chunks in CHUNKS_WITHIN_AND_PAST_A_STRETCH {
+            let outcomes = outcomes_fed_in_chunks(&image, object, chunks, every_match, &bounds);
+            assert!(
+                !outcomes.waiting_candidates_given_up,
+                "chunks {chunks:?}, every_match {every_match}"
+            );
+        }
+    }
+}
+
+fn first_parts_behind_a_waiting_part(resting_from: usize) -> Vec<u8> {
+    let mut object = object_holding(&[
+        (0, b"HEAD"),
+        (14, b"MIDL"),
+        (resting_from, b"HEAD"),
+        (resting_from + 100, b"FARX"),
+        (resting_from + 110, b"HEAD"),
+        (resting_from + 120, b"HEAD"),
+        (resting_from + 130, b"HEAD"),
+    ]);
+    object.resize(
+        resting_from + LEAST_LEFT_FOR_A_PROGRAM_TO_REST,
+        BYTE_NO_PATTERN_HOLDS,
+    );
+    object
+}
+
+#[test]
+fn a_deferred_first_part_rests_by_what_is_left_after_it_whatever_the_chunks() {
+    assert_never_given_up(
+        &image_waiting_far_for_its_last_part(),
+        &first_parts_behind_a_waiting_part(200),
+    );
+}
+
+#[test]
+fn a_first_part_that_adds_nothing_rests_by_what_is_left_after_it_whatever_the_chunks() {
+    let mut elements = exact_run(b"HEAD");
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    elements.extend(exact_run(b"FARX"));
+    elements.extend([gap(0, 200), exactly(b'Q')]);
+    assert_never_given_up(
+        &image_detecting(&[(Placement::Anywhere, elements)]),
+        &first_parts_behind_a_waiting_part(200),
+    );
+}
+
+#[test]
+fn a_first_part_at_rest_when_its_subsignature_is_counted_out_is_never_held_again() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    builder
+        .add_logical_signature(&LogicalSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.CountedOut-1",
+            indicator: Indicator::Strong,
+            outcome: LogicalOutcome::Detection,
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[anywhere(elements_waiting_far_for_the_last_part())],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    recognising(&mut builder);
+    assert_never_given_up(
+        &builder.finish().unwrap(),
+        &first_parts_left_after_a_detection(),
+    );
+}
+
+#[test]
+fn a_first_part_found_again_while_at_rest_keeps_no_earlier_end_from_being_remembered() {
+    let mut elements = exact_run(b"HEAD");
+    elements.push(part_break(20, 100));
+    elements.extend(exact_run(b"MIDL"));
+    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = object_holding(&[
+        (0, b"HEAD"),
+        (200, b"HEAD"),
+        (210, b"HEAD"),
+        (214, b"HEAD"),
+        (228, b"MIDL"),
+    ]);
+    object.resize(
+        object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+        BYTE_NO_PATTERN_HOLDS,
+    );
+    let whole = outcomes_described(
+        &image,
+        &object,
+        &[object.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    );
+    assert!(whole.contains("Test.Placed-0"), "{whole}");
+    assert_the_same_whatever_the_chunks(&image, &object, &whole);
 }

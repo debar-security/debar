@@ -23,6 +23,7 @@ use crate::executable_layout::{
 };
 use crate::far_reaching::{FarReaching, Place};
 use crate::first_part_starts::FirstPartStarts;
+use crate::kept_in_order::{KeptInOrder, Ordered};
 use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
     UnwantedCategories,
@@ -34,6 +35,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
+use crate::settled_bytes::{BytesBeside, FedBytes, ObjectStart, SettledPositions, oldest_beside};
 use crate::types_found::{AdmitsBeyondTheReference, MarkStarts, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
@@ -66,6 +68,8 @@ const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
 const PLACED_CANDIDATE_BYTES: u64 = 16;
+const FIRST_AFTER_A_LONG_ANCHOR: i8 = 4;
+const _: () = assert!(LONG_ANCHOR_LENGTH == 4);
 const LEFT_TO_PROBE_FOR_A_PROGRAM_TO_REST: u64 = 1 << 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +233,7 @@ pub enum PatternScanError {
     KindNotDescribed(ObjectKind),
     NoTypeRecognition,
     MoreBytesThanDeclared { declared: u64 },
+    ReleasedBeforeProbed { position: u64 },
     FewerBytesThanDeclared { declared: u64, fed: u64 },
     SecondPassNotRun,
     WholeObjectNotGiven,
@@ -256,6 +261,10 @@ impl fmt::Display for PatternScanError {
                     "the object holds more than its declared {declared} bytes"
                 )
             }
+            Self::ReleasedBeforeProbed { position } => write!(
+                formatter,
+                "the bytes beside position {position} were released before it was searched"
+            ),
             Self::FewerBytesThanDeclared { declared, fed } => write!(
                 formatter,
                 "the object ended after {fed} of its declared {declared} bytes"
@@ -437,11 +446,23 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn verified_before_or_with(&self, later: &Self) -> bool {
-        self.verification_order() <= later.verification_order()
+    #[inline]
+    fn comes_before_or_with(&self, other: &Self) -> bool {
+        self.anchor <= other.anchor && self.order() <= other.order()
     }
 
-    fn verification_order(&self) -> (u64, FoundAs, usize, u32) {
+    #[inline]
+    fn reaches_beyond(&self, queued_reach: Option<u64>, object_length: u64) -> bool {
+        queued_reach.is_some_and(|reach| {
+            self.ready_at.min(object_length).saturating_sub(self.anchor) > reach
+        })
+    }
+}
+
+impl Ordered for Candidate {
+    type Order = (u64, FoundAs, usize, u32);
+
+    fn order(&self) -> Self::Order {
         match self.found_as {
             FoundAs::OnItsOwn => (self.anchor, FoundAs::OnItsOwn, 0, 0),
             FoundAs::FollowingPart => (
@@ -451,13 +472,6 @@ impl Candidate {
                 self.program.0,
             ),
         }
-    }
-
-    #[inline]
-    fn reaches_beyond(&self, queued_reach: Option<u64>, object_length: u64) -> bool {
-        queued_reach.is_some_and(|reach| {
-            self.ready_at.min(object_length).saturating_sub(self.anchor) > reach
-        })
     }
 }
 
@@ -484,37 +498,24 @@ struct SignatureKey {
 struct ArmedPart {
     group: usize,
     program: ProgramId,
-    anchor: Option<[u8; SHORT_ANCHOR_LENGTH]>,
+    anchor: [u8; SHORT_ANCHOR_LENGTH],
     case: AnchorCase,
     displacement: Displacement,
-    first_start: u64,
-    last_start: Option<u64>,
+    admitted: Range<u64>,
 }
 
 impl ArmedPart {
     fn anchored_by(&self, window: [u8; SHORT_ANCHOR_LENGTH]) -> bool {
-        self.anchor.is_some_and(|anchor| match self.case {
-            AnchorCase::Exact => window == anchor,
-            AnchorCase::Folded => ascii_lowercase(window) == anchor,
-        })
+        match self.case {
+            AnchorCase::Exact => window == self.anchor,
+            AnchorCase::Folded => ascii_lowercase(window) == self.anchor,
+        }
     }
+}
 
-    fn admitted_before(&self) -> Option<u64> {
-        self.last_start.map(|last| {
-            last.saturating_add(u64::from(self.displacement.farthest))
-                .saturating_add(1)
-        })
-    }
-
-    fn admits_anchor_at(&self, position: u64) -> bool {
-        position
-            >= self
-                .first_start
-                .saturating_add(u64::from(self.displacement.nearest))
-            && self.last_start.is_none_or(|last| {
-                position <= last.saturating_add(u64::from(self.displacement.farthest))
-            })
-    }
+fn anchors_of_starts(starts: Range<u64>, displacement: Displacement) -> Range<u64> {
+    starts.start.saturating_add(u64::from(displacement.nearest))
+        ..starts.end.saturating_add(u64::from(displacement.farthest))
 }
 
 #[derive(Default)]
@@ -523,7 +524,7 @@ struct ArmedParts {
     by_program: BTreeMap<(usize, u32), usize>,
     by_anchor: BTreeMap<[u8; SHORT_ANCHOR_LENGTH], Vec<usize>>,
     filter: Option<Box<ArmedFilter>>,
-    admitted_before_expiry: BTreeMap<(usize, u32), u64>,
+    admitted_before_expiry: BTreeMap<(usize, u32), Range<u64>>,
 }
 
 type ArmedFilter = [u64; ARMED_FILTER_WORDS];
@@ -534,7 +535,7 @@ impl ArmedParts {
     }
 
     fn expire_before(&mut self, probed_to: u64, most: usize) -> Result<(), GroupMalformed> {
-        let expired = |part: &ArmedPart| part.admitted_before().is_some_and(|end| end <= probed_to);
+        let expired = |part: &ArmedPart| part.admitted.end <= probed_to;
         let stale = self.parts.iter().filter(|part| expired(part)).count();
         if stale.saturating_mul(2) <= self.parts.len() {
             return Ok(());
@@ -543,19 +544,16 @@ impl ArmedParts {
             self.parts.drain(..).partition(|part| expired(part));
         let mut admitted_before_expiry = std::mem::take(&mut self.admitted_before_expiry);
         for part in gone {
-            if let Some(end) = part.admitted_before() {
-                let held = admitted_before_expiry.len();
-                match admitted_before_expiry.entry((part.group, part.program.0)) {
-                    Entry::Occupied(admitted) => {
-                        let admitted = admitted.into_mut();
-                        *admitted = (*admitted).max(end);
-                    }
-                    Entry::Vacant(_) if held >= most => {
-                        return Err(GroupMalformed::HeldPastItsHeader);
-                    }
-                    Entry::Vacant(admitted) => {
-                        admitted.insert(end);
-                    }
+            let held = admitted_before_expiry.len();
+            match admitted_before_expiry.entry((part.group, part.program.0)) {
+                Entry::Occupied(mut admitted) => {
+                    admitted.insert(part.admitted);
+                }
+                Entry::Vacant(_) if held >= most => {
+                    return Err(GroupMalformed::HeldPastItsHeader);
+                }
+                Entry::Vacant(admitted) => {
+                    admitted.insert(part.admitted);
                 }
             }
         }
@@ -564,7 +562,7 @@ impl ArmedParts {
             ..Self::default()
         };
         for part in kept {
-            self.arm(part);
+            self.hold(part);
         }
         Ok(())
     }
@@ -588,7 +586,7 @@ impl ArmedParts {
         for index in entries {
             if let Some(part) = self.parts.get(*index)
                 && part.anchored_by(window)
-                && part.admits_anchor_at(position)
+                && part.admitted.contains(&position)
             {
                 if hits.len() >= most {
                     held_past = true;
@@ -607,48 +605,53 @@ impl ArmedParts {
         (u64::try_from(entries.len()).unwrap_or(u64::MAX), held_past)
     }
 
-    fn arm_within(&mut self, part: ArmedPart, most: usize) -> Result<Arming, GroupMalformed> {
-        if self.parts.len() >= most && !self.by_program.contains_key(&(part.group, part.program.0))
-        {
+    fn arm_within(
+        &mut self,
+        part: &ArmedPart,
+        no_later_part_starts_before: u64,
+        most: usize,
+    ) -> Result<[Range<u64>; 2], GroupMalformed> {
+        let key = (part.group, part.program.0);
+        if self.parts.len() >= most && !self.by_program.contains_key(&key) {
             return Err(GroupMalformed::HeldPastItsHeader);
         }
-        Ok(self.arm(part))
-    }
-
-    fn arm(&mut self, part: ArmedPart) -> Arming {
-        let key = (part.group, part.program.0);
-        if let Some(existing) = self
+        let held = self
             .by_program
             .get(&key)
-            .and_then(|index| self.parts.get_mut(*index))
-        {
-            let admitted = existing.admitted_before();
-            existing.first_start = existing.first_start.min(part.first_start);
-            existing.last_start = existing
-                .last_start
-                .zip(part.last_start)
-                .map(|(a, b)| a.max(b));
-            return match admitted {
-                Some(position) => Arming::SearchFrom(position),
-                None => Arming::AllAdmitted,
-            };
+            .and_then(|index| self.parts.get_mut(*index));
+        let earlier = held
+            .as_ref()
+            .map(|held| held.admitted.clone())
+            .or_else(|| self.admitted_before_expiry.get(&key).cloned())
+            .filter(|earlier| earlier.end > no_later_part_starts_before)
+            .unwrap_or(part.admitted.start..part.admitted.start);
+        let admitted = earlier.start.min(part.admitted.start)..earlier.end.max(part.admitted.end);
+        let newly_admitted = [admitted.start..earlier.start, earlier.end..admitted.end];
+        match held {
+            Some(held) => held.admitted = admitted,
+            None => self.hold(ArmedPart {
+                admitted,
+                ..part.clone()
+            }),
         }
+        Ok(newly_admitted)
+    }
+
+    fn hold(&mut self, part: ArmedPart) {
         let index = self.parts.len();
-        if let Some(anchor) = part.anchor.map(ascii_lowercase) {
-            let filter = self
-                .filter
-                .get_or_insert_with(|| Box::new([0; ARMED_FILTER_WORDS]));
-            for variant in case_variants(anchor) {
-                let window = u16::from_le_bytes(variant);
-                if let Some(word) = filter.get_mut(usize::from(window >> 6)) {
-                    *word |= 1u64 << (window & 63);
-                }
+        let anchor = ascii_lowercase(part.anchor);
+        let filter = self
+            .filter
+            .get_or_insert_with(|| Box::new([0; ARMED_FILTER_WORDS]));
+        for variant in case_variants(anchor) {
+            let window = u16::from_le_bytes(variant);
+            if let Some(word) = filter.get_mut(usize::from(window >> 6)) {
+                *word |= 1u64 << (window & 63);
             }
-            self.by_anchor.entry(anchor).or_default().push(index);
         }
-        self.by_program.insert(key, index);
+        self.by_anchor.entry(anchor).or_default().push(index);
+        self.by_program.insert((part.group, part.program.0), index);
         self.parts.push(part);
-        Arming::SearchFrom(self.admitted_before_expiry.get(&key).copied().unwrap_or(0))
     }
 }
 
@@ -659,11 +662,6 @@ fn case_variants(
     first
         .into_iter()
         .flat_map(move |first| second.map(|second| [first, second]))
-}
-
-enum Arming {
-    SearchFrom(u64),
-    AllAdmitted,
 }
 
 struct GroupProbe<'g, 'm> {
@@ -810,12 +808,10 @@ impl ProbeCounts {
 }
 
 struct ProbedWindow<'b, 'm> {
-    bytes: &'b [u8],
-    retained: &'b [u8],
-    bytes_offset: usize,
-    work: ProbeCounts,
+    settled: SettledPositions<'b>,
+    anchors: &'b [u8],
     positions: usize,
-    first_position: u64,
+    work: ProbeCounts,
     selection_filter: Option<SelectionFilter<'m>>,
     held_through: Cell<usize>,
     most_table_hits: usize,
@@ -845,19 +841,6 @@ impl ProbedWindow<'_, '_> {
             self.held_through.set(offset);
         }
     }
-
-    fn position(&self, offset: usize) -> u64 {
-        self.first_position
-            .saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
-    }
-
-    fn byte_beside(&self, anchor_at: usize, offset: i8) -> Option<u8> {
-        let at = self
-            .bytes_offset
-            .checked_add(anchor_at)?
-            .checked_add_signed(isize::from(offset))?;
-        self.retained.get(at).copied()
-    }
 }
 
 fn probe_windows(
@@ -879,20 +862,20 @@ fn probe_windows(
     let tests = probe.tests();
     let long_positions = window
         .positions
-        .min(window.bytes.len().saturating_sub(LONG_ANCHOR_LENGTH - 1));
+        .min(window.anchors.len().saturating_sub(LONG_ANCHOR_LENGTH - 1));
     let mut offset = 0;
-    while let Some(admitted) = tests.next_admitted(window.bytes, offset, long_positions) {
-        if let Some(bytes) = window.bytes.get(admitted..) {
-            probe.long_position(admitted, bytes, hits);
+    while let Some(admitted) = tests.next_admitted(window.anchors, offset, long_positions) {
+        if let Some(anchored) = window.anchors.get(admitted..) {
+            probe.long_position(admitted, anchored, hits);
         }
         offset = admitted.saturating_add(1);
     }
     let short_positions = window
         .positions
-        .min(window.bytes.len().saturating_sub(SHORT_ANCHOR_LENGTH - 1));
+        .min(window.anchors.len().saturating_sub(SHORT_ANCHOR_LENGTH - 1));
     for offset in long_positions..short_positions {
-        if let Some(bytes) = window.bytes.get(offset..) {
-            probe.short_position(offset, bytes, hits);
+        if let Some(anchored) = window.anchors.get(offset..) {
+            probe.short_position(offset, anchored, hits);
         }
     }
     window
@@ -995,7 +978,7 @@ fn armed_part_hits(
     let (tested, held_past) = armed.hits(
         short,
         ascii_lowercase(short),
-        window.position(offset),
+        window.settled.position(offset),
         window.most_armed_hits,
         armed_hits,
     );
@@ -1059,11 +1042,11 @@ fn armed_filter_holds(words: &ArmedFilter, window: u16) -> bool {
         .is_some_and(|word| word & (1u64 << (window & 63)) != 0)
 }
 
-fn neighbours_differ(program: &ProgramHeader, bytes: &[u8], anchor_at: usize) -> bool {
+fn neighbours_differ(program: &ProgramHeader, beside: BytesBeside<'_>) -> bool {
     let neighbours = program.anchor_neighbours();
     let folded = program.anchor().case == AnchorCase::Folded;
-    let differs = |expected: u8, at: Option<usize>| {
-        at.and_then(|at| bytes.get(at)).is_some_and(|&found| {
+    let differs = |expected: u8, offset: i8| {
+        beside.inside_the_object(offset).is_some_and(|found| {
             expected
                 != if folded {
                     found.to_ascii_lowercase()
@@ -1072,16 +1055,15 @@ fn neighbours_differ(program: &ProgramHeader, bytes: &[u8], anchor_at: usize) ->
                 }
         })
     };
-    let before = neighbours.before.iter().rev().enumerate();
-    for (distance, &expected) in before.take(usize::from(neighbours.before_length)) {
-        if differs(expected, anchor_at.checked_sub(distance.saturating_add(1))) {
+    let before = neighbours.before.iter().rev().zip(1i8..);
+    for (&expected, distance) in before.take(usize::from(neighbours.before_length)) {
+        if differs(expected, distance.wrapping_neg()) {
             return true;
         }
     }
-    let after_start = anchor_at.saturating_add(LONG_ANCHOR_LENGTH);
-    let after = neighbours.after.iter().enumerate();
-    for (distance, &expected) in after.take(usize::from(neighbours.after_length)) {
-        if differs(expected, after_start.checked_add(distance)) {
+    let after = neighbours.after.iter().zip(FIRST_AFTER_A_LONG_ANCHOR..);
+    for (&expected, offset) in after.take(usize::from(neighbours.after_length)) {
+        if differs(expected, offset) {
             return true;
         }
     }
@@ -1091,13 +1073,15 @@ fn neighbours_differ(program: &ProgramHeader, bytes: &[u8], anchor_at: usize) ->
 fn neighbours_admit(
     probe: &GroupProbe<'_, '_>,
     hit: &AnchoredProgram,
-    bytes: &[u8],
+    settled: &SettledPositions<'_>,
     offset: usize,
 ) -> bool {
     probe
         .view
         .program_header(hit.program)
-        .map_or(true, |program| !neighbours_differ(program, bytes, offset))
+        .map_or(true, |program| {
+            !neighbours_differ(program, settled.beside(offset))
+        })
 }
 
 #[inline(never)]
@@ -1117,14 +1101,14 @@ fn long_hits(
     } else {
         long
     };
-    let position = window.position(offset);
+    let position = window.settled.position(offset);
     let mut hits_tested: u64 = 0;
     for probe in probes {
         if probe.exact_filter.may_hold(long) {
             let compared = probe.exact.each_anchored(long.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
                 if !probe.at_rest.holds(hit.program)
-                    && neighbours_admit(probe, &hit, window.bytes, offset)
+                    && neighbours_admit(probe, &hit, &window.settled, offset)
                 {
                     probe.at_rest.note_found(hit.program);
                     window.hold(hits, (position, probe.group, hit));
@@ -1138,7 +1122,7 @@ fn long_hits(
             let compared = folded.each_anchored(lowered.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
                 if !probe.at_rest.holds(hit.program)
-                    && neighbours_admit(probe, &hit, window.bytes, offset)
+                    && neighbours_admit(probe, &hit, &window.settled, offset)
                 {
                     probe.at_rest.note_found(hit.program);
                     window.hold(hits, (position, probe.group, hit));
@@ -1169,12 +1153,13 @@ fn short_hits(
         if let Some(filter) = &probe.short
             && filter.may_hold(value)
         {
-            let position = window.position(offset);
+            let position = window.settled.position(offset);
             let mut search = ShortAnchorSearch::default();
             let bucket = probe.short_bucket(short, &mut search);
+            let beside = window.settled.beside(offset);
             probe.tables.each_short_anchored_in(
                 bucket,
-                |check_offset| window.byte_beside(offset, check_offset),
+                |check_offset| beside.inside_the_object(check_offset),
                 &mut search,
                 |hit| hold_unless_at_rest(window, probe, hits, (position, probe.group, hit)),
             );
@@ -1215,7 +1200,7 @@ fn probe_everywhere(
                 window.held_past_its_header.set(true);
                 break;
             }
-            let position = window.position(offset);
+            let position = window.settled.position(offset);
             hits.extend(everywhere.iter().map(|program| {
                 (
                     position,
@@ -1449,9 +1434,9 @@ pub struct PatternScan<'i, 'm, 'r> {
     probed_to: u64,
     positional_placed: bool,
     positional: VecDeque<Candidate>,
-    beyond_probed: VecDeque<Candidate>,
-    queue: VecDeque<Candidate>,
-    arriving_far: VecDeque<Candidate>,
+    beyond_probed: KeptInOrder<Candidate>,
+    queue: KeptInOrder<Candidate>,
+    arriving_far: KeptInOrder<Candidate>,
     far_reaching: FarReaching<SignatureKey, Candidate>,
     waiting_far: WaitingFar,
     programs_waiting_far: Vec<IndexBits>,
@@ -1628,12 +1613,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             probed_to: 0,
             positional_placed: false,
             positional: VecDeque::new(),
-            beyond_probed: VecDeque::new(),
-            arriving_far: VecDeque::new(),
+            beyond_probed: KeptInOrder::default(),
+            arriving_far: KeptInOrder::default(),
             far_reaching: FarReaching::default(),
             waiting_far: WaitingFar::WithinBound,
             programs_waiting_far: Vec::new(),
-            queue: VecDeque::new(),
+            queue: KeptInOrder::default(),
             hits: ProbedHits::default(),
             armed: ArmedParts::default(),
             second_pass_search: None,
@@ -2051,7 +2036,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
     }
 
-    fn place_positional(&mut self) -> Result<(), PatternScanError> {
+    fn placed_candidates(
+        &self,
+        start: &ObjectStart<'_>,
+    ) -> Result<Vec<Candidate>, PatternScanError> {
         let layout = match self.layout_need {
             LayoutNeed::NotExecutable => LayoutState::NotExecutable,
             LayoutNeed::NeverResolved => LayoutState::Missing,
@@ -2070,7 +2058,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             signatures.clear();
             signatures.extend(group.view.positional());
             group.view.placed_by_anchor_that_may_match(
-                &self.retained,
+                start.bytes(),
                 self.object_length,
                 &mut signatures,
             );
@@ -2114,6 +2102,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
             }
         }
+        Ok(placed)
+    }
+
+    fn placed_anchors_end(&self) -> u64 {
+        self.groups
+            .iter()
+            .map(|group| group.view.placed_anchors_end())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn place_positional(&mut self, mut placed: Vec<Candidate>) -> Result<(), PatternScanError> {
         self.work
             .charge_candidates_within_the_budget(CandidateWork::Found {
                 candidates: as_count(placed.len()),
@@ -2138,16 +2138,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn advance(&mut self) -> Result<(), PatternScanError> {
+        let complete = self.fed == self.object_length;
         if !self.positional_placed {
-            self.place_positional()?;
+            let Some(start) = self.fed_bytes().object_start(self.placed_anchors_end()) else {
+                return if complete {
+                    Err(PatternScanError::ReleasedBeforeProbed { position: 0 })
+                } else {
+                    Ok(())
+                };
+            };
+            let placed = self.placed_candidates(&start)?;
+            self.place_positional(placed)?;
             self.positional_placed = true;
         }
-        let complete = self.fed == self.object_length;
-        let probe_limit = if complete {
-            self.fed
-        } else {
-            self.fed.saturating_sub(3)
-        };
+        let probe_limit = self.fed_bytes().settled_before();
         let mut positions_in_a_pass = POSITIONS_PER_PASS;
         while self.probed_to < probe_limit && !self.is_done() {
             let pass_end = self
@@ -2212,7 +2216,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         } = std::mem::take(&mut self.hits);
         hits.clear();
         armed_hits.clear();
-        let (searched, searched_to) = self.search_armed_signatures(pass_end, &mut hits);
+        let (searched, searched_to) = self.search_armed_signatures(pass_end, &mut hits)?;
         let (probed, probed_to) = self.probe_positions(searched_to, &mut hits, &mut armed_hits)?;
         let positions_before_filling = (hits.len() >= TABLE_HITS_HELD_PER_PASS
             || armed_hits.len() >= ARMED_HITS_HELD_PER_PASS)
@@ -2317,11 +2321,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn arm_next_part(
         &mut self,
-        group: usize,
-        part_program: ProgramId,
+        candidate: &Candidate,
         part_end: u64,
     ) -> Result<(), PatternScanError> {
-        let next = ProgramId(part_program.0.saturating_add(1));
+        let group = candidate.group;
+        let next = ProgramId(candidate.program.0.saturating_add(1));
         let Some(program) = self
             .groups
             .get(group)
@@ -2341,88 +2345,72 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let first_start = part_end.saturating_add(u64::from(program.header.gap_before.get()));
         let last_start = program
             .gap_most()
-            .map(|most| part_end.saturating_add(u64::from(most)))
-            .or(match anchor {
-                Some(_) => None,
-                None => Some(self.object_length.saturating_sub(1)),
+            .map(|most| part_end.saturating_add(u64::from(most)));
+        let Some(anchor) = anchor else {
+            self.work
+                .charge_candidates_within_the_budget(CandidateWork::Found { candidates: 1 })
+                .map_err(PatternScanError::Input)?;
+            let last_start = last_start.unwrap_or(self.object_length.saturating_sub(1));
+            self.queue_in_position_order(Candidate {
+                group,
+                anchor: first_start,
+                program: next,
+                first_start,
+                last_start,
+                ready_at: ready_at(program.header, last_start),
+                found_as: FoundAs::FollowingPart,
             });
+            return Ok(());
+        };
+        let starts = first_start..last_start.map_or(u64::MAX, |last| last.saturating_add(1));
         let part = ArmedPart {
             group,
             program: next,
             anchor,
             case,
             displacement,
-            first_start,
-            last_start,
+            admitted: anchors_of_starts(starts, displacement),
         };
-        let searched_from = if anchor.is_some() {
-            let most = self.declared_by_the_groups(PatternGroup::armed_programs);
-            match self.armed.arm_within(part.clone(), most)? {
-                Arming::SearchFrom(position) => position,
-                Arming::AllAdmitted => return Ok(()),
-            }
-        } else {
-            0
-        };
-        if anchor.is_none() {
-            self.work
-                .charge_candidates_within_the_budget(CandidateWork::Found { candidates: 1 })
-                .map_err(PatternScanError::Input)?;
-            let last = last_start.unwrap_or(first_start);
-            self.queue_in_position_order(Candidate {
-                group,
-                anchor: first_start,
-                program: next,
-                first_start,
-                last_start: last,
-                ready_at: ready_at(program.header, last),
-                found_as: FoundAs::FollowingPart,
-            });
-        } else {
-            {
-                let from = first_start
-                    .saturating_add(u64::from(displacement.nearest))
-                    .max(searched_from);
-                let found = self.anchors_already_probed(&part, from)?;
-                self.work
-                    .charge_candidates_within_the_budget(CandidateWork::Found {
-                        candidates: as_count(found.len()),
-                    })
-                    .map_err(PatternScanError::Input)?;
-                for position in found {
-                    let Some(last) = position.checked_sub(u64::from(displacement.nearest)) else {
-                        continue;
-                    };
-                    self.insert_in_order(Candidate {
-                        group,
-                        anchor: position,
-                        program: next,
-                        first_start: position.saturating_sub(u64::from(displacement.farthest)),
-                        last_start: last,
-                        ready_at: ready_at(program.header, last),
-                        found_as: FoundAs::FollowingPart,
-                    });
-                }
+        let most = self.declared_by_the_groups(PatternGroup::armed_programs);
+        let newly_admitted = self.armed.arm_within(&part, candidate.first_start, most)?;
+        for admitted in newly_admitted {
+            for position in self.anchors_already_probed(&part, admitted)? {
+                let Some(last_start) = position.checked_sub(u64::from(displacement.nearest)) else {
+                    continue;
+                };
+                self.insert_in_order(Candidate {
+                    group,
+                    anchor: position,
+                    program: next,
+                    first_start: position.saturating_sub(u64::from(displacement.farthest)),
+                    last_start,
+                    ready_at: ready_at(program.header, last_start),
+                    found_as: FoundAs::FollowingPart,
+                });
             }
         }
         Ok(())
     }
 
-    fn anchors_already_probed(&self, part: &ArmedPart, from: u64) -> Result<Vec<u64>, InputError> {
+    fn anchors_already_probed(
+        &self,
+        part: &ArmedPart,
+        admitted: Range<u64>,
+    ) -> Result<Vec<u64>, PatternScanError> {
         let mut found = Vec::new();
-        let searched_to = part.last_start.map_or(self.probed_to, |last| {
-            self.probed_to.min(
-                last.saturating_add(u64::from(part.displacement.farthest))
-                    .saturating_add(1),
-            )
-        });
+        let from = admitted.start;
+        let searched_to = admitted.end.min(self.probed_to);
+        if from >= searched_to {
+            return Ok(found);
+        }
         self.work
             .charge_candidates_within_the_budget(CandidateWork::Examined(Examined {
                 searched: searched_to.saturating_sub(from),
                 ..Examined::default()
-            }))?;
+            }))
+            .map_err(PatternScanError::Input)?;
         if from < self.first_retained {
-            let released_end = self.first_retained.min(searched_to.saturating_add(1));
+            let released_end = self.first_retained.min(searched_to);
             let overlap = u64::try_from(SHORT_ANCHOR_LENGTH.saturating_sub(1)).unwrap_or(0);
             each_window_of_released(&self.object, from..released_end, overlap, |at, bytes| {
                 for (offset, window) in bytes.windows(SHORT_ANCHOR_LENGTH).enumerate() {
@@ -2432,12 +2420,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     }
                     if let Ok(window) = <[u8; SHORT_ANCHOR_LENGTH]>::try_from(window)
                         && part.anchored_by(window)
-                        && part.admits_anchor_at(position)
                     {
                         found.push(position);
                     }
                 }
-            })?;
+            })
+            .map_err(PatternScanError::Input)?;
         }
         let from = from.max(self.first_retained);
         let first = usize::try_from(from.saturating_sub(self.first_retained)).unwrap_or(usize::MAX);
@@ -2454,14 +2442,16 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     continue;
                 };
                 let position = from.saturating_add(u64::try_from(offset).unwrap_or(0));
-                if position < self.probed_to
-                    && part.anchored_by(window)
-                    && part.admits_anchor_at(position)
-                {
+                if part.anchored_by(window) {
                     found.push(position);
                 }
             }
         }
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Found {
+                candidates: as_count(found.len()),
+            })
+            .map_err(PatternScanError::Input)?;
         Ok(found)
     }
 
@@ -2469,10 +2459,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if candidate.anchor < self.probed_to {
             self.insert_in_order(candidate);
         } else {
-            let at = self
-                .beyond_probed
-                .partition_point(|waiting| waiting.anchor <= candidate.anchor);
-            self.beyond_probed.insert(at, candidate);
+            self.beyond_probed.insert(candidate);
         }
     }
 
@@ -2492,24 +2479,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
             && !self.finds_a_type(&candidate)
         {
-            self.arrive_far(candidate);
+            self.arriving_far.insert(candidate);
         } else {
-            self.insert_in_queue(candidate);
+            self.queue.insert(candidate);
         }
-    }
-
-    fn insert_in_queue(&mut self, candidate: Candidate) {
-        let at = self
-            .queue
-            .partition_point(|queued| queued.verified_before_or_with(&candidate));
-        self.queue.insert(at, candidate);
-    }
-
-    fn arrive_far(&mut self, candidate: Candidate) {
-        let at = self
-            .arriving_far
-            .partition_point(|arrived| arrived.verified_before_or_with(&candidate));
-        self.arriving_far.insert(at, candidate);
     }
 
     #[cold]
@@ -2531,9 +2504,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
             && !self.finds_a_type(&candidate)
         {
-            self.arrive_far(candidate);
+            self.arriving_far.insert(candidate);
         } else {
-            self.queue.push_back(candidate);
+            self.queue.append(candidate);
         }
     }
 
@@ -2544,10 +2517,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
         armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
     ) -> Result<(ProbedWork, u64), PatternScanError> {
-        let Some(bytes) = self.unprobed_bytes(pass_end) else {
-            return Ok((ProbedWork::default(), pass_end));
-        };
-        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
+        let settled = self.unprobed_before(pass_end)?;
+        let positions = settled.count();
         let probed_groups: Vec<(usize, &SelectedGroup<'m>)> = if self.second_pass_search.is_some() {
             Vec::new()
         } else {
@@ -2567,13 +2538,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .map(|((index, group), at_rest)| GroupProbe::of(*index, group, at_rest))
             .collect();
         let window = ProbedWindow {
-            bytes,
-            work: ProbeCounts::default(),
-            retained: &self.retained,
-            bytes_offset: usize::try_from(self.probed_to.saturating_sub(self.first_retained))
-                .unwrap_or(usize::MAX),
+            anchors: settled.anchors(),
+            settled,
             positions,
-            first_position: self.probed_to,
+            work: ProbeCounts::default(),
             selection_filter: self
                 .selection_filter
                 .filter(|_| self.pass == MatchingPass::Main),
@@ -2595,7 +2563,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if window.held_past_its_header.get() {
             return Err(PatternScanError::Group(GroupMalformed::HeldPastItsHeader));
         }
-        Ok((window.work.total(), window.position(positions_probed)))
+        Ok((
+            window.work.total(),
+            window.settled.position(positions_probed),
+        ))
     }
 
     fn declared_by_the_groups(&self, declared: impl Fn(&PatternGroup<'m>) -> u32) -> usize {
@@ -2608,30 +2579,29 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         &self,
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) -> (SearchWork, u64) {
-        let (Some(search), Some(bytes)) = (&self.second_pass_search, self.unprobed_bytes(pass_end))
-        else {
-            return (SearchWork::default(), pass_end);
+    ) -> Result<(SearchWork, u64), PatternScanError> {
+        let Some(search) = &self.second_pass_search else {
+            return Ok((SearchWork::default(), pass_end));
         };
-        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        let (work, searched) = search.search(bytes, self.probed_to, positions, hits);
-        let searched_to = self
-            .probed_to
-            .saturating_add(u64::try_from(searched).unwrap_or(u64::MAX));
-        (work, searched_to)
+        let settled = self.unprobed_before(pass_end)?;
+        let (work, searched) = search.search(&settled, hits);
+        Ok((work, settled.position(searched)))
     }
 
-    fn unprobed_bytes(&self, pass_end: u64) -> Option<&[u8]> {
-        if pass_end <= self.probed_to {
-            return None;
+    fn fed_bytes(&self) -> FedBytes<'_> {
+        FedBytes {
+            held: &self.retained,
+            first_held: self.first_retained,
+            object_length: self.object_length,
         }
-        let start = usize::try_from(self.probed_to.checked_sub(self.first_retained)?).ok()?;
-        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        let end = start
-            .saturating_add(positions)
-            .saturating_add(LONG_ANCHOR_LENGTH - 1)
-            .min(self.retained.len());
-        self.retained.get(start..end)
+    }
+
+    fn unprobed_before(&self, pass_end: u64) -> Result<SettledPositions<'_>, PatternScanError> {
+        self.fed_bytes()
+            .settled_between(self.probed_to, pass_end)
+            .ok_or(PatternScanError::ReleasedBeforeProbed {
+                position: self.probed_to,
+            })
     }
 
     #[inline]
@@ -2651,6 +2621,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     #[inline(never)]
     fn verify_ready(&mut self) -> Result<(), PatternScanError> {
+        self.verify_in_order()?;
+        self.stopped |= self.everything_before_the_stop_is_verified();
+        Ok(())
+    }
+
+    fn everything_before_the_stop_is_verified(&self) -> bool {
+        self.stop_once_past.is_some_and(|window_end| {
+            self.probed_to >= window_end
+                && !self.waits_before_the_stop(window_end)
+                && self
+                    .arriving_far
+                    .front()
+                    .is_none_or(|arrival| arrival.anchor >= window_end)
+        })
+    }
+
+    #[inline]
+    fn verify_in_order(&mut self) -> Result<(), PatternScanError> {
         let complete = self.fed == self.object_length;
         loop {
             match self.verify_queued(complete)? {
@@ -2669,14 +2657,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn verify_queued(&mut self, complete: bool) -> Result<QueuedRun, PatternScanError> {
-        if self.arrival_comes_next() {
-            return Ok(QueuedRun::FarArrived);
-        }
         let far_ready_at = self.far_reaching.first_ready_position();
         while let Some(candidate) = self.queue.front() {
             if self.stopped {
-                self.queue.clear();
                 return Ok(QueuedRun::Paused);
+            }
+            if self
+                .arriving_far
+                .front()
+                .is_some_and(|arrival| arrival.comes_before_or_with(candidate))
+            {
+                return Ok(QueuedRun::FarArrived);
             }
             if self
                 .stop_once_past
@@ -2699,18 +2690,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             if let Some(candidate) = self.queue.pop_front() {
                 self.verify(&candidate)?;
             }
-            if self.arrival_comes_next() {
-                return Ok(QueuedRun::FarArrived);
-            }
         }
-        Ok(QueuedRun::Drained)
+        Ok(match self.arriving_far.front() {
+            Some(_) => QueuedRun::FarArrived,
+            None => QueuedRun::Drained,
+        })
     }
 
     fn verify_next_beside_far(&mut self, complete: bool) -> Result<bool, PatternScanError> {
         if self.stopped {
-            self.queue.clear();
-            self.arriving_far.clear();
-            self.far_reaching.clear();
             return Ok(false);
         }
         if self.far_reaching_comes_next() {
@@ -2785,7 +2773,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.arriving_far.front().is_some_and(|arrival| {
             self.queue
                 .front()
-                .is_none_or(|queued| arrival.verified_before_or_with(queued))
+                .is_none_or(|queued| arrival.comes_before_or_with(queued))
         })
     }
 
@@ -3033,7 +3021,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             }
         } else if segment.saturating_add(1) < record.segment_count {
             self.remember_part_end(candidate.group, header, earliest_end);
-            return self.arm_next_part(candidate.group, candidate.program, earliest_end);
+            return self.arm_next_part(candidate, earliest_end);
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
             let matches = if record.segment_count > 1 {
@@ -3395,7 +3383,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .or_default()
                 .record(slot, start);
         }
-        self.arm_next_part(candidate.group, candidate.program, end)?;
+        self.arm_next_part(candidate, end)?;
         Ok(PartChained::Armed)
     }
 
@@ -3728,7 +3716,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             })
             .min(self.held_for_waiting_from())
             .min(oldest_deferred)
-            .saturating_sub(u64::from(self.lookback));
+            .saturating_sub(u64::from(self.lookback))
+            .min(oldest_beside(self.probed_to));
         let releasable = usize::try_from(oldest_needed.saturating_sub(self.first_retained))
             .unwrap_or(usize::MAX)
             .min(self.retained.len());

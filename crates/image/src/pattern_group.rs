@@ -1339,6 +1339,13 @@ impl<'m> PatternGroup<'m> {
             .map(|signature| PatternSignatureId(signature.get()))
     }
 
+    #[must_use]
+    pub fn placed_anchors_end(&self) -> u64 {
+        self.placed_by_anchor.last().map_or(0, |last| {
+            u64::from(last.anchor_position.get()).saturating_add(u64::from(last.anchor_length))
+        })
+    }
+
     pub fn placed_by_anchor_that_may_match(
         &self,
         object_start: &[u8],
