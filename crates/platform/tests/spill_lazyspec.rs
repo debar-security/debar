@@ -469,12 +469,19 @@ fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
         let ends_substituting = EndsSubstitutingWhenDropped(&done);
         let mut set_ups = 0;
         while set_ups < MOST_SET_UPS {
-            let spill = set_up_in(&places.spill_directory, 1);
-            let found = std::fs::symlink_metadata(spill.private_directory().unwrap()).unwrap();
-            assert!(
-                found.is_dir() && found.uid() != ANOTHER_USER,
-                "{requirement}: a spill set up beside substitutions holds a directory it made"
-            );
+            let spill = Spill::in_directory(&places.spill_directory, NonZeroUsize::MIN);
+            match spill.set_up() {
+                Ok(()) => holds_a_directory_it_made(requirement, &spill),
+                Err(SpillSetupError::NoUnusedName { spill_directory }) => {
+                    assert_eq!(spill_directory, places.spill_directory, "{requirement}");
+                    assert_eq!(
+                        spill.private_directory(),
+                        None,
+                        "{requirement}: a spill that lost every name it drew holds no directory"
+                    );
+                }
+                other => other.unwrap(),
+            }
             set_ups += 1;
             if set_ups % 16 == 0 && every_thing_was_put(&places.spill_directory) {
                 break;
@@ -490,7 +497,16 @@ fn substitutions_at_its_being_made_name_draw_another(requirement: &str) {
         );
     }
     everything_put_is_kept_as_it_was(requirement, &places, &put);
+    holds_a_directory_it_made(requirement, &set_up_in(&places.spill_directory, 1));
     std::fs::remove_dir_all(places.spill_directory.parent().unwrap()).unwrap();
+}
+
+fn holds_a_directory_it_made(requirement: &str, spill: &Spill) {
+    let found = std::fs::symlink_metadata(spill.private_directory().unwrap()).unwrap();
+    assert!(
+        found.is_dir() && found.uid() != ANOTHER_USER,
+        "{requirement}: a spill set up beside substitutions holds a directory it made"
+    );
 }
 
 fn substitute_while_set_up(
