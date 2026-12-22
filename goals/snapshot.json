@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T13:38:16Z",
+ "generatedAt": "2026-12-22T13:43:02Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -666,7 +666,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "waiting",
    "counts": {
-    "open": 14,
+    "open": 15,
     "closed14d": 0,
     "active": 0,
     "waiting": 1
@@ -808,9 +808,9 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pending",
-       "harness": "pass"
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pass-merges"
       }
      }
     },
@@ -818,6 +818,16 @@
      "number": 791,
      "title": "Some switches in a database's .cfg file have no effect",
      "url": "https://github.com/debar-security/debar/issues/791",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 810,
+     "title": "Some rules that keep results independent of feeding have no test",
+     "url": "https://github.com/debar-security/debar/issues/810",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1500,7 +1510,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1521,7 +1531,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2179,7 +2189,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2220,7 +2230,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
