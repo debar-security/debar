@@ -128,11 +128,15 @@ impl Gap {
         })
     }
 
-    pub fn as_long_as_the_entry_after(&self) -> Option<ObjectWindow> {
-        let length = self.after?.length;
-        (length > self.window.length).then_some(ObjectWindow {
-            offset: self.window.offset,
-            length,
+    pub fn across_the_start_of_the_entry_after(&self) -> Option<ObjectWindow> {
+        let after = self.after?;
+        let offset = self
+            .window
+            .offset
+            .max(after.offset.saturating_sub(after.length));
+        Some(ObjectWindow {
+            offset,
+            length: after.end().saturating_sub(offset),
         })
     }
 }

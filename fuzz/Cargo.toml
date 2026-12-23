@@ -428,6 +428,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "help_files"
+path = "../crates/formats/fuzz_targets/help_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
 test = false

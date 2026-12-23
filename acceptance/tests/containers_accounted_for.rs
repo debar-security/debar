@@ -25,6 +25,8 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
 ";
+const AT_THE_START: &str = "0";
+const ANYWHERE: &str = "*";
 const HELP_FILE_MAGIC_BYTES: usize = 4;
 const HELP_FILE_CHUNK_BYTES: usize = 512;
 const OLE2_MAGIC_BYTES: usize = 8;
@@ -111,14 +113,19 @@ fn planted_help_file() -> Planted {
     }
 }
 
-fn scanner(directory: &Path) -> (Image, Scanner) {
+fn scanner(directory: &Path, markers_at: &str) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     let signatures: String = MARKERS
         .iter()
         .enumerate()
-        .map(|(index, marker)| format!("Test.Marker{index}:0:0:{}\n", lowercase_hex(marker)))
+        .map(|(index, marker)| {
+            format!(
+                "Test.Marker{index}:0:{markers_at}:{}\n",
+                lowercase_hex(marker)
+            )
+        })
         .collect::<Vec<String>>()
         .concat();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
@@ -184,9 +191,9 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     silent
 }
 
-fn is_never_lost_silently(directory: &str, planted: &Planted) {
+fn is_never_lost_silently(directory: &str, markers_at: &str, planted: &Planted) {
     let directory = scratch_directory(directory).unwrap();
-    let (_image, scanner) = scanner(&directory);
+    let (_image, scanner) = scanner(&directory, markers_at);
     let silent = silent_losses(&scanner, planted);
     write_file(&directory.join(planted.name), &planted.file).unwrap();
     assert_eq!(silent, [], "{}", planted.name);
@@ -194,10 +201,14 @@ fn is_never_lost_silently(directory: &str, planted: &Planted) {
 
 #[test]
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    is_never_lost_silently("containers-accounted-for", &planted_ole2_document());
+    is_never_lost_silently(
+        "containers-accounted-for",
+        AT_THE_START,
+        &planted_ole2_document(),
+    );
 }
 
 #[test]
 fn a_help_file_damaged_in_one_byte_never_loses_a_part_silently() {
-    is_never_lost_silently("help-files-accounted-for", &planted_help_file());
+    is_never_lost_silently("help-files-accounted-for", ANYWHERE, &planted_help_file());
 }

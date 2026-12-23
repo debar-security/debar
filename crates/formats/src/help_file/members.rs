@@ -779,7 +779,7 @@ impl<'o> Walk<'o> {
         };
         self.beside_a_gap.extend(
             [
-                gap.as_long_as_the_entry_after(),
+                gap.across_the_start_of_the_entry_after(),
                 gap.with_the_entry_before(),
             ]
             .into_iter()
@@ -886,7 +886,7 @@ impl<'o> Walk<'o> {
             from: gap.window.end(),
         };
         let beside = [
-            (gap.after, gap.as_long_as_the_entry_after()),
+            (gap.after, gap.across_the_start_of_the_entry_after()),
             (gap.before, gap.with_the_entry_before()),
         ];
         for (entry, joined) in beside {
