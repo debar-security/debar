@@ -1,0 +1,189 @@
+#!/bin/sh
+set -eu
+
+repository="$(cd "$(dirname "$0")" && pwd)"
+cd "$repository"
+for inherited in $(git rev-parse --local-env-vars); do
+    case "$inherited" in
+        GIT_CONFIG*) ;;
+        *) unset "$inherited" ;;
+    esac
+done
+
+refuse() {
+    echo "check-as-ci: $1" >&2
+    exit 2
+}
+
+step() {
+    name="$1"
+    shift
+    began="$(date +%s)"
+    starting=yes
+    "$@" </dev/null >"$logs/$name.log" 2>&1 &
+    started="$!"
+    starting=
+    if wait "$started"; then
+        echo "passed $name in $(($(date +%s) - began)) s: $*"
+    else
+        echo "FAILED $name in $(($(date +%s) - began)) s: $*"
+        started=
+        return 1
+    fi
+    started=
+}
+
+beside_others() {
+    started=
+    starting=
+    trap 'name_the_starting; stop_started; exit 143' HUP TERM
+    step "$@"
+}
+
+stop_started() {
+    kill $started 2>/dev/null || true
+    for process in $started; do
+        wait "$process" || true
+    done
+}
+
+name_the_starting() {
+    [ -z "$starting" ] || started="$started ${!:-}"
+}
+
+in_checkout() {
+    git -c core.hooksPath=/dev/null -c core.autocrlf=false \
+        --git-dir="$checkout/.git" --work-tree="$checkout" "$@"
+}
+
+bring_checkout_to_the_commit() {
+    git init --quiet --template= "$checkout" &&
+        in_checkout fetch --quiet --no-tags --update-shallow "$repository" HEAD &&
+        in_checkout fetch --quiet --force --prune "$origin" "+refs/tags/*:refs/tags/*" &&
+        in_checkout checkout --quiet --force --detach "$commit" &&
+        in_checkout clean -ffdxq --exclude=/target --exclude=/fuzz/target --exclude=/fuzz/artifacts
+}
+
+stop_containers() {
+    for _ in 1 2 3 4 5; do
+        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null)" || {
+            sleep 1
+            continue
+        }
+        [ -n "$containers" ] || return 0
+        docker rm --force $containers >/dev/null 2>&1 || sleep 1
+    done
+    return 1
+}
+
+finish() {
+    trap '' HUP INT PIPE QUIT TERM
+    name_the_starting
+    if [ -n "$started" ]; then
+        while :; do
+            stop_containers || true
+            sleep 0.2
+        done &
+        stopping="$!"
+        stop_started
+        kill -KILL "$stopping"
+        wait
+        sleep 1
+    fi
+    if stop_containers; then
+        rmdir "$running"
+    else
+        echo "check-as-ci: containers may still use $checkout; stop them, then remove the empty folder $running" >&2
+    fi
+}
+
+[ "$#" -eq 0 ] || refuse "it takes no arguments"
+[ -z "${DEBAR_TOOLCHAIN_IMAGE:-}" ] ||
+    refuse "CI runs the image toolchain-image names, not DEBAR_TOOLCHAIN_IMAGE: unset it"
+uncommitted="$(git status --porcelain)"
+[ -z "$uncommitted" ] || refuse "CI sees only commits; commit or remove these first:
+$uncommitted"
+git fetch --quiet origin main || refuse "cannot fetch origin's main, which CI merges the branch into"
+git merge-base --is-ancestor FETCH_HEAD HEAD ||
+    refuse "CI checks the branch merged into main, and origin's main has commits the branch lacks: git merge origin/main"
+
+commit="$(git rev-parse HEAD)"
+origin="$(git remote get-url origin)"
+shared="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)"
+mkdir -p "$shared/check-as-ci/logs"
+own="$(cd "$shared/check-as-ci" && pwd -P)"
+checkout="$own/checkout"
+logs="$own/logs"
+running="$own/running"
+docker ps --quiet >/dev/null 2>&1 || refuse "docker does not answer"
+started=
+starting=
+trap '' HUP INT PIPE QUIT TERM
+mkdir "$running" 2>/dev/null ||
+    refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
+trap finish EXIT
+trap 'exit 130' HUP INT PIPE QUIT TERM
+
+stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
+bring_checkout_to_the_commit ||
+    refuse "cannot bring $checkout to $commit; when git's message above does not say how, keep what its fuzz/artifacts holds, remove the folder and start again"
+cd "$checkout"
+echo "check-as-ci: $commit in $checkout, logs in $logs"
+began_all="$(date +%s)"
+
+export DEBAR_PINNED_DATABASES="$own/pinned-databases"
+rm -rf "$DEBAR_PINNED_DATABASES".downloading.*
+export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
+left_to_ci="the other architecture, the same image on both, CodeQL"
+token="${GH_TOKEN-}"
+if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
+    token=
+    left_to_ci="$left_to_ci, what the workflow audit asks GitHub (no GH_TOKEN it accepts)"
+fi
+unset GH_TOKEN
+unset NEXTEST_PROFILE
+if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1; then
+    export NEXTEST_PROFILE=without-ipv6
+    left_to_ci="$left_to_ci, the test that needs IPv6 (none found here)"
+fi
+
+failed=
+step databases crates/clamav-signatures/fetch-pinned-databases || failed="$failed databases"
+[ -z "$failed" ] || rm -rf "$DEBAR_PINNED_DATABASES"
+step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$failed dashboard"
+[ -z "$token" ] || export GH_TOKEN="$token"
+step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"
+step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
+step tests-2 ./in-toolchain cargo xtask tests --shard 2/2 || failed="$failed tests-2"
+unset GH_TOKEN
+
+starting=yes
+beside_others miri ./in-toolchain cargo xtask miri &
+miri="$!"
+started="$miri"
+beside_others fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
+fuzz_1="$!"
+started="$miri $fuzz_1"
+beside_others fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
+fuzz_2="$!"
+started="$miri $fuzz_1 $fuzz_2"
+starting=
+wait "$miri" || failed="$failed miri"
+wait "$fuzz_1" || failed="$failed fuzz-1"
+wait "$fuzz_2" || failed="$failed fuzz-2"
+started=
+
+for name in $failed; do
+    echo "==> the end of $logs/$name.log"
+    tail -n 40 "$logs/$name.log" || true
+    case "$name" in
+        fuzz-*) echo "==> an input that failed a target is kept in $checkout/fuzz/artifacts" ;;
+    esac
+done
+
+minutes=$((($(date +%s) - began_all + 59) / 60))
+if [ -n "$failed" ]; then
+    echo "FAILED after $minutes min on $commit:$failed; left to CI: $left_to_ci"
+    exit 1
+fi
+echo "PASSED after $minutes min on $commit; left to CI: $left_to_ci"

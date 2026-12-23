@@ -46,6 +46,8 @@ pub mod xz_files;
 pub mod zip_archive;
 
 pub const PINNED_DATABASES: [&str; 3] = ["bytecode.cvd", "daily.cvd", "main.cvd"];
+const PINNED_DATABASES_SUMS: &[u8] =
+    include_bytes!("../../crates/clamav-signatures/pinned-databases.sha256");
 
 #[derive(Debug)]
 pub struct Failure(pub String);
@@ -278,12 +280,22 @@ pub fn official_image() -> Outcome<CompiledImage> {
     exclusively_across_processes("official-image", compile_official_image)
 }
 
+fn official_image_directory(compiler: &[u8], databases_sums: &[u8]) -> String {
+    let made_from = Sha256::new()
+        .chain_update(Sha256::digest(compiler))
+        .chain_update(Sha256::digest(databases_sums))
+        .finalize();
+    format!(
+        "official-{}",
+        lowercase_hex(made_from.get(..8).unwrap_or_default())
+    )
+}
+
 fn compile_official_image() -> Outcome<CompiledImage> {
     let compiler = fs::read(&release_binaries()?.compiler)?;
-    let directory = target_directory().join("acceptance").join(format!(
-        "official-{}",
-        lowercase_hex(Sha256::digest(&compiler).get(..8).unwrap_or_default())
-    ));
+    let directory = target_directory()
+        .join("acceptance")
+        .join(official_image_directory(&compiler, PINNED_DATABASES_SUMS));
     let image = directory.join("official.image");
     let account = directory.join("official.account.json");
     if image.is_file() && account.is_file() {
@@ -839,6 +851,23 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, a_completed_scan, scratch_directory, write_file};
+
+    #[test]
+    fn a_kept_official_image_is_used_only_for_the_compiler_and_databases_it_was_made_from() {
+        let kept = super::official_image_directory(b"compiler", b"databases");
+
+        assert_eq!(
+            super::official_image_directory(b"compiler", b"databases"),
+            kept
+        );
+        for (compiler, databases) in [
+            (b"compiler".as_slice(), b"newer databases".as_slice()),
+            (b"newer compiler", b"databases"),
+            (b"compilerdata", b"bases"),
+        ] {
+            assert_ne!(super::official_image_directory(compiler, databases), kept);
+        }
+    }
 
     const MASSIF_PROFILE: &[u8] =
         b"snapshot=0\nmem_heap_B=1000\nmem_heap_extra_B=24\nsnapshot=1\nmem_heap_B=4000\nmem_heap_extra_B=96\n";
