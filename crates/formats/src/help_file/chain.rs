@@ -4,11 +4,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderHistory;
-use crate::help_file::compressed::{CompressedFrom, SectionFrom};
+use crate::help_file::compressed::{CompressedFrom, SectionFrom, charge_a_decoder_started};
 use crate::help_file::intervals::{Because, Intervals, Reached, interval_of};
 use crate::help_file::section::{FRAME, Section, StartsAt};
 use crate::limits::Limit;
-use crate::lzx::{FileKept, LZX_STARTING_WORK, LzxFolder, LzxFrames, StartsAnLzxFolder};
+use crate::lzx::{FileKept, LzxFolder, LzxFrames, StartsAnLzxFolder};
 use crate::module::ModuleError;
 use crate::object::Object;
 
@@ -379,7 +379,7 @@ fn kept_from_the_beginning<'r, 'o>(
         let Some((compressed_at, length)) = section.beginning(file) else {
             return Ok(Err(Limit::DamagedStructure));
         };
-        file.charge_decoded(LZX_STARTING_WORK)?;
+        charge_a_decoder_started(file)?;
         let start = SectionFrom::of(section, compressed_at, Some(length));
         match LzxFolder::opened(file, start, 0, context) {
             Ok(opened) => *run = opened.map(Box::new),
@@ -401,7 +401,7 @@ impl<'o> Replay<'o> {
         length: u64,
         window: DecoderHistory,
     ) -> Result<Option<Self>, InputError> {
-        file.charge_decoded(LZX_STARTING_WORK)?;
+        charge_a_decoder_started(file)?;
         let start = SectionFrom::of(section, compressed_at, Some(length));
         Ok(start.frames(file, u64::MAX, window).map(|frames| Self {
             frames,

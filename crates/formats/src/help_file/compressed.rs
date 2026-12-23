@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::compressed_input::CompressedBytes;
 use crate::decoder_history::DecoderHistory;
 use crate::help_file::section::Section;
-use crate::lzx::{LzxFrames, LzxWindow, StartsAnLzxFolder};
+use crate::lzx::{LZX_STARTING_WORK, LzxFrames, LzxWindow, StartsAnLzxFolder};
 use crate::object::Object;
 
 pub struct CompressedFrom {
@@ -39,6 +39,14 @@ impl CompressedBytes for CompressedFrom {
     fn declared_decoded_length(&self) -> Option<u64> {
         self.decoded_length
     }
+}
+
+const UNITS_FOR_A_DECODER_STARTED: u64 = 600;
+
+pub fn charge_a_decoder_started(file: &Object<'_>) -> Result<(), InputError> {
+    file.charge_decoded(LZX_STARTING_WORK)?;
+    file.work()
+        .charge_within_the_budget(UNITS_FOR_A_DECODER_STARTED)
 }
 
 pub struct SectionFrom {

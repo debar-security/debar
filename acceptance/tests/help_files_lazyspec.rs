@@ -22,6 +22,8 @@ const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const UNPROVED: &str = "--unproved-extra-content";
 const DAMAGED: &str = "damaged-structure";
+const DECLARED_LENGTH_AT: usize = 104;
+const CHUNK_COUNT_AT: usize = 164;
 const STORED_PIECE: usize = 512;
 const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 
@@ -274,6 +276,19 @@ fn a_damaged_help_file_keeps_what_its_listing_and_its_section_still_give() {
     help.after_the_file = text("a stored file", 1_700);
     named_as_damaged("a stored file cut short", &bytes_of(&help));
 
+    let mut more_chunks_than_it_holds = written.bytes.clone();
+    more_chunks_than_it_holds[DECLARED_LENGTH_AT..DECLARED_LENGTH_AT + 4]
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    more_chunks_than_it_holds[CHUNK_COUNT_AT..CHUNK_COUNT_AT + 4]
+        .copy_from_slice(&1_000u32.to_le_bytes());
+    let found = objects(&directory, &compiled.image, &more_chunks_than_it_holds, &[]);
+    assert_eq!(
+        member_hashes(&found),
+        [sha256(&long), sha256(&later)],
+        "{REQUIREMENT}: more chunks than it holds"
+    );
+    named_as_damaged("more chunks than it holds", &more_chunks_than_it_holds);
+
     for (case, length) in [("its header", 90), ("its listing", 2_000)] {
         let cut = &written.bytes[..length];
         assert_eq!(
@@ -302,6 +317,8 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
     after_the_data.after_the_compressed_data = hidden.clone();
     let mut after_the_file = ordinary.clone();
     after_the_file.after_the_file = hidden.clone();
+    let mut in_the_directory = ordinary.clone();
+    in_the_directory.in_the_unused_space_of_each_chunk = hidden.clone();
     let table_misled = {
         let page = [text("a page", 70_000).as_slice(), &hidden].concat();
         let written = HelpFile::of(&[("/a.htm", &page)]).written().unwrap();
@@ -328,12 +345,20 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         ("past the declared end", bytes_of(&past_the_declared_end)),
         ("after the compressed data", bytes_of(&after_the_data)),
         ("after the file", bytes_of(&after_the_file)),
+        (
+            "the unused space of the directory",
+            bytes_of(&in_the_directory),
+        ),
     ] {
         let of_a_member = |options: &[&str]| -> usize {
             objects(&directory, &compiled.image, &file, options)
                 .iter()
                 .skip(1)
-                .filter(|object| detections(object) == [MEMBER])
+                .filter(|object| {
+                    detections(object)
+                        .first()
+                        .is_some_and(|name| name == MEMBER)
+                })
                 .count()
         };
         assert_eq!(of_a_member(&[]), 0, "{REQUIREMENT}: {place}");

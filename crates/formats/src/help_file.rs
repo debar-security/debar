@@ -16,7 +16,8 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
-use crate::help_file::header::{HeaderRead, header_of};
+use crate::help_file::header::{Header, HeaderRead, header_of};
+use crate::help_file::listing::{Chunks, Listed, Listing};
 use crate::help_file::members::HelpFileMembers;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
@@ -69,13 +70,39 @@ impl StatesBytesInUse for HelpFiles {
                         AfterTheWindow::Stop => Err(()),
                     },
                 );
-                match stopped {
-                    Ok(()) | Err(()) => {}
+                if stopped.is_ok() {
+                    each_unused_space_of_the_directory(file, &header, each)?;
                 }
             }
         }
         Ok(BytesInUse::Stated)
     }
+}
+
+fn each_unused_space_of_the_directory(
+    file: &Object<'_>,
+    header: &Header,
+    each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+) -> Result<(), InputError> {
+    for chunks in [Chunks::TheReferenceReads, Chunks::BesideThem] {
+        let mut listing = Listing::starting(chunks, header)
+            .read_again()
+            .telling_the_unused_space();
+        loop {
+            match listing.next(file, header)? {
+                Listed::UnusedSpace(window) => {
+                    if each(window) == AfterTheWindow::Stop {
+                        return Ok(());
+                    }
+                }
+                Listed::Entry { .. }
+                | Listed::RestOfTheChunkUnreadable
+                | Listed::ChunkNotAsItSays => {}
+                Listed::ChunkCutShort | Listed::Ended => break,
+            }
+        }
+    }
+    Ok(())
 }
 
 const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;

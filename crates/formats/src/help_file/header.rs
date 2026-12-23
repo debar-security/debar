@@ -167,6 +167,12 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
             .unwrap_or(i64::MAX)
             .saturating_add(i64::from(chunk_bytes.wrapping_mul(chunks)))
     };
+    let whole_chunks_present = file
+        .length()
+        .saturating_sub(chunks_at)
+        .checked_div(u64::from(chunk_bytes))
+        .unwrap_or(0)
+        .min(u64::from(chunks));
     let header = Header {
         chunk_bytes,
         chunks,
@@ -192,7 +198,7 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
             ObjectWindow {
                 offset: directory_at,
                 length: DIRECTORY_HEADER_BYTES
-                    .saturating_add(u64::from(chunk_bytes).saturating_mul(u64::from(chunks))),
+                    .saturating_add(u64::from(chunk_bytes).saturating_mul(whole_chunks_present)),
             },
         ],
     };

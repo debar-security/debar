@@ -58,6 +58,7 @@ pub struct HelpFile {
     pub chunk_bytes: usize,
     pub declared_length: Option<u64>,
     pub table: Option<Vec<u8>>,
+    pub in_the_unused_space_of_each_chunk: Vec<u8>,
     pub after_the_compressed_data: Vec<u8>,
     pub after_the_file: Vec<u8>,
 }
@@ -87,6 +88,7 @@ impl Default for HelpFile {
             chunk_bytes: 4096,
             declared_length: None,
             table: None,
+            in_the_unused_space_of_each_chunk: Vec::new(),
             after_the_compressed_data: Vec::new(),
             after_the_file: Vec::new(),
         }
@@ -190,7 +192,11 @@ impl HelpFile {
             entries.push(Entry::new(name, 0, at, bytes.len()));
         }
         entries.sort_by_key(|entry| entry.name.to_ascii_lowercase());
-        let directory = directory(&entries, self.chunk_bytes)?;
+        let directory = directory(
+            &entries,
+            self.chunk_bytes,
+            &self.in_the_unused_space_of_each_chunk,
+        )?;
         let directory_at = FILE_HEADER_BYTES.checked_add(FIRST_HEADER_SECTION_BYTES)?;
         let stored_at = directory_at.checked_add(directory.len())?;
         let mut bytes = file_header(directory_at, directory.len(), stored_at)?;
@@ -319,7 +325,7 @@ fn first_header_section(whole: usize) -> Option<Vec<u8>> {
     Some(section)
 }
 
-fn directory(entries: &[Entry], chunk_bytes: usize) -> Option<Vec<u8>> {
+fn directory(entries: &[Entry], chunk_bytes: usize, unused: &[u8]) -> Option<Vec<u8>> {
     let coded: Vec<Vec<u8>> = entries
         .iter()
         .map(|entry| {
@@ -364,12 +370,12 @@ fn directory(entries: &[Entry], chunk_bytes: usize) -> Option<Vec<u8>> {
             .iter()
             .map(|index| Some(coded.get(*index)?.as_slice()))
             .collect::<Option<_>>()?;
-        written.extend(chunk_of(b"PMGL", &links, &coded, chunk_bytes)?);
+        written.extend(chunk_of(b"PMGL", &links, &coded, chunk_bytes, unused)?);
     }
     let has_an_index = listing > 1;
     if has_an_index {
         let indexed: Vec<&[u8]> = indexed.iter().map(Vec::as_slice).collect();
-        written.extend(chunk_of(b"PMGI", &[], &indexed, chunk_bytes)?);
+        written.extend(chunk_of(b"PMGI", &[], &indexed, chunk_bytes, unused)?);
     }
     let header_bytes = u32::try_from(DIRECTORY_HEADER_BYTES).ok()?;
     let mut directory = b"ITSP".to_vec();
@@ -411,6 +417,7 @@ fn chunk_of(
     links: &[u8],
     entries: &[&[u8]],
     chunk_bytes: usize,
+    unused: &[u8],
 ) -> Option<Vec<u8>> {
     let mut quick_references = Vec::new();
     let mut listed = Vec::new();
@@ -435,13 +442,15 @@ fn chunk_of(
         .checked_sub(entries_at)?
         .checked_sub(listed.len())?;
     let gap = free.checked_sub(end.len())?;
+    let mut left = unused.get(..unused.len().min(gap))?.to_vec();
+    left.resize(gap, 0);
     Some(
         [
             signature,
             &u32::try_from(free).ok()?.to_le_bytes(),
             links,
             &listed,
-            &vec![0; gap],
+            &left,
             &end,
         ]
         .concat(),

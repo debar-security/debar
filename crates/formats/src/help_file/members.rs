@@ -19,6 +19,7 @@ use crate::module::{
 use crate::object::Object;
 
 const COPIED_AT_ONCE: u64 = 512;
+const UNITS_FOR_A_STEP: u64 = 50;
 
 pub struct HelpFileMembers<'o> {
     file: Object<'o>,
@@ -60,6 +61,7 @@ enum SectionFound<'o> {
 
 enum ReadAgain {
     Stored(ObjectWindow),
+    Unused(ObjectWindow),
     OfTheSection {
         at: u64,
         end: u64,
@@ -180,7 +182,7 @@ impl<'o> Walk<'o> {
                     ListedAs::PassedOver => {}
                 },
                 Listed::RestOfTheChunkUnreadable => unreadable = true,
-                Listed::ChunkNotAsItSays => {}
+                Listed::ChunkNotAsItSays | Listed::UnusedSpace(_) => {}
                 Listed::ChunkCutShort => return Ok(None),
                 Listed::Ended => break,
             }
@@ -214,7 +216,9 @@ impl<'o> Walk<'o> {
     }
 
     fn every_member_was_read(&mut self) {
-        self.listing = Listing::starting(Chunks::TheReferenceReads, &self.header).read_again();
+        self.listing = Listing::starting(Chunks::TheReferenceReads, &self.header)
+            .read_again()
+            .telling_the_unused_space();
     }
 
     fn next_member(
@@ -249,9 +253,10 @@ impl<'o> Walk<'o> {
                     position,
                 }))
             }
-            Listed::Entry { .. } | Listed::RestOfTheChunkUnreadable | Listed::ChunkNotAsItSays => {
-                Step::On
-            }
+            Listed::Entry { .. }
+            | Listed::UnusedSpace(_)
+            | Listed::RestOfTheChunkUnreadable
+            | Listed::ChunkNotAsItSays => Step::On,
             Listed::ChunkCutShort | Listed::Ended => Step::Ended,
         })
     }
@@ -292,6 +297,7 @@ impl<'o> Walk<'o> {
                     ..
                 } if place.length > 0 => return Ok(true),
                 Listed::Entry { .. }
+                | Listed::UnusedSpace(_)
                 | Listed::RestOfTheChunkUnreadable
                 | Listed::ChunkNotAsItSays => {}
                 Listed::ChunkCutShort | Listed::Ended => return Ok(false),
@@ -514,16 +520,18 @@ impl<'o> Walk<'o> {
         file: &Object<'o>,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
+        beyond.work().charge_within_the_budget(UNITS_FOR_A_STEP)?;
         match self.read_again.take() {
             Some(ReadAgain::Stored(window)) => {
                 self.handed_on_in_the_file(window, beyond);
-                return Ok(Step::Output(ModuleOutput::Part(child(
-                    PartBytes::Window {
-                        offset: window.offset,
-                        length: window.length,
-                    },
-                    FoundBy::DebarAlone,
-                ))));
+                return Ok(left_out_window(window));
+            }
+            Some(ReadAgain::Unused(window)) => {
+                return Ok(if is_one_byte_repeated(file, window, &beyond.work())? {
+                    Step::On
+                } else {
+                    left_out_window(window)
+                });
             }
             Some(ReadAgain::OfTheSection {
                 at,
@@ -537,13 +545,7 @@ impl<'o> Walk<'o> {
                 return self.beside_a_gap_of_the_section(file, window, beyond);
             }
             Some(BesideAGap::OfTheFile(window)) => {
-                return Ok(Step::Output(ModuleOutput::Part(child(
-                    PartBytes::Window {
-                        offset: window.offset,
-                        length: window.length,
-                    },
-                    FoundBy::DebarAlone,
-                ))));
+                return Ok(left_out_window(window));
             }
             None => {}
         }
@@ -574,10 +576,19 @@ impl<'o> Walk<'o> {
                 beyond.reached_silently(Limit::DamagedStructure);
                 return Ok(Step::On);
             }
-            Listed::ChunkCutShort | Listed::Ended => {
+            Listed::UnusedSpace(window) => {
+                self.read_again = Some(ReadAgain::Unused(window));
+                return Ok(Step::On);
+            }
+            ended @ (Listed::ChunkCutShort | Listed::Ended) => {
+                if matches!(ended, Listed::ChunkCutShort) {
+                    beyond.reached_silently(Limit::DamagedStructure);
+                }
                 if self.next == LeftOut::EntriesTheReferenceReads {
                     self.next = LeftOut::EntriesBesideThem;
-                    self.listing = Listing::starting(Chunks::BesideThem, &self.header).read_again();
+                    self.listing = Listing::starting(Chunks::BesideThem, &self.header)
+                        .read_again()
+                        .telling_the_unused_space();
                 } else {
                     self.every_entry_was_read(file, beyond)?;
                 }
@@ -907,13 +918,7 @@ impl<'o> Walk<'o> {
         if self.lies_in_the_compressed_content(gap) {
             beyond.reached_silently(Limit::DamagedStructure);
         }
-        Ok(Step::Output(ModuleOutput::Part(child(
-            PartBytes::Window {
-                offset: gap.offset,
-                length: gap.length,
-            },
-            FoundBy::DebarAlone,
-        ))))
+        Ok(left_out_window(gap))
     }
 
     fn lies_in_the_compressed_content(&self, gap: ObjectWindow) -> bool {
@@ -933,6 +938,16 @@ const fn ended(whole: bool) -> DecodingEnd {
     } else {
         DecodingEnd::BeforeIt
     }
+}
+
+const fn left_out_window<'o>(window: ObjectWindow) -> Step<'o> {
+    Step::Output(ModuleOutput::Part(child(
+        PartBytes::Window {
+            offset: window.offset,
+            length: window.length,
+        },
+        FoundBy::DebarAlone,
+    )))
 }
 
 const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> Part<'_> {

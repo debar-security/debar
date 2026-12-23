@@ -27,11 +27,12 @@ What a scan finds inside a compiled Windows help file (CHM), as a user of the su
 - A stored file cut short by the end of the help file holds its whole 512-byte pieces in a comparison report. A scan also scans the bytes after them.
 - A compressed file holds what was decoded before the damage, and the files whose data does not depend on the damaged part are scanned whole.
 - A help file whose header or listing cannot be read is not opened.
+- A help file whose directory declares more chunks than the file holds, or holds a chunk that is not as it says, keeps its files.
 - In each of these cases `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 
 ## What A Help File Holds Beside Its Listed Files Is Scanned In Native Mode
 
-- Scanned are the stretches of either section that no listed file covers, the files the listing's reader passes over, the compressed data past the length the section declares, the bytes between and after the parts of the file, and a file read from where its data starts when a misleading table makes the reference scanner read it otherwise.
+- Scanned are the stretches of either section that no listed file covers, the files the listing's reader passes over, the compressed data past the length the section declares, the bytes between and after the parts of the file, the space the chunks of its listing and of its index leave unused, and a file read from where its data starts when a misleading table makes the reference scanner read it otherwise.
 - Such content is extra content, and a comparison report leaves it out unless given `--unproved-extra-content`.
 - A stretch of one byte repeated is not scanned and names nothing.
 - A limit that leaves it out is named, and the scan is not wholly scanned.

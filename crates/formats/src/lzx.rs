@@ -20,6 +20,8 @@ pub use crate::lzx::window::LzxWindow;
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
 const CONVERSIONS_AS_DEAR_AS_DECODING_A_BYTE: u64 = 2;
+const UNITS_FOR_A_TREE: u64 = 100;
+const SYMBOLS_PLACED_FOR_A_UNIT: u64 = 2;
 const LITERALS: usize = 256;
 const LENGTH_HEADERS: usize = 8;
 const LENGTH_SYMBOLS: usize = 249;
@@ -27,6 +29,9 @@ const MAIN_TREE_SYMBOLS: usize = LITERALS + 290 * LENGTH_HEADERS;
 const LENGTH_TREE_SYMBOLS: usize = LENGTH_SYMBOLS + 1;
 const LENGTHS_PAST_THE_TREE: usize = 64;
 const PRETREE_SYMBOLS: usize = 20;
+const PRETREE_BITS_LOOKED_UP_AT_ONCE: u32 = 6;
+const BITS_LOOKED_UP_AT_ONCE: u32 = 12;
+const ALIGNED_BITS_LOOKED_UP_AT_ONCE: u32 = 7;
 const PRETREE_LENGTH_BITS: u32 = 4;
 const ALIGNED_SYMBOLS: usize = 8;
 const ALIGNED_LENGTH_BITS: u32 = 3;
@@ -389,7 +394,10 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
                     u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
             }
             self.charge_a_tree(ALIGNED_SYMBOLS)?;
-            Some(LzxCode::complete(&lengths).ok_or(Halt::Malformed)?)
+            Some(
+                LzxCode::complete(&lengths, ALIGNED_BITS_LOOKED_UP_AT_ONCE)
+                    .ok_or(Halt::Malformed)?,
+            )
         } else {
             None
         };
@@ -397,10 +405,6 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         let read = self
             .read_lengths(&mut main_lengths, 0, LITERALS)
             .and_then(|()| self.read_lengths(&mut main_lengths, LITERALS, self.main_symbols));
-        let charged = self.charge_a_tree(MAIN_TREE_SYMBOLS);
-        let main = main_lengths
-            .get(..MAIN_TREE_SYMBOLS)
-            .and_then(LzxCode::complete);
         if main_lengths
             .get(usize::from(CALL_BYTE))
             .is_some_and(|length| *length != 0)
@@ -409,13 +413,17 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         }
         self.main_lengths = main_lengths;
         read?;
-        charged?;
-        let main = main.ok_or(Halt::Malformed)?;
+        self.charge_a_tree(MAIN_TREE_SYMBOLS)?;
+        let main = self
+            .main_lengths
+            .get(..MAIN_TREE_SYMBOLS)
+            .and_then(|used| LzxCode::complete(used, BITS_LOOKED_UP_AT_ONCE))
+            .ok_or(Halt::Malformed)?;
         let mut length_lengths = std::mem::take(&mut self.length_lengths);
         let read = self.read_lengths(&mut length_lengths, 0, LENGTH_SYMBOLS);
         let built = length_lengths.get(..LENGTH_TREE_SYMBOLS).map(|used| {
             (
-                LzxCode::complete(used),
+                LzxCode::complete(used, BITS_LOOKED_UP_AT_ONCE),
                 used.iter().all(|length| *length == 0),
             )
         });
@@ -440,7 +448,8 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             *length = u8::try_from(self.bits(PRETREE_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
         }
         self.charge_a_tree(PRETREE_SYMBOLS)?;
-        let pretree = LzxCode::complete(&pretree_lengths).ok_or(Halt::Malformed)?;
+        let pretree = LzxCode::complete(&pretree_lengths, PRETREE_BITS_LOOKED_UP_AT_ONCE)
+            .ok_or(Halt::Malformed)?;
         let mut at = first;
         while at < last {
             let symbol = self.symbol(&pretree)?;
@@ -610,7 +619,18 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         self.input
             .object()
             .charge_decoded(symbols.saturating_add(TABLE_ENTRIES))
-            .map_err(Halt::Input)
+            .map_err(Halt::Input)?;
+        if self.a_run_costs == ARunCosts::AUnitForEachByte {
+            let symbols = u64::try_from(symbols).unwrap_or(u64::MAX);
+            self.input
+                .object()
+                .work()
+                .charge_within_the_budget(
+                    UNITS_FOR_A_TREE.saturating_add(symbols / SYMBOLS_PLACED_FOR_A_UNIT),
+                )
+                .map_err(Halt::Input)?;
+        }
+        Ok(())
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {

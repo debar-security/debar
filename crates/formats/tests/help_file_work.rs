@@ -21,7 +21,7 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, HELP_FILES, ModuleContext, ModuleError, Object,
-    ProducedBytesHeld, Production, Room, StoreError, StoreFault,
+    ProducedBytesHeld, Production, Room, StoreError, StoreFault, WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -42,11 +42,22 @@ const UNITS_FOR_AN_ENTRY: u64 = 80;
 const UNITS_FOR_A_DECODED_BYTE: u64 = 3;
 const UNITS_FOR_THE_FILE: u64 = 20_000;
 const HELD_FOR_THE_WALK: usize = 512 * 1024;
+const FEWEST_UNITS_FOR_AN_INTERVAL_PASSED_OVER: u64 = 40;
+const FEWEST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 600;
+const UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 35_000;
 const MOST_UNITS_PAST_THE_LAST_CHARGE: u64 = 40_000;
 
 struct Counted;
 
 struct Length(u64);
+
+struct BeyondTheReference(WorkMeter);
+
+impl WorkBeyondTheReference for BeyondTheReference {
+    fn meter(&self) -> WorkMeter {
+        self.0.clone()
+    }
+}
 
 impl ByteStore for Counted {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
@@ -96,8 +107,16 @@ impl ObjectBytes for Length {
 }
 
 fn opened(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleError> {
+    opened_with(file, work, None)
+}
+
+fn opened_with(
+    file: Vec<u8>,
+    work: &WorkMeter,
+    beyond: Option<&BeyondTheReference>,
+) -> Result<usize, ModuleError> {
     let held = ProducedBytesHeld::default();
-    let mut context = ModuleContext::new(
+    let context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
                 scan_time_spent: false,
@@ -128,6 +147,13 @@ fn opened(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleError> {
         &BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&Counted);
+    let mut context = match beyond {
+        Some(beyond) => context
+            .keeping_bytes_beyond_the_reference_in(&Counted)
+            .reading_beyond_the_reference_within(BoundedMemory::default())
+            .metering_work_beyond_the_reference_by(beyond),
+        None => context,
+    };
     let mut pages = HELP_FILES.open(Object::held(file, work.clone()), &mut context)?;
     let mut handed_on = 0usize;
     while let Some(output) = pages.next(&mut context)? {
@@ -286,4 +312,115 @@ fn reading_a_help_file_stops_soon_after_its_work_runs_out() -> Result<(), &'stat
         }
     }
     Ok(())
+}
+
+fn section_that_does_not_decode(intervals: usize) -> Option<HelpFile> {
+    let mut help =
+        HelpFile::default().with_unlisted_compressed(&vec![0; intervals.checked_mul(FRAME_BYTES)?]);
+    help.interval_frames = 1;
+    let mut table: Vec<u8> = [2, u32::try_from(intervals).ok()?, 8, 40]
+        .iter()
+        .flat_map(|number: &u32| number.to_le_bytes())
+        .collect();
+    let length = u64::try_from(help.compressed.len()).ok()?;
+    let frame = u64::try_from(FRAME_BYTES).ok()?;
+    for number in [length, frame, frame] {
+        table.extend_from_slice(&number.to_le_bytes());
+    }
+    table.resize(table.len().checked_add(intervals.checked_mul(8)?)?, 0);
+    help.table = Some(table);
+    Some(help)
+}
+
+fn overwritten(help: &HelpFile, at_the_start_of_the_section: &[u8]) -> Option<Vec<u8>> {
+    let written = help.written()?;
+    let mut bytes = written.bytes;
+    let start = *written.frames_at.first()?;
+    let end = start.checked_add(at_the_start_of_the_section.len())?;
+    bytes
+        .get_mut(start..end)?
+        .copy_from_slice(at_the_start_of_the_section);
+    Some(bytes)
+}
+
+#[test]
+fn passing_over_the_same_intervals_that_do_not_decode_is_paid_for_each_time() {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (entries, intervals) = (32usize, 64usize);
+    let help = section_that_does_not_decode(intervals)
+        .unwrap_or_else(|| panic!("the file was not written"));
+    let help = (0..entries).fold(help, |help, entry| {
+        help.with_entry(
+            &format!("::{entry:06}"),
+            1,
+            0,
+            intervals.saturating_mul(FRAME_BYTES),
+        )
+    });
+    let file =
+        overwritten(&help, &[0xff; 64]).unwrap_or_else(|| panic!("the file was not written"));
+    let passed_over = u64::try_from(entries.saturating_mul(intervals)).unwrap_or(u64::MAX);
+    let least = passed_over.saturating_mul(FEWEST_UNITS_FOR_AN_INTERVAL_PASSED_OVER);
+
+    let beyond = BeyondTheReference(WorkMeter::unlimited());
+    assert!(opened_with(file.clone(), &WorkMeter::unlimited(), Some(&beyond)).is_ok());
+    assert!(beyond.0.spent() >= least, "{} units", beyond.0.spent());
+
+    let bounded = BeyondTheReference(WorkMeter::allowing(least / 2));
+    assert!(opened_with(file, &WorkMeter::unlimited(), Some(&bounded)).is_ok());
+    assert!(
+        bounded.0.spent() <= (least / 2).saturating_add(MOST_UNITS_PAST_THE_LAST_CHARGE),
+        "{} units",
+        bounded.0.spent()
+    );
+}
+
+#[test]
+fn an_interval_that_fails_is_paid_for_by_what_was_built_before_it_failed() {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let intervals = 64usize;
+    let settings = LzxSettings {
+        window_bits: 16,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: None,
+    };
+    let Some(mut fails_after_its_trees) =
+        lzx_compression::lzx_frames(&text(FRAME_BYTES), settings).map(|frames| frames.concat())
+    else {
+        panic!("the frame was not written");
+    };
+    let decodes = fails_after_its_trees.len() / 2;
+    if let Some(rest) = fails_after_its_trees.get_mut(decodes..) {
+        rest.fill(0xff);
+    }
+    for (case, bytes, least) in [
+        (
+            "at once",
+            vec![0xff; 64],
+            FEWEST_UNITS_FOR_A_DECODER_THAT_FAILS,
+        ),
+        (
+            "after its trees",
+            fails_after_its_trees,
+            UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES,
+        ),
+    ] {
+        let mut help = section_that_does_not_decode(intervals)
+            .unwrap_or_else(|| panic!("{case}: the file was not written"));
+        help.after_the_compressed_data = vec![0xff; bytes.len()];
+        let help = listing(&help, intervals, |entry| {
+            (entry.saturating_mul(FRAME_BYTES), FRAME_BYTES)
+        });
+        let file = overwritten(&help, &bytes).unwrap_or_else(|| panic!("{case}: not written"));
+        let work = WorkMeter::unlimited();
+        assert!(opened(file, &work).is_ok(), "{case}");
+        let least = u64::try_from(intervals)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(least);
+        assert!(work.spent() >= least, "{case}: {} units", work.spent());
+    }
 }

@@ -33,6 +33,8 @@ use debar_scan::{
 use help_file::{CONTENT, HelpFile, RESET_TABLE, SECTION_LENGTH, Written};
 use lzx_compression::{FRAME_BYTES, LzxBlocks, LzxSettings};
 
+const DIRECTORY_PLACE_AT: usize = 72;
+const CHUNK_COUNT_AT: usize = 44;
 const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 
 struct Forgetting {
@@ -321,6 +323,8 @@ fn content_no_entry_lists_is_scanned_wherever_it_lies() {
     after_the_file.after_the_file = hidden.clone();
     let mut after_half_an_interval = HelpFile::of(&[("/page.htm", &text("a page", 900))]);
     after_half_an_interval.after_the_compressed_data = hidden.clone();
+    let mut in_the_directory = an_ordinary_help_file();
+    in_the_directory.in_the_unused_space_of_each_chunk = hidden.clone();
     let ordinary = an_ordinary_help_file();
     let system_file_of_its_own = ordinary.clone().with_stored("::Another", &hidden);
     let one_byte_named = ordinary.clone().with_stored("x", &hidden);
@@ -343,6 +347,7 @@ fn content_no_entry_lists_is_scanned_wherever_it_lies() {
         ("after the compressed data", after_the_data),
         ("after half an interval", after_half_an_interval),
         ("after the file", after_the_file),
+        ("the unused space of the directory", in_the_directory),
         ("a system file", system_file_of_its_own),
         ("a name of one byte", one_byte_named),
         ("a name holding a zero", a_name_of_a_zero),
@@ -350,6 +355,63 @@ fn content_no_entry_lists_is_scanned_wherever_it_lies() {
         let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
         assert_eq!(named(&report), Vec::<String>::new(), "{place}");
         assert!(parts.hold(&hidden), "{place}");
+    }
+}
+
+fn with_a_directory_after_the_file(help: &HelpFile, chunks_more: u32, after: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes_of(help);
+    let directory_at = usize::try_from(u64_at(&bytes, DIRECTORY_PLACE_AT)).unwrap();
+    let directory_bytes = usize::try_from(u64_at(&bytes, DIRECTORY_PLACE_AT + 8)).unwrap();
+    let directory = bytes[directory_at..directory_at + directory_bytes].to_vec();
+    let moved_to = bytes.len();
+    bytes[directory_at..directory_at + directory_bytes].fill(0);
+    bytes[DIRECTORY_PLACE_AT..DIRECTORY_PLACE_AT + 8]
+        .copy_from_slice(&u64::try_from(moved_to).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&directory);
+    let counted_at = moved_to + CHUNK_COUNT_AT;
+    let mut count = [0; 4];
+    count.copy_from_slice(&bytes[counted_at..counted_at + 4]);
+    bytes[counted_at..counted_at + 4]
+        .copy_from_slice(&(u32::from_le_bytes(count) + chunks_more).to_le_bytes());
+    bytes.extend_from_slice(after);
+    bytes
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    let mut number = [0; 8];
+    number.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(number)
+}
+
+#[test]
+fn content_the_directory_only_claims_as_its_own_is_scanned() {
+    let hidden = text("content behind the directory", 700);
+    let mut an_index_nothing_leads_to = vec![0; 4096];
+    an_index_nothing_leads_to[..4].copy_from_slice(b"PMGI");
+    an_index_nothing_leads_to[4..8].copy_from_slice(&(4096u32 - 8).to_le_bytes());
+    an_index_nothing_leads_to[8..708].copy_from_slice(&hidden);
+    let mut an_index_that_miscounts = an_index_nothing_leads_to.clone();
+    an_index_that_miscounts[4094] = 1;
+    let mut of_no_kind = an_index_nothing_leads_to.clone();
+    of_no_kind[..4].copy_from_slice(b"PMGX");
+    let help = an_ordinary_help_file();
+    for (case, chunks_more, after, names) in [
+        ("after it", 0, &hidden, false),
+        ("a chunk cut short", 1, &hidden, true),
+        ("an index of no entry", 1, &an_index_nothing_leads_to, false),
+        ("an index that miscounts", 1, &an_index_that_miscounts, true),
+        ("a chunk of no kind", 1, &of_no_kind, true),
+    ] {
+        let file = with_a_directory_after_the_file(&help, chunks_more, after);
+        let (report, parts) = scanned(Vec::new(), &file);
+        assert!(parts.hold(&hidden), "{case}");
+        let expected = if names {
+            vec!["DamagedStructure".to_owned()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(named(&report), expected, "{case}");
+        assert_eq!(parts.found_by(FoundBy::TheReference).len(), 5, "{case}");
     }
 }
 

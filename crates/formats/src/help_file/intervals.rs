@@ -7,11 +7,11 @@ use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::{DecoderHistory, HistoryCharged};
 use crate::folder_kept::joined;
-use crate::help_file::compressed::SectionFrom;
+use crate::help_file::compressed::{SectionFrom, charge_a_decoder_started};
 use crate::help_file::section::{FRAME, Section};
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
-use crate::lzx::{LZX_STARTING_WORK, StartsAnLzxFolder};
+use crate::lzx::StartsAnLzxFolder;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
@@ -219,7 +219,7 @@ impl Intervals {
             Ok(whole_window) => whole_window,
             Err(limit) => return Ok(Err(limit)),
         };
-        file.charge_decoded(LZX_STARTING_WORK)?;
+        charge_a_decoder_started(file)?;
         let Some(mut frames) = start.frames(file, 0, whole_window) else {
             return Ok(Ok(nothing));
         };
