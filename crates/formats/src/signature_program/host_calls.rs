@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use debar_image::{
-    Argument, Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand,
-    Width,
+    Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand, Width,
 };
 
 use crate::instruction_decoding::{LONGEST_INSTRUCTION, instruction_record};
@@ -75,16 +74,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             let limit = integer(run, arguments, 2)?.cast_signed();
             find(run, needle, length, limit)
         }
-        HostCall::ObjectByteAt => {
-            let offset = u64::from(integer(run, arguments, 0)?);
-            if offset >= run.object_length {
-                return Ok(u64::from(FAILED));
-            }
-            run.charge_work(1)?;
-            let mut byte = [0u8; 1];
-            run.object.read_at(offset, &mut byte)?;
-            Ok(u32::from(byte[0]))
-        }
+        HostCall::ObjectByteAt => return object_byte_at(run, arguments),
         HostCall::ReadNumber => {
             let radix = integer(run, arguments, 0)?;
             read_number(run, radix)
@@ -137,16 +127,28 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
     })
 }
 
+fn object_byte_at(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
+    let offset = run.value(operand(arguments, 0)?, Width::Word)?;
+    if offset >= run.object_length {
+        return Ok(u64::from(FAILED));
+    }
+    run.charge_work(1)?;
+    let mut byte = [0u8; 1];
+    run.object.read_at(offset, &mut byte)?;
+    Ok(u64::from(byte[0]))
+}
+
 fn word_result(result: Result<u32, RunStop>) -> Result<u64, RunStop> {
     result.map(u64::from)
 }
 
-fn nth(arguments: Arguments<'_>, index: usize) -> Result<Argument, RunStop> {
-    arguments.get(index).map_err(|_| malformed())
+#[inline]
+fn operand(arguments: Arguments<'_>, index: usize) -> Result<Operand, RunStop> {
+    arguments.value(index).ok_or_else(malformed)
 }
 
 fn integer(run: &Run<'_>, arguments: Arguments<'_>, index: usize) -> Result<u32, RunStop> {
-    let value = run.value(nth(arguments, index)?.value, Width::Word)?;
+    let value = run.value(operand(arguments, index)?, Width::Word)?;
     Ok(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0))
 }
 
@@ -157,10 +159,10 @@ fn checked_pointer(
     length: u32,
     check: PointerCheck,
 ) -> Result<Pointer, RunStop> {
-    let operand = nth(arguments, index)?.value;
-    let pointer = run.pointer(operand)?;
+    let given = operand(arguments, index)?;
+    let pointer = run.pointer(given)?;
     let memory = &run.memory;
-    match (check, operand) {
+    match (check, given) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
             memory.check_start(pointer)?;
         }
@@ -231,9 +233,9 @@ fn checked_needle(
     length: u32,
     check: PointerCheck,
 ) -> Result<CheckedNeedle, RunStop> {
-    let operand = nth(arguments, 0)?.value;
-    let pointer = run.pointer(operand)?;
-    let held = match (check, operand) {
+    let given = operand(arguments, 0)?;
+    let pointer = run.pointer(given)?;
+    let held = match (check, given) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
             run.memory.check_start(pointer)?;
             None

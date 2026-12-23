@@ -2105,6 +2105,11 @@ impl Arguments<'_> {
         argument_of(self.entries.get(index).ok_or(ProgramsMalformed)?)
     }
 
+    #[must_use]
+    pub fn value(&self, index: usize) -> Option<Operand> {
+        Some(operand_of(self.entries.get(index)?.value))
+    }
+
     pub fn each(&self) -> impl Iterator<Item = Result<Argument, ProgramsMalformed>> + '_ {
         self.entries.iter().map(argument_of)
     }

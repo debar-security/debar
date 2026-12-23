@@ -168,7 +168,7 @@ impl From<InputError> for RunStop {
 }
 
 const ENTRY_FUNCTION: u32 = 0;
-const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 4_096;
+const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
 const NAME_PIECE_BYTES: usize = 4_096;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
