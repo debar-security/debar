@@ -64,6 +64,20 @@ impl RarWindow {
         }
     }
 
+    pub fn write(&mut self, at: u64, bytes: &[u8]) {
+        let start = usize::try_from(at & self.mask).unwrap_or(0);
+        let to_the_end = self.history.len().saturating_sub(start).min(bytes.len());
+        let (first, wrapped) = bytes.split_at(to_the_end);
+        for (at, run) in [(start, first), (0, wrapped)] {
+            if run.is_empty() {
+                continue;
+            }
+            if let Some(slots) = self.history.bytes_mut(at..at.saturating_add(run.len())) {
+                slots.copy_from_slice(run);
+            }
+        }
+    }
+
     pub fn copy_from_behind(&mut self, position: u64, distance: u64, length: u64) {
         let ring = self.history.len();
         let within = |value: u64| usize::try_from(value & self.mask).unwrap_or(0);

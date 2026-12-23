@@ -1,6 +1,6 @@
 use super::ppmd_units::{
-    Broken, STATE_BYTES, Steps, UNIT_BYTES, UnitArea, low_8, low_16, moved, set_u8, set_u16,
-    set_u32, u8_at, u16_at, u32_at,
+    STATE_BYTES, Steps, Stop, UNIT_BYTES, UnitArea, low_8, low_16, moved, record, record_mut,
+    set_u8, set_u16, set_u32, u8_at, u16_at,
 };
 
 pub const BINARY_SCALE: u32 = 1 << 14;
@@ -12,6 +12,7 @@ const SEE_ROWS: usize = 25;
 const SEE_COLUMNS: usize = 16;
 const BINARY_ROWS: usize = 128;
 const BINARY_COLUMNS: usize = 64;
+const BINARY_COLUMNS_IN_A_ROW: u32 = 64;
 const LONGEST_SUFFIX_CHAIN: usize = 64;
 const EXPONENTIAL_ESCAPES: [u8; 16] = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2];
 const INITIAL_BINARY_ESCAPES: [u16; 8] = [
@@ -26,35 +27,116 @@ const ONE_STATE_FIELD: u32 = 2;
 const FREQUENCY_FIELD: u32 = 1;
 const SUCCESSOR_FIELD: u32 = 2;
 const STATE_SIZE: usize = 6;
+const UNIT_SIZE: usize = 12;
+const STATES_WALKED_TOGETHER: usize = 4;
+const EVERY_SYMBOL_UNMASKED: Mask = [u8::MAX; 256];
+
+pub type Mask = [u8; 256];
+pub type StateRecord = [u8; STATE_SIZE];
 
 pub enum Choice {
     Found(usize),
     Escaped,
 }
 
-pub struct Choices<'h> {
-    pub states: &'h [u8],
-    pub mask: &'h [u8; 256],
+pub struct UnmaskedStates<'h> {
+    pub states: &'h [StateRecord],
+    pub mask: &'h Mask,
+    pub frequencies: u32,
     pub total: u32,
 }
 
-impl Choices<'_> {
+impl UnmaskedStates<'_> {
     pub fn each(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
-        self.states.as_chunks::<STATE_SIZE>().0.iter().map(|state| {
-            let symbol = state.first().copied().unwrap_or(0);
-            let frequency = state.get(1).copied().unwrap_or(0)
-                & self.mask.get(usize::from(symbol)).copied().unwrap_or(0);
-            (symbol, u32::from(frequency))
-        })
+        self.states
+            .iter()
+            .map(|state| (state[0], unmasked_frequency(state, self.mask)))
     }
 }
 
 pub trait SymbolCoding: Steps {
-    fn one_of_two(&mut self, symbol: u8, probability: u32) -> Result<bool, Self::Stop>;
+    fn one_of_two(&mut self, symbol: u8, probability: u32) -> Result<bool, Stop>;
 
-    fn among(&mut self, choices: &Choices<'_>) -> Result<Choice, Self::Stop>;
+    fn among_all(&mut self, states: &[StateRecord], total: u32) -> Result<Choice, Stop>;
 
-    fn after_an_escape(&mut self) -> Result<(), Self::Stop>;
+    fn among_the_unmasked(&mut self, unmasked: &UnmaskedStates<'_>) -> Result<Choice, Stop>;
+
+    fn after_an_escape(&mut self) -> Result<(), Stop>;
+}
+
+#[derive(Clone, Copy)]
+struct Context {
+    count: u32,
+    summed: u32,
+    first_state: u32,
+    suffix: u32,
+    only_state: StateRecord,
+}
+
+impl Context {
+    #[inline]
+    fn read(heap: &[u8], at: u32) -> Result<Self, Stop> {
+        let [c0, c1, f0, f1, s0, s1, s2, s3, u0, u1, u2, u3] = *record::<UNIT_SIZE>(heap, at)?;
+        Ok(Self {
+            count: u32::from(u16::from_le_bytes([c0, c1])),
+            summed: u32::from(u16::from_le_bytes([f0, f1])),
+            first_state: u32::from_le_bytes([s0, s1, s2, s3]),
+            suffix: u32::from_le_bytes([u0, u1, u2, u3]),
+            only_state: [f0, f1, s0, s1, s2, s3],
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct State {
+    symbol: u8,
+    frequency: u32,
+    successor: u32,
+}
+
+impl State {
+    #[inline]
+    fn read(heap: &[u8], at: u32) -> Result<Self, Stop> {
+        Ok(Self::of(*record::<STATE_SIZE>(heap, at)?))
+    }
+
+    #[inline]
+    fn of(bytes: StateRecord) -> Self {
+        let [symbol, frequency, s0, s1, s2, s3] = bytes;
+        Self {
+            symbol,
+            frequency: u32::from(frequency),
+            successor: u32::from_le_bytes([s0, s1, s2, s3]),
+        }
+    }
+
+    #[inline]
+    fn write(self, heap: &mut [u8], at: u32) -> Result<(), Stop> {
+        *record_mut::<STATE_SIZE>(heap, at)? = self.bytes();
+        Ok(())
+    }
+
+    #[inline]
+    fn bytes(self) -> StateRecord {
+        let [s0, s1, s2, s3] = self.successor.to_le_bytes();
+        [self.symbol, low_8(self.frequency), s0, s1, s2, s3]
+    }
+}
+
+struct Room {
+    first_state: u32,
+    summed: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Raised {
+    state: u32,
+    above: u32,
+}
+
+struct Chain {
+    lowest: u32,
+    highest: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -83,6 +165,7 @@ pub struct PpmdModel {
     min_context: u32,
     max_context: u32,
     found_state: u32,
+    found_symbol: u8,
     order_fall: u32,
     initial_escape: u32,
     previous_success: u32,
@@ -93,6 +176,7 @@ pub struct PpmdModel {
     binary: [u16; BINARY_ROWS * BINARY_COLUMNS],
     see_row_of_stats: [u8; 256],
     binary_column_of_stats: [u8; 256],
+    waiting: [u32; LONGEST_SUFFIX_CHAIN],
 }
 
 impl PpmdModel {
@@ -127,6 +211,7 @@ impl PpmdModel {
             min_context: 0,
             max_context: 0,
             found_state: 0,
+            found_symbol: 0,
             order_fall: 0,
             initial_escape: 0,
             previous_success: 0,
@@ -137,6 +222,7 @@ impl PpmdModel {
             binary: [0; BINARY_ROWS * BINARY_COLUMNS],
             see_row_of_stats,
             binary_column_of_stats,
+            waiting: [0; LONGEST_SUFFIX_CHAIN],
         }
     }
 
@@ -145,217 +231,256 @@ impl PpmdModel {
         heap: &mut [u8],
         max_order: u32,
         steps: &mut S,
-    ) -> Result<(), S::Stop> {
+    ) -> Result<(), Stop> {
         self.max_order = max_order;
         self.restarted(heap, steps)
     }
 
+    #[inline]
     pub fn coded<C: SymbolCoding>(
         &mut self,
         heap: &mut [u8],
         coding: &mut C,
-    ) -> Result<Option<u8>, C::Stop> {
-        coding.take(1)?;
-        let mut mask = [u8::MAX; 256];
-        if num_stats(heap, self.min_context)? == 1 {
-            if let Some(symbol) = self.binary_coded(heap, coding, &mut mask)? {
-                return Ok(Some(symbol));
-            }
-        } else if let Some(symbol) = self.first_coded(heap, coding, &mut mask)? {
-            return Ok(Some(symbol));
+    ) -> Result<Option<u8>, Stop> {
+        let context = Context::read(heap, self.min_context)?;
+        let found = if context.count == 1 {
+            self.binary_coded(heap, context, coding)?
+        } else {
+            self.first_coded(heap, context, coding)?
+        };
+        let Some(found) = found else {
+            return self.coded_after_an_escape(heap, context, coding);
+        };
+        if self.order_fall == 0 && found.successor >= self.units.units_start() {
+            self.min_context = found.successor;
+            self.max_context = found.successor;
+        } else {
+            self.updated(heap, context.suffix, coding)?;
         }
-        loop {
-            coding.after_an_escape()?;
-            let masked = num_stats(heap, self.min_context)?;
-            let mut context = self.min_context;
-            loop {
-                self.order_fall = self.order_fall.wrapping_add(1);
-                context = suffix(heap, context)?;
-                if context == 0 {
-                    return Ok(None);
-                }
-                coding.take(1)?;
-                if num_stats(heap, context)? != masked {
-                    break;
-                }
-            }
-            self.min_context = context;
-            if let Some(symbol) = self.masked_coded(heap, coding, &mut mask, masked)? {
-                return Ok(Some(symbol));
-            }
-        }
+        Ok(Some(found.symbol))
     }
 
+    #[inline]
     fn first_coded<C: SymbolCoding>(
         &mut self,
         heap: &mut [u8],
+        context: Context,
         coding: &mut C,
-        mask: &mut [u8; 256],
-    ) -> Result<Option<u8>, C::Stop> {
-        let context = self.min_context;
-        let count = num_stats(heap, context)?;
-        coding.take(count)?;
-        let first_state = stats(heap, context)?;
-        let choices = Choices {
-            states: states(heap, first_state, count)?,
-            mask,
-            total: summed_frequency(heap, context)?,
+    ) -> Result<Option<State>, Stop> {
+        coding.take(context.count)?;
+        let states = states_mut(heap, context.first_state, context.count)?;
+        let Choice::Found(index) = coding.among_all(states, context.summed)? else {
+            self.previous_success = 0;
+            self.high_bits_flag = high_bits_flag_3(self.found_symbol);
+            return Ok(None);
         };
-        match coding.among(&choices)? {
-            Choice::Found(index) => {
-                let state = state_at(first_state, index)?;
-                let symbol = u8_at(heap, state)?;
-                self.found_state = state;
-                if index == 0 {
-                    self.first_found(heap, coding)?;
-                } else {
-                    self.previous_success = 0;
-                    self.later_found(heap, coding)?;
-                }
-                Ok(Some(symbol))
-            }
-            Choice::Escaped => {
-                self.previous_success = 0;
-                self.high_bits_flag = high_bits_flag_3(u8_at(heap, self.found_state)?);
-                masked_out(mask, states(heap, first_state, count)?);
-                Ok(None)
-            }
+        let state = states.get_mut(index).ok_or(Stop::Broken)?;
+        let found = State::of(*state);
+        let raised = state[1].wrapping_add(4);
+        state[1] = raised;
+        self.previous_success =
+            u32::from(index == 0 && found.frequency.wrapping_mul(2) > context.summed);
+        self.run_length = self
+            .run_length
+            .wrapping_add(self.previous_success.cast_signed());
+        let mut place = index;
+        if let Some(before) = index.checked_sub(1)
+            && let Some([ahead, found]) = states.get_mut(before..=index)
+            && raised > ahead[1]
+        {
+            std::mem::swap(ahead, found);
+            place = before;
         }
+        self.found_state = state_at(context.first_state, place)?;
+        self.found_symbol = found.symbol;
+        set_summed_frequency(heap, self.min_context, context.summed.wrapping_add(4))?;
+        if u32::from(raised) > LARGEST_FREQUENCY && (index == 0 || place != index) {
+            self.rescaled(heap, coding)?;
+        }
+        Ok(Some(found))
     }
 
+    #[inline]
     fn binary_coded<C: SymbolCoding>(
         &mut self,
         heap: &mut [u8],
+        context: Context,
         coding: &mut C,
-        mask: &mut [u8; 256],
-    ) -> Result<Option<u8>, C::Stop> {
-        let state = one_state(self.min_context);
-        let symbol = u8_at(heap, state)?;
-        let at = self.binary_index(heap)?;
-        let probability = u32::from(self.binary.get(at).copied().ok_or(Broken)?);
+    ) -> Result<Option<State>, Stop> {
+        let at = one_state(self.min_context);
+        let state = State::of(context.only_state);
+        self.high_bits_flag = high_bits_flag_3(self.found_symbol);
+        let suffix_count = num_stats(heap, context.suffix)?;
+        let slot = self.binary_index(state, suffix_count)?;
+        let estimate = self.binary.get_mut(slot).ok_or(Stop::Broken)?;
+        let probability = u32::from(*estimate);
         let updated = probability.wrapping_sub(mean(probability));
-        if coding.one_of_two(symbol, probability)? {
-            *self.binary.get_mut(at).ok_or(Broken)? =
-                low_16(updated.wrapping_add(1 << INTERVAL_BITS));
-            self.binary_found(heap, state, coding)?;
-            return Ok(Some(symbol));
+        if coding.one_of_two(state.symbol, probability)? {
+            *estimate = low_16(updated.wrapping_add(1 << INTERVAL_BITS));
+            self.found_state = at;
+            self.found_symbol = state.symbol;
+            self.previous_success = 1;
+            self.run_length = self.run_length.wrapping_add(1);
+            set_frequency(
+                heap,
+                at,
+                state
+                    .frequency
+                    .wrapping_add(u32::from(state.frequency < 128)),
+            )?;
+            return Ok(Some(state));
         }
-        *self.binary.get_mut(at).ok_or(Broken)? = low_16(updated);
-        let escape_at = usize::try_from(updated >> 10).map_err(|_| Broken)?;
-        self.initial_escape = u32::from(EXPONENTIAL_ESCAPES.get(escape_at).copied().ok_or(Broken)?);
-        *mask.get_mut(usize::from(symbol)).ok_or(Broken)? = 0;
+        *estimate = low_16(updated);
+        let escape_at = usize::try_from(updated >> 10).map_err(|_| Stop::Broken)?;
+        self.initial_escape = u32::from(
+            EXPONENTIAL_ESCAPES
+                .get(escape_at)
+                .copied()
+                .ok_or(Stop::Broken)?,
+        );
         self.previous_success = 0;
         Ok(None)
     }
 
+    fn coded_after_an_escape<C: SymbolCoding>(
+        &mut self,
+        heap: &mut [u8],
+        escaped: Context,
+        coding: &mut C,
+    ) -> Result<Option<u8>, Stop> {
+        let mut mask = EVERY_SYMBOL_UNMASKED;
+        if escaped.count == 1 {
+            masked_out(&mut mask, &[escaped.only_state]);
+        } else {
+            masked_out(&mut mask, states(heap, escaped.first_state, escaped.count)?);
+        }
+        let mut masked = escaped.count;
+        let mut suffix = escaped.suffix;
+        loop {
+            coding.after_an_escape()?;
+            let context = loop {
+                self.order_fall = self.order_fall.wrapping_add(1);
+                if suffix == 0 {
+                    return Ok(None);
+                }
+                coding.take(1)?;
+                self.min_context = suffix;
+                let context = Context::read(heap, suffix)?;
+                suffix = context.suffix;
+                if context.count != masked {
+                    break context;
+                }
+            };
+            let found = self.masked_coded(heap, context, coding, &mut mask, masked)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+            masked = context.count;
+        }
+    }
+
+    #[inline]
     fn masked_coded<C: SymbolCoding>(
         &mut self,
         heap: &mut [u8],
+        context: Context,
         coding: &mut C,
-        mask: &mut [u8; 256],
+        mask: &mut Mask,
         masked: u32,
-    ) -> Result<Option<u8>, C::Stop> {
-        let context = self.min_context;
-        let count = num_stats(heap, context)?;
-        coding.take(count)?;
-        let first_state = stats(heap, context)?;
-        let (escape, see) = self.escape_frequency(heap, masked)?;
-        let unmasked = Choices {
-            states: states(heap, first_state, count)?,
+    ) -> Result<Option<u8>, Stop> {
+        coding.take(context.count)?;
+        let (escape, see) = self.escape_frequency(heap, context, masked)?;
+        let states = states_mut(heap, context.first_state, context.count)?;
+        let frequencies = unmasked_frequencies(states, mask);
+        let total = frequencies.wrapping_add(escape);
+        let choice = coding.among_the_unmasked(&UnmaskedStates {
+            states,
             mask,
-            total: 0,
-        }
-        .each()
-        .fold(0u32, |sum, (_, frequency)| sum.wrapping_add(frequency));
-        let choices = Choices {
-            states: states(heap, first_state, count)?,
-            mask,
-            total: unmasked.wrapping_add(escape),
+            frequencies,
+            total,
+        })?;
+        let see = see.and_then(|at| self.see.get_mut(at));
+        let Choice::Found(index) = choice else {
+            if let Some(see) = see {
+                see.summed = see.summed.wrapping_add(low_16(total));
+            }
+            masked_out(mask, states);
+            return Ok(None);
         };
-        let total = choices.total;
-        match coding.among(&choices)? {
-            Choice::Found(index) => {
-                if let Some(see) = see.and_then(|at| self.see.get_mut(at)) {
-                    see.updated();
-                }
-                let state = state_at(first_state, index)?;
-                let symbol = u8_at(heap, state)?;
-                self.found_state = state;
-                self.found_after_an_escape(heap, coding)?;
-                Ok(Some(symbol))
-            }
-            Choice::Escaped => {
-                if let Some(see) = see.and_then(|at| self.see.get_mut(at)) {
-                    see.summed = see.summed.wrapping_add(low_16(total));
-                }
-                masked_out(mask, states(heap, first_state, count)?);
-                Ok(None)
-            }
+        if let Some(see) = see {
+            see.updated();
         }
+        let state = states.get_mut(index).ok_or(Stop::Broken)?;
+        let found = State::of(*state);
+        let raised = state[1].wrapping_add(4);
+        state[1] = raised;
+        self.found_symbol = found.symbol;
+        self.found_state = state_at(context.first_state, index)?;
+        self.run_length = self.initial_run_length;
+        set_summed_frequency(heap, self.min_context, context.summed.wrapping_add(4))?;
+        if u32::from(raised) > LARGEST_FREQUENCY {
+            self.rescaled(heap, coding)?;
+        }
+        self.updated(heap, context.suffix, coding)?;
+        Ok(Some(found.symbol))
     }
 
     fn escape_frequency(
         &mut self,
         heap: &[u8],
+        context: Context,
         masked: u32,
-    ) -> Result<(u32, Option<usize>), Broken> {
-        let context = self.min_context;
-        let count = num_stats(heap, context)?;
+    ) -> Result<(u32, Option<usize>), Stop> {
+        let count = context.count;
         if count == SYMBOLS {
             return Ok((1, None));
         }
         let unmasked = count.wrapping_sub(masked);
         let row = usize::from(
             self.see_row_of_stats
-                .get(usize::try_from(unmasked.wrapping_sub(1)).map_err(|_| Broken)?)
+                .get(usize::try_from(unmasked.wrapping_sub(1)).map_err(|_| Stop::Broken)?)
                 .copied()
-                .ok_or(Broken)?,
+                .ok_or(Stop::Broken)?,
         );
-        let suffix_count = num_stats(heap, suffix(heap, context)?)?;
+        let suffix_count = num_stats(heap, context.suffix)?;
         let column = u32::from(unmasked < suffix_count.wrapping_sub(count))
-            .wrapping_add(u32::from(summed_frequency(heap, context)? < count.wrapping_mul(11)) << 1)
+            .wrapping_add(u32::from(context.summed < count.wrapping_mul(11)) << 1)
             .wrapping_add(u32::from(masked > unmasked) << 2)
             .wrapping_add(self.high_bits_flag);
         let at = row
             .checked_mul(SEE_COLUMNS)
             .and_then(|start| start.checked_add(usize::try_from(column).ok()?))
-            .ok_or(Broken)?;
-        let see = self.see.get_mut(at).ok_or(Broken)?;
+            .ok_or(Stop::Broken)?;
+        let see = self.see.get_mut(at).ok_or(Stop::Broken)?;
         let summed = u32::from(see.summed);
         let share = summed.wrapping_shr(u32::from(see.shift));
         see.summed = low_16(summed.wrapping_sub(share));
         Ok((share.wrapping_add(u32::from(share == 0)), Some(at)))
     }
 
-    fn binary_index(&mut self, heap: &[u8]) -> Result<usize, Broken> {
-        let state = one_state(self.min_context);
-        let flag_3 = high_bits_flag_3(u8_at(heap, self.found_state)?);
-        let flag_4 = high_bits_flag_4(u8_at(heap, state)?);
-        self.high_bits_flag = flag_3;
-        let row = u32::from(u8_at(heap, state.wrapping_add(FREQUENCY_FIELD))?)
-            .checked_sub(1)
-            .ok_or(Broken)?;
-        let suffix_count = num_stats(heap, suffix(heap, self.min_context)?)?;
+    #[inline]
+    fn binary_index(&self, state: State, suffix_count: u32) -> Result<usize, Stop> {
         let stats_column = self
             .binary_column_of_stats
-            .get(usize::try_from(suffix_count.checked_sub(1).ok_or(Broken)?).map_err(|_| Broken)?)
+            .get(usize::try_from(suffix_count.wrapping_sub(1)).map_err(|_| Stop::Broken)?)
             .copied()
-            .ok_or(Broken)?;
+            .ok_or(Stop::Broken)?;
         let column = self
             .previous_success
             .wrapping_add(self.run_length.cast_unsigned().wrapping_shr(26) & 0x20)
             .wrapping_add(u32::from(stats_column))
-            .wrapping_add(flag_4)
-            .wrapping_add(flag_3);
-        usize::try_from(row)
-            .ok()
-            .and_then(|row| row.checked_mul(BINARY_COLUMNS))
-            .and_then(|start| start.checked_add(usize::try_from(column).ok()?))
-            .filter(|at| *at < BINARY_ROWS * BINARY_COLUMNS)
-            .ok_or(Broken)
+            .wrapping_add(high_bits_flag_4(state.symbol))
+            .wrapping_add(self.high_bits_flag);
+        let row = state.frequency.wrapping_sub(1);
+        usize::try_from(
+            row.wrapping_mul(BINARY_COLUMNS_IN_A_ROW)
+                .wrapping_add(column),
+        )
+        .map_err(|_| Stop::Broken)
     }
 
-    fn restarted<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
+    #[cold]
+    fn restarted<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), Stop> {
         steps.take(RESTART_STEPS)?;
         self.units.restart();
         self.order_fall = self.max_order;
@@ -368,15 +493,18 @@ impl PpmdModel {
         self.min_context = context;
         self.max_context = context;
         self.found_state = first_state;
+        self.found_symbol = 0;
         set_u16(heap, context, low_16(SYMBOLS))?;
         set_summed_frequency(heap, context, SYMBOLS.wrapping_add(1))?;
         set_u32(heap, context.wrapping_add(STATS_FIELD), first_state)?;
         set_u32(heap, context.wrapping_add(SUFFIX_FIELD), 0)?;
-        for symbol in 0..SYMBOLS {
-            let state = first_state.wrapping_add(symbol.wrapping_mul(STATE_BYTES));
-            set_u8(heap, state, low_8(symbol))?;
-            set_frequency(heap, state, 1)?;
-            set_successor(heap, state, 0)?;
+        for (symbol, state) in (0u8..=u8::MAX).zip(states_mut(heap, first_state, SYMBOLS)?) {
+            *state = State {
+                symbol,
+                frequency: 1,
+                successor: 0,
+            }
+            .bytes();
         }
         for (at, probability) in self.binary.iter_mut().enumerate() {
             let row = u32::try_from(at / BINARY_COLUMNS).unwrap_or(0);
@@ -403,119 +531,40 @@ impl PpmdModel {
         Ok(())
     }
 
-    fn first_found<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
-        let state = self.found_state;
-        let context = self.min_context;
-        let frequency = frequency(heap, state)?;
-        let summed = summed_frequency(heap, context)?;
-        self.previous_success = u32::from(frequency.wrapping_mul(2) > summed);
-        self.run_length = self
-            .run_length
-            .wrapping_add(self.previous_success.cast_signed());
-        set_summed_frequency(heap, context, summed.wrapping_add(4))?;
-        let raised = frequency.wrapping_add(4);
-        set_frequency(heap, state, raised)?;
-        if raised > LARGEST_FREQUENCY {
-            self.rescaled(heap, steps)?;
-        }
-        self.next_context(heap, steps)
-    }
-
-    fn later_found<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
-        let mut state = self.found_state;
-        let context = self.min_context;
-        let raised = frequency(heap, state)?.wrapping_add(4);
-        set_summed_frequency(
-            heap,
-            context,
-            summed_frequency(heap, context)?.wrapping_add(4),
-        )?;
-        set_frequency(heap, state, raised)?;
-        let before = state.wrapping_sub(STATE_BYTES);
-        if raised > frequency(heap, before)? {
-            swapped(heap, state, before)?;
-            state = before;
-            self.found_state = state;
-            if raised > LARGEST_FREQUENCY {
-                self.rescaled(heap, steps)?;
-            }
-        }
-        self.next_context(heap, steps)
-    }
-
-    fn found_after_an_escape<S: Steps>(
+    fn updated<S: Steps>(
         &mut self,
         heap: &mut [u8],
+        above: u32,
         steps: &mut S,
-    ) -> Result<(), S::Stop> {
-        let state = self.found_state;
-        let context = self.min_context;
-        let raised = frequency(heap, state)?.wrapping_add(4);
-        self.run_length = self.initial_run_length;
-        set_summed_frequency(
-            heap,
-            context,
-            summed_frequency(heap, context)?.wrapping_add(4),
-        )?;
-        set_frequency(heap, state, raised)?;
-        if raised > LARGEST_FREQUENCY {
-            self.rescaled(heap, steps)?;
-        }
-        self.updated(heap, steps)
-    }
-
-    fn binary_found<S: Steps>(
-        &mut self,
-        heap: &mut [u8],
-        state: u32,
-        steps: &mut S,
-    ) -> Result<(), S::Stop> {
-        let frequency = frequency(heap, state)?;
-        self.found_state = state;
-        self.previous_success = 1;
-        self.run_length = self.run_length.wrapping_add(1);
-        set_frequency(
-            heap,
-            state,
-            frequency.wrapping_add(u32::from(frequency < 128)),
-        )?;
-        self.next_context(heap, steps)
-    }
-
-    fn next_context<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
-        let successor = successor(heap, self.found_state)?;
-        if self.order_fall == 0 && successor >= self.units.units_start() {
-            self.min_context = successor;
-            self.max_context = successor;
-            return Ok(());
-        }
-        self.updated(heap, steps)
-    }
-
-    fn updated<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
-        let found_symbol = u8_at(heap, self.found_state)?;
-        if frequency(heap, self.found_state)? < LARGEST_FREQUENCY / 4 {
-            self.suffix_raised(heap, found_symbol, steps)?;
-        }
+    ) -> Result<(), Stop> {
+        let found = State::read(heap, self.found_state)?;
+        let lowest = self.min_context;
+        let raised = if found.frequency < LARGEST_FREQUENCY / 4 && above != 0 {
+            Some(suffix_raised(heap, above, found.symbol, steps)?)
+        } else {
+            None
+        };
         if self.order_fall == 0 {
-            let Some(context) = self.successors_created(heap, steps)? else {
+            let Some(context) = self.successors_created(heap, found, (above, raised), steps)?
+            else {
                 return self.restarted(heap, steps);
             };
             self.min_context = context;
             self.max_context = context;
-            return Ok(set_successor(heap, self.found_state, context)?);
+            return set_successor(heap, self.found_state, context);
         }
-        if self.units.text_written(heap, found_symbol)? {
+        if self.units.text_written(heap, found.symbol)? {
             return self.restarted(heap, steps);
         }
         let mut max_successor = self.units.text();
-        let mut min_successor = successor(heap, self.found_state)?;
+        let mut min_successor = found.successor;
         if min_successor == 0 {
             set_successor(heap, self.found_state, max_successor)?;
-            min_successor = self.min_context;
+            min_successor = lowest;
         } else {
             if min_successor <= max_successor {
-                let Some(context) = self.successors_created(heap, steps)? else {
+                let Some(context) = self.successors_created(heap, found, (above, raised), steps)?
+                else {
                     return self.restarted(heap, steps);
                 };
                 min_successor = context;
@@ -523,115 +572,82 @@ impl PpmdModel {
             self.order_fall = self.order_fall.wrapping_sub(1);
             if self.order_fall == 0 {
                 max_successor = min_successor;
-                if self.max_context != self.min_context {
+                if self.max_context != lowest {
                     self.units.text_stepped_back();
                 }
             }
         }
-        let lowest = self.min_context;
         let highest = self.max_context;
         self.min_context = min_successor;
         self.max_context = min_successor;
         if highest == lowest {
             return Ok(());
         }
-        self.symbol_added_above(heap, lowest, highest, max_successor, steps)
+        self.symbol_added_above(
+            heap,
+            State {
+                successor: max_successor,
+                ..found
+            },
+            Chain { lowest, highest },
+            steps,
+        )
     }
 
-    fn suffix_raised<S: Steps>(
-        &mut self,
-        heap: &mut [u8],
-        found_symbol: u8,
-        steps: &mut S,
-    ) -> Result<(), S::Stop> {
-        let context = suffix(heap, self.min_context)?;
-        if context == 0 {
-            return Ok(());
-        }
-        if num_stats(heap, context)? == 1 {
-            let state = one_state(context);
-            let frequency = frequency(heap, state)?;
-            if frequency < 32 {
-                set_frequency(heap, state, frequency.wrapping_add(1))?;
-            }
-            return Ok(());
-        }
-        let mut state = stats(heap, context)?;
-        if u8_at(heap, state)? != found_symbol {
-            state = state_of(heap, context, found_symbol, steps)?;
-            let before = state.wrapping_sub(STATE_BYTES);
-            if frequency(heap, state)? >= frequency(heap, before)? {
-                swapped(heap, state, before)?;
-                state = before;
-            }
-        }
-        let frequency = frequency(heap, state)?;
-        if frequency < LARGEST_FREQUENCY - 9 {
-            set_frequency(heap, state, frequency.wrapping_add(2))?;
-            set_summed_frequency(
-                heap,
-                context,
-                summed_frequency(heap, context)?.wrapping_add(2),
-            )?;
-        }
-        Ok(())
-    }
-
+    #[inline]
     fn symbol_added_above<S: Steps>(
         &mut self,
         heap: &mut [u8],
-        lowest: u32,
-        highest: u32,
-        successor: u32,
+        found: State,
+        chain: Chain,
         steps: &mut S,
-    ) -> Result<(), S::Stop> {
-        let found_symbol = u8_at(heap, self.found_state)?;
-        let found_frequency = frequency(heap, self.found_state)?;
-        let lowest_count = num_stats(heap, lowest)?;
-        let escaped = summed_frequency(heap, lowest)?
-            .wrapping_sub(lowest_count)
-            .wrapping_sub(found_frequency.wrapping_sub(1));
-        let mut context = highest;
+    ) -> Result<(), Stop> {
+        let Chain { lowest, highest } = chain;
+        let lowest_context = Context::read(heap, lowest)?;
+        let escaped = lowest_context
+            .summed
+            .wrapping_sub(lowest_context.count)
+            .wrapping_sub(found.frequency.wrapping_sub(1));
+        let mut at = highest;
         let mut visited = 0usize;
-        while context != lowest {
+        while at != lowest {
             steps.take(1)?;
             visited = visited.wrapping_add(1);
             if visited > LONGEST_SUFFIX_CHAIN.wrapping_add(1) {
-                return Err(Broken.into());
+                return Err(Stop::Broken);
             }
-            let count = num_stats(heap, context)?;
-            let Some(mut summed) =
-                self.room_for_one_more(heap, context, count, lowest_count, steps)?
+            let context = Context::read(heap, at)?;
+            let Some(room) =
+                self.room_for_one_more(heap, at, context, lowest_context.count, steps)?
             else {
                 return self.restarted(heap, steps);
             };
-            let state = state_at(
-                stats(heap, context)?,
-                usize::try_from(count).map_err(|_| Broken)?,
-            )?;
-            let mut share = summed
+            let share = room
+                .summed
                 .wrapping_add(6)
                 .wrapping_mul(2)
-                .wrapping_mul(found_frequency);
-            let whole = escaped.wrapping_add(summed);
-            set_u8(heap, state, found_symbol)?;
-            set_u16(heap, context, low_16(count.wrapping_add(1)))?;
-            set_successor(heap, state, successor)?;
-            if share < whole.wrapping_mul(6) {
-                share = 1u32
-                    .wrapping_add(u32::from(share > whole))
-                    .wrapping_add(u32::from(share >= whole.wrapping_mul(4)));
-                summed = summed.wrapping_add(3);
+                .wrapping_mul(found.frequency);
+            let whole = escaped.wrapping_add(room.summed);
+            let (frequency, summed) = if share < whole.wrapping_mul(6) {
+                (
+                    1u32.wrapping_add(u32::from(share > whole))
+                        .wrapping_add(u32::from(share >= whole.wrapping_mul(4))),
+                    room.summed.wrapping_add(3),
+                )
             } else {
-                share = 4u32
+                let frequency = 4u32
                     .wrapping_add(u32::from(share >= whole.wrapping_mul(9)))
                     .wrapping_add(u32::from(share >= whole.wrapping_mul(12)))
                     .wrapping_add(u32::from(share >= whole.wrapping_mul(15)));
-                summed = summed.wrapping_add(share);
-            }
-            set_summed_frequency(heap, context, summed)?;
-            set_frequency(heap, state, share)?;
-            context = suffix(heap, context)?;
+                (frequency, room.summed.wrapping_add(frequency))
+            };
+            State { frequency, ..found }.write(
+                heap,
+                room.first_state
+                    .wrapping_add(context.count.wrapping_mul(STATE_BYTES)),
+            )?;
+            set_count_and_summed(heap, at, context.count.wrapping_add(1), summed)?;
+            at = context.suffix;
         }
         Ok(())
     }
@@ -639,83 +655,103 @@ impl PpmdModel {
     fn room_for_one_more<S: Steps>(
         &mut self,
         heap: &mut [u8],
-        context: u32,
-        count: u32,
+        at: u32,
+        context: Context,
         lowest_count: u32,
         steps: &mut S,
-    ) -> Result<Option<u32>, S::Stop> {
-        if count != 1 {
-            if count & 1 == 0 {
-                let held = count >> 1;
-                let index = self.units.index_for(held)?;
-                if index != self.units.index_for(held.wrapping_add(1))? {
-                    let Some(larger) = self.units.allocated(heap, index.wrapping_add(1), steps)?
-                    else {
-                        return Ok(None);
-                    };
-                    let old = stats(heap, context)?;
-                    steps.take(held)?;
-                    moved(heap, old, larger, held.wrapping_mul(UNIT_BYTES))?;
-                    self.units.inserted(heap, old, index)?;
-                    set_u32(heap, context.wrapping_add(STATS_FIELD), larger)?;
-                }
-            }
-            let summed = summed_frequency(heap, context)?;
-            let added = u32::from(count.wrapping_mul(2) < lowest_count).wrapping_add(
-                (u32::from(count.wrapping_mul(4) <= lowest_count)
-                    & u32::from(summed <= count.wrapping_mul(8)))
-                    << 1,
-            );
-            return Ok(Some(summed.wrapping_add(added)));
+    ) -> Result<Option<Room>, Stop> {
+        let count = context.count;
+        if count == 1 {
+            return self.room_beside_the_only_state(heap, at, context, lowest_count, steps);
         }
+        let mut first_state = context.first_state;
+        if count & 1 == 0 {
+            let held = count >> 1;
+            let index = self.units.index_for(held)?;
+            if index != self.units.index_for(held.wrapping_add(1))? {
+                let Some(larger) = self.units.allocated(heap, index.wrapping_add(1), steps)? else {
+                    return Ok(None);
+                };
+                steps.take(held)?;
+                moved(heap, first_state, larger, held.wrapping_mul(UNIT_BYTES))?;
+                self.units.inserted(heap, first_state, index)?;
+                set_u32(heap, at.wrapping_add(STATS_FIELD), larger)?;
+                first_state = larger;
+            }
+        }
+        let added = u32::from(count.wrapping_mul(2) < lowest_count).wrapping_add(
+            (u32::from(count.wrapping_mul(4) <= lowest_count)
+                & u32::from(context.summed <= count.wrapping_mul(8)))
+                << 1,
+        );
+        Ok(Some(Room {
+            first_state,
+            summed: context.summed.wrapping_add(added),
+        }))
+    }
+
+    fn room_beside_the_only_state<S: Steps>(
+        &mut self,
+        heap: &mut [u8],
+        at: u32,
+        context: Context,
+        lowest_count: u32,
+        steps: &mut S,
+    ) -> Result<Option<Room>, Stop> {
         let Some(first_state) = self.units.allocated(heap, 0, steps)? else {
             return Ok(None);
         };
-        let one = one_state(context);
-        let mut frequency = frequency(heap, one)?;
-        set_u8(heap, first_state, u8_at(heap, one)?)?;
-        set_successor(heap, first_state, successor(heap, one)?)?;
-        set_u32(heap, context.wrapping_add(STATS_FIELD), first_state)?;
-        frequency = if frequency < LARGEST_FREQUENCY / 4 - 1 {
-            frequency.wrapping_mul(2)
+        let only = State::of(context.only_state);
+        let frequency = if only.frequency < LARGEST_FREQUENCY / 4 - 1 {
+            only.frequency.wrapping_mul(2)
         } else {
             LARGEST_FREQUENCY - 4
         };
-        set_frequency(heap, first_state, frequency)?;
-        Ok(Some(
-            frequency
+        State { frequency, ..only }.write(heap, first_state)?;
+        set_u32(heap, at.wrapping_add(STATS_FIELD), first_state)?;
+        Ok(Some(Room {
+            first_state,
+            summed: frequency
                 .wrapping_add(self.initial_escape)
                 .wrapping_add(u32::from(lowest_count > 3)),
-        ))
+        }))
     }
 
+    #[inline]
     fn successors_created<S: Steps>(
         &mut self,
         heap: &mut [u8],
+        found: State,
+        above: (u32, Option<Raised>),
         steps: &mut S,
-    ) -> Result<Option<u32>, S::Stop> {
-        let found_symbol = u8_at(heap, self.found_state)?;
-        let up_branch = successor(heap, self.found_state)?;
-        let mut waiting = [0u32; LONGEST_SUFFIX_CHAIN];
+    ) -> Result<Option<u32>, Stop> {
+        let up_branch = found.successor;
         let mut count = 0usize;
         if self.order_fall != 0 {
-            *waiting.get_mut(count).ok_or(Broken)? = self.found_state;
-            count = count.wrapping_add(1);
+            *self.waiting.first_mut().ok_or(Stop::Broken)? = self.found_state;
+            count = 1;
         }
         let mut context = self.min_context;
-        loop {
-            let next = suffix(heap, context)?;
-            if next == 0 {
-                break;
-            }
+        let (mut next, mut known) = above;
+        while next != 0 {
             steps.take(1)?;
             context = next;
-            let state = if num_stats(heap, context)? == 1 {
-                one_state(context)
-            } else {
-                state_of(heap, context, found_symbol, steps)?
+            let state = match known.take() {
+                Some(raised) => {
+                    next = raised.above;
+                    raised.state
+                }
+                None => {
+                    let above = Context::read(heap, context)?;
+                    next = above.suffix;
+                    if above.count == 1 {
+                        one_state(context)
+                    } else {
+                        state_of(heap, above, found.symbol, steps)?
+                    }
+                }
             };
-            let its_successor = successor(heap, state)?;
+            let its_successor = State::read(heap, state)?.successor;
             if its_successor != up_branch {
                 context = its_successor;
                 if count == 0 {
@@ -723,188 +759,133 @@ impl PpmdModel {
                 }
                 break;
             }
-            *waiting.get_mut(count).ok_or(Broken)? = state;
+            *self.waiting.get_mut(count).ok_or(Stop::Broken)? = state;
             count = count.wrapping_add(1);
         }
         let new_symbol = u8_at(heap, up_branch)?;
-        let next_up = up_branch.wrapping_add(1);
-        let new_frequency = Self::frequency_in_a_new_context(heap, context, new_symbol, steps)?;
-        while let Some(last) = count.checked_sub(1) {
-            steps.take(1)?;
+        let only = State {
+            symbol: new_symbol,
+            frequency: frequency_in_a_new_context(heap, context, new_symbol, steps)?,
+            successor: up_branch.wrapping_add(1),
+        };
+        steps.take(u32::try_from(count).map_err(|_| Stop::Broken)?)?;
+        for state in self.waiting.get(..count).ok_or(Stop::Broken)?.iter().rev() {
             let Some(created) = self.units.context_unit(heap, steps)? else {
                 return Ok(None);
             };
-            set_u16(heap, created, 1)?;
-            let one = one_state(created);
-            set_u8(heap, one, new_symbol)?;
-            set_frequency(heap, one, new_frequency)?;
-            set_successor(heap, one, next_up)?;
-            set_u32(heap, created.wrapping_add(SUFFIX_FIELD), context)?;
-            count = last;
-            set_successor(heap, waiting.get(count).copied().ok_or(Broken)?, created)?;
+            write_a_context_of_one(heap, created, only, context)?;
+            set_successor(heap, *state, created)?;
             context = created;
         }
         Ok(Some(context))
     }
 
-    fn frequency_in_a_new_context<S: Steps>(
-        heap: &[u8],
-        context: u32,
-        symbol: u8,
-        steps: &mut S,
-    ) -> Result<u32, S::Stop> {
-        if num_stats(heap, context)? == 1 {
-            return Ok(frequency(heap, one_state(context))?);
-        }
-        let state = state_of(heap, context, symbol, steps)?;
-        let share = frequency(heap, state)?.wrapping_sub(1);
-        let rest = summed_frequency(heap, context)?
-            .wrapping_sub(num_stats(heap, context)?)
-            .wrapping_sub(share);
-        let added = if share.wrapping_mul(2) <= rest {
-            u32::from(share.wrapping_mul(5) > rest)
-        } else {
-            share
-                .wrapping_mul(2)
-                .wrapping_add(rest.wrapping_mul(3))
-                .wrapping_sub(1)
-                .checked_div(rest.wrapping_mul(2))
-                .ok_or(Broken)?
-        };
-        Ok(u32::from(low_8(added.wrapping_add(1))))
-    }
-
-    fn rescaled<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
-        let context = self.min_context;
-        let first_state = stats(heap, context)?;
-        let count = num_stats(heap, context)?;
-        steps.take(count)?;
-        let mut state = self.found_state;
-        if state != first_state {
-            let found = state_bytes(heap, state)?;
-            while state != first_state {
-                let before = state.wrapping_sub(STATE_BYTES);
-                moved(heap, before, state, STATE_BYTES)?;
-                state = before;
-            }
-            set_state_bytes(heap, state, found)?;
-        }
-        let first = frequency(heap, state)?;
-        let mut escaped = summed_frequency(heap, context)?.wrapping_sub(first);
+    fn rescaled<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), Stop> {
+        let context = Context::read(heap, self.min_context)?;
+        steps.take(context.count)?;
+        let states = states_mut(heap, context.first_state, context.count)?;
+        let place = self
+            .found_state
+            .wrapping_sub(context.first_state)
+            .checked_div(STATE_BYTES)
+            .and_then(|place| usize::try_from(place).ok())
+            .ok_or(Stop::Broken)?;
+        states
+            .get_mut(..=place)
+            .ok_or(Stop::Broken)?
+            .rotate_right(1);
         let adder = u32::from(self.order_fall != 0);
-        let mut summed = first.wrapping_add(4).wrapping_add(adder) >> 1;
-        set_frequency(heap, state, summed)?;
-        for _ in 1..count {
-            state = state.wrapping_add(STATE_BYTES);
-            let old = frequency(heap, state)?;
+        let first = states.first_mut().ok_or(Stop::Broken)?;
+        let mut escaped = context.summed.wrapping_sub(u32::from(first[1]));
+        first[1] = low_8(u32::from(first[1]).wrapping_add(4).wrapping_add(adder) >> 1);
+        let mut before = first[1];
+        let mut summed = u32::from(before);
+        for index in 1..states.len() {
+            let state = states.get_mut(index).ok_or(Stop::Broken)?;
+            let old = u32::from(state[1]);
+            let halved = low_8(old.wrapping_add(adder) >> 1);
             escaped = escaped.wrapping_sub(old);
-            let halved = old.wrapping_add(adder) >> 1;
-            summed = summed.wrapping_add(halved);
-            set_frequency(heap, state, halved)?;
-            if halved > frequency(heap, state.wrapping_sub(STATE_BYTES))? {
-                Self::moved_up(heap, first_state, state, halved, steps)?;
+            summed = summed.wrapping_add(u32::from(halved));
+            state[1] = halved;
+            if halved > before {
+                let passed = moved_up(states, index, halved)?;
+                steps.take(u32::try_from(passed).map_err(|_| Stop::Broken)?)?;
+            } else {
+                before = halved;
             }
         }
-        if frequency(heap, state)? == 0 {
-            return Ok(self.zeros_dropped(heap, first_state, state, count, summed, escaped)?);
+        self.found_state = context.first_state;
+        let dropped = states
+            .iter()
+            .rev()
+            .take_while(|state| state[1] == 0)
+            .count();
+        if dropped != 0 {
+            let dropped = u32::try_from(dropped).map_err(|_| Stop::Broken)?;
+            return self.zeros_dropped(heap, context, dropped, summed, escaped);
         }
         set_summed_frequency(
             heap,
-            context,
+            self.min_context,
             summed.wrapping_add(escaped).wrapping_sub(escaped >> 1),
-        )?;
-        self.found_state = self::stats(heap, context)?;
-        Ok(())
-    }
-
-    fn moved_up<S: Steps>(
-        heap: &mut [u8],
-        first_state: u32,
-        state: u32,
-        frequency_of_it: u32,
-        steps: &mut S,
-    ) -> Result<(), S::Stop> {
-        let kept = state_bytes(heap, state)?;
-        let mut at = state;
-        loop {
-            steps.take(1)?;
-            let before = at.wrapping_sub(STATE_BYTES);
-            moved(heap, before, at, STATE_BYTES)?;
-            at = before;
-            if at == first_state
-                || frequency_of_it <= frequency(heap, at.wrapping_sub(STATE_BYTES))?
-            {
-                break;
-            }
-        }
-        Ok(set_state_bytes(heap, at, kept)?)
+        )
     }
 
     fn zeros_dropped(
         &mut self,
         heap: &mut [u8],
-        first_state: u32,
-        last: u32,
-        count: u32,
+        context: Context,
+        dropped: u32,
         summed: u32,
         escaped: u32,
-    ) -> Result<(), Broken> {
-        let context = self.min_context;
-        let mut state = last;
-        let mut dropped = 0u32;
-        while frequency(heap, state)? == 0 {
-            dropped = dropped.wrapping_add(1);
-            if dropped >= count {
-                return Err(Broken);
-            }
-            state = state.wrapping_sub(STATE_BYTES);
-        }
+    ) -> Result<(), Stop> {
+        let Context {
+            count, first_state, ..
+        } = context;
         let mut escaped = escaped.wrapping_add(dropped);
         let left = count.wrapping_sub(dropped);
-        set_u16(heap, context, low_16(left))?;
         let old_units = count.wrapping_add(1) >> 1;
+        let old_index = self.units.index_for(old_units)?;
+        if left == 0 {
+            return Err(Stop::Broken);
+        }
         if left == 1 {
-            let mut frequency = frequency(heap, first_state)?;
+            let mut only = State::read(heap, first_state)?;
             loop {
                 escaped >>= 1;
-                frequency = frequency.wrapping_add(1) >> 1;
+                only.frequency = only.frequency.wrapping_add(1) >> 1;
                 if escaped <= 1 {
                     break;
                 }
             }
-            let one = one_state(context);
-            moved(heap, first_state, one, STATE_BYTES)?;
-            set_frequency(heap, one, frequency)?;
-            self.found_state = one;
-            let index = self.units.index_for(old_units)?;
-            return self.units.inserted(heap, first_state, index);
+            set_u16(heap, self.min_context, 1)?;
+            self.found_state = one_state(self.min_context);
+            only.write(heap, self.found_state)?;
+            return self.units.inserted(heap, first_state, old_index);
         }
         let new_units = left.wrapping_add(1) >> 1;
-        if old_units != new_units {
-            let old_index = self.units.index_for(old_units)?;
-            let new_index = self.units.index_for(new_units)?;
-            if old_index != new_index {
-                if let Some(smaller) = self.units.removed(heap, new_index)? {
-                    set_u32(heap, context.wrapping_add(STATS_FIELD), smaller)?;
-                    moved(
-                        heap,
-                        first_state,
-                        smaller,
-                        new_units.wrapping_mul(UNIT_BYTES),
-                    )?;
-                    self.units.inserted(heap, first_state, old_index)?;
-                } else {
-                    self.units.split(heap, first_state, old_index, new_index)?;
-                }
+        let new_index = self.units.index_for(new_units)?;
+        if old_index != new_index {
+            if let Some(smaller) = self.units.removed(heap, new_index)? {
+                set_u32(heap, self.min_context.wrapping_add(STATS_FIELD), smaller)?;
+                moved(
+                    heap,
+                    first_state,
+                    smaller,
+                    new_units.wrapping_mul(UNIT_BYTES),
+                )?;
+                self.units.inserted(heap, first_state, old_index)?;
+                self.found_state = smaller;
+            } else {
+                self.units.split(heap, first_state, old_index, new_index)?;
             }
         }
-        set_summed_frequency(
+        set_count_and_summed(
             heap,
-            context,
+            self.min_context,
+            left,
             summed.wrapping_add(escaped).wrapping_sub(escaped >> 1),
-        )?;
-        self.found_state = self::stats(heap, context)?;
-        Ok(())
+        )
     }
 }
 
@@ -920,12 +901,24 @@ fn high_bits_flag_4(symbol: u8) -> u32 {
     (u32::from(symbol).wrapping_add(0xC0) >> 4) & 0x10
 }
 
-fn masked_out(mask: &mut [u8; 256], states: &[u8]) {
-    for state in states.as_chunks::<STATE_SIZE>().0 {
-        if let Some(slot) = state
-            .first()
-            .and_then(|symbol| mask.get_mut(usize::from(*symbol)))
-        {
+#[inline]
+fn unmasked_frequency(state: &StateRecord, mask: &Mask) -> u32 {
+    u32::from(state[1] & mask.get(usize::from(state[0])).copied().unwrap_or(0))
+}
+
+#[inline]
+fn unmasked_frequencies(states: &[StateRecord], mask: &Mask) -> u32 {
+    let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
+    let sum = |sum: u32, state| sum.wrapping_add(unmasked_frequency(state, mask));
+    let of_the_fours = fours
+        .iter()
+        .fold(0u32, |total, four| four.iter().fold(total, sum));
+    rest.iter().fold(of_the_fours, sum)
+}
+
+fn masked_out(mask: &mut Mask, states: &[StateRecord]) {
+    for state in states {
+        if let Some(slot) = mask.get_mut(usize::from(state[0])) {
             *slot = 0;
         }
     }
@@ -935,48 +928,152 @@ const fn one_state(context: u32) -> u32 {
     context.wrapping_add(ONE_STATE_FIELD)
 }
 
-fn state_at(first_state: u32, index: usize) -> Result<u32, Broken> {
-    let index = u32::try_from(index).map_err(|_| Broken)?;
+#[inline]
+fn state_at(first_state: u32, index: usize) -> Result<u32, Stop> {
+    let index = u32::try_from(index).map_err(|_| Stop::Broken)?;
     Ok(first_state.wrapping_add(index.wrapping_mul(STATE_BYTES)))
 }
 
-fn states(heap: &[u8], first_state: u32, count: u32) -> Result<&[u8], Broken> {
-    let start = usize::try_from(first_state).map_err(|_| Broken)?;
+fn states_range(first_state: u32, count: u32) -> Result<std::ops::Range<usize>, Stop> {
+    let start = usize::try_from(first_state).map_err(|_| Stop::Broken)?;
     let length = usize::try_from(count)
         .ok()
         .and_then(|count| count.checked_mul(STATE_SIZE))
-        .ok_or(Broken)?;
-    heap.get(start..start.checked_add(length).ok_or(Broken)?)
-        .ok_or(Broken)
+        .ok_or(Stop::Broken)?;
+    Ok(start..start.checked_add(length).ok_or(Stop::Broken)?)
+}
+
+#[inline]
+fn states(heap: &[u8], first_state: u32, count: u32) -> Result<&[StateRecord], Stop> {
+    let bytes = heap
+        .get(states_range(first_state, count)?)
+        .ok_or(Stop::Broken)?;
+    Ok(bytes.as_chunks().0)
+}
+
+#[inline]
+fn states_mut(heap: &mut [u8], first_state: u32, count: u32) -> Result<&mut [StateRecord], Stop> {
+    let bytes = heap
+        .get_mut(states_range(first_state, count)?)
+        .ok_or(Stop::Broken)?;
+    Ok(bytes.as_chunks_mut().0)
+}
+
+fn index_of<S: Steps>(states: &[StateRecord], symbol: u8, steps: &mut S) -> Result<usize, Stop> {
+    steps.take(u32::try_from(states.len()).map_err(|_| Stop::Broken)?)?;
+    let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
+    let mut before = 0usize;
+    for four in fours {
+        if let Some(index) = place_of(four, symbol) {
+            return Ok(before.wrapping_add(index));
+        }
+        before = before.wrapping_add(STATES_WALKED_TOGETHER);
+    }
+    let index = place_of(rest, symbol).ok_or(Stop::Broken)?;
+    Ok(before.wrapping_add(index))
+}
+
+#[inline]
+fn place_of(states: &[StateRecord], symbol: u8) -> Option<usize> {
+    states.iter().position(|state| state[0] == symbol)
 }
 
 fn state_of<S: Steps>(
     heap: &[u8],
-    context: u32,
+    context: Context,
     symbol: u8,
     steps: &mut S,
-) -> Result<u32, S::Stop> {
-    let first_state = stats(heap, context)?;
-    let count = num_stats(heap, context)?;
-    steps.take(count)?;
-    Ok(states(heap, first_state, count)?
-        .as_chunks::<STATE_SIZE>()
-        .0
-        .iter()
-        .position(|state| state.first() == Some(&symbol))
-        .ok_or(Broken)
-        .and_then(|index| state_at(first_state, index))?)
+) -> Result<u32, Stop> {
+    let states = states(heap, context.first_state, context.count)?;
+    state_at(context.first_state, index_of(states, symbol, steps)?)
 }
 
-fn num_stats(heap: &[u8], context: u32) -> Result<u32, Broken> {
+fn moved_up(states: &mut [StateRecord], index: usize, frequency: u8) -> Result<usize, Stop> {
+    let sorted = states.get(..index).ok_or(Stop::Broken)?;
+    let passed = sorted
+        .iter()
+        .rev()
+        .take_while(|state| frequency > state[1])
+        .count();
+    states
+        .get_mut(index.wrapping_sub(passed)..=index)
+        .ok_or(Stop::Broken)?
+        .rotate_right(1);
+    Ok(passed)
+}
+
+fn suffix_raised<S: Steps>(
+    heap: &mut [u8],
+    at: u32,
+    symbol: u8,
+    steps: &mut S,
+) -> Result<Raised, Stop> {
+    let context = Context::read(heap, at)?;
+    if context.count == 1 {
+        let only = one_state(at);
+        let frequency = State::of(context.only_state).frequency;
+        if frequency < 32 {
+            set_frequency(heap, only, frequency.wrapping_add(1))?;
+        }
+        return Ok(Raised {
+            state: only,
+            above: context.suffix,
+        });
+    }
+    let states = states_mut(heap, context.first_state, context.count)?;
+    let mut index = index_of(states, symbol, steps)?;
+    if let Some(before) = index.checked_sub(1)
+        && let Some([ahead, found]) = states.get_mut(before..=index)
+        && found[1] >= ahead[1]
+    {
+        std::mem::swap(ahead, found);
+        index = before;
+    }
+    let state = states.get_mut(index).ok_or(Stop::Broken)?;
+    if u32::from(state[1]) < LARGEST_FREQUENCY - 9 {
+        state[1] = state[1].wrapping_add(2);
+        set_summed_frequency(heap, at, context.summed.wrapping_add(2))?;
+    }
+    Ok(Raised {
+        state: state_at(context.first_state, index)?,
+        above: context.suffix,
+    })
+}
+
+fn frequency_in_a_new_context<S: Steps>(
+    heap: &[u8],
+    at: u32,
+    symbol: u8,
+    steps: &mut S,
+) -> Result<u32, Stop> {
+    let context = Context::read(heap, at)?;
+    if context.count == 1 {
+        return Ok(State::of(context.only_state).frequency);
+    }
+    let state = state_of(heap, context, symbol, steps)?;
+    let share = State::read(heap, state)?.frequency.wrapping_sub(1);
+    let rest = context
+        .summed
+        .wrapping_sub(context.count)
+        .wrapping_sub(share);
+    let added = if share.wrapping_mul(2) <= rest {
+        u32::from(share.wrapping_mul(5) > rest)
+    } else {
+        share
+            .wrapping_mul(2)
+            .wrapping_add(rest.wrapping_mul(3))
+            .wrapping_sub(1)
+            .checked_div(rest.wrapping_mul(2))
+            .ok_or(Stop::Broken)?
+    };
+    Ok(u32::from(low_8(added.wrapping_add(1))))
+}
+
+fn num_stats(heap: &[u8], context: u32) -> Result<u32, Stop> {
     u16_at(heap, context).map(u32::from)
 }
 
-fn summed_frequency(heap: &[u8], context: u32) -> Result<u32, Broken> {
-    u16_at(heap, context.wrapping_add(SUMMED_FREQUENCY_FIELD)).map(u32::from)
-}
-
-fn set_summed_frequency(heap: &mut [u8], context: u32, value: u32) -> Result<(), Broken> {
+fn set_summed_frequency(heap: &mut [u8], context: u32, value: u32) -> Result<(), Stop> {
     set_u16(
         heap,
         context.wrapping_add(SUMMED_FREQUENCY_FIELD),
@@ -984,50 +1081,29 @@ fn set_summed_frequency(heap: &mut [u8], context: u32, value: u32) -> Result<(),
     )
 }
 
-fn stats(heap: &[u8], context: u32) -> Result<u32, Broken> {
-    u32_at(heap, context.wrapping_add(STATS_FIELD))
+fn set_count_and_summed(
+    heap: &mut [u8],
+    context: u32,
+    count: u32,
+    summed: u32,
+) -> Result<(), Stop> {
+    set_u32(heap, context, (summed << 16) | (count & 0xffff))
 }
 
-fn suffix(heap: &[u8], context: u32) -> Result<u32, Broken> {
-    u32_at(heap, context.wrapping_add(SUFFIX_FIELD))
-}
-
-fn frequency(heap: &[u8], state: u32) -> Result<u32, Broken> {
-    u8_at(heap, state.wrapping_add(FREQUENCY_FIELD)).map(u32::from)
-}
-
-fn set_frequency(heap: &mut [u8], state: u32, value: u32) -> Result<(), Broken> {
-    set_u8(heap, state.wrapping_add(FREQUENCY_FIELD), low_8(value))
-}
-
-fn successor(heap: &[u8], state: u32) -> Result<u32, Broken> {
-    u32_at(heap, state.wrapping_add(SUCCESSOR_FIELD))
-}
-
-fn set_successor(heap: &mut [u8], state: u32, value: u32) -> Result<(), Broken> {
-    set_u32(heap, state.wrapping_add(SUCCESSOR_FIELD), value)
-}
-
-fn state_bytes(heap: &[u8], state: u32) -> Result<[u8; STATE_SIZE], Broken> {
-    let start = usize::try_from(state).map_err(|_| Broken)?;
-    heap.get(start..start.checked_add(STATE_SIZE).ok_or(Broken)?)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(Broken)
-}
-
-fn set_state_bytes(heap: &mut [u8], state: u32, bytes: [u8; STATE_SIZE]) -> Result<(), Broken> {
-    let start = usize::try_from(state).map_err(|_| Broken)?;
-    heap.get_mut(start..start.checked_add(STATE_SIZE).ok_or(Broken)?)
-        .ok_or(Broken)?
-        .copy_from_slice(&bytes);
+fn write_a_context_of_one(heap: &mut [u8], at: u32, only: State, suffix: u32) -> Result<(), Stop> {
+    let [c0, c1] = 1u16.to_le_bytes();
+    let [symbol, frequency, s0, s1, s2, s3] = only.bytes();
+    let [u0, u1, u2, u3] = suffix.to_le_bytes();
+    *record_mut(heap, at)? = [c0, c1, symbol, frequency, s0, s1, s2, s3, u0, u1, u2, u3];
     Ok(())
 }
 
-fn swapped(heap: &mut [u8], first: u32, second: u32) -> Result<(), Broken> {
-    let first_bytes = state_bytes(heap, first)?;
-    let second_bytes = state_bytes(heap, second)?;
-    set_state_bytes(heap, first, second_bytes)?;
-    set_state_bytes(heap, second, first_bytes)
+fn set_frequency(heap: &mut [u8], state: u32, value: u32) -> Result<(), Stop> {
+    set_u8(heap, state.wrapping_add(FREQUENCY_FIELD), low_8(value))
+}
+
+fn set_successor(heap: &mut [u8], state: u32, value: u32) -> Result<(), Stop> {
+    set_u32(heap, state.wrapping_add(SUCCESSOR_FIELD), value)
 }
 
 #[cfg(test)]
@@ -1037,10 +1113,8 @@ mod tests {
     struct Funded(u32);
 
     impl Steps for Funded {
-        type Stop = Broken;
-
-        fn take(&mut self, steps: u32) -> Result<(), Broken> {
-            self.0 = self.0.checked_sub(steps).ok_or(Broken)?;
+        fn take(&mut self, steps: u32) -> Result<(), Stop> {
+            self.0 = self.0.checked_sub(steps).ok_or(Stop::Refused)?;
             Ok(())
         }
     }
@@ -1058,9 +1132,14 @@ mod tests {
     #[test]
     fn a_search_for_a_symbol_among_a_contexts_states_is_charged_for_every_state_before_it_starts() {
         let (model, heap) = started_model();
-        let root = model.min_context;
-        assert_eq!(num_stats(&heap, root), Ok(256));
-        assert_eq!(state_of(&heap, root, 255, &mut Funded(255)), Err(Broken));
+        let Ok(root) = Context::read(&heap, model.min_context) else {
+            panic!("the first context is in the model's memory");
+        };
+        assert_eq!(root.count, 256);
+        assert_eq!(
+            state_of(&heap, root, 255, &mut Funded(255)),
+            Err(Stop::Refused)
+        );
         let mut funded = Funded(256);
         assert!(state_of(&heap, root, 255, &mut funded).is_ok());
         assert_eq!(funded.0, 0);
