@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, StoreError};
@@ -10,7 +9,9 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::comment_text::ContentExtent;
+use crate::rar::content_check::{CheckBeingMade, ListedCheck};
 use crate::rar::extraction_proof::proof_is_wanted;
+use crate::rar::headers::CommentCharacters;
 use crate::rar::rar5_filters::Emit;
 
 pub struct Decoded {
@@ -24,7 +25,7 @@ pub struct Decoded {
 
 pub struct DecodedComment {
     pub text: Option<Vec<u8>>,
-    pub crc: Option<u32>,
+    pub check_holds: bool,
     pub limits: Vec<Limit>,
     pub dropped_by_the_reference: bool,
     pub extent: ContentExtent,
@@ -58,7 +59,7 @@ impl DecodedComment {
     pub const fn left_out_under(limits: Vec<Limit>) -> Self {
         Self {
             text: None,
-            crc: None,
+            check_holds: false,
             limits,
             dropped_by_the_reference: false,
             extent: ContentExtent::new(),
@@ -126,18 +127,39 @@ pub struct DecodingDone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Digest {
     pub produced: u64,
-    pub crc: u32,
+    pub check_holds: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted {
+    pub most_kept: Option<u64>,
+    pub found_by: FoundBy,
+    pub listed_check: Option<ListedCheck>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CommentWanted {
+    pub characters: CommentCharacters,
+    pub listed_check: Option<ListedCheck>,
 }
 
 pub fn produced(
     packed: &Object<'_>,
     mut limits: Vec<Limit>,
-    most_kept: Option<u64>,
-    found_by: FoundBy,
+    file: Wanted,
     context: &mut ModuleContext,
     decode: impl FnOnce(&mut Emit<'_>) -> Result<DecodingDone, ModuleError>,
 ) -> Result<Decoded, ModuleError> {
+    let Wanted {
+        most_kept,
+        found_by,
+        listed_check,
+    } = file;
     let digested = proof_is_wanted(found_by, context) || context.records_wanted();
+    let mut check = listed_check
+        .filter(|listed| context.records_wanted() || matches!(listed, ListedCheck::Crc32(_)))
+        .filter(|_| digested)
+        .map(CheckBeingMade::against);
     let room = most_kept.unwrap_or(u64::MAX);
     let mut production = match found_by {
         FoundBy::TheReference => context.produce()?,
@@ -145,15 +167,10 @@ pub fn produced(
     };
     let mut produced = 0u64;
     let mut refused_by_the_store = None;
-    let mut crc = flate2::Crc::new();
     let work = packed.work();
     let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-        if digested {
-            work.charge_bytes_within_the_budget(
-                ByteWork::Digested,
-                u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            )?;
-            crc.update(bytes);
+        if let Some(check) = &mut check {
+            check.take(bytes, &work)?;
         }
         let kept = room.saturating_sub(produced);
         produced = produced.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -186,7 +203,7 @@ pub fn produced(
             .then_some(finished);
     let digest = digested.then(|| Digest {
         produced,
-        crc: crc.sum(),
+        check_holds: check.map(CheckBeingMade::holds),
     });
     Ok(Decoded {
         bytes,

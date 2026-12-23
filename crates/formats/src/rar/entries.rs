@@ -15,18 +15,20 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::blocks::block_at;
-use crate::rar::comment_text::{ContentExtent, comment_text, conversion_of, utf8_of_utf16};
+use crate::rar::comment_text::{ContentExtent, comment_text, utf8_of_utf16};
+use crate::rar::content_check::{ListedCheck, holds_for_the_bytes_present};
 use crate::rar::entry_production::{
-    Decoded, Reading, WholeComment, WholeCommentBeingKept, larger_than_the_room,
+    CommentWanted, Decoded, Reading, Wanted, WholeComment, WholeCommentBeingKept,
+    larger_than_the_room,
 };
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
-    BlockKind, CommentCheck, CommentData, CommentEncoding, CommentInAHeader, Content, Decoder,
-    EntryData, EntryKind, FileHeader, Format, LARGEST_COMMENT_READ, MainHeader, Obscured,
+    BlockKind, CommentCharacters, CommentData, CommentInAHeader, Content, Decoder, EntryData,
+    EntryKind, FileHeader, Format, HeaderCheck, LARGEST_COMMENT_READ, MainHeader, Obscured,
     OldStyleComment, Rar4Compression, Rar4Method, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
-use crate::rar::present::{bytes_present, crc32_of_present, crc32_of_present_charged_as_digested};
+use crate::rar::present::bytes_present;
 use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::rar14_headers;
@@ -72,12 +74,38 @@ enum State {
 struct Walk {
     format: Format,
     at: u64,
-    main: Option<MainHeader>,
+    main: Option<ArchiveOpened>,
     comment: CommentState,
     position: u64,
-    broken_while_opening: bool,
+    headers_while_opening: HeadersWhileOpening,
+    a_stream_began_here: bool,
     last_block_proved_whole: bool,
     found_by: FoundBy,
+}
+
+#[derive(Clone, Copy)]
+struct ArchiveOpened {
+    volume: bool,
+    solid: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadersWhileOpening {
+    Whole,
+    WholeButOneHoldsAComment,
+    Broken,
+}
+
+impl HeadersWhileOpening {
+    const fn with(self, check: HeaderCheck) -> Self {
+        match (self, check) {
+            (Self::Broken, _) | (_, HeaderCheck::Fails) => Self::Broken,
+            (Self::WholeButOneHoldsAComment, _) | (_, HeaderCheck::HoldsUpToTheCommentInIt) => {
+                Self::WholeButOneHoldsAComment
+            }
+            (Self::Whole, HeaderCheck::Holds) => Self::Whole,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,7 +201,8 @@ impl<'o> Entries<'o> {
                     main: None,
                     comment: CommentState::StillLooking,
                     position: 0,
-                    broken_while_opening: false,
+                    headers_while_opening: HeadersWhileOpening::Whole,
+                    a_stream_began_here: false,
                     last_block_proved_whole: false,
                     found_by,
                 });
@@ -200,9 +229,11 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
             Read::Refused(refusal) => {
-                if let Some(walking) = self.walk_mut() {
-                    walking.broken_while_opening |=
-                        walk.position == 0 && refusal == Refusal::Broken;
+                if walk.position == 0
+                    && refusal == Refusal::Broken
+                    && let Some(walking) = self.walk_mut()
+                {
+                    walking.headers_while_opening = HeadersWhileOpening::Broken;
                 }
                 self.not_scanned(NotScanned::Damaged, context);
                 self.settle_the_comment(context)?;
@@ -225,11 +256,13 @@ impl<'o> Entries<'o> {
         let opening = walk.position == 0;
         if let Some(walking) = self.walk_mut() {
             walking.at = block.next_at;
-            walking.broken_while_opening |= opening && !block.crc_holds;
+            if opening {
+                walking.headers_while_opening = walk.headers_while_opening.with(block.check);
+            }
             walking.last_block_proved_whole = proved_whole;
         }
         match block.kind {
-            BlockKind::Main(main) => self.main_header(main, walk.format, context)?,
+            BlockKind::Main(main) => self.main_header(main, context)?,
             BlockKind::HeadersEncrypted => {
                 self.not_scanned(NotScanned::Encrypted, context);
                 self.finish();
@@ -254,7 +287,7 @@ impl<'o> Entries<'o> {
                     }
                 }
                 CommentState::Held(_) | CommentState::Settled => {
-                    self.comment_the_reference_passes_over(walk.format, &comment, context)?;
+                    self.comment_the_reference_passes_over(&comment, context)?;
                 }
             },
             BlockKind::ServiceData(service) => {
@@ -266,7 +299,7 @@ impl<'o> Entries<'o> {
                     file.comment_in_its_header.as_deref()
                     && context.accounts().is_some()
                 {
-                    self.comment_the_reference_passes_over(walk.format, comment, context)?;
+                    self.comment_the_reference_passes_over(comment, context)?;
                 }
                 self.file_header(file, context.content_owed());
             }
@@ -279,17 +312,20 @@ impl<'o> Entries<'o> {
             return Ok(());
         };
         let held = std::mem::replace(&mut walk.comment, CommentState::Settled);
-        let (format, broken) = (walk.format, walk.broken_while_opening);
-        if let CommentState::Held(comment) = held {
-            self.comment(format, &comment, broken, context)?;
+        let headers = walk.headers_while_opening;
+        let CommentState::Held(comment) = held else {
+            return Ok(());
+        };
+        if headers == HeadersWhileOpening::WholeButOneHoldsAComment && context.accounts().is_some()
+        {
+            return self.comment_the_reference_passes_over(&comment, context);
         }
-        Ok(())
+        self.comment(&comment, headers != HeadersWhileOpening::Whole, context)
     }
 
     fn main_header(
         &mut self,
         main: MainHeader,
-        format: Format,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         if main.headers_encrypted {
@@ -299,7 +335,10 @@ impl<'o> Entries<'o> {
         }
         let first = self.walk_mut().is_some_and(|walk| walk.main.is_none());
         if let Some(walk) = self.walk_mut() {
-            walk.main = Some(main);
+            walk.main = Some(ArchiveOpened {
+                volume: main.volume,
+                solid: main.solid,
+            });
         }
         match main.old_style_comment {
             Some(old) if first => {
@@ -315,7 +354,7 @@ impl<'o> Entries<'o> {
                 }
             }
             Some(OldStyleComment::Readable(comment)) => {
-                self.comment_the_reference_passes_over(format, &comment, context)?;
+                self.comment_the_reference_passes_over(&comment, context)?;
             }
             Some(OldStyleComment::Refused) => self.not_scanned(NotScanned::Damaged, context),
             None => {}
@@ -328,6 +367,8 @@ impl<'o> Entries<'o> {
             return;
         };
         walk.position = walk.position.saturating_add(1);
+        walk.a_stream_began_here |=
+            begins_a_stream(&file, walk.main.is_some_and(|main| main.solid));
         let (position, found_by) = (walk.position, walk.found_by);
         if found_by == FoundBy::TheReference {
             self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
@@ -343,7 +384,6 @@ impl<'o> Entries<'o> {
 
     fn comment(
         &mut self,
-        format: Format,
         comment: &CommentData,
         broken_while_opening: bool,
         context: &mut ModuleContext,
@@ -358,13 +398,8 @@ impl<'o> Entries<'o> {
             return Ok(());
         }
         let owed = context.content_owed();
-        let Some(read) = self.comment_read(
-            format,
-            comment,
-            broken_while_opening,
-            self.found_by(),
-            context,
-        )?
+        let Some(read) =
+            self.comment_read(comment, broken_while_opening, self.found_by(), context)?
         else {
             return Ok(());
         };
@@ -389,7 +424,6 @@ impl<'o> Entries<'o> {
 
     fn comment_the_reference_passes_over(
         &mut self,
-        format: Format,
         comment: &CommentData,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
@@ -405,7 +439,7 @@ impl<'o> Entries<'o> {
             return Ok(());
         }
         let owed = context.content_owed();
-        match self.comment_read(format, comment, false, FoundBy::DebarAlone, context)? {
+        match self.comment_read(comment, false, FoundBy::DebarAlone, context)? {
             Some(read) => self.whole_comment(comment, read.whole, read.reading, owed, context),
             None => Ok(()),
         }
@@ -450,9 +484,9 @@ impl<'o> Entries<'o> {
         }
         self.beside_the_walk
             .push_back(owed.handed_on_as(child_found_by(FoundBy::DebarAlone, bytes)));
-        match comment.encoding {
-            CommentEncoding::OfTheArchive => Ok(()),
-            CommentEncoding::Utf16LittleEndian => self.utf_16_comment_as_text(&stored, context),
+        match comment.characters {
+            CommentCharacters::Bytes | CommentCharacters::Utf8 => Ok(()),
+            CommentCharacters::Utf16LittleEndian => self.utf_16_comment_as_text(&stored, context),
         }
     }
 
@@ -495,7 +529,6 @@ impl<'o> Entries<'o> {
 
     fn comment_read(
         &mut self,
-        format: Format,
         comment: &CommentData,
         broken_while_opening: bool,
         walked_by: FoundBy,
@@ -503,7 +536,7 @@ impl<'o> Entries<'o> {
     ) -> Result<Option<CommentRead<'o>>, ModuleError> {
         match comment.data.content {
             Content::Stored => {
-                self.stored_comment_read(format, comment, broken_while_opening, walked_by, context)
+                self.stored_comment_read(comment, broken_while_opening, walked_by, context)
             }
             Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
             | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => self
@@ -527,7 +560,6 @@ impl<'o> Entries<'o> {
 
     fn stored_comment_read(
         &mut self,
-        format: Format,
         comment: &CommentData,
         broken_while_opening: bool,
         walked_by: FoundBy,
@@ -541,8 +573,7 @@ impl<'o> Entries<'o> {
         let Some(stored) = self.stored_comment(comment, found_by, context) else {
             return Ok(None);
         };
-        let text = conversion_of(format, &stored)
-            .and_then(|conversion| comment_text(conversion, &stored))
+        let text = comment_text(comment.characters, &stored)
             .and_then(|text| Ok((text, extent_of_a_stored_comment(&stored, context)?)));
         let Some((text, extent)) =
             contained_beyond_the_reference(found_by, text.map_err(ModuleError::Input), context)?
@@ -676,7 +707,6 @@ impl<'o> Entries<'o> {
         found_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<CommentDecoded, ModuleError> {
-        let checked = !matches!(comment.check, CommentCheck::Unchecked);
         let archive = match (found_by, context.work_beyond_the_reference()) {
             (FoundBy::DebarAlone, Some(work)) => {
                 self.object.clone().read_again_and_metered_by(work)
@@ -688,6 +718,10 @@ impl<'o> Entries<'o> {
         } else {
             (archive, comment.data)
         };
+        let wanted = CommentWanted {
+            characters: comment.characters,
+            listed_check: comment.check,
+        };
         let decoded = match compressed_by {
             Decoder::Rar4(compression) => Rar3ArchiveDecoder::new().decoded_comment(
                 &archive,
@@ -696,14 +730,14 @@ impl<'o> Entries<'o> {
                     solid: false,
                     ..compression
                 },
-                if matches!(comment.check, CommentCheck::LowCrc16(_))
+                if matches!(comment.check, Some(ListedCheck::LowCrc16(_)))
                     || comment.obscured == Obscured::ByTheCommentKey
                 {
                     CommentKept::LastWrite
                 } else {
                     CommentKept::EveryWrite
                 },
-                checked,
+                wanted,
                 context,
             )?,
             Decoder::Rar5(window) => ArchiveDecoder::new(found_by).decoded_comment(
@@ -713,7 +747,7 @@ impl<'o> Entries<'o> {
                     solid: false,
                     ..window
                 },
-                checked,
+                wanted,
                 context,
             )?,
             Decoder::NothingDecoded => {
@@ -732,14 +766,8 @@ impl<'o> Entries<'o> {
                 Limit::LargestDecoderHistory,
             ]));
         }
-        let holds = match (comment.check, decoded.crc) {
-            (CommentCheck::Unchecked, _) => true,
-            (CommentCheck::Crc32(expected), Some(crc)) => crc == expected,
-            (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
-            (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
-        };
         match decoded.text {
-            Some(text) if holds && !decoded.dropped_by_the_reference => {
+            Some(text) if decoded.check_holds && !decoded.dropped_by_the_reference => {
                 for limit in decoded.limits {
                     context.reached_silently_where_found(found_by, limit);
                 }
@@ -762,12 +790,15 @@ impl<'o> Entries<'o> {
 
     fn check_holds(&self, comment: &CommentData) -> Result<bool, ModuleError> {
         let length = comment.data.length_stored().min(LARGEST_COMMENT_READ);
-        let crc = || crc32_of_present(&self.object, comment.data.at, length);
-        Ok(match comment.check {
-            CommentCheck::Unchecked => true,
-            CommentCheck::Crc32(expected) => crc()? == expected,
-            CommentCheck::LowCrc16(expected) => crc()? & 0xffff == u32::from(expected),
-        })
+        match comment.check {
+            None => Ok(true),
+            Some(listed) => Ok(holds_for_the_bytes_present(
+                listed,
+                &self.object,
+                comment.data.at,
+                length,
+            )?),
+        }
     }
 
     fn after_the_test(
@@ -852,6 +883,17 @@ impl<'o> Entries<'o> {
         match &self.state {
             State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
             State::Unopened | State::Finished => false,
+        }
+    }
+
+    fn stream_of(&self) -> StreamOfAFile {
+        match &self.state {
+            State::Walking(walk)
+                if walk.main.is_some_and(|main| main.volume) && !walk.a_stream_began_here =>
+            {
+                StreamOfAFile::BeginsInAnEarlierVolume
+            }
+            State::Walking(_) | State::Unopened | State::Finished => StreamOfAFile::BeginsHere,
         }
     }
 
@@ -947,7 +989,7 @@ impl<'o> Entries<'o> {
                 }
             });
         }
-        outcome_of_decoded(file, decoded, found_by, self.in_a_volume(), context)
+        self.outcome_of_decoded(file, decoded, found_by, context)
     }
 
     fn decoded_beyond_the_reference(
@@ -994,13 +1036,7 @@ impl<'o> Entries<'o> {
             return Ok(EntryOutcome::NothingToScan);
         }
         Ok(
-            match outcome_of_decoded(
-                file,
-                decoded,
-                FoundBy::DebarAlone,
-                self.in_a_volume(),
-                context,
-            )? {
+            match self.outcome_of_decoded(file, decoded, FoundBy::DebarAlone, context)? {
                 scannable @ EntryOutcome::Decoded(_) => {
                     EntryOutcome::Unproved(NotScanned::Unproved, Box::new(scannable))
                 }
@@ -1010,6 +1046,20 @@ impl<'o> Entries<'o> {
                 }
             },
         )
+    }
+
+    fn outcome_of_decoded(
+        &mut self,
+        file: &FileHeader,
+        decoded: Decoded,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        let check_held = decoded.digest.and_then(|digest| digest.check_holds) == Some(true);
+        if let Some(walk) = self.walk_mut() {
+            walk.a_stream_began_here |= check_held;
+        }
+        outcome_of_decoded(file, decoded, found_by, self.stream_of(), context)
     }
 
     fn continues_a_stream(&self, compressed_by: Decoder) -> bool {
@@ -1040,6 +1090,11 @@ impl<'o> Entries<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<Decoded>, ModuleError> {
         let main_header_solid = self.main_header_solid();
+        let wanted = Wanted {
+            most_kept,
+            found_by,
+            listed_check: file.listed_check,
+        };
         let decoders = match chain {
             FoundBy::TheReference => &mut self.by_the_reference,
             FoundBy::DebarAlone => &mut self.beyond_the_reference,
@@ -1059,14 +1114,13 @@ impl<'o> Entries<'o> {
                         solid,
                         ..compression
                     },
-                    most_kept,
-                    found_by,
+                    wanted,
                     context,
                 )?
             }
             Decoder::Rar5(window) => decoders
                 .rar5
-                .decoded(archive, &file.data, window, most_kept, found_by, context)?,
+                .decoded(archive, &file.data, window, wanted, context)?,
             Decoder::NothingDecoded => return Ok(None),
         }))
     }
@@ -1085,7 +1139,14 @@ impl<'o> Entries<'o> {
             | EntryOutcome::WalkEnded => return Ok(outcome),
         };
         let proof = proof_of(file, present.length, || {
-            crc32_of_present_charged_as_digested(&self.object, present.offset, present.length)
+            file.listed_check.map_or(Ok(false), |listed| {
+                Ok(holds_for_the_bytes_present(
+                    listed,
+                    &self.object,
+                    present.offset,
+                    present.length,
+                )?)
+            })
         })?;
         Ok(proved_or_named(proof, EntryOutcome::Scanned(present)))
     }
@@ -1307,7 +1368,7 @@ fn outcome_of_decoded(
     file: &FileHeader,
     decoded: Decoded,
     found_by: FoundBy,
-    in_a_volume: bool,
+    stream: StreamOfAFile,
     context: &mut ModuleContext,
 ) -> Result<EntryOutcome, ModuleError> {
     let whole = !decoded
@@ -1315,7 +1376,17 @@ fn outcome_of_decoded(
         .iter()
         .any(|limit| matches!(limit, Limit::DamagedStructure | Limit::UndecodedCompression));
     let nothing_named = decoded.limits.is_empty();
+    let not_decoded_because = match stream {
+        StreamOfAFile::BeginsInAnEarlierVolume if context.records_wanted() => Limit::MissingVolume,
+        StreamOfAFile::BeginsInAnEarlierVolume | StreamOfAFile::BeginsHere => {
+            Limit::DamagedStructure
+        }
+    };
     for limit in decoded.limits {
+        let limit = match limit {
+            Limit::DamagedStructure => not_decoded_because,
+            limit => limit,
+        };
         context.reached_silently_where_found(found_by, limit);
     }
     let read = ObjectWindow {
@@ -1328,15 +1399,10 @@ fn outcome_of_decoded(
         .is_none_or(|declared| declared <= decoded.produced)
         && decoded
             .digest
-            .zip(file.listed_crc)
-            .is_none_or(|(digest, listed)| digest.crc == listed);
+            .and_then(|digest| digest.check_holds)
+            .unwrap_or(true);
     if nothing_named && !holds_what_it_declares {
-        let limit = if in_a_volume {
-            Limit::MissingVolume
-        } else {
-            Limit::DamagedStructure
-        };
-        named_where_a_scan_says_what_it_left_out(found_by, limit, context);
+        named_where_a_scan_says_what_it_left_out(found_by, not_decoded_because, context);
     }
     let Some(bytes) = decoded.bytes else {
         let ended_empty = file.data.is_empty()
@@ -1358,12 +1424,46 @@ fn outcome_of_decoded(
         ended: end_of(decoded.read),
     });
     Ok(match decoded.digest.filter(|_| proof_wanted) {
-        Some(digest) if whole => {
-            proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
-        }
+        Some(digest) if whole => proved_or_named(
+            proof_of(file, digest.produced, || {
+                Ok(digest.check_holds == Some(true))
+            })?,
+            outcome,
+        ),
         Some(_) => proved_or_named(ExtractionProof::FailsItsCheck, outcome),
         None => outcome,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamOfAFile {
+    BeginsHere,
+    BeginsInAnEarlierVolume,
+}
+
+const fn begins_a_stream(file: &FileHeader, archive_is_solid: bool) -> bool {
+    let continues_one = match file.data.content {
+        Content::Compressed(Decoder::Rar4(Rar4Compression {
+            method: Rar4Method::Rar15,
+            ..
+        }))
+        | Content::Refused(Decoder::Rar4(Rar4Compression {
+            method: Rar4Method::Rar15,
+            ..
+        })) => archive_is_solid,
+        Content::Compressed(
+            Decoder::Rar4(Rar4Compression { solid, .. })
+            | Decoder::Rar5(Rar5Compression { solid, .. }),
+        )
+        | Content::Refused(
+            Decoder::Rar4(Rar4Compression { solid, .. })
+            | Decoder::Rar5(Rar5Compression { solid, .. }),
+        ) => solid,
+        Content::Stored
+        | Content::Compressed(Decoder::NothingDecoded)
+        | Content::Refused(Decoder::NothingDecoded) => return false,
+    };
+    !continues_one && !file.split_before
 }
 
 fn holds_no_bytes(owed: ContentOwed) {
@@ -1575,7 +1675,9 @@ mod tests {
     use debar_platform::input::InputError;
 
     use super::Decoders;
-    use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
+    use super::{
+        CommentState, Entries, HeadersWhileOpening, State, Walk, contained_beyond_the_reference,
+    };
     use crate::context::{ContextOfTheObject, ModuleContext, WorkBeyondTheReference};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::{Limit, Reached, Room};
@@ -1625,7 +1727,8 @@ mod tests {
                 main: None,
                 comment: CommentState::StillLooking,
                 position: 0,
-                broken_while_opening: false,
+                headers_while_opening: HeadersWhileOpening::Whole,
+                a_stream_began_here: false,
                 last_block_proved_whole: false,
                 found_by,
             }),

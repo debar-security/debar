@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 
 use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::module::ModuleError;
+use crate::rar::content_check::ListedCheck;
 use crate::rar::headers::FileHeader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,18 +19,17 @@ pub fn proof_is_wanted(found_by: FoundBy, context: &ModuleContext) -> bool {
 pub fn proof_of(
     file: &FileHeader,
     produced: u64,
-    crc_of_what_was_produced: impl FnOnce() -> Result<u32, ModuleError>,
+    its_check_holds: impl FnOnce() -> Result<bool, ModuleError>,
 ) -> Result<ExtractionProof, ModuleError> {
-    Ok(match (file.listed_crc, file.data.declared_size) {
-        (Some(listed), Some(declared)) if declared == produced => {
-            if crc_of_what_was_produced()? == listed {
+    Ok(match (file.listed_check, file.data.declared_size) {
+        (Some(ListedCheck::Crc32(_)), Some(declared)) => {
+            if declared == produced && its_check_holds()? {
                 ExtractionProof::Holds
             } else {
                 ExtractionProof::FailsItsCheck
             }
         }
-        (Some(_), Some(_)) => ExtractionProof::FailsItsCheck,
-        (None, _) | (_, None) => ExtractionProof::HasNoCheck,
+        (Some(_) | None, _) => ExtractionProof::HasNoCheck,
     })
 }
 
@@ -51,13 +51,16 @@ mod tests {
             entry: EntryKind::File,
             split_before: false,
             split_after: false,
-            listed_crc: crc,
+            listed_check: crc.map(ListedCheck::Crc32),
             comment_in_its_header: None,
         }
     }
 
     fn proof(file: &FileHeader, produced: u64, crc: u32) -> ExtractionProof {
-        proof_of(file, produced, || Ok(crc)).unwrap()
+        proof_of(file, produced, || {
+            Ok(file.listed_check == Some(ListedCheck::Crc32(crc)))
+        })
+        .unwrap()
     }
 
     #[test]

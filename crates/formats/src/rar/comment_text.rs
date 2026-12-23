@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::headers::Format;
+use crate::rar::headers::CommentCharacters;
 use crate::rar::names::{LAST_ASCII, MAPPED_NAME_MARK, mapped_byte};
 use crate::rar::present::bytes_present;
 
@@ -15,35 +15,26 @@ const UNPAIRED_BYTE: u16 = 0xfffd;
 const HIGH_SURROGATES: std::ops::RangeInclusive<u16> = 0xd800..=0xdbff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Conversion {
+enum Conversion {
     BytesAsStored,
     AsciiOnly,
     Mapped,
 }
 
-pub fn conversion_of(format: Format, stored: &dyn ObjectBytes) -> Result<Conversion, InputError> {
-    if matches!(format, Format::Rar4 | Format::Rar14) {
-        return Ok(Conversion::BytesAsStored);
-    }
-    let mut found = ConversionFound::default();
-    each_character(stored, &mut |character| found.after(character))?;
-    Ok(found.conversion())
-}
-
 pub fn comment_text(
-    conversion: Conversion,
+    characters: CommentCharacters,
     stored: &dyn ObjectBytes,
 ) -> Result<Vec<u8>, InputError> {
-    let mut text = TextBeingConverted::new(conversion);
-    match conversion {
-        Conversion::BytesAsStored => {
-            each_byte(stored, &mut |byte| text.after(u32::from(byte)))?;
+    let mut text = CommentTextOfAStream::new(characters);
+    each_piece(stored, &mut |piece, _| {
+        text.take(piece);
+        if text.done() {
+            Piece::Stopped
+        } else {
+            Piece::Carry(&[])
         }
-        Conversion::AsciiOnly | Conversion::Mapped => {
-            each_character(stored, &mut |character| text.after(character))?;
-        }
-    }
-    Ok(text.ended())
+    })?;
+    Ok(text.text())
 }
 
 pub fn utf8_of_utf16(
@@ -124,18 +115,12 @@ impl ConversionFound {
         }
         ControlFlow::Break(())
     }
-
-    const fn conversion(&self) -> Conversion {
-        match self.mark_before_the_first_zero {
-            Some(true) => Conversion::Mapped,
-            Some(false) | None => Conversion::AsciiOnly,
-        }
-    }
 }
 
 struct TextBeingConverted {
     conversion: Conversion,
     text: Vec<u8>,
+    ended_by_a_zero: bool,
 }
 
 impl TextBeingConverted {
@@ -143,12 +128,16 @@ impl TextBeingConverted {
         Self {
             conversion,
             text: Vec::new(),
+            ended_by_a_zero: false,
         }
     }
 
     fn after(&mut self, character: u32) -> ControlFlow<()> {
         let kept = match (self.conversion, character) {
-            (_, 0) => return ControlFlow::Break(()),
+            (_, 0) => {
+                self.ended_by_a_zero = true;
+                return ControlFlow::Break(());
+            }
             (Conversion::BytesAsStored, byte) => u8::try_from(byte).ok(),
             (Conversion::AsciiOnly, character) if character <= LAST_ASCII => {
                 u8::try_from(character).ok()
@@ -160,7 +149,7 @@ impl TextBeingConverted {
         if let Some(byte) = kept {
             self.text.push(byte);
         }
-        if self.text.len() < LONGEST_COMMENT_TEXT {
+        if self.text.len() <= LONGEST_COMMENT_TEXT {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
@@ -168,33 +157,50 @@ impl TextBeingConverted {
     }
 
     fn ended(mut self) -> Vec<u8> {
+        if self.its_last_byte_is_lost_to_the_mark() {
+            self.text.pop();
+        }
+        self.text.truncate(LONGEST_COMMENT_TEXT);
         self.text.push(0);
         self.text
+    }
+
+    fn its_last_byte_is_lost_to_the_mark(&self) -> bool {
+        self.conversion == Conversion::BytesAsStored
+            && !self.ended_by_a_zero
+            && !self.text.is_ascii()
     }
 }
 
 pub struct CommentTextOfAStream {
+    characters: CommentCharacters,
     carried: Vec<u8>,
     found: ConversionFound,
     found_done: bool,
-    ascii_only: TextBeingConverted,
-    ascii_only_done: bool,
+    without_the_mark: TextBeingConverted,
+    without_the_mark_done: bool,
     mapped: TextBeingConverted,
     mapped_done: bool,
 }
 
 impl CommentTextOfAStream {
-    pub const fn new() -> Self {
+    pub const fn new(characters: CommentCharacters) -> Self {
+        let may_hold_the_mark = !matches!(characters, CommentCharacters::Bytes);
         Self {
+            characters,
             carried: Vec::new(),
             found: ConversionFound {
                 mark_before_the_first_zero: None,
             },
-            found_done: false,
-            ascii_only: TextBeingConverted::new(Conversion::AsciiOnly),
-            ascii_only_done: false,
+            found_done: !may_hold_the_mark,
+            without_the_mark: TextBeingConverted::new(if may_hold_the_mark {
+                Conversion::AsciiOnly
+            } else {
+                Conversion::BytesAsStored
+            }),
+            without_the_mark_done: false,
             mapped: TextBeingConverted::new(Conversion::Mapped),
-            mapped_done: false,
+            mapped_done: !may_hold_the_mark,
         }
     }
 
@@ -204,14 +210,15 @@ impl CommentTextOfAStream {
 
     pub fn text(mut self) -> Vec<u8> {
         self.decode(&[], true);
-        match self.found.conversion() {
-            Conversion::Mapped => self.mapped.ended(),
-            Conversion::AsciiOnly | Conversion::BytesAsStored => self.ascii_only.ended(),
+        if self.found.mark_before_the_first_zero == Some(true) {
+            self.mapped.ended()
+        } else {
+            self.without_the_mark.ended()
         }
     }
 
     const fn done(&self) -> bool {
-        self.found_done && self.ascii_only_done && self.mapped_done
+        self.found_done && self.without_the_mark_done && self.mapped_done
     }
 
     fn decode(&mut self, bytes: &[u8], last: bool) {
@@ -224,19 +231,24 @@ impl CommentTextOfAStream {
             if !self.found_done {
                 self.found_done = self.found.after(character).is_break();
             }
-            if !self.ascii_only_done {
-                self.ascii_only_done = self.ascii_only.after(character).is_break();
+            if !self.without_the_mark_done {
+                self.without_the_mark_done = self.without_the_mark.after(character).is_break();
             }
             if !self.mapped_done {
                 self.mapped_done = self.mapped.after(character).is_break();
             }
-            if self.found_done && self.ascii_only_done && self.mapped_done {
+            if self.found_done && self.without_the_mark_done && self.mapped_done {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
         };
-        let carried = match utf8_decoded(&piece, last, &mut visit) {
+        let decoded = match self.characters {
+            CommentCharacters::Bytes => bytes_decoded(&piece, &mut visit),
+            CommentCharacters::Utf8 => utf8_decoded(&piece, last, &mut visit),
+            CommentCharacters::Utf16LittleEndian => utf16_units(&piece, &mut visit),
+        };
+        let carried = match decoded {
             Piece::Stopped => Vec::new(),
             Piece::Carry(rest) => rest.to_vec(),
         };
@@ -244,25 +256,23 @@ impl CommentTextOfAStream {
     }
 }
 
-fn each_byte(
-    stored: &dyn ObjectBytes,
-    visit: &mut dyn FnMut(u8) -> ControlFlow<()>,
-) -> Result<(), InputError> {
-    each_piece(stored, &mut |piece, _| {
-        for byte in piece {
-            if visit(*byte).is_break() {
-                return Piece::Stopped;
-            }
+fn bytes_decoded<'p>(piece: &'p [u8], visit: &mut dyn FnMut(u32) -> ControlFlow<()>) -> Piece<'p> {
+    for byte in piece {
+        if visit(u32::from(*byte)).is_break() {
+            return Piece::Stopped;
         }
-        Piece::Carry(&[])
-    })
+    }
+    Piece::Carry(&[])
 }
 
-fn each_character(
-    stored: &dyn ObjectBytes,
-    visit: &mut dyn FnMut(u32) -> ControlFlow<()>,
-) -> Result<(), InputError> {
-    each_piece(stored, &mut |piece, last| utf8_decoded(piece, last, visit))
+fn utf16_units<'p>(piece: &'p [u8], visit: &mut dyn FnMut(u32) -> ControlFlow<()>) -> Piece<'p> {
+    let (units, rest) = piece.as_chunks::<2>();
+    for unit in units {
+        if visit(u32::from(u16::from_le_bytes(*unit))).is_break() {
+            return Piece::Stopped;
+        }
+    }
+    Piece::Carry(rest)
 }
 
 enum Piece<'p> {
@@ -337,9 +347,18 @@ fn utf8_decoded<'p>(
 mod tests {
     use super::*;
 
-    fn converted(format: Format, stored: &[u8]) -> Vec<u8> {
-        let conversion = conversion_of(format, &stored).unwrap();
-        comment_text(conversion, &stored).unwrap()
+    use CommentCharacters::{Bytes, Utf8, Utf16LittleEndian};
+
+    fn converted(characters: CommentCharacters, stored: &[u8]) -> Vec<u8> {
+        let text = comment_text(characters, &stored).unwrap();
+        for piece in [1, 2, 3, 7] {
+            let mut in_pieces = CommentTextOfAStream::new(characters);
+            for bytes in stored.chunks(piece) {
+                in_pieces.take(bytes);
+            }
+            assert_eq!(in_pieces.text(), text, "in pieces of {piece}");
+        }
+        text
     }
 
     fn before_a_piece_ends(tail: &[u8]) -> Vec<u8> {
@@ -370,9 +389,11 @@ mod tests {
                 .map(u32::from)
                 .collect();
             let mut found = Vec::new();
-            each_character(&stored.as_slice(), &mut |character| {
-                found.push(character);
-                ControlFlow::Continue(())
+            each_piece(&stored.as_slice(), &mut |piece, last| {
+                utf8_decoded(piece, last, &mut |character| {
+                    found.push(character);
+                    ControlFlow::Continue(())
+                })
             })
             .unwrap();
             assert_eq!(found, expected);
@@ -381,9 +402,9 @@ mod tests {
 
     #[test]
     fn a_comment_holding_the_mark_maps_every_character_before_its_first_zero() {
-        let text = converted(Format::Rar5, "a\u{e0e9}\u{fffe}\u{e9}z\0b".as_bytes());
+        let text = converted(Utf8, "a\u{e0e9}\u{fffe}\u{e9}z\0b".as_bytes());
         assert_eq!(text, b"a\xe9_z\0");
-        let text = converted(Format::Rar5, "caf\u{e9} \u{e0e9}".as_bytes());
+        let text = converted(Utf8, "caf\u{e9} \u{e0e9}".as_bytes());
         assert_eq!(text, b"caf\0");
     }
 
@@ -391,7 +412,7 @@ mod tests {
     fn the_cap_applies_to_the_converted_text() {
         let mut stored = "\u{e0e9}".repeat(70_000).into_bytes();
         stored.extend("\u{fffe}".as_bytes());
-        let text = converted(Format::Rar5, &stored);
+        let text = converted(Utf8, &stored);
         assert_eq!(text.len(), LONGEST_COMMENT_TEXT + 1);
         assert!(
             text.iter()
@@ -402,6 +423,41 @@ mod tests {
 
     #[test]
     fn a_rar4_comment_keeps_its_bytes_to_the_first_zero() {
-        assert_eq!(converted(Format::Rar4, b"caf\xe9\0rest"), b"caf\xe9\0");
+        assert_eq!(converted(Bytes, b"caf\xe9\0rest"), b"caf\xe9\0");
+    }
+
+    #[test]
+    fn a_rar4_comment_outside_ascii_that_no_zero_ends_loses_its_last_byte() {
+        assert_eq!(converted(Bytes, b"caf\xe9 au lait"), b"caf\xe9 au lai\0");
+        assert_eq!(converted(Bytes, b"caf\xe9"), b"caf\0");
+        assert_eq!(converted(Bytes, b"coffee"), b"coffee\0");
+        assert_eq!(converted(Bytes, b"caf\xe9 au lait\0"), b"caf\xe9 au lait\0");
+        for (stored, kept) in [
+            (65_534, 65_533),
+            (65_535, 65_534),
+            (65_536, 65_535),
+            (70_000, 65_535),
+        ] {
+            let text = converted(Bytes, &vec![0xe9; stored]);
+            assert_eq!(text.len(), kept + 1, "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_utf_16_comment_is_read_unit_by_unit_to_its_first_zero_unit() {
+        let stored =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        for (text, expected) in [
+            ("words\0more", &b"words\0"[..]),
+            ("caf\u{e9} more", b"caf\0"),
+            ("\u{416}more", b"\0"),
+            ("\u{100}\u{200}", b"\0"),
+            ("a\u{e0e9}\u{fffe}\u{e9}\u{1f600}z\0b", b"a\xe9___z\0"),
+        ] {
+            assert_eq!(converted(Utf16LittleEndian, &stored(text)), expected);
+        }
+        let mut odd = stored("ab");
+        odd.push(b'c');
+        assert_eq!(converted(Utf16LittleEndian, &odd), b"ab\0");
     }
 }

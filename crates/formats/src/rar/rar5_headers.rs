@@ -3,9 +3,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::rar::blake2sp::Blake2spDigest;
+use crate::rar::content_check::ListedCheck;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, Content, Decoder, Encryption,
-    EntryData, EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured,
+    Block, BlockKind, CommentCharacters, CommentData, Content, Decoder, Encryption, EntryData,
+    EntryKind, FieldsHeld, FileHeader, HeaderCheck, LARGEST_COMMENT_READ, MainHeader, Obscured,
     Rar5Compression, Rar5Distances, Read, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
@@ -40,6 +42,9 @@ const HOST_WINDOWS: u64 = 0;
 
 pub const ENCRYPTION_RECORD: u64 = 1;
 const DECRYPTED_ENCRYPTION_VERSION: u64 = 0;
+pub const HASH_RECORD: u64 = 2;
+pub const BLAKE2SP: u64 = 0;
+pub const BLAKE2SP_BYTES: u64 = 32;
 pub const VERSION_RECORD: u64 = 4;
 pub const REDIRECTION_RECORD: u64 = 5;
 pub const SERVICE_DATA_RECORD: u64 = 7;
@@ -183,7 +188,7 @@ pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, InputError> {
             }
             if let Read::Block(block) = block_at(object, at)?
                 && block.kind == BlockKind::End
-                && block.crc_holds
+                && block.check == HeaderCheck::Holds
                 && block.is_proved_whole_within(length)
                 && block.next_at == length
             {
@@ -213,9 +218,9 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         Err(refusal) => return Ok(Read::Refused(refusal)),
     };
     let block = bytes_present(object, at, extent.size)?;
-    let crc_holds = block.get(..CRC_BYTES).is_some_and(|stored| {
+    let check = HeaderCheck::of(block.get(..CRC_BYTES).is_some_and(|stored| {
         stored == crc32(block.get(CRC_BYTES..).unwrap_or_default()).to_le_bytes()
-    });
+    }));
     Ok(
         parsed(&block, extent).map_or(Read::Refused(Refusal::Broken), |parsed| {
             Read::Block(Block {
@@ -224,7 +229,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
                 next_at: parsed.next_at,
                 cut_short: false,
                 fields: FieldsHeld::of(parsed.fields_missing, parsed.unread_fields_run_out),
-                crc_holds,
+                check,
             })
         }),
     )
@@ -381,9 +386,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                 BlockKind::Comment(CommentData {
                     data: entry.header.data,
                     encrypted: entry.header.encrypted(),
-                    check: entry
-                        .crc
-                        .map_or(CommentCheck::Unchecked, CommentCheck::Crc32),
+                    check: entry.header.listed_check,
                     refused_by_its_header: entry.method > LAST_SERVICE_METHOD
                         || !matches!(entry.version, RAR5_COMPRESSION | RAR7_COMPRESSION)
                         || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
@@ -392,7 +395,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                         && entry.version == RAR5_COMPRESSION
                         && (data_size != 0 || entry.header.split_after),
                     obscured: Obscured::Plain,
-                    encoding: CommentEncoding::OfTheArchive,
+                    characters: CommentCharacters::Utf8,
                 })
             } else {
                 service_block_named(entry.stored_name, data_size)
@@ -430,7 +433,6 @@ fn extra_area(block: &[u8], extent: BlockExtent, extra_size: u64, fields_end: us
 struct FileFields<'h> {
     header: FileHeader,
     stored_name: &'h [u8],
-    crc: Option<u32>,
     version: u64,
     method: u64,
     left_after_the_records: LeftAfterTheRecords,
@@ -486,11 +488,13 @@ fn file_fields<'h>(
             entry,
             split_before: flags & SPLIT_BEFORE != 0,
             split_after: flags & SPLIT_AFTER != 0,
-            listed_crc: crc,
+            listed_check: records
+                .blake2sp
+                .map(ListedCheck::Blake2sp)
+                .or(crc.map(ListedCheck::Crc32)),
             comment_in_its_header: None,
         },
         stored_name,
-        crc,
         version,
         method,
         left_after_the_records: records.left_after_them,
@@ -540,6 +544,7 @@ struct Records {
     encryption: Encryption,
     version: Option<u64>,
     redirected: bool,
+    blake2sp: Option<Blake2spDigest>,
     fields_overrun: bool,
     left_after_them: LeftAfterTheRecords,
 }
@@ -595,6 +600,13 @@ impl Records {
                 VERSION_RECORD => {
                     let _flags = record.number();
                     found.version = Some(record.number());
+                }
+                HASH_RECORD => {
+                    if record.number() == BLAKE2SP {
+                        let mut present = record.bytes(BLAKE2SP_BYTES).iter().copied();
+                        let digest = Blake2spDigest::default().map(|_| present.next().unwrap_or(0));
+                        found.blake2sp = Some(digest);
+                    }
                 }
                 REDIRECTION_RECORD => found.redirected = true,
                 _ => {}
@@ -706,7 +718,7 @@ mod tests {
             panic!("refused");
         };
         assert_eq!(read.fields, FieldsHeld::NotAll);
-        assert!(read.crc_holds);
+        assert_eq!(read.check, HeaderCheck::Holds);
         let Read::Block(whole) = read_whole_main_header() else {
             panic!("refused");
         };

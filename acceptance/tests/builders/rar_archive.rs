@@ -42,6 +42,8 @@ const RAR5_SIZE_UNKNOWN: u64 = 0x08;
 const RAR5_HOST_WINDOWS: u64 = 0;
 const RAR5_HOST_UNIX: u64 = 1;
 const RAR5_ENCRYPTION_RECORD: u64 = 1;
+const RAR5_HASH_RECORD: u64 = 2;
+const RAR5_BLAKE2SP: u64 = 0;
 const RAR5_VERSION_RECORD: u64 = 4;
 const RAR5_REDIRECTION_RECORD: u64 = 5;
 const RAR5_UNIX_SYMBOLIC_LINK: u64 = 1;
@@ -691,6 +693,7 @@ impl Archive {
 pub enum Checksum {
     Stored,
     Absent,
+    Blake2sp([u8; 32]),
 }
 
 #[derive(Debug, Clone)]
@@ -976,6 +979,11 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         record.extend([0x11; 16]);
         record.extend([0x22; 16]);
         extra.extend(rar5_extra_record(RAR5_ENCRYPTION_RECORD, &record));
+    }
+    if let Checksum::Blake2sp(digest) = entry.checksum {
+        let mut record = vint(RAR5_BLAKE2SP);
+        record.extend(digest);
+        extra.extend(rar5_extra_record(RAR5_HASH_RECORD, &record));
     }
     if let Some(version) = entry.version_record {
         let mut record = vint(0);

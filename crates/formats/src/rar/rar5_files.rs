@@ -1,5 +1,4 @@
 use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
@@ -7,9 +6,11 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::comment_text::{CommentTextOfAStream, ContentExtent};
+use crate::rar::content_check::CheckBeingMade;
 use crate::rar::declared_size::DeclaredSize;
 use crate::rar::entry_production::{
-    Decoded, DecodedComment, DecodingDone, Reading, WholeCommentBeingKept, not_negative, produced,
+    CommentWanted, Decoded, DecodedComment, DecodingDone, Reading, Wanted, WholeCommentBeingKept,
+    not_negative, produced,
 };
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
@@ -42,8 +43,7 @@ impl ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar5Compression,
-        most_kept: Option<u64>,
-        found_by: FoundBy,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
         let (packed, limits) =
@@ -53,7 +53,7 @@ impl ArchiveDecoder {
                     return Ok(Decoded::left_out_under(limits));
                 }
             };
-        produced(&packed, limits, most_kept, found_by, context, |sink| {
+        produced(&packed, limits, wanted, context, |sink| {
             let (end, read) = self.decoded_into(&packed, data, compression, sink)?;
             Ok(DecodingDone {
                 named: (end != EntryEnd::Whole && !data.is_empty())
@@ -68,7 +68,7 @@ impl ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar5Compression,
-        digested: bool,
+        wanted: CommentWanted,
         context: &mut ModuleContext,
     ) -> Result<DecodedComment, ModuleError> {
         let (packed, mut limits) =
@@ -78,18 +78,14 @@ impl ArchiveDecoder {
                     return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut crc = flate2::Crc::new();
-        let mut text = CommentTextOfAStream::new();
+        let mut check = wanted.listed_check.map(CheckBeingMade::against);
+        let mut text = CommentTextOfAStream::new(wanted.characters);
         let mut extent = ContentExtent::new();
         let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-            if digested {
-                work.charge_bytes_within_the_budget(
-                    ByteWork::Digested,
-                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                )?;
-                crc.update(bytes);
+            if let Some(check) = &mut check {
+                check.take(bytes, &work)?;
             }
             text.take(bytes);
             extent.take(bytes);
@@ -101,7 +97,7 @@ impl ArchiveDecoder {
         }
         Ok(DecodedComment {
             text: Some(text.text()),
-            crc: digested.then(|| crc.sum()),
+            check_holds: check.is_none_or(CheckBeingMade::holds),
             limits,
             dropped_by_the_reference: false,
             extent,

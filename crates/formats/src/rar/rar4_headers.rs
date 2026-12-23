@@ -3,9 +3,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::rar::content_check::ListedCheck;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, CommentInAHeader, Content,
-    Decoder, Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ,
+    Block, BlockKind, CommentCharacters, CommentData, CommentInAHeader, Content, Decoder,
+    Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, HeaderCheck, LARGEST_COMMENT_READ,
     MainHeader, Obscured, OldStyleComment, RECOVERY_RECORD_NAME, Rar4Compression, Rar4Method, Read,
     RecoveryData, Refusal, ServiceData, service_block_named,
 };
@@ -173,10 +174,10 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     else {
         return Ok(Read::Refused(Refusal::Broken));
     };
-    let crc_holds = if kind == FILE && flags & FILE_COMMENT != 0 {
-        header.crc_holds_over(length_before_a_comment(&header, flags))
+    let check = if kind == FILE && flags & FILE_COMMENT != 0 {
+        check_of_a_header_holding_a_comment(&header, length_before_a_comment(&header, flags))
     } else {
-        header.crc_holds()
+        HeaderCheck::of(header.crc_holds())
     };
     let kind = match kind {
         MAIN => BlockKind::Main(main_header(object, at, flags)?),
@@ -202,7 +203,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         next_at,
         cut_short: header.cut_short(),
         fields: FieldsHeld::of(header.fields_missing.get(), false),
-        crc_holds,
+        check,
     }))
 }
 
@@ -227,7 +228,7 @@ pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, InputError> {
         }
         if let Read::Block(block) = block_at(object, at)?
             && block.kind == BlockKind::End
-            && block.crc_holds
+            && block.check == HeaderCheck::Holds
             && block.is_proved_whole_within(length)
             && block.next_at == length
         {
@@ -235,6 +236,14 @@ pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, InputError> {
         }
     }
     Ok(false)
+}
+
+fn check_of_a_header_holding_a_comment(header: &Header, before_it: usize) -> HeaderCheck {
+    match (header.crc_holds_over(before_it), header.crc_holds()) {
+        (true, true) => HeaderCheck::Holds,
+        (true, false) => HeaderCheck::HoldsUpToTheCommentInIt,
+        (false, _) => HeaderCheck::Fails,
+    }
 }
 
 const fn length_read(kind: u8, flags: u16, header_size: u16) -> u16 {
@@ -308,11 +317,11 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, In
             content,
         },
         encrypted: false,
-        check: CommentCheck::LowCrc16(header.u16_at(11)),
+        check: Some(ListedCheck::LowCrc16(header.u16_at(11))),
         refused_by_its_header: false,
         opens_no_window: false,
         obscured: Obscured::Plain,
-        encoding: CommentEncoding::OfTheArchive,
+        characters: CommentCharacters::Bytes,
     }))
 }
 
@@ -387,7 +396,7 @@ fn file_header(header: &Header, flags: u16, data_at: u64) -> FileHeader {
         entry,
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
-        listed_crc: Some(fields.crc),
+        listed_check: Some(ListedCheck::Crc32(fields.crc)),
         comment_in_its_header: None,
     }
 }
@@ -466,16 +475,16 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
     BlockKind::Comment(CommentData {
         data: fields.data,
         encrypted: fields.encrypted,
-        check: CommentCheck::Crc32(fields.crc),
+        check: Some(ListedCheck::Crc32(fields.crc)),
         refused_by_its_header: !SERVICE_METHODS.contains(&fields.method)
             || fields.version > LAST_DECODED_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
         opens_no_window: false,
         obscured: Obscured::Plain,
-        encoding: if fields.attributes & COMMENT_IN_UTF_16 == 0 {
-            CommentEncoding::OfTheArchive
+        characters: if fields.attributes & COMMENT_IN_UTF_16 == 0 {
+            CommentCharacters::Bytes
         } else {
-            CommentEncoding::Utf16LittleEndian
+            CommentCharacters::Utf16LittleEndian
         },
     })
 }
@@ -693,7 +702,7 @@ mod tests {
     fn a_file_header_too_short_for_its_fields_is_read_and_named() {
         let short = read(rar4_block(FILE, &[]));
         assert_eq!(short.fields, FieldsHeld::NotAll);
-        assert!(short.crc_holds);
+        assert_eq!(short.check, HeaderCheck::Holds);
         assert_eq!(short.next_at, 7);
     }
 
@@ -702,7 +711,7 @@ mod tests {
         let mut damaged = rar4_block(END, &[]);
         damaged[0] ^= 0xff;
         let read = read(damaged);
-        assert!(!read.crc_holds);
+        assert_eq!(read.check, HeaderCheck::Fails);
         assert_eq!(read.fields, FieldsHeld::All);
     }
 
@@ -715,6 +724,6 @@ mod tests {
         let mut block = low_crc16(&fixed).to_le_bytes().to_vec();
         block.extend(fixed);
         block.extend([0x55; 27]);
-        assert!(read(block).crc_holds);
+        assert_eq!(read(block).check, HeaderCheck::Holds);
     }
 }
