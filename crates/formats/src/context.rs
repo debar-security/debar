@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
@@ -14,6 +14,7 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
+use crate::module::ModuleError;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -486,6 +487,17 @@ impl<'s> ModuleContext<'s> {
                 Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
             }
         }
+    }
+
+    pub(crate) fn left_out_for_want_of_work(
+        &mut self,
+        error: ModuleError,
+    ) -> Result<(), ModuleError> {
+        if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || self.scan_stopped() {
+            return Err(error);
+        }
+        self.reached_beyond_the_reference(Limit::AddedScanTime);
+        Ok(())
     }
 
     #[must_use]

@@ -1,0 +1,147 @@
+use crate::little_endian::Fields;
+
+pub const SHORTEST_RECORD: usize = 34;
+pub const LONGEST_RECORD_READ: usize = NAME_AT + LONGEST_NAME;
+pub const NAME_AT: usize = 33;
+const LONGEST_NAME: usize = 255;
+const EXTENDED_ATTRIBUTE_BLOCKS_AT: usize = 1;
+const EXTENT_AT: usize = 2;
+const SIZE_AT: usize = 10;
+const FLAGS_AT: usize = 25;
+const FILE_UNIT_AT: usize = 26;
+const GAP_AT: usize = 27;
+const VOLUME_NUMBER_AT: usize = 28;
+const NAME_LENGTH_AT: usize = 32;
+const DIRECTORY: u8 = 2;
+const GOES_ON_IN_THE_NEXT_RECORD: u8 = 0x80;
+const ITSELF: u8 = 0;
+const ITS_PARENT: u8 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredTwice {
+    pub little_endian: u32,
+    pub big_endian: u32,
+}
+
+impl StoredTwice {
+    pub fn at(bytes: &[u8], at: usize) -> Self {
+        let fields = Fields::of(bytes);
+        Self {
+            little_endian: fields.u32_at(at),
+            big_endian: fields.u32_at(at.saturating_add(4)).swap_bytes(),
+        }
+    }
+
+    pub const fn agrees(self) -> bool {
+        self.little_endian == self.big_endian
+    }
+
+    pub const fn is_said_to_be(self, value: u32) -> bool {
+        self.little_endian == value || self.big_endian == value
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DirectoryRecord<'b> {
+    bytes: &'b [u8],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredExtent {
+    pub block: u32,
+    pub length: u32,
+}
+
+impl<'b> DirectoryRecord<'b> {
+    pub const fn at_the_start_of(bytes: &'b [u8]) -> Self {
+        Self { bytes }
+    }
+
+    fn byte(&self, at: usize) -> u8 {
+        self.bytes.get(at).copied().unwrap_or(0)
+    }
+
+    pub fn length(&self) -> usize {
+        usize::from(self.byte(0))
+    }
+
+    pub fn name_length(&self) -> usize {
+        usize::from(self.byte(NAME_LENGTH_AT))
+    }
+
+    pub fn length_up_to_its_name(&self) -> usize {
+        let whole = NAME_AT.saturating_add(self.name_length());
+        whole.saturating_add(whole % 2)
+    }
+
+    pub fn name(&self) -> &'b [u8] {
+        let named = self.bytes.get(NAME_AT..).unwrap_or_default();
+        named.get(..self.name_length()).unwrap_or(named)
+    }
+
+    pub fn names_itself_or_its_parent(&self) -> bool {
+        self.name_length() == 1 && matches!(self.byte(NAME_AT), ITSELF | ITS_PARENT)
+    }
+
+    pub fn names_itself(&self) -> bool {
+        self.name_length() == 1 && self.byte(NAME_AT) == ITSELF
+    }
+
+    pub fn is_a_directory(&self) -> bool {
+        self.byte(FLAGS_AT) & DIRECTORY != 0
+    }
+
+    pub fn goes_on_in_the_next_record(&self) -> bool {
+        self.byte(FLAGS_AT) & GOES_ON_IN_THE_NEXT_RECORD != 0
+    }
+
+    pub fn is_interleaved(&self) -> bool {
+        self.byte(FILE_UNIT_AT) != 0 || self.byte(GAP_AT) != 0
+    }
+
+    pub fn blocks_read_and_skipped_in_turn(&self) -> Option<(u8, u8)> {
+        let (unit, gap) = (self.byte(FILE_UNIT_AT), self.byte(GAP_AT));
+        (unit != 0 && gap != 0).then_some((unit, gap))
+    }
+
+    pub fn extended_attribute_blocks(&self) -> u8 {
+        self.byte(EXTENDED_ATTRIBUTE_BLOCKS_AT)
+    }
+
+    pub fn extent(&self) -> StoredTwice {
+        StoredTwice::at(self.bytes, EXTENT_AT)
+    }
+
+    pub fn size(&self) -> StoredTwice {
+        StoredTwice::at(self.bytes, SIZE_AT)
+    }
+
+    pub fn as_the_reference_reads_it(&self) -> StoredExtent {
+        StoredExtent {
+            block: self
+                .extent()
+                .little_endian
+                .wrapping_add(u32::from(self.extended_attribute_blocks())),
+            length: self.size().little_endian,
+        }
+    }
+
+    pub fn fields_agree(&self) -> bool {
+        let volume_number = Fields::of(self.bytes);
+        self.bytes.len() >= NAME_AT.saturating_add(self.name_length())
+            && self.name_length() > 0
+            && self.extent().little_endian != 0
+            && self.extent().agrees()
+            && self.size().agrees()
+            && volume_number.u16_at(VOLUME_NUMBER_AT)
+                == volume_number
+                    .u16_at(VOLUME_NUMBER_AT.saturating_add(2))
+                    .swap_bytes()
+    }
+
+    pub fn length_fits(&self) -> bool {
+        self.length() >= NAME_AT.saturating_add(self.name_length())
+            && self.length() <= self.bytes.len()
+            && self.name_length() > 0
+    }
+}

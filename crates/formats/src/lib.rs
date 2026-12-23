@@ -37,6 +37,7 @@ mod in_place_sort;
 mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
+mod iso_9660;
 mod kept_window;
 mod limits;
 mod little_endian;
@@ -68,6 +69,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod strided_bytes;
 mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -105,6 +107,7 @@ pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
+pub use iso_9660::{ISO_9660_IMAGES, Iso9660Images};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
@@ -171,6 +174,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &ISO_9660_IMAGES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

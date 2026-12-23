@@ -1,0 +1,84 @@
+use std::collections::BTreeSet;
+
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::strided_bytes::Strided;
+
+const HELD_FOR_A_FILE_BYTES: u64 = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PlaceOfAFile {
+    starts_at: u64,
+    length: u64,
+    ends_at: u64,
+}
+
+pub struct FilesListed {
+    places: BTreeSet<PlaceOfAFile>,
+    room: GrowingRoom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    Now,
+    Before,
+    NotForWantOfRoom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Around {
+    AFileStartsHere,
+    NoFileStartsHere { next_starts_at: Option<u64> },
+}
+
+impl PlaceOfAFile {
+    fn of(runs: &[Strided]) -> Option<Self> {
+        Some(Self {
+            starts_at: runs.first()?.starts_at(),
+            length: runs
+                .iter()
+                .fold(0, |length, run| run.length.saturating_add(length)),
+            ends_at: runs.last()?.end(),
+        })
+    }
+}
+
+impl FilesListed {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            places: BTreeSet::new(),
+            room: memory.growing_room(),
+        }
+    }
+
+    pub fn holds(&self, runs: &[Strided]) -> bool {
+        PlaceOfAFile::of(runs).is_some_and(|place| self.places.contains(&place))
+    }
+
+    pub fn list(&mut self, runs: &[Strided]) -> Listed {
+        let Some(place) = PlaceOfAFile::of(runs) else {
+            return Listed::Before;
+        };
+        if self.places.contains(&place) {
+            return Listed::Before;
+        }
+        if !self.room.grown_by(HELD_FOR_A_FILE_BYTES) {
+            return Listed::NotForWantOfRoom;
+        }
+        self.places.insert(place);
+        Listed::Now
+    }
+
+    pub fn around(&self, at: u64) -> Around {
+        let from_there = PlaceOfAFile {
+            starts_at: at,
+            length: 0,
+            ends_at: 0,
+        };
+        match self.places.range(from_there..).next() {
+            Some(place) if place.starts_at == at => Around::AFileStartsHere,
+            next => Around::NoFileStartsHere {
+                next_starts_at: next.map(|place| place.starts_at),
+            },
+        }
+    }
+}
