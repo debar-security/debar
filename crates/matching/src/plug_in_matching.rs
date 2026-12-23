@@ -2,8 +2,8 @@ use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
     InPlaceAutomaton, LazyExpression, MatchingPass, Placement, PlugInSubsignatures,
-    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, aligned_copy,
-    automaton_in_place, compile_text, compile_text_lazily,
+    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, automaton_in_place,
+    compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -16,12 +16,13 @@ use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
 use crate::executable_layout::{LayoutState, placed_starts};
+use crate::expression_search::{
+    ExpressionSearchFailure, FirstMatchEnd, LazyExpressionCache, SharedSearch,
+    first_match_ends_sharing_one_read, search_in_place, search_in_place_from_its_end,
+    search_lazily,
+};
 use crate::logical_state::ObjectContext;
 use crate::logical_state::{CountedMatches, LogicalState};
-use crate::paged_expression_search::{
-    FirstMatchEnd, PagedSearchFailure, SharedSearch, first_match_ends_sharing_one_read,
-    search_in_place, search_in_place_from_its_end, search_lazily,
-};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
@@ -487,6 +488,14 @@ fn subject_of(
     })
 }
 
+pub(crate) fn aligned_copy(bytes: &[u8]) -> Vec<u32> {
+    let mut words = vec![0u32; bytes.len().div_ceil(4)];
+    if let Some(target) = words.as_mut_bytes().get_mut(..bytes.len()) {
+        target.copy_from_slice(bytes);
+    }
+    words
+}
+
 enum ExpressionFailure {
     Malformed,
     Input(InputError),
@@ -498,11 +507,11 @@ impl From<AutomatonMalformed> for ExpressionFailure {
     }
 }
 
-impl From<PagedSearchFailure> for ExpressionFailure {
-    fn from(failure: PagedSearchFailure) -> Self {
+impl From<ExpressionSearchFailure> for ExpressionFailure {
+    fn from(failure: ExpressionSearchFailure) -> Self {
         match failure {
-            PagedSearchFailure::Unsearchable => Self::Malformed,
-            PagedSearchFailure::Input(error) => Self::Input(error),
+            ExpressionSearchFailure::Unsearchable => Self::Malformed,
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
         }
     }
 }
@@ -887,7 +896,7 @@ fn paged_starts<'m>(
         }
         RecordedForm::Text => {
             let expression = compiled_lazily(record, work)?;
-            let mut cache = expression.create_cache();
+            let mut cache = LazyExpressionCache::of(&expression);
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,

@@ -1618,7 +1618,11 @@ fn instructions_to_report(image: &Path, options: &[&str], input: &Path, into: &P
         .arg(input)
         .arg(into.join("counted-report.jsonl")))
     .unwrap();
-    std::fs::read_to_string(&profile)
+    instructions_in(&profile)
+}
+
+fn instructions_in(profile: &Path) -> u64 {
+    std::fs::read_to_string(profile)
         .unwrap()
         .lines()
         .find_map(|line| {
@@ -2813,5 +2817,249 @@ mod object_cost {
             }
         }
         assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+}
+
+mod container_entry_cost {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use acceptance::zip_archive::{Member, zip_archive};
+    use acceptance::{
+        cabinet, compile, instruction_counter, release_binaries, run, scratch_directory,
+        seven_zip_archive, tar_archive, write_file,
+    };
+
+    use serde_json::Value;
+
+    use super::{cpio_archive, instructions_in, rar_archive};
+
+    const REQUIREMENT: &str = "Testing An Archive's Entries Against Container Signatures Never Costs More Than Twice What It Is Charged";
+    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+    const MOST_TIMES_THE_CHARGE: u64 = 2;
+    const ENTRIES: usize = 256;
+    const LONG_NAME_BYTES: usize = 4_000;
+    const OPERATORS_SIGNATURES: usize = 2_000;
+    const LEADING_TEXT: &[u8] = b"text that leads to the archives after it\n";
+    const A_FEW_SIGNATURES: &str = "\
+Test.Double:*:*:\\.(pdf|doc)\\.(exe|scr)$:*:*:*:*:*:*
+Test.Counted:*:*:parcel.{0,50}\\.(exe|scr)$:*:*:*:*:*:*
+Test.Sized:*:*:setup[0-9]{1,9}\\.msi$:1000-9000000:*:*:*:*:*
+Test.Spread:*:*:([a-m](.?)){40}.{40}z{3}\\.exe$:*:*:*:*:*:*
+Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
+";
+
+    fn operators_signatures() -> String {
+        (0..OPERATORS_SIGNATURES).fold(String::new(), |mut lines, number| {
+            writeln!(
+                lines,
+                "Test.Own{number}:*:*:order-{number}[a-z]*\\.exe$:*:*:*:*:*:*"
+            )
+            .unwrap();
+            lines
+        })
+    }
+
+    fn compiled(signatures: &str, into: &Path) -> PathBuf {
+        let databases = into.join("databases");
+        std::fs::create_dir_all(&databases).unwrap();
+        write_file(&databases.join("local.cdb"), signatures.as_bytes()).unwrap();
+        compile(&databases, into, "container-entries")
+            .unwrap()
+            .image
+    }
+
+    fn ordinary(number: usize) -> String {
+        format!("docs/file{number}.txt")
+    }
+
+    fn zip_named(entries: usize, name: fn(usize) -> String) -> Vec<u8> {
+        let members: Vec<Member> = (0..entries)
+            .map(|number| Member::stored(&name(number), b""))
+            .collect();
+        zip_archive(&members)
+    }
+
+    fn zip(entries: usize) -> Vec<u8> {
+        zip_named(entries, ordinary)
+    }
+
+    fn seven_zip_named(entries: usize, name: impl Fn(usize) -> String) -> Vec<u8> {
+        let entries = (0..entries)
+            .map(|number| seven_zip_archive::Entry::file(&name(number), b"x", 0))
+            .collect();
+        let folder = seven_zip_archive::Folder::of(seven_zip_archive::Method::Copy);
+        seven_zip_archive::seven_zip_archive(&seven_zip_archive::Archive::new(&[folder], entries))
+            .unwrap()
+            .bytes
+    }
+
+    fn long_names(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
+            format!("{number}{}", "parcel".repeat(LONG_NAME_BYTES / 6))
+        })
+    }
+
+    fn names_searched_with_few_states(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
+            format!("{number}parcel{}.exe", "x".repeat(4 * LONG_NAME_BYTES))
+        })
+    }
+
+    fn names_searched_with_most_states(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
+            let mut drawn = number + 1;
+            let mixed: String = (0..200)
+                .map(|_| {
+                    drawn = (drawn * 75 + 74) % 65_537;
+                    if drawn % 2 == 0 { 'm' } else { 'z' }
+                })
+                .collect();
+            format!("{number}{mixed}zzz.exe")
+        })
+    }
+
+    fn zip_of_nearly_matching_names(entries: usize) -> Vec<u8> {
+        zip_named(entries, |number| {
+            format!("parcel{number}{}.exe", "x".repeat(60))
+        })
+    }
+
+    fn zip_of_matching_names(entries: usize) -> Vec<u8> {
+        zip_named(entries, |number| format!("parcel{number}.exe"))
+    }
+
+    fn zips_inside_another_file(entries: usize) -> Vec<u8> {
+        let mut file = LEADING_TEXT.to_vec();
+        for number in 0..entries {
+            file.extend(zip_archive(&[Member::stored(&ordinary(number), b"")]));
+        }
+        file
+    }
+
+    fn tar(entries: usize) -> Vec<u8> {
+        let entries: Vec<_> = (0..entries)
+            .map(|number| tar_archive::Entry::file(&ordinary(number), b""))
+            .collect();
+        tar_archive::tar_archive(&entries)
+    }
+
+    fn cpio(entries: usize) -> Vec<u8> {
+        let entries: Vec<_> = (0..entries)
+            .map(|number| cpio_archive::Entry::file(&ordinary(number), b"x"))
+            .chain([cpio_archive::Entry::trailer()])
+            .collect();
+        cpio_archive::cpio_archive(cpio_archive::Variant::Newc, &entries)
+    }
+
+    fn cab(entries: usize) -> Vec<u8> {
+        let files = (0..entries)
+            .map(|number| cabinet::File::new(&ordinary(number), b"x"))
+            .collect();
+        cabinet::cabinet(&[cabinet::Folder::of(cabinet::Compression::Stored, files)]).unwrap()
+    }
+
+    fn seven_zip(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, ordinary)
+    }
+
+    fn rar(format: rar_archive::Format, entries: usize) -> Vec<u8> {
+        let entries: Vec<_> = (0..entries)
+            .map(|number| rar_archive::Entry::file(&ordinary(number), b""))
+            .collect();
+        rar_archive::rar_archive(format, &entries)
+    }
+
+    fn rar4(entries: usize) -> Vec<u8> {
+        rar(rar_archive::Format::Rar4, entries)
+    }
+
+    fn rar5(entries: usize) -> Vec<u8> {
+        rar(rar_archive::Format::Rar5, entries)
+    }
+
+    fn measured(image: &Path, content: &[u8], into: &Path) -> (u64, u64) {
+        let input = into.join("content");
+        write_file(&input, content).unwrap();
+        let profile = into.join("callgrind.out");
+        let report = run(instruction_counter("callgrind")
+            .arg(format!("--callgrind-out-file={}", profile.display()))
+            .arg(&release_binaries().unwrap().debar)
+            .arg("measure-scan")
+            .arg("--image")
+            .arg(image)
+            .arg("--every-match")
+            .arg(&input))
+        .unwrap();
+        let report: Value = serde_json::from_slice(&report).unwrap();
+        (
+            instructions_in(&profile),
+            report["work_units"].as_u64().unwrap(),
+        )
+    }
+
+    type File = (&'static str, fn(usize) -> Vec<u8>);
+
+    #[test]
+    fn testing_an_archives_entries_against_container_signatures_never_costs_more_than_twice_what_it_is_charged()
+     {
+        let by_a_few: [File; 13] = [
+            ("ZIP", zip),
+            ("TAR", tar),
+            ("cpio", cpio),
+            ("CAB", cab),
+            ("7z", seven_zip),
+            ("RAR 4", rar4),
+            ("RAR 5", rar5),
+            ("ZIPs inside another file", zips_inside_another_file),
+            ("names of 4,000 bytes", long_names),
+            (
+                "names of 16,000 bytes that keep little of an expression in play",
+                names_searched_with_few_states,
+            ),
+            (
+                "names that keep most of an expression in play",
+                names_searched_with_most_states,
+            ),
+            ("names that nearly match", zip_of_nearly_matching_names),
+            ("names that match", zip_of_matching_names),
+        ];
+        let by_an_operators: [File; 2] = [
+            ("an operator's signatures", zip),
+            ("an operator's signatures, inside", zips_inside_another_file),
+        ];
+        let directory = scratch_directory("container-entry-cost").unwrap();
+        let mut past_the_charge = Vec::new();
+        for (set, signatures, files) in [
+            ("few", A_FEW_SIGNATURES.to_owned(), by_a_few.as_slice()),
+            ("own", operators_signatures(), by_an_operators.as_slice()),
+        ] {
+            let into = directory.join(set);
+            std::fs::create_dir_all(&into).unwrap();
+            let image = compiled(&signatures, &into);
+            for (described, content) in files {
+                let once = measured(&image, &content(ENTRIES), &into);
+                let twice = measured(&image, &content(2 * ENTRIES), &into);
+                let instructions = twice.0.saturating_sub(once.0);
+                let stood_for = twice
+                    .1
+                    .saturating_sub(once.1)
+                    .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR);
+                println!(
+                    "{described}: {} instructions an entry, charged {}",
+                    instructions / 256,
+                    stood_for / 256
+                );
+                if instructions > MOST_TIMES_THE_CHARGE * stood_for {
+                    past_the_charge.push(format!("{described}: {instructions} for {stood_for}"));
+                }
+            }
+        }
+        assert!(
+            past_the_charge.is_empty(),
+            "{REQUIREMENT}: {past_the_charge:?}"
+        );
     }
 }

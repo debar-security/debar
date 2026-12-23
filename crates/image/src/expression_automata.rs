@@ -1,11 +1,10 @@
-use regex_automata::dfa::{Automaton as _, StartKind, dense};
+use regex_automata::dfa::{StartKind, dense};
 use regex_automata::nfa::thompson::{self, NFA, WhichCaptures};
 use regex_automata::util::syntax;
-use regex_automata::{Input, MatchKind, hybrid, meta};
-use regex_syntax::hir::Hir;
-use zerocopy::IntoBytes;
+use regex_automata::{MatchKind, hybrid, meta};
+use regex_syntax::hir::{Hir, HirKind, Repetition};
 
-use crate::container_signatures::EntryNameExpression;
+use crate::expression_text::expression_text;
 
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
@@ -80,7 +79,7 @@ pub fn build(hir: &Hir) -> Result<BuiltExpression, ExpressionNotCompiled> {
         _ => CompiledExpression::FromText,
     };
     Ok(BuiltExpression {
-        text: hir.to_string(),
+        text: expression_text(hir),
         compiled,
     })
 }
@@ -106,19 +105,32 @@ pub type LazyExpression = hybrid::regex::Regex;
 pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalformed> {
     hybrid::regex::Builder::new()
         .syntax(syntax::Config::new().unicode(false).utf8(false))
-        .thompson(
-            thompson::Config::new()
-                .utf8(false)
-                .which_captures(WhichCaptures::None)
-                .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION)),
-        )
-        .dfa(
-            hybrid::dfa::Config::new()
-                .match_kind(MatchKind::LeftmostFirst)
-                .byte_classes(true)
-                .minimum_cache_clear_count(None)
-                .skip_cache_capacity_check(true),
-        )
+        .thompson(lazily_compiled())
+        .dfa(lazily_built())
+        .build(text)
+        .map_err(|_| AutomatonMalformed)
+}
+
+fn lazily_compiled() -> thompson::Config {
+    thompson::Config::new()
+        .utf8(false)
+        .which_captures(WhichCaptures::None)
+        .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION))
+}
+
+fn lazily_built() -> hybrid::dfa::Config {
+    hybrid::dfa::Config::new()
+        .match_kind(MatchKind::LeftmostFirst)
+        .byte_classes(true)
+        .minimum_cache_clear_count(None)
+        .skip_cache_capacity_check(true)
+}
+
+pub fn compile_text_for_one_search(text: &str) -> Result<hybrid::dfa::DFA, AutomatonMalformed> {
+    hybrid::dfa::Builder::new()
+        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .thompson(lazily_compiled())
+        .configure(lazily_built())
         .build(text)
         .map_err(|_| AutomatonMalformed)
 }
@@ -131,47 +143,6 @@ pub fn automaton_in_place(bytes: &[u8]) -> Result<InPlaceAutomaton<'_>, Automato
         .map_err(|_| AutomatonMalformed)
 }
 
-#[must_use]
-pub fn aligned_copy(bytes: &[u8]) -> Vec<u32> {
-    let mut words = vec![0u32; bytes.len().div_ceil(4)];
-    if let Some(target) = words.as_mut_bytes().get_mut(..bytes.len()) {
-        target.copy_from_slice(bytes);
-    }
-    words
-}
-
-pub enum EntryNameSearch<'m> {
-    InImage(InPlaceAutomaton<'m>),
-    Realigned(dense::DFA<Vec<u32>>),
-    FromText(meta::Regex),
-}
-
-impl<'m> EntryNameSearch<'m> {
-    pub(crate) fn of(expression: EntryNameExpression<'m>) -> Result<Self, AutomatonMalformed> {
-        match expression {
-            EntryNameExpression::Text(text) => compile_text(text).map(Self::FromText),
-            EntryNameExpression::Automaton(bytes) => {
-                automaton_in_place(bytes).map(Self::InImage).or_else(|_| {
-                    automaton_in_place(aligned_copy(bytes).as_bytes())
-                        .map(|automaton| Self::Realigned(automaton.to_owned()))
-                })
-            }
-        }
-    }
-
-    pub fn finds_a_match_in(&self, name: &[u8]) -> Result<bool, AutomatonMalformed> {
-        let name = Input::new(name).earliest(true);
-        let found = match self {
-            Self::InImage(automaton) => automaton.try_search_fwd(&name),
-            Self::Realigned(automaton) => automaton.try_search_fwd(&name),
-            Self::FromText(regex) => return Ok(regex.is_match(name)),
-        };
-        found
-            .map(|found| found.is_some())
-            .map_err(|_| AutomatonMalformed)
-    }
-}
-
 pub struct BuiltSearch {
     pub text: String,
     pub automaton: Option<Vec<u8>>,
@@ -180,7 +151,60 @@ pub struct BuiltSearch {
 pub fn build_search(hir: &Hir) -> Result<BuiltSearch, ExpressionNotCompiled> {
     let nfa = nfa_of(hir, false)?;
     Ok(BuiltSearch {
-        text: hir.to_string(),
+        text: expression_text(hir),
         automaton: dense_automaton(&nfa, false),
     })
+}
+
+pub struct BuiltNameSearch {
+    pub text: String,
+    pub states: usize,
+    pub automaton: BuiltNameAutomaton,
+}
+
+pub enum BuiltNameAutomaton {
+    MatchesTheSame(Vec<u8>),
+    MatchesMore(Vec<u8>),
+    TooLarge,
+}
+
+pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotCompiled> {
+    let nfa = nfa_of(hir, false)?;
+    let automaton = match dense_automaton(&nfa, false) {
+        Some(same) => BuiltNameAutomaton::MatchesTheSame(same),
+        None => dense_automaton(&nfa_of(&with_repeats_unbounded(hir), false)?, false).map_or(
+            BuiltNameAutomaton::TooLarge,
+            BuiltNameAutomaton::MatchesMore,
+        ),
+    };
+    Ok(BuiltNameSearch {
+        text: expression_text(hir),
+        states: nfa.states().len(),
+        automaton,
+    })
+}
+
+fn with_repeats_unbounded(hir: &Hir) -> Hir {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => hir.clone(),
+        HirKind::Capture(capture) => with_repeats_unbounded(&capture.sub),
+        HirKind::Concat(parts) => Hir::concat(parts.iter().map(with_repeats_unbounded).collect()),
+        HirKind::Alternation(choices) => {
+            Hir::alternation(choices.iter().map(with_repeats_unbounded).collect())
+        }
+        HirKind::Repetition(repetition) => {
+            let is_counted = repetition.min > 1 || repetition.max.is_some_and(|most| most > 1);
+            let (min, max) = if is_counted {
+                (repetition.min.min(1), None)
+            } else {
+                (repetition.min, repetition.max)
+            };
+            Hir::repetition(Repetition {
+                min,
+                max,
+                greedy: repetition.greedy,
+                sub: Box::new(with_repeats_unbounded(&repetition.sub)),
+            })
+        }
+    }
 }

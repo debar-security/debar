@@ -1,10 +1,8 @@
-use std::sync::OnceLock;
-
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::expression_automata::{
-    AUTOMATON_ALIGNMENT, AutomatonMalformed, EntryNameSearch, ExpressionNotCompiled, build_search,
+    AUTOMATON_ALIGNMENT, BuiltNameAutomaton, ExpressionNotCompiled, build_name_search,
 };
 use crate::model::{KindCondition, SizeCondition};
 use crate::names::NameId;
@@ -21,6 +19,7 @@ const ENCRYPTED_NO: u8 = 1;
 const ENCRYPTED_YES: u8 = 2;
 const HAS_ENTRY_NAME: u8 = 1;
 const ENTRY_NAME_IN_IMAGE: u8 = 2;
+const ENTRY_NAME_WIDER_IN_IMAGE: u8 = 4;
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy)]
 #[repr(C)]
@@ -43,6 +42,7 @@ struct ContainerEntry {
     position: SizeEntry,
     text_start: U32,
     text_length: U32,
+    states: U32,
     automaton_start: U32,
     automaton_length: U32,
 }
@@ -120,16 +120,27 @@ pub fn build(
     let mut automata: Vec<u8> = Vec::new();
     for signature in signatures_in_test_order {
         let mut flags = 0;
-        let (mut text_start, mut text_length, mut automaton_start, mut automaton_length) =
-            (0, 0, 0, 0);
+        let (mut text_start, mut text_length, mut states) = (0, 0, 0);
+        let (mut automaton_start, mut automaton_length) = (0, 0);
         if let Some(entry_name) = &signature.entry_name {
             flags |= HAS_ENTRY_NAME;
-            let built = build_search(entry_name).map_err(ContainerSignaturesNotBuilt::EntryName)?;
+            let built =
+                build_name_search(entry_name).map_err(ContainerSignaturesNotBuilt::EntryName)?;
             text_start = text.len();
             text_length = built.text.len();
             text.extend_from_slice(built.text.as_bytes());
-            if let Some(automaton) = built.automaton {
-                flags |= ENTRY_NAME_IN_IMAGE;
+            states = built.states;
+            let in_image = match built.automaton {
+                BuiltNameAutomaton::MatchesTheSame(automaton) => {
+                    Some((ENTRY_NAME_IN_IMAGE, automaton))
+                }
+                BuiltNameAutomaton::MatchesMore(automaton) => {
+                    Some((ENTRY_NAME_WIDER_IN_IMAGE, automaton))
+                }
+                BuiltNameAutomaton::TooLarge => None,
+            };
+            if let Some((held_as, automaton)) = in_image {
+                flags |= held_as;
                 while !automata.len().is_multiple_of(AUTOMATON_ALIGNMENT) {
                     automata.push(0);
                 }
@@ -156,6 +167,7 @@ pub fn build(
             position: size_entry(signature.position),
             text_start: u32_of(text_start)?,
             text_length: u32_of(text_length)?,
+            states: u32_of(states)?,
             automaton_start: u32_of(automaton_start)?,
             automaton_length: u32_of(automaton_length)?,
         });
@@ -185,53 +197,36 @@ pub fn build(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerSignaturesMalformed;
 
-#[derive(Clone, Copy)]
-pub(crate) enum EntryNameExpression<'m> {
-    Automaton(&'m [u8]),
-    Text(&'m str),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryNameExpression<'m> {
+    pub states: u32,
+    pub automaton: EntryNameAutomaton<'m>,
+    text: &'m [u8],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryNameId(usize);
+pub enum EntryNameAutomaton<'m> {
+    MatchesTheSame(&'m [u8]),
+    MatchesMore(&'m [u8]),
+    TooLarge,
+}
+
+impl<'m> EntryNameExpression<'m> {
+    pub fn text(&self) -> Result<&'m str, ContainerSignaturesMalformed> {
+        std::str::from_utf8(self.text).map_err(|_| ContainerSignaturesMalformed)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContainerSignatureRecord {
+pub struct ContainerSignatureRecord<'m> {
     pub name: NameId,
     pub container: KindCondition,
     pub container_size: SizeCondition,
-    pub entry_name: Option<EntryNameId>,
+    pub entry_name: Option<EntryNameExpression<'m>>,
     pub compressed_size: SizeCondition,
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
-}
-
-type HeldSearch<'m> = Result<Box<EntryNameSearch<'m>>, AutomatonMalformed>;
-
-#[derive(Default)]
-pub(crate) struct EntryNameSearches<'m>(Vec<OnceLock<HeldSearch<'m>>>);
-
-impl<'m> EntryNameSearches<'m> {
-    pub(crate) fn of(
-        &self,
-        id: EntryNameId,
-        signatures: &ContainerSignatures<'m>,
-    ) -> Result<&EntryNameSearch<'m>, AutomatonMalformed> {
-        self.0
-            .get(id.0)
-            .ok_or(AutomatonMalformed)?
-            .get_or_init(|| {
-                signatures
-                    .entry_name(id)
-                    .ok()
-                    .flatten()
-                    .ok_or(AutomatonMalformed)
-                    .and_then(EntryNameSearch::of)
-                    .map(Box::new)
-            })
-            .as_deref()
-            .map_err(|malformed| *malformed)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -268,55 +263,39 @@ impl<'m> ContainerSignatures<'m> {
         self.entries.len()
     }
 
-    pub(crate) fn no_entry_names_searched_yet(&self) -> EntryNameSearches<'m> {
-        EntryNameSearches(self.entries.iter().map(|_| OnceLock::new()).collect())
-    }
-
-    pub(crate) fn checked(self) -> Result<Self, ContainerSignaturesMalformed> {
-        for (place, entry) in self.entries.iter().enumerate() {
-            record_of(entry, place).ok_or(ContainerSignaturesMalformed)?;
-            self.entry_name(EntryNameId(place))?;
-        }
-        Ok(self)
-    }
-
-    pub fn testing_in_order(
+    pub fn in_test_order(
         &self,
-        container: ObjectKind,
-    ) -> impl Iterator<Item = Result<ContainerSignatureRecord, ContainerSignaturesMalformed>> + '_
+    ) -> impl Iterator<Item = Result<ContainerSignatureRecord<'m>, ContainerSignaturesMalformed>> + 'm
     {
+        let text = self.text;
+        let automata = self.automata;
         self.entries
             .iter()
-            .enumerate()
-            .filter(move |(_, entry)| {
-                let tested_in = entry.container.get();
-                tested_in == ANY_KIND || tested_in == container.code()
-            })
-            .map(|(place, entry)| record_of(entry, place).ok_or(ContainerSignaturesMalformed))
-    }
-
-    pub(crate) fn entry_name(
-        &self,
-        id: EntryNameId,
-    ) -> Result<Option<EntryNameExpression<'m>>, ContainerSignaturesMalformed> {
-        let entry = self.entries.get(id.0).ok_or(ContainerSignaturesMalformed)?;
-        if entry.flags & HAS_ENTRY_NAME == 0 {
-            return Ok(None);
-        }
-        if entry.flags & ENTRY_NAME_IN_IMAGE == 0 {
-            region(self.text, entry.text_start, entry.text_length)
-                .and_then(|text| std::str::from_utf8(text).ok())
-                .map(EntryNameExpression::Text)
-        } else {
-            region(self.automata, entry.automaton_start, entry.automaton_length)
-                .map(EntryNameExpression::Automaton)
-        }
-        .map(Some)
-        .ok_or(ContainerSignaturesMalformed)
+            .map(move |entry| record_of(entry, text, automata).ok_or(ContainerSignaturesMalformed))
     }
 }
 
-fn record_of(entry: &ContainerEntry, place: usize) -> Option<ContainerSignatureRecord> {
+fn record_of<'m>(
+    entry: &ContainerEntry,
+    text: &'m [u8],
+    automata: &'m [u8],
+) -> Option<ContainerSignatureRecord<'m>> {
+    let held_automaton = || region(automata, entry.automaton_start, entry.automaton_length);
+    let entry_name = if entry.flags & HAS_ENTRY_NAME == 0 {
+        None
+    } else {
+        Some(EntryNameExpression {
+            text: region(text, entry.text_start, entry.text_length)?,
+            states: entry.states.get(),
+            automaton: if entry.flags & ENTRY_NAME_IN_IMAGE != 0 {
+                EntryNameAutomaton::MatchesTheSame(held_automaton()?)
+            } else if entry.flags & ENTRY_NAME_WIDER_IN_IMAGE != 0 {
+                EntryNameAutomaton::MatchesMore(held_automaton()?)
+            } else {
+                EntryNameAutomaton::TooLarge
+            },
+        })
+    };
     let container = match entry.container.get() {
         ANY_KIND => KindCondition::AnyKind,
         code => KindCondition::Kind(ObjectKind::from_code(code)?),
@@ -325,7 +304,7 @@ fn record_of(entry: &ContainerEntry, place: usize) -> Option<ContainerSignatureR
         name: NameId(entry.name.get()),
         container,
         container_size: size_condition(&entry.container_size)?,
-        entry_name: (entry.flags & HAS_ENTRY_NAME != 0).then_some(EntryNameId(place)),
+        entry_name,
         compressed_size: size_condition(&entry.compressed_size)?,
         real_size: size_condition(&entry.real_size)?,
         encrypted: match entry.encrypted {

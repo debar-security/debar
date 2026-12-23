@@ -39,7 +39,8 @@
         "MIME parts and transfer encodings",
         "Mailboxes",
         "uuencoded blocks",
-        "Bounced messages"
+        "Bounced messages",
+        "Links checked against the monitored and allowed addresses the databases list"
       ],
       "gaps": [
         "Every part of every message proven to be scanned or named"
