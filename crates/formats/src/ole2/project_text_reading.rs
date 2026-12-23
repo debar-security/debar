@@ -110,13 +110,12 @@ impl<'o> ProjectSources<'o> {
             };
         }
         let text = match beside_it.of(source)? {
-            StreamsOfAModule::GivenBefore => None,
+            StreamsOfAModule::GivenBefore => return Ok(()),
+            StreamsOfAModule::Every(chains) => {
+                return self.every_one(record, source, &chains, beside_it);
+            }
             StreamsOfAModule::FirstThatConverts(chains) => {
                 self.first_that_converts(record, source, &chains)?
-            }
-            StreamsOfAModule::Every(chains) => {
-                self.every_one(record, source, &chains, beside_it)?;
-                None
             }
         };
         let bytes = u64::try_from(key.0.capacity()).unwrap_or(u64::MAX);
