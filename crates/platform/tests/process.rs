@@ -295,7 +295,18 @@ fn processes_started_by(parent: u32) -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn still_runs(process: &Path) -> bool {
-    std::fs::read(process.join("cmdline")).is_ok_and(|command| !command.is_empty())
+    match std::fs::read(process.join("cmdline")) {
+        Ok(command) => !command.is_empty(),
+        Err(error) => {
+            assert!(
+                error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH),
+                "cannot tell whether {} still runs: {error}",
+                process.display()
+            );
+            false
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
