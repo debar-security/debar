@@ -898,9 +898,7 @@ fn most_automata(sections: &[SectionExtent]) -> usize {
         .iter()
         .filter_map(|section| {
             let automata_per_item = match section.kind {
-                SectionKind::PlugInSubsignatures | SectionKind::UrlRules => {
-                    AUTOMATA_PER_EXPRESSION
-                },
+                SectionKind::PlugInSubsignatures | SectionKind::UrlRules => AUTOMATA_PER_EXPRESSION,
                 SectionKind::ContainerSignatures => AUTOMATA_PER_ENTRY_NAME,
                 _ => return None,
             };

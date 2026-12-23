@@ -35,6 +35,11 @@ impl MeasuredCache {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn times_cleared(&self) -> usize {
+        self.cache.clear_count()
+    }
+
     pub(crate) fn start(
         &mut self,
         automaton: &DFA,

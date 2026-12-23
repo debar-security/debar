@@ -19,10 +19,10 @@ use debar_image::{
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
     ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, IconLikeness,
-    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, ObjectDigests, PatternDetection,
-    PatternRequest, PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork,
-    SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
-    executable_section_detections, executable_section_digest_need,
+    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
+    ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };

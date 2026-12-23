@@ -751,4 +751,31 @@ mod tests {
             assert_eq!(paged_after_two_passes, held, "{length} bytes");
         }
     }
+
+    #[test]
+    fn the_first_and_last_wanted_byte_are_where_they_are_whatever_the_pages() {
+        let object = b"x..x....x..........";
+        let held = object.as_slice();
+        let wanted = crate::wanted_bytes::WantedBytes::in_the_set(&debar_image::ByteSet::of(*b"x"));
+        for page_length in 1..=held.len() {
+            for from in 0..=held.len() {
+                for to in from..=held.len() {
+                    let mut pages = ObjectPages::new(&held, page_length, 2);
+                    let mut through_pages = pages.subject(0, u64::MAX);
+                    let mut whole = held;
+                    assert_eq!(
+                        (
+                            through_pages.first_between(from, to, wanted),
+                            through_pages.last_between(from, to, wanted)
+                        ),
+                        (
+                            whole.first_between(from, to, wanted),
+                            whole.last_between(from, to, wanted)
+                        ),
+                        "{from}..{to}, pages of {page_length}"
+                    );
+                }
+            }
+        }
+    }
 }
