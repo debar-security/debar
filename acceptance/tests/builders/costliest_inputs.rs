@@ -25,6 +25,7 @@ use std::io::Write as _;
 use acceptance::bzip2_files::bzip2_file_in_blocks_of;
 use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_frame_in_blocks_of};
+use acceptance::quantum_compression::{QUANTUM_WINDOW_BITS, QuantumMatches};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder as SevenZipFolder, Method, seven_zip_archive,
 };
@@ -63,6 +64,7 @@ const LZX_VERBATIM_BLOCKS: usize = 300;
 const LZX_UNCOMPRESSED_BLOCKS: usize = 1500;
 const RAR_BLOCKS: usize = 1000;
 const RAR15_LITERALS: usize = 64 * 1024;
+const QUANTUM_LITERALS: usize = 200_000;
 const RAR15_VERSION: u8 = 15;
 const RAR20_VERSION: u8 = 20;
 const RAR3_VERSION: u8 = 29;
@@ -220,6 +222,11 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "cabinet",
         input: "LZX one-byte uncompressed blocks",
         build: || cabinet_of_one_byte_lzx_blocks(LzxBlocks::Uncompressed, LZX_UNCOMPRESSED_BLOCKS),
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "Quantum literals",
+        build: cabinet_of_quantum_literals,
     },
     CostlyInput {
         format: "RAR",
@@ -740,6 +747,15 @@ fn cabinet_of_one_byte_lzx_blocks(blocks: LzxBlocks, count: usize) -> Vec<u8> {
     .unwrap()
 }
 
+fn cabinet_of_quantum_literals() -> Vec<u8> {
+    let compression = Compression::quantum(*QUANTUM_WINDOW_BITS.start(), QuantumMatches::None);
+    cabinet(&[Folder::of(
+        compression,
+        vec![File::new("literals", &scattered_bytes(QUANTUM_LITERALS))],
+    )])
+    .unwrap()
+}
+
 fn rar5_of_empty_blocks_with_tables() -> Vec<u8> {
     let mut blocks: Vec<Block> = (0..RAR_BLOCKS)
         .map(|_| {
@@ -781,10 +797,14 @@ fn seven_zip_of_one_byte_folders(method: Method) -> Vec<u8> {
         .bytes
 }
 
-fn rar15_of_literals() -> Vec<u8> {
-    let contents: Vec<u8> = (0..RAR15_LITERALS)
+fn scattered_bytes(count: usize) -> Vec<u8> {
+    (0..count)
         .map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 13 & 0xff).unwrap())
-        .collect();
+        .collect()
+}
+
+fn rar15_of_literals() -> Vec<u8> {
+    let contents = scattered_bytes(RAR15_LITERALS);
     let packed = rar15_compression::Writer::new().entry(&rar15_compression::literals(&contents));
     rar_archive(
         Format::Rar4,
