@@ -694,7 +694,8 @@ fn an_executable_its_signature_trusts_is_not_read_again_as_a_message() {
         of_the_trusted
             .iter()
             .all(|object| object["sha256"] != *part),
-        "{of_the_trusted:?}"
+        "its message was read among its {} objects",
+        of_the_trusted.len()
     );
 }
 
