@@ -277,12 +277,12 @@
       "have": [
         "Release workflow with attestation",
         "cargo xtask release-check",
-        "Every release archive built twice and the same, byte for byte"
+        "Every release archive built twice and the same, byte for byte",
+        "cargo-vet audit set, checked on every change"
       ],
       "gaps": [
         "Deep security review of every piece",
-        "Full audit incl. ring's C/assembly",
-        "cargo-vet audit set"
+        "Full audit incl. ring's C/assembly"
       ]
     },
     {
