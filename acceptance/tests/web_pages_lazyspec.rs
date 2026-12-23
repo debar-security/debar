@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
