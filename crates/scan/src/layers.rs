@@ -6,6 +6,7 @@ use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
@@ -49,6 +50,12 @@ impl Arrival {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    NothingYet,
+    SomethingLeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnBytesPass {
     NotRun,
     Finished,
@@ -76,6 +83,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -130,6 +139,8 @@ impl<'o> Layer<'o> {
             objects_its_search_found: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            account: None,
+            naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }

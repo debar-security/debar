@@ -1,5 +1,6 @@
 mod biff_names;
 mod biff_records;
+mod bytes_in_use;
 mod codepages;
 mod compressed_container;
 mod directory;
@@ -31,8 +32,11 @@ mod zlib_stream;
 
 use debar_image::ObjectKind;
 
+use debar_platform::input::InputError;
+
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
-use crate::module::{FormatModule, ModuleError, PartSource, Stage};
+use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::ole2::streams::DocumentStreams;
 
@@ -51,11 +55,26 @@ impl FormatModule for Ole2Documents {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(DocumentStreams::new(object, context)))
+    }
+}
+
+impl StatesBytesInUse for Ole2Documents {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, accounts, each)
     }
 }

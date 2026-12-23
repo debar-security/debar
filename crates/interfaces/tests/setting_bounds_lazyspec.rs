@@ -24,8 +24,8 @@ use std::time::Duration;
 use debar::for_the_crates_own_tests::{ComparisonReportError, write_comparison_report};
 use debar::{EffectiveSettings, GivenSettings};
 use debar_formats::{
-    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
-    executable_icons,
+    AccountsForItself, Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage, executable_icons,
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
@@ -408,6 +408,12 @@ impl FormatModule for FactsBeyondOnePerByte {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -8700,11 +8706,16 @@ fn a_scan_at_the_default_limits_keeps_nested_files_decoding_past_the_scan_size_t
 }
 
 const REGENERATED_STREAM_BYTES: usize = 5000;
+const OLE2_MINI_STREAM_CUTOFF_AT: usize = 56;
+const OLE2_MINI_STREAM_CUTOFF_OF_THE_FORMAT: u32 = 4096;
 
 fn ole2_document_with_a_stream_ending(mark: &[u8]) -> Vec<u8> {
     let mut contents = vec![b' '; REGENERATED_STREAM_BYTES - mark.len()];
     contents.extend_from_slice(mark);
-    ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)])
+    let mut document = ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)]);
+    document[OLE2_MINI_STREAM_CUTOFF_AT..][..4]
+        .copy_from_slice(&OLE2_MINI_STREAM_CUTOFF_OF_THE_FORMAT.to_le_bytes());
+    document
 }
 
 fn scanned_reading_within(image: &Image, document: &[u8], given: &[(&str, &str)]) -> ScanReport {

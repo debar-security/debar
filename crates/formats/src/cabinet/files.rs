@@ -122,7 +122,7 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
             };
             match walking.next_step(&self.cabinet, context)? {
                 Step::Output(output) => {
-                    self.awaiting_the_file = matches!(output, ModuleOutput::Part(_));
+                    self.awaiting_the_file = output.hands_a_part_on();
                     return Ok(Some(output));
                 }
                 Step::NothingToHandOn => {}
