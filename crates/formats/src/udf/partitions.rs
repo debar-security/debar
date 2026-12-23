@@ -124,6 +124,31 @@ impl Partitions {
                 .is_some_and(|partition| matches!(partition.mapping, Mapping::ByAVirtualTable(_)))
     }
 
+    pub fn a_table_says_where_it_lies(
+        &self,
+        place: Place,
+        volume: &Volume,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        match self
+            .in_order
+            .as_slice()
+            .get(usize::from(place.partition))
+            .map(|partition| &partition.mapping)
+        {
+            Some(Mapping::ByAVirtualTable(table)) => Ok(table
+                .lies_at(u64::from(place.block), volume, object)?
+                .is_some()),
+            Some(
+                Mapping::InOrder
+                | Mapping::WithSparedPackets(_)
+                | Mapping::InAMetadataFile(_)
+                | Mapping::Unreadable,
+            )
+            | None => Ok(false),
+        }
+    }
+
     pub fn place(
         &self,
         partition: u16,

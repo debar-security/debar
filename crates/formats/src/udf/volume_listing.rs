@@ -277,16 +277,39 @@ impl UdfListing {
         if there == ReadHere::Whole {
             return Ok(Some(stored));
         }
-        self.left.something_was_damaged |= wanted.missing == Missing::Damage;
+        self.left.something_was_damaged |= match wanted.missing {
+            Missing::Damage => true,
+            Missing::Expected => {
+                read.partitions
+                    .a_table_says_where_it_lies(wanted.at.place, &self.volume, object)?
+            }
+            Missing::TheEnd => false,
+        };
         Ok(None)
     }
 
-    fn note_what_stands_instead(&mut self, wanted: EntryToRead, stored: &[u8], tag: Tag) {
+    fn note_what_stands_instead(
+        &mut self,
+        wanted: EntryToRead,
+        stored: &[u8],
+        read: &VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let tag = Tag::of(stored);
+        let is_a_damaged_tag = tag.standing == Standing::NoTag && !is_unrecorded(stored);
         self.left.something_was_damaged |= match wanted.missing {
             Missing::Damage => true,
-            Missing::Expected => false,
-            Missing::TheEnd => tag.standing == Standing::NoTag && !is_unrecorded(stored),
+            Missing::Expected => {
+                (is_a_damaged_tag && tag.location == wanted.at.place.block)
+                    || read.partitions.a_table_says_where_it_lies(
+                        wanted.at.place,
+                        &self.volume,
+                        object,
+                    )?
+            }
+            Missing::TheEnd => is_a_damaged_tag,
         };
+        Ok(())
     }
 
     fn read_a_file_set(
@@ -300,8 +323,7 @@ impl UdfListing {
         };
         let tag = Tag::of(&stored);
         if tag.identifier != FILE_SET {
-            self.note_what_stands_instead(wanted, &stored, tag);
-            return Ok(());
+            return self.note_what_stands_instead(wanted, &stored, read, object);
         }
         self.left.something_was_damaged |=
             !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
@@ -341,9 +363,6 @@ impl UdfListing {
         };
         let tag = Tag::of(&stored);
         if let Some(entry) = FileEntry::of(tag.identifier, &stored) {
-            if tag.standing == Standing::NoTag && wanted.missing != Missing::Damage {
-                return Ok(());
-            }
             self.left.something_was_damaged |=
                 !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
             self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
@@ -356,8 +375,7 @@ impl UdfListing {
                 Missing::Damage,
             );
         } else {
-            self.note_what_stands_instead(wanted, &stored, tag);
-            return Ok(());
+            return self.note_what_stands_instead(wanted, &stored, read, object);
         }
         if let Some(next) = wanted.after_a_block(read.partitions.block_bytes()) {
             self.left.for_want_of_room |= !read.entries.pushed(next);

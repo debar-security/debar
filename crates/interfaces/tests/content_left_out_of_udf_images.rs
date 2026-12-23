@@ -328,6 +328,7 @@ fn damage_to_one_byte_loses_no_file_silently(partition: PartitionKind, change: f
         }),
         UdfNode::File(UdfFile {
             form: Form::Embedded,
+            characteristics: DELETED,
             ..UdfFile::new("fourth", &planted[3])
         }),
         UdfNode::File(UdfFile {
