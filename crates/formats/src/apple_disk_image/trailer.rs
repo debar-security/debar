@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::big_endian::{big_endian_u32, big_endian_u64};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -76,20 +77,4 @@ pub fn crc32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let is_a_crc32 = big_endian_u32(bytes, at) == CRC32
         && big_endian_u32(bytes, at.saturating_add(4)) == BITS_OF_A_CRC32;
     is_a_crc32.then(|| big_endian_u32(bytes, at.saturating_add(8)))
-}
-
-pub fn big_endian_u32(bytes: &[u8], at: usize) -> u32 {
-    let mut field = [0u8; 4];
-    if let Some(found) = at.checked_add(4).and_then(|end| bytes.get(at..end)) {
-        field.copy_from_slice(found);
-    }
-    u32::from_be_bytes(field)
-}
-
-pub fn big_endian_u64(bytes: &[u8], at: usize) -> u64 {
-    let mut field = [0u8; 8];
-    if let Some(found) = at.checked_add(8).and_then(|end| bytes.get(at..end)) {
-        field.copy_from_slice(found);
-    }
-    u64::from_be_bytes(field)
 }

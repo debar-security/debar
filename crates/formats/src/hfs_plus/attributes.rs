@@ -1,0 +1,247 @@
+use debar_platform::input::{InputError, ObjectBytes as _};
+use sha2::{Digest as _, Sha256};
+
+use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
+use crate::hfs_plus::compression_header::ATTRIBUTE_NAME;
+use crate::hfs_plus::forks::{Forks, KindOfFork};
+use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
+use crate::hfs_plus::volume::{Fork, Volume, extents_at};
+use crate::module::ObjectWindow;
+use crate::object::Object;
+
+const THE_ATTRIBUTES_FILE: u32 = 8;
+const NUMBER_AT: usize = 4;
+const FIRST_BLOCK_AT: usize = 8;
+const UNITS_AT: usize = 12;
+const NAME_AT: usize = 14;
+const HELD_IN_THE_RECORD: u32 = 0x10;
+const HELD_IN_A_FORK: u32 = 0x20;
+const FURTHER_EXTENTS: u32 = 0x30;
+const SIZE_IN_THE_BODY_AT: usize = 12;
+const VALUE_IN_THE_BODY_AT: usize = 16;
+const FORK_IN_THE_BODY_AT: usize = 8;
+const FORK_BYTES: usize = 80;
+const EXTENT_RECORD_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy)]
+struct CompressionFound {
+    number: u32,
+    value: ObjectWindow,
+    is_of_a_file: bool,
+}
+
+pub struct Attributes<'o> {
+    file: Option<Object<'o>>,
+    compressions: ChargedList<CompressionFound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attribute {
+    InTheRecord(ObjectWindow),
+    InAFork {
+        number: u32,
+        fork: Fork,
+        name: [u8; 32],
+    },
+}
+
+enum Held<'n> {
+    Within {
+        at: usize,
+        length: usize,
+        is_a_compression: bool,
+    },
+    InAFork {
+        fork: Fork,
+        name: &'n [u8],
+    },
+    InFurtherExtents {
+        body: usize,
+        name: &'n [u8],
+    },
+    Nowhere,
+}
+
+impl<'o> Attributes<'o> {
+    pub fn read(
+        object: &Object<'o>,
+        volume: &Volume,
+        forks: &mut Forks<'o>,
+        memory: &BoundedMemory,
+    ) -> Result<(Self, LeavesRead), InputError> {
+        let mut attributes = Self {
+            file: None,
+            compressions: ChargedList::within(memory),
+        };
+        if volume.attributes.length == 0 {
+            return Ok((attributes, LeavesRead::ToTheEnd));
+        }
+        let found = forks.fork(&volume.attributes, THE_ATTRIBUTES_FILE, KindOfFork::Data)?;
+        let file = found.bytes.into_an_object();
+        let Some(tree) = Tree::of(file.clone())? else {
+            return Ok((attributes, LeavesRead::Damaged));
+        };
+        let mut leaves = tree.leaves();
+        let mut has_room = true;
+        while let Some(place) = leaves.next()? {
+            let bytes = leaves
+                .node
+                .get(place.at..place.ends_at)
+                .unwrap_or_default();
+            let number = big_endian_u32(bytes, NUMBER_AT);
+            match record_in(bytes) {
+                Held::Within {
+                    at,
+                    length,
+                    is_a_compression: true,
+                } => {
+                    let value = leaves.window_of(place.at.saturating_add(at), length);
+                    has_room &= attributes
+                        .compressions
+                        .pushed(CompressionFound {
+                            number,
+                            value,
+                            is_of_a_file: false,
+                        });
+                }
+                Held::InFurtherExtents { body, name } => {
+                    has_room &= forks.an_attribute_goes_on_in(
+                        number,
+                        digest_of_a_name(object, name)?,
+                        big_endian_u32(bytes, FIRST_BLOCK_AT),
+                        extents_at(bytes, body.saturating_add(FORK_IN_THE_BODY_AT)),
+                    );
+                }
+                Held::Nowhere => leaves.a_record_is_damaged(),
+                Held::Within { .. } | Held::InAFork { .. } => {}
+            }
+            if !has_room {
+                break;
+            }
+        }
+        forks.every_further_extent_was_read();
+        attributes.compressions.sort_by_key(|found| found.number);
+        attributes.file = Some(file);
+        let read = if has_room {
+            leaves.were_read()
+        } else {
+            LeavesRead::NoRoom
+        };
+        Ok((attributes, read))
+    }
+
+    pub fn every_compression_is_of_a_file(&self) -> bool {
+        self.compressions
+            .as_slice()
+            .iter()
+            .all(|found| found.is_of_a_file)
+    }
+
+    pub fn compression_of(&mut self, number: u32) -> Option<Object<'o>> {
+        let compressions = self.compressions.as_slice();
+        let first = compressions.partition_point(|found| found.number < number);
+        let found = self
+            .compressions
+            .get_mut(first)
+            .filter(|found| found.number == number)?;
+        found.is_of_a_file = true;
+        self.file
+            .as_ref()?
+            .window(found.value.offset, found.value.length)
+    }
+
+    pub fn window(&self, value: ObjectWindow) -> Option<Object<'o>> {
+        self.file.as_ref()?.window(value.offset, value.length)
+    }
+
+    pub fn leaves(&self) -> Result<Option<Leaves<'o>>, InputError> {
+        let Some(file) = &self.file else {
+            return Ok(None);
+        };
+        Ok(Tree::of(file.clone())?.map(Tree::leaves))
+    }
+}
+
+pub fn next_attribute(
+    object: &Object<'_>,
+    leaves: &mut Leaves<'_>,
+) -> Result<Option<Attribute>, InputError> {
+    while let Some(place) = leaves.next()? {
+        let bytes = leaves
+            .node
+            .get(place.at..place.ends_at)
+            .unwrap_or_default();
+        match record_in(bytes) {
+            Held::Within {
+                at,
+                length,
+                is_a_compression: false,
+            } if length > 0 => {
+                return Ok(Some(Attribute::InTheRecord(
+                    leaves.window_of(place.at.saturating_add(at), length),
+                )));
+            }
+            Held::InAFork { fork, name } => {
+                return Ok(Some(Attribute::InAFork {
+                    number: big_endian_u32(bytes, NUMBER_AT),
+                    fork,
+                    name: digest_of_a_name(object, name)?,
+                }));
+            }
+            Held::Within { .. } | Held::InFurtherExtents { .. } | Held::Nowhere => {}
+        }
+    }
+    Ok(None)
+}
+
+fn record_in(bytes: &[u8]) -> Held<'_> {
+    let key = usize::from(big_endian_u16(bytes, 0));
+    let body = key.saturating_add(2).next_multiple_of(2);
+    let name_bytes = usize::from(big_endian_u16(bytes, UNITS_AT)).saturating_mul(2);
+    let name_ends_at = NAME_AT.saturating_add(name_bytes);
+    let Some(name) = bytes.get(NAME_AT..name_ends_at) else {
+        return Held::Nowhere;
+    };
+    if name_ends_at > body {
+        return Held::Nowhere;
+    }
+    let holds = |length: usize| body.saturating_add(length) <= bytes.len();
+    match big_endian_u32(bytes, body) {
+        HELD_IN_THE_RECORD => {
+            let size = big_endian_u32(bytes, body.saturating_add(SIZE_IN_THE_BODY_AT));
+            let length = usize::try_from(size).unwrap_or(usize::MAX);
+            if !holds(VALUE_IN_THE_BODY_AT.saturating_add(length)) {
+                return Held::Nowhere;
+            }
+            Held::Within {
+                at: body.saturating_add(VALUE_IN_THE_BODY_AT),
+                length,
+                is_a_compression: name == ATTRIBUTE_NAME,
+            }
+        }
+        HELD_IN_A_FORK
+            if holds(FORK_IN_THE_BODY_AT.saturating_add(FORK_BYTES)) && name != ATTRIBUTE_NAME =>
+        {
+            Held::InAFork {
+                fork: Fork::at(bytes, body.saturating_add(FORK_IN_THE_BODY_AT)),
+                name,
+            }
+        }
+        FURTHER_EXTENTS if holds(FORK_IN_THE_BODY_AT.saturating_add(EXTENT_RECORD_BYTES)) => {
+            Held::InFurtherExtents { body, name }
+        }
+        _ => Held::Nowhere,
+    }
+}
+
+fn digest_of_a_name(object: &Object<'_>, name: &[u8]) -> Result<[u8; 32], InputError> {
+    const UNITS_FOR_A_BLOCK_OF_A_DIGEST: u64 = 64;
+    const BYTES_OF_A_BLOCK: u64 = 64;
+    let blocks = (name.length() / BYTES_OF_A_BLOCK).saturating_add(2);
+    object
+        .work()
+        .charge_within_the_budget(blocks.saturating_mul(UNITS_FOR_A_BLOCK_OF_A_DIGEST))?;
+    Ok(Sha256::digest(name).into())
+}

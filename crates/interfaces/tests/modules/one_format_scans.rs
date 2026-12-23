@@ -1,5 +1,5 @@
 use debar_formats::{
-    APPLE_DISK_IMAGES, AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput,
     Object, PARTITIONS_OF_ANY_KIND, PartSource, Stage,
 };
 use debar_image::{
@@ -54,7 +54,12 @@ impl ObjectObserver for FirstLevel {
     }
 }
 
+pub struct OneFormat {
+    pub module: &'static dyn FormatModule,
+}
+
 struct Forgetting {
+    module: &'static dyn FormatModule,
     the_part: Option<usize>,
 }
 
@@ -65,15 +70,15 @@ struct Forgotten<'o> {
 
 impl FormatModule for Forgetting {
     fn kinds(&self) -> &[ObjectKind] {
-        APPLE_DISK_IMAGES.kinds()
+        self.module.kinds()
     }
 
     fn stage(&self) -> Stage {
-        APPLE_DISK_IMAGES.stage()
+        self.module.stage()
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        APPLE_DISK_IMAGES.accounts_for_itself()
+        self.module.accounts_for_itself()
     }
 
     fn open<'o>(
@@ -82,7 +87,7 @@ impl FormatModule for Forgetting {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
-            parts: APPLE_DISK_IMAGES.open(object, context)?,
+            parts: self.module.open(object, context)?,
             to_the_part: self.the_part,
         }))
     }
@@ -110,7 +115,7 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
     }
 }
 
-fn image_knowing_disk_images() -> Vec<u8> {
+fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -121,9 +126,9 @@ fn image_knowing_disk_images() -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    builder.add_type_magic(MagicTable::Files, 0, &MARK, ObjectKind::AppleDiskImage);
+    builder.add_type_magic(MagicTable::Files, 0, &MARK, marked);
     for kind in [
-        ObjectKind::AppleDiskImage,
+        marked,
         ObjectKind::AnyPartition,
         ObjectKind::Text,
         ObjectKind::TextUtf8,
@@ -151,30 +156,35 @@ fn image_knowing_disk_images() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
-pub fn scanned(file: &[u8]) -> Scanned {
-    scanned_by(&Forgetting { the_part: None }, file)
-}
+impl OneFormat {
+    pub fn scanned(&self, file: &[u8]) -> Scanned {
+        self.scanned_with(file, None)
+    }
 
-pub fn scanned_forgetting(file: &[u8], the_part: usize) -> Scanned {
-    let the_part = Some(the_part);
-    scanned_by(&Forgetting { the_part }, file)
-}
+    pub fn scanned_forgetting(&self, file: &[u8], the_part: usize) -> Scanned {
+        self.scanned_with(file, Some(the_part))
+    }
 
-fn scanned_by(module: &dyn FormatModule, file: &[u8]) -> Scanned {
-    let image = image_knowing_disk_images();
-    let image = Image::open(&image).unwrap();
-    let mut seen = FirstLevel {
-        objects: Vec::new(),
-    };
-    let report = scan_with_modules(
-        &image,
-        &file,
-        &ScanSettings::default(),
-        FormatModules::new(&[module, &PARTITIONS_OF_ANY_KIND]),
-        &mut seen,
-    );
-    Scanned {
-        report,
-        objects: seen.objects,
+    fn scanned_with(&self, file: &[u8], the_part: Option<usize>) -> Scanned {
+        let image = image_typing_marked_files(self.module.kinds()[0]);
+        let image = Image::open(&image).unwrap();
+        let module = Forgetting {
+            module: self.module,
+            the_part,
+        };
+        let mut seen = FirstLevel {
+            objects: Vec::new(),
+        };
+        let report = scan_with_modules(
+            &image,
+            &file,
+            &ScanSettings::default(),
+            FormatModules::new(&[&module, &PARTITIONS_OF_ANY_KIND]),
+            &mut seen,
+        );
+        Scanned {
+            report,
+            objects: seen.objects,
+        }
     }
 }

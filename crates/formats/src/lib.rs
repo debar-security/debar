@@ -7,6 +7,7 @@ mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod big_endian;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -34,6 +35,7 @@ mod folder_kept;
 mod fsg_packed_executables;
 mod gzip;
 mod held_bytes;
+mod hfs_plus;
 mod html;
 mod in_place_sort;
 mod inflater;
@@ -81,7 +83,9 @@ mod windows_executable_signatures;
 mod wwpack_packed_executables;
 mod xz;
 mod yc_packed_executables;
+mod want_of_work;
 mod zip;
+mod zlib_stream;
 
 pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
@@ -138,6 +142,7 @@ pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
+pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
@@ -180,6 +185,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &APPLE_DISK_IMAGES,
+    &HFS_PLUS_VOLUMES,
     &PARTITIONS_OF_ANY_KIND,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,

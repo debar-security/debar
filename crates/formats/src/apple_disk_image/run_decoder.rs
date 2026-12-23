@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::apple_disk_image::adc::Adc;
 use crate::apple_disk_image::block_table::{Holding, Run};
-use crate::apple_disk_image::zlib_run::ZlibRun;
+use crate::zlib_stream::ZlibStream;
 use crate::bzip2_stream::Bzip2;
 use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
@@ -15,7 +15,7 @@ pub enum RunDecoder<'o> {
     Zeros { left: u64 },
     Stored { stored: Object<'o>, at: u64 },
     Adc(Object<'o>, Box<Adc<'o>>),
-    Zlib(Object<'o>, Box<ZlibRun<'o>>),
+    Zlib(Object<'o>, Box<ZlibStream<'o>>),
     Bzip2(Object<'o>, Box<Bzip2<'o>>),
     Lzfse(Object<'o>, Box<Lzfse<'o>>),
     Lzma(Box<Unpacked<'o>>),
@@ -32,7 +32,7 @@ impl<'o> RunDecoder<'o> {
                 at: 0,
             },
             Holding::Adc => Self::Adc(held.clone(), Box::new(Adc::new(held, memory)?)),
-            Holding::Zlib => Self::Zlib(held.clone(), Box::new(ZlibRun::new(held))),
+            Holding::Zlib => Self::Zlib(held.clone(), Box::new(ZlibStream::new(held))),
             Holding::Bzip2 => Self::Bzip2(held.clone(), Box::new(Bzip2::new(held))),
             Holding::Lzfse => Self::Lzfse(held.clone(), Box::new(Lzfse::new(held, memory)?)),
             Holding::Lzma => Self::Lzma(Box::new(Unpacked::holding_its_history(
