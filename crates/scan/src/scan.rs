@@ -3515,7 +3515,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             layer.digests = layer.digests.joined_with(digests);
         }
         if self.ledger.scan_time_spent() {
-            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
+            return self.stopped_by_the_scan_work_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
@@ -3687,7 +3687,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Err(failure)
     }
 
-    fn stopped_by_the_scan_time_limit(
+    fn stopped_by_the_scan_work_limit(
         &mut self,
         found_before: Vec<PatternDetection>,
     ) -> Result<PassEnd, ScanFailure> {

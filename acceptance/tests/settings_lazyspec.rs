@@ -204,15 +204,15 @@ fn a_setting_is_set_in_the_settings_file_under_its_scope_s_table() {
     const REQUIREMENT: &str = "A Setting Is Set In The Settings File Under Its Scope's Table";
     let file = settings_file(
         "settings-file",
-        "[limits]\nfile-size = \"10MiB\"\nfiles = 25\ndepth = \"3\"\nscan-time = \"unbounded\"\n\n[matching]\nevery-match = true\n",
+        "[limits]\nfile-size = \"10MiB\"\nobjects = 25\ndepth = \"3\"\nscan-work = \"unbounded\"\n\n[matching]\nevery-match = true\n",
     );
     let settings = listed(&["--settings-file", path_text(&file)], &[]);
     let from_file = format!("settings file {}", file.display());
     for (name, value) in [
         ("limits.file-size", "\"10MiB\""),
-        ("limits.files", "25"),
+        ("limits.objects", "25"),
         ("limits.depth", "3"),
-        ("limits.scan-time", "\"unbounded\""),
+        ("limits.scan-work", "\"unbounded\""),
         ("matching.every-match", "true"),
     ] {
         assert_eq!(settings[name].value, value, "{REQUIREMENT}: {name}");
@@ -269,7 +269,7 @@ fn the_command_line_wins_over_the_environment_and_the_environment_over_the_setti
         "The Command Line Wins Over The Environment, And The Environment Over The Settings File";
     let file = settings_file(
         "settings-precedence",
-        "[limits]\nfile-size = \"1MiB\"\nscan-size = \"1MiB\"\nfiles = 1\n",
+        "[limits]\nfile-size = \"1MiB\"\nscan-size = \"1MiB\"\nobjects = 1\n",
     );
     let settings = listed(
         &[
@@ -290,7 +290,7 @@ fn the_command_line_wins_over_the_environment_and_the_environment_over_the_setti
         settings["limits.scan-size"].value, "\"2MiB\"",
         "{REQUIREMENT}"
     );
-    assert_eq!(settings["limits.files"].value, "1", "{REQUIREMENT}");
+    assert_eq!(settings["limits.objects"].value, "1", "{REQUIREMENT}");
     assert_eq!(settings["limits.depth"].value, "16", "{REQUIREMENT}");
     assert_eq!(settings["limits.depth"].source, "default", "{REQUIREMENT}");
 }
@@ -303,7 +303,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
         &[
             "--limits.file-size=2048KiB",
             "--limits.scan-size=unbounded",
-            "--limits.scan-time=90s",
+            "--limits.scan-work=90s",
             "--limits.decoded-script-size=0B",
         ],
         &[],
@@ -317,7 +317,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
         "{REQUIREMENT}"
     );
     assert_eq!(
-        settings["limits.scan-time"].value, "\"90s\"",
+        settings["limits.scan-work"].value, "\"90s\"",
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -326,7 +326,7 @@ fn sizes_and_durations_take_units_and_an_unbounded_value_is_written_unbounded() 
     );
     for refused in [
         "--limits.file-size=100",
-        "--limits.scan-time=120",
+        "--limits.scan-work=120",
         "--limits.file-size=0",
         "--limits.depth=unbounded",
     ] {
@@ -394,13 +394,13 @@ fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
 fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from() {
     const REQUIREMENT: &str =
         "debar settings Prints Every Setting's Effective Value And Where It Came From";
-    let output = debar_settings(&["--limits.files=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
+    let output = debar_settings(&["--limits.objects=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
     assert!(output.status.success(), "{REQUIREMENT}");
     let printed = String::from_utf8(output.stdout).unwrap();
-    let settings = listed(&["--limits.files=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
+    let settings = listed(&["--limits.objects=7"], &[("DEBAR_LIMITS__DEPTH", "3")]);
     assert_eq!(settings.len(), described().len(), "{REQUIREMENT}");
     assert_eq!(
-        settings["limits.files"].source, "command line",
+        settings["limits.objects"].source, "command line",
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -418,14 +418,14 @@ fn debar_settings_prints_every_setting_s_effective_value_and_where_it_came_from(
         assert_eq!(read_back[name].value, first.value, "{REQUIREMENT}: {name}");
     }
 
-    let described = debar_settings(&["--describe", "--limits.files=7"], &[]);
+    let described = debar_settings(&["--describe", "--limits.objects=7"], &[]);
     assert!(described.status.success(), "{REQUIREMENT}");
     let file = settings_file(
         "settings-read-back-described",
         &String::from_utf8(described.stdout).unwrap(),
     );
     let read_back = listed(&["--settings-file", path_text(&file)], &[]);
-    assert_eq!(read_back["limits.files"].value, "7", "{REQUIREMENT}");
+    assert_eq!(read_back["limits.objects"].value, "7", "{REQUIREMENT}");
 
     let line_break_scratch = scratch_directory("settings-path-with-a-line-break").unwrap();
     let breaking = line_break_scratch.join("x\n[matching]\nevery-match = true\n#");
@@ -457,7 +457,7 @@ fn a_value_too_large_for_its_setting_is_refused_with_the_largest_it_takes() {
     for (option, named) in [
         ("--limits.depth=100", "99"),
         (
-            "--limits.files=99999999999999999999999",
+            "--limits.objects=99999999999999999999999",
             "18446744073709551615",
         ),
         (
@@ -536,7 +536,7 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     const REQUIREMENT: &str = "A Settings File Larger Than 1 MiB Is Refused";
     const MEBIBYTE: usize = 1024 * 1024;
     let padded = |length: usize| {
-        let mut contents = "[limits]\nfiles = 7\n#".to_owned();
+        let mut contents = "[limits]\nobjects = 7\n#".to_owned();
         let padding = length.saturating_sub(contents.len()).saturating_sub(1);
         contents.extend(std::iter::repeat_n('.', padding));
         contents.push('\n');
@@ -544,7 +544,7 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     };
     let largest = settings_file("settings-file-largest", &padded(MEBIBYTE));
     assert_eq!(
-        listed(&["--settings-file", path_text(&largest)], &[])["limits.files"].value,
+        listed(&["--settings-file", path_text(&largest)], &[])["limits.objects"].value,
         "7",
         "{REQUIREMENT}"
     );
@@ -559,11 +559,11 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
 #[test]
 fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
     const REQUIREMENT: &str = "debar settings Names What Is Wrong With An Option It Cannot Read";
-    let file = settings_file("settings-options", "[limits]\nfiles = 7\n");
+    let file = settings_file("settings-options", "[limits]\nobjects = 7\n");
     let file = path_text(&file);
     let joined = format!("--settings-file={file}");
     for (arguments, named) in [
-        (vec!["--limits.files", "7"], "--limits.files=7"),
+        (vec!["--limits.objects", "7"], "--limits.objects=7"),
         (
             vec!["--settings-file", file, "--settings-file", file],
             "more than once",
@@ -672,7 +672,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         1 << 30,
         "{REQUIREMENT}"
     );
-    let solid_blocks_lowered = one_scans_room(&["--limits.solid-blocks-kept=1GiB"]);
+    let solid_blocks_lowered = one_scans_room(&["--limits.decoded-solid-archive-size=1GiB"]);
     assert_eq!(
         bytes_of(&defaults[KEPT]) - bytes_of(&solid_blocks_lowered[KEPT]),
         1 << 30,
@@ -692,7 +692,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
         FREE_BYTES_OF_THE_FUNCTION / 8 * 7 / STEP * STEP,
         "{REQUIREMENT}"
     );
-    let unbounded = one_scans_room(&["--limits.files=unbounded"]);
+    let unbounded = one_scans_room(&["--limits.objects=unbounded"]);
     assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
 
     let sized_spill_with_unbounded_limit =
@@ -755,33 +755,75 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     );
 }
 
+const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 16] = [
+    ("spill", "mode", "temp-file", "leave it out"),
+    (
+        "limits",
+        "regular-expression-instructions-per-step",
+        "10",
+        "limits.regular-expression-steps",
+    ),
+    ("limits", "vba-module-size", "1GiB", "leave it out"),
+    ("update", "disk-space", "auto", "update.download-size"),
+    (
+        "update",
+        "program-proof-values",
+        "65536",
+        "update.program-proof-database-steps",
+    ),
+    (
+        "update",
+        "program-proof-steps",
+        "256",
+        "update.program-proof-database-steps",
+    ),
+    ("limits", "files", "10", "limits.objects"),
+    ("limits", "scan-time", "2m", "limits.scan-work"),
+    (
+        "limits",
+        "certificate-trust-time",
+        "2m",
+        "limits.certificate-trust-work",
+    ),
+    ("limits", "module-outputs", "10", "limits.container-entries"),
+    (
+        "limits",
+        "solid-blocks-kept",
+        "1MiB",
+        "limits.decoded-solid-archive-size",
+    ),
+    ("limits", "extra-size", "1MiB", "memory.extra-content"),
+    (
+        "limits",
+        "extra-files",
+        "10",
+        "limits.extra-content-objects",
+    ),
+    (
+        "limits",
+        "added-scan-time",
+        "2m",
+        "limits.extra-content-work",
+    ),
+    (
+        "memory",
+        "regenerated-reading",
+        "1MiB",
+        "memory.container-reading",
+    ),
+    (
+        "memory",
+        "signature-trust",
+        "1MiB",
+        "memory.certificate-trust",
+    ),
+];
+
 #[test]
 fn a_setting_debar_no_longer_has_is_refused_saying_what_to_use_instead() {
     const REQUIREMENT: &str =
         "A Setting Debar No Longer Has Is Refused, Saying What To Use Instead";
-    for (scope, setting, value, instead) in [
-        ("spill", "mode", "temp-file", "leave it out"),
-        (
-            "limits",
-            "regular-expression-instructions-per-step",
-            "10",
-            "limits.regular-expression-steps",
-        ),
-        ("limits", "vba-module-size", "1GiB", "leave it out"),
-        ("update", "disk-space", "auto", "update.download-size"),
-        (
-            "update",
-            "program-proof-values",
-            "65536",
-            "update.program-proof-database-steps",
-        ),
-        (
-            "update",
-            "program-proof-steps",
-            "256",
-            "update.program-proof-database-steps",
-        ),
-    ] {
+    for (scope, setting, value, instead) in SETTINGS_NO_LONGER_TAKEN {
         let name = format!("{scope}.{setting}");
         let variable = format!("DEBAR_{scope}__{setting}")
             .to_uppercase()
@@ -832,15 +874,15 @@ fn a_setting_at_auto_that_follows_another_takes_its_value_and_says_so() {
             None,
         ),
         (
-            "limits.extra-files",
-            "limits.files",
+            "limits.extra-content-objects",
+            "limits.objects",
             "7",
             "7",
             Some("10000"),
         ),
         (
-            "limits.added-scan-time",
-            "limits.scan-time",
+            "limits.extra-content-work",
+            "limits.scan-work",
             "7s",
             "\"7s\"",
             Some("\"2min\""),
@@ -889,8 +931,14 @@ fn a_setting_at_auto_that_follows_another_takes_its_value_and_says_so() {
         smaller["image.largest-copied"].value, "\"4GiB\"",
         "{REQUIREMENT}"
     );
-    let settings = listed(&["--limits.files=7", "--limits.extra-files=auto"], &[]);
-    assert_eq!(settings["limits.extra-files"].value, "7", "{REQUIREMENT}");
+    let settings = listed(
+        &["--limits.objects=7", "--limits.extra-content-objects=auto"],
+        &[],
+    );
+    assert_eq!(
+        settings["limits.extra-content-objects"].value, "7",
+        "{REQUIREMENT}"
+    );
 }
 
 fn digest_of(arguments: &[&str]) -> String {
@@ -916,7 +964,7 @@ const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
     "--limits.depth=4",
-    "--limits.solid-blocks-kept=0B",
+    "--limits.decoded-solid-archive-size=0B",
     "--memory.produced-bytes=16MiB",
 ];
 

@@ -211,13 +211,13 @@ fn scanned_within_the_scan_time(
     let settings: ScanSettings<'static> = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
-        command_line: vec![("limits.scan-time".to_owned(), SCAN_TIME.to_owned())],
+        command_line: vec![("limits.scan-work".to_owned(), SCAN_TIME.to_owned())],
     })?
     .scan_settings();
     Ok(scan(&image, &Held(file), &settings, &mut Unobserved))
 }
 
-fn assert_stopped_at_the_scan_time_limit(report: &ScanReport, what: &str) {
+fn assert_stopped_at_the_scan_work_limit(report: &ScanReport, what: &str) {
     assert!(
         matches!(report.completion, Completion::LimitReached)
             && report
@@ -232,51 +232,51 @@ fn assert_stopped_at_the_scan_time_limit(report: &ScanReport, what: &str) {
 }
 
 #[test]
-fn a_flash_file_of_empty_dynamic_deflate_blocks_stops_at_the_scan_time_limit() -> Outcome {
+fn a_flash_file_of_empty_dynamic_deflate_blocks_stops_at_the_scan_work_limit() -> Outcome {
     let flash = flash_of(&empty_dynamic_blocks(EMPTY_BLOCKS));
 
     let report = scanned_within_the_scan_time(FLASH_MAGIC, ObjectKind::Flash, &flash)?;
 
-    assert_stopped_at_the_scan_time_limit(&report, "empty dynamic blocks in a Flash file");
+    assert_stopped_at_the_scan_work_limit(&report, "empty dynamic blocks in a Flash file");
     Ok(())
 }
 
 #[test]
-fn a_gzip_file_of_empty_members_stops_at_the_scan_time_limit() -> Outcome {
+fn a_gzip_file_of_empty_members_stops_at_the_scan_work_limit() -> Outcome {
     let gzip = empty_gzip_members(EMPTY_BLOCKS);
 
     let report = scanned_within_the_scan_time(GZIP_MAGIC, ObjectKind::Gzip, &gzip)?;
 
-    assert_stopped_at_the_scan_time_limit(&report, "empty gzip members");
+    assert_stopped_at_the_scan_work_limit(&report, "empty gzip members");
     Ok(())
 }
 
 #[test]
-fn a_gzip_member_of_empty_fixed_deflate_blocks_stops_at_the_scan_time_limit() -> Outcome {
+fn a_gzip_member_of_empty_fixed_deflate_blocks_stops_at_the_scan_work_limit() -> Outcome {
     let gzip = gzip_member(&empty_fixed_blocks(EMPTY_BLOCKS));
 
     let report = scanned_within_the_scan_time(GZIP_MAGIC, ObjectKind::Gzip, &gzip)?;
 
-    assert_stopped_at_the_scan_time_limit(&report, "empty fixed blocks in a gzip member");
+    assert_stopped_at_the_scan_work_limit(&report, "empty fixed blocks in a gzip member");
     Ok(())
 }
 
 #[test]
-fn a_zip_member_of_empty_dynamic_deflate_blocks_stops_at_the_scan_time_limit() -> Outcome {
+fn a_zip_member_of_empty_dynamic_deflate_blocks_stops_at_the_scan_work_limit() -> Outcome {
     let zip = zip_of(ZIP_DEFLATE, &empty_dynamic_blocks(EMPTY_BLOCKS))?;
 
     let report = scanned_within_the_scan_time(ZIP_MAGIC, ObjectKind::Zip, &zip)?;
 
-    assert_stopped_at_the_scan_time_limit(&report, "empty dynamic blocks in a deflated zip member");
+    assert_stopped_at_the_scan_work_limit(&report, "empty dynamic blocks in a deflated zip member");
     Ok(())
 }
 
 #[test]
-fn a_zip_member_of_empty_fixed_deflate64_blocks_stops_at_the_scan_time_limit() -> Outcome {
+fn a_zip_member_of_empty_fixed_deflate64_blocks_stops_at_the_scan_work_limit() -> Outcome {
     let zip = zip_of(ZIP_DEFLATE64, &empty_fixed_blocks(EMPTY_BLOCKS))?;
 
     let report = scanned_within_the_scan_time(ZIP_MAGIC, ObjectKind::Zip, &zip)?;
 
-    assert_stopped_at_the_scan_time_limit(&report, "empty fixed blocks in a Deflate64 zip member");
+    assert_stopped_at_the_scan_work_limit(&report, "empty fixed blocks in a Deflate64 zip member");
     Ok(())
 }

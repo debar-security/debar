@@ -174,16 +174,16 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         | (
             SettingId::FileSize
             | SettingId::ScanSize
-            | SettingId::Files
+            | SettingId::Objects
             | SettingId::Depth
-            | SettingId::ScanTime
-            | SettingId::CertificateTrustTime
+            | SettingId::ScanWork
+            | SettingId::CertificateTrustWork
             | SettingId::DecodedScriptSize
             | SettingId::RegularExpressionObjectSize
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ModuleOutputs
+            | SettingId::ContainerEntries
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -197,13 +197,13 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
-            | SettingId::SignatureTrust
-            | SettingId::RegeneratedReading
+            | SettingId::CertificateTrustMemory
+            | SettingId::ContainerReading
             | SettingId::Decoder
-            | SettingId::ExtraSize
-            | SettingId::ExtraFiles
-            | SettingId::AddedScanTime
-            | SettingId::SolidBlocksKept
+            | SettingId::ExtraContent
+            | SettingId::ExtraContentObjects
+            | SettingId::ExtraContentWork
+            | SettingId::DecodedSolidArchiveSize
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -282,15 +282,15 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
         (
             SettingId::FileSize
             | SettingId::ScanSize
-            | SettingId::Files
+            | SettingId::Objects
             | SettingId::Depth
-            | SettingId::ScanTime
+            | SettingId::ScanWork
             | SettingId::DecodedScriptSize
             | SettingId::RegularExpressionObjectSize
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ModuleOutputs
+            | SettingId::ContainerEntries
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -305,10 +305,10 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::Decoder
-            | SettingId::ExtraSize
-            | SettingId::ExtraFiles
-            | SettingId::AddedScanTime
-            | SettingId::SolidBlocksKept
+            | SettingId::ExtraContent
+            | SettingId::ExtraContentObjects
+            | SettingId::ExtraContentWork
+            | SettingId::DecodedSolidArchiveSize
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -358,9 +358,9 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
-            | SettingId::CertificateTrustTime
-            | SettingId::SignatureTrust
-            | SettingId::RegeneratedReading
+            | SettingId::CertificateTrustWork
+            | SettingId::CertificateTrustMemory
+            | SettingId::ContainerReading
             | SettingId::CertificateValidityTime
             | SettingId::CertificateTrust
             | SettingId::ImageCheckInterval,
@@ -431,16 +431,16 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ConfinementRequired
             | SettingId::FileSize
             | SettingId::ScanSize
-            | SettingId::Files
+            | SettingId::Objects
             | SettingId::Depth
-            | SettingId::ScanTime
-            | SettingId::CertificateTrustTime
+            | SettingId::ScanWork
+            | SettingId::CertificateTrustWork
             | SettingId::DecodedScriptSize
             | SettingId::RegularExpressionObjectSize
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ModuleOutputs
+            | SettingId::ContainerEntries
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -454,13 +454,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
-            | SettingId::SignatureTrust
-            | SettingId::RegeneratedReading
+            | SettingId::CertificateTrustMemory
+            | SettingId::ContainerReading
             | SettingId::Decoder
-            | SettingId::ExtraSize
-            | SettingId::ExtraFiles
-            | SettingId::AddedScanTime
-            | SettingId::SolidBlocksKept
+            | SettingId::ExtraContent
+            | SettingId::ExtraContentObjects
+            | SettingId::ExtraContentWork
+            | SettingId::DecodedSolidArchiveSize
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -1531,12 +1531,12 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
     match (id, value) {
         (SettingId::FileSize, Value::Amount(amount)) => limits.largest_file = amount.limit(),
         (SettingId::ScanSize, Value::Amount(amount)) => limits.largest_scan = amount.limit(),
-        (SettingId::Files, Value::Amount(amount)) => limits.most_files = amount.limit(),
+        (SettingId::Objects, Value::Amount(amount)) => limits.most_files = amount.limit(),
         (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level.deepest_level(),
-        (SettingId::ScanTime, Value::Amount(amount)) => {
+        (SettingId::ScanWork, Value::Amount(amount)) => {
             limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
         }
-        (SettingId::CertificateTrustTime, Value::Amount(amount)) => {
+        (SettingId::CertificateTrustWork, Value::Amount(amount)) => {
             limits.longest_certificate_trust = amount.limit().map(ScanTime::from_milliseconds);
         }
         (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
@@ -1554,7 +1554,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::NormalisedTextSize, Value::Amount(amount)) => {
             limits.largest_text_normalised = amount.limit();
         }
-        (SettingId::ModuleOutputs, Value::Count(count)) => {
+        (SettingId::ContainerEntries, Value::Count(count)) => {
             limits.most_uncounted_module_outputs = count;
         }
         (SettingId::ReadsPerScannedByte, Value::Count(count)) => {
@@ -1593,23 +1593,23 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
-        (SettingId::ExtraSize, Value::Amount(amount)) => {
+        (SettingId::ExtraContent, Value::Amount(amount)) => {
             if let Some(most) = amount.limit() {
                 limits.extra_content.most_bytes_held = most;
             }
         }
-        (SettingId::ExtraFiles, Value::Count(count)) => {
+        (SettingId::ExtraContentObjects, Value::Count(count)) => {
             limits.extra_content.most_files = count;
         }
-        (SettingId::AddedScanTime, Value::Amount(amount)) => {
+        (SettingId::ExtraContentWork, Value::Amount(amount)) => {
             if let Some(milliseconds) = amount.limit() {
                 limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
             }
         }
-        (SettingId::SignatureTrust, Value::Amount(amount)) => {
+        (SettingId::CertificateTrustMemory, Value::Amount(amount)) => {
             limits.most_signature_trust_memory = amount.limit();
         }
-        (SettingId::RegeneratedReading, Value::Amount(amount)) => {
+        (SettingId::ContainerReading, Value::Amount(amount)) => {
             limits.most_regenerated_reading_memory = amount.limit();
         }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => {
@@ -1623,7 +1623,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 limits.largest_decoder_history = largest;
             }
         }
-        (SettingId::SolidBlocksKept, Value::Amount(amount)) => {
+        (SettingId::DecodedSolidArchiveSize, Value::Amount(amount)) => {
             limits.largest_solid_blocks = amount.limit();
         }
         (SettingId::EveryMatch, Value::Switch(on)) => {
@@ -1697,16 +1697,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (
             SettingId::FileSize
             | SettingId::ScanSize
-            | SettingId::Files
+            | SettingId::Objects
             | SettingId::Depth
-            | SettingId::ScanTime
-            | SettingId::CertificateTrustTime
+            | SettingId::ScanWork
+            | SettingId::CertificateTrustWork
             | SettingId::DecodedScriptSize
             | SettingId::RegularExpressionObjectSize
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ModuleOutputs
+            | SettingId::ContainerEntries
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -1720,13 +1720,13 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
-            | SettingId::SignatureTrust
-            | SettingId::RegeneratedReading
+            | SettingId::CertificateTrustMemory
+            | SettingId::ContainerReading
             | SettingId::Decoder
-            | SettingId::ExtraSize
-            | SettingId::ExtraFiles
-            | SettingId::AddedScanTime
-            | SettingId::SolidBlocksKept
+            | SettingId::ExtraContent
+            | SettingId::ExtraContentObjects
+            | SettingId::ExtraContentWork
+            | SettingId::DecodedSolidArchiveSize
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -1819,10 +1819,10 @@ mod tests {
 
     #[test]
     fn one_scan_given_less_of_a_followed_setting_takes_less_of_what_follows_it_and_never_more() {
-        let process = EffectiveSettings::defaults().with_setting("limits.files", "unbounded");
+        let process = EffectiveSettings::defaults().with_setting("limits.objects", "unbounded");
         let extra_files_with = |files: &str| {
             process
-                .tightened_for_one_scan(&[("limits.files".to_owned(), files.to_owned())])
+                .tightened_for_one_scan(&[("limits.objects".to_owned(), files.to_owned())])
                 .unwrap()
                 .scan_settings()
                 .limits
@@ -1835,9 +1835,9 @@ mod tests {
         );
         assert_eq!(extra_files_with("7"), 7);
         assert_eq!(extra_files_with("20000"), 10_000);
-        let given_its_own = process.with_setting("limits.extra-files", "50");
+        let given_its_own = process.with_setting("limits.extra-content-objects", "50");
         let lowered = given_its_own
-            .tightened_for_one_scan(&[("limits.files".to_owned(), "7".to_owned())])
+            .tightened_for_one_scan(&[("limits.objects".to_owned(), "7".to_owned())])
             .unwrap();
         assert_eq!(lowered.scan_settings().limits.extra_content.most_files, 50);
     }

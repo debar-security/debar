@@ -171,13 +171,13 @@ fn a_trusted_file_with_more_extra_content_than_the_count_is_clean(requirement: &
         &directory,
         &untrusted.image,
         &carrier,
-        &["--limits.extra-files=0"],
+        &["--limits.extra-content-objects=0"],
     );
     assert_eq!(past_the_count.verdict, "incomplete", "{requirement}");
     assert!(
         past_the_count
             .limits_named
-            .contains(&"extra-files".to_owned()),
+            .contains(&"extra-content-objects".to_owned()),
         "{requirement}: {:?}",
         past_the_count.limits_named
     );
@@ -186,7 +186,7 @@ fn a_trusted_file_with_more_extra_content_than_the_count_is_clean(requirement: &
         &directory,
         &trusted.image,
         &carrier,
-        &["--limits.extra-files=0"],
+        &["--limits.extra-content-objects=0"],
     );
     assert_eq!(listed.verdict, "clean", "{requirement}");
 }
@@ -205,7 +205,7 @@ fn an_extra_size_over_a_gibibyte_is_refused(
             .arg("scan")
             .arg("--image")
             .arg(image)
-            .arg(format!("--limits.extra-size={extra_size}"))
+            .arg(format!("--memory.extra-content={extra_size}"))
             .arg(&input)
             .output()
             .unwrap()
@@ -215,7 +215,7 @@ fn an_extra_size_over_a_gibibyte_is_refused(
         assert!(!output.status.success(), "{requirement}: {refused}");
         assert!(output.stdout.is_empty(), "{requirement}: {refused}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("limits.extra-size"),
+            String::from_utf8_lossy(&output.stderr).contains("memory.extra-content"),
             "{requirement}: {refused}"
         );
     }
@@ -230,7 +230,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
     inside: &[u8],
     file: &[u8],
 ) {
-    const REQUIREMENT: &str = "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves";
+    const REQUIREMENT: &str = "limits.extra-content-objects, memory.extra-content And limits.extra-content-work Leave Extra Content Out And Name Themselves";
     for format in [Format::Rar4, Format::Rar5] {
         let volume = Archive::new(
             format,
@@ -258,7 +258,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
                 directory,
                 &compiled.image,
                 &carrier,
-                &["--limits.added-scan-time=0ms"],
+                &["--limits.extra-content-work=0ms"],
             );
 
             assert_eq!(
@@ -269,7 +269,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
             assert!(
                 out_of_time
                     .limits_named
-                    .contains(&"added-scan-time".to_owned())
+                    .contains(&"extra-content-work".to_owned())
                     && !out_of_time.limits_named.contains(&"scan-time".to_owned()),
                 "{REQUIREMENT} {format:?} in {carried_in}: {:?}",
                 out_of_time.limits_named
@@ -357,9 +357,9 @@ fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_referen
 }
 
 #[test]
-fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_content_out_and_name_themselves()
+fn limits_extra_content_objects_memory_extra_content_and_limits_extra_content_work_leave_extra_content_out_and_name_themselves()
  {
-    const REQUIREMENT: &str = "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves";
+    const REQUIREMENT: &str = "limits.extra-content-objects, memory.extra-content And limits.extra-content-work Leave Extra Content Out And Name Themselves";
     let inside = text_holding(b"MEMBERBODY", "a file only Debar finds", 10);
     let file = text_holding(b"INNERBODYTEXT", "a file the reference finds", 5);
     let (directory, compiled) = databases("extra-content-budgets", &inside, &file);
@@ -385,13 +385,13 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         &directory,
         &compiled.image,
         &carrying_a_gzip_file,
-        &["--limits.extra-size=0B"],
+        &["--memory.extra-content=0B"],
     );
     assert_eq!(not_decompressed.verdict, "incomplete", "{REQUIREMENT}");
     assert!(not_decompressed.detections.is_empty(), "{REQUIREMENT}");
     assert_eq!(
         not_decompressed.limits_named,
-        ["extra-size"],
+        ["extra-content"],
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -406,8 +406,8 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
     assert!(at_the_defaults.limits_named.is_empty(), "{REQUIREMENT}");
 
     for (setting, named) in [
-        ("--limits.extra-files=0", "extra-files"),
-        ("--limits.added-scan-time=0ms", "added-scan-time"),
+        ("--limits.extra-content-objects=0", "extra-content-objects"),
+        ("--limits.extra-content-work=0ms", "extra-content-work"),
     ] {
         let left_out = debar_scan(&directory, &compiled.image, &carrier, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT} {setting}");
@@ -429,11 +429,13 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         &directory,
         &compiled.image,
         &many_marks,
-        &["--limits.extra-files=3"],
+        &["--limits.extra-content-objects=3"],
     );
     assert_eq!(queued.verdict, "incomplete", "{REQUIREMENT}");
     assert!(
-        queued.limits_named.contains(&"extra-files".to_owned()),
+        queued
+            .limits_named
+            .contains(&"extra-content-objects".to_owned()),
         "{REQUIREMENT}"
     );
 }
@@ -659,10 +661,10 @@ fn what_the_setting_does(described: &str, name: &str) -> String {
 }
 
 #[test]
-fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_and_limits_added_scan_time_together()
+fn limits_certificate_trust_work_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_work_and_limits_extra_content_work_together()
  {
-    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together";
-    const SUM: &str = "a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content";
+    const REQUIREMENT: &str = "limits.certificate-trust-work Says A Scan With Extra Content Can Do The Work Of It, limits.scan-work And limits.extra-content-work Together";
+    const SUM: &str = "a scan's processor work is at most the sum of this and `limits.scan-work`, and of `limits.extra-content-work` as well when the scan has extra content";
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", "--describe"])
@@ -671,18 +673,18 @@ fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_
     assert!(output.status.success(), "{REQUIREMENT}");
     let described = String::from_utf8(output.stdout).unwrap();
 
-    let sizing = what_the_setting_says(&described, "limits.certificate-trust-time", "sizing");
+    let sizing = what_the_setting_says(&described, "limits.certificate-trust-work", "sizing");
     assert!(
         sizing.contains(SUM),
-        "{REQUIREMENT}: limits.certificate-trust-time sizing is {sizing}"
+        "{REQUIREMENT}: limits.certificate-trust-work sizing is {sizing}"
     );
 }
 
 #[test]
-fn limits_scan_time_and_limits_added_scan_time_each_say_a_scan_with_extra_content_can_do_the_work_of_both()
+fn limits_scan_work_and_limits_extra_content_work_each_say_a_scan_with_extra_content_can_do_the_work_of_both()
  {
-    const REQUIREMENT: &str = "limits.scan-time And limits.added-scan-time Each Say A Scan With Extra Content Can Do The Work Of Both";
-    const SUM: &str = "a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together";
+    const REQUIREMENT: &str = "limits.scan-work And limits.extra-content-work Each Say A Scan With Extra Content Can Do The Work Of Both";
+    const SUM: &str = "a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together";
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", "--describe"])
@@ -691,7 +693,7 @@ fn limits_scan_time_and_limits_added_scan_time_each_say_a_scan_with_extra_conten
     assert!(output.status.success(), "{REQUIREMENT}");
     let described = String::from_utf8(output.stdout).unwrap();
 
-    for name in ["limits.scan-time", "limits.added-scan-time"] {
+    for name in ["limits.scan-work", "limits.extra-content-work"] {
         let does = what_the_setting_does(&described, name);
         assert!(does.contains(SUM), "{REQUIREMENT}: {name} does {does}");
     }

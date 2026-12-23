@@ -871,7 +871,7 @@ fn trust_beyond_the_held_room(requirement: &str) {
     ] {
         let settings = [
             validity_time_setting(WHILE_VALID),
-            format!("--memory.signature-trust={room}"),
+            format!("--memory.certificate-trust={room}"),
         ];
         let cramped = native_scan(&compiled.image, &directory, &settings, &signed);
         assert_eq!(
@@ -915,7 +915,7 @@ fn a_later_executable_is_judged_in_its_own_room(requirement: &str, chain: &Chain
     let compiled = compile(&databases, &directory, "own-room").unwrap();
     let settings = [
         validity_time_setting(WHILE_VALID),
-        format!("--memory.signature-trust={ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS}"),
+        format!("--memory.certificate-trust={ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS}"),
         "--matching.every-match=true".to_owned(),
     ];
     let scanned = |contents: &[u8]| native_scan(&compiled.image, &directory, &settings, contents);
@@ -933,7 +933,7 @@ fn a_later_executable_is_judged_in_its_own_room(requirement: &str, chain: &Chain
     assert_eq!(
         both["detections"],
         serde_json::json!([{ "name": MARKER }]),
-        "{requirement}: an executable that does not fit memory.signature-trust leaves the next one in the archive trusted: {both}"
+        "{requirement}: an executable that does not fit memory.certificate-trust leaves the next one in the archive trusted: {both}"
     );
 }
 
@@ -950,7 +950,7 @@ fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[
             &directory,
             &[
                 validity_time_setting(WHILE_VALID),
-                "--memory.signature-trust=0B".to_owned(),
+                "--memory.certificate-trust=0B".to_owned(),
                 format!("--matching.certificate-trust={trust}"),
             ],
             signed,
@@ -959,19 +959,19 @@ fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[
     let (on, off) = (scanned("true"), scanned("false"));
     let trust_memory_named = serde_json::json!([{
         "kind": "not-scanned",
-        "limit": "signature-trust-memory",
-        "setting": "memory.signature-trust",
+        "limit": "certificate-trust",
+        "setting": "memory.certificate-trust",
     }]);
     assert!(
         on["verdict"] == "clean"
             && off["verdict"] == "clean"
             && on["findings"] == trust_memory_named
             && off["findings"] == serde_json::json!([]),
-        "{requirement}: a clean executable whose judgement does not fit memory.signature-trust is clean with trust on and off, naming the limit only with trust on: {on} and {off}"
+        "{requirement}: a clean executable whose judgement does not fit memory.certificate-trust is clean with trust on and off, naming the limit only with trust on: {on} and {off}"
     );
 }
 
-const TRUST_MEMORY_NAMED: (&str, &str) = ("signature-trust-memory", "memory.signature-trust");
+const TRUST_MEMORY_NAMED: (&str, &str) = ("certificate-trust", "memory.certificate-trust");
 const SPILL_SPACE_NAMED: (&str, &str) = ("spill-space", "spill.space");
 
 fn alike_but_for_a_trust_note(
@@ -1942,8 +1942,8 @@ fn judged_within_its_own_trust_time(requirement: &str, chain: &Chain) {
                 &directory,
                 &[
                     format!("--matching.certificate-trust={trust}"),
-                    format!("--limits.certificate-trust-time={trust_time}"),
-                    format!("--limits.scan-time={scan_time}"),
+                    format!("--limits.certificate-trust-work={trust_time}"),
+                    format!("--limits.scan-work={scan_time}"),
                     "--matching.every-match=true".to_owned(),
                 ],
                 input,
@@ -2109,7 +2109,7 @@ fn a_trusted_executable_spends_none_of_the_file_limit(requirement: &str, chain: 
         Entry::file("member", MEMBER),
     ]);
     let at_the_file_limit = [
-        format!("--limits.files={OBJECTS_BUT_FOR_THE_TABLE}"),
+        format!("--limits.objects={OBJECTS_BUT_FOR_THE_TABLE}"),
         "--matching.every-match=true".to_owned(),
     ];
     for trust in ["true", "false"] {
@@ -2151,14 +2151,14 @@ fn cases_trust_must_leave_no_trace_on(chain: &Chain) -> Vec<UntrustedCase> {
         .map(|scan_time| {
             (
                 format!("a TAR whose padded certificate set comes before a detected member, at a scan time of {scan_time}"),
-                vec![format!("--limits.scan-time={scan_time}")],
+                vec![format!("--limits.scan-work={scan_time}")],
                 padded.clone(),
             )
         })
         .collect();
     cases.push((
-        "a signed executable at limits.files=1, whose table may not be pushed".to_owned(),
-        vec!["--limits.files=1".to_owned()],
+        "a signed executable at limits.objects=1, whose table may not be pushed".to_owned(),
+        vec!["--limits.objects=1".to_owned()],
         signed,
     ));
     cases.push((
@@ -2257,7 +2257,7 @@ fn an_executable_in_an_ole2_stream_produced_again_is_scanned_as_with_trust_off(
                 "an executable in an OLE2 stream produced again, at a scan time of {scan_time}"
             ),
             (&compiled.image, &directory),
-            &[format!("--limits.scan-time={scan_time}")],
+            &[format!("--limits.scan-work={scan_time}")],
             &document,
         );
     }
@@ -2325,8 +2325,8 @@ fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
             &directory,
             &[
                 format!("--matching.certificate-trust={trust}"),
-                format!("--limits.certificate-trust-time={TRUST_TIME_THE_TABLE_OUTLASTS}"),
-                format!("--limits.scan-time={SCAN_TIME_FOR_BOTH_MEMBERS}"),
+                format!("--limits.certificate-trust-work={TRUST_TIME_THE_TABLE_OUTLASTS}"),
+                format!("--limits.scan-work={SCAN_TIME_FOR_BOTH_MEMBERS}"),
                 "--limits.regular-expression-steps=unbounded".to_owned(),
                 "--matching.every-match=true".to_owned(),
             ],
@@ -2408,7 +2408,7 @@ fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
                     &[
                         format!("--matching.certificate-trust={trust}"),
                         "--matching.every-match=true".to_owned(),
-                        format!("--limits.scan-time={scan_time}"),
+                        format!("--limits.scan-work={scan_time}"),
                     ],
                     input,
                 );

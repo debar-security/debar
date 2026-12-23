@@ -60,17 +60,17 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A module cut by the module size limit names `vba-module-size` among the limits reached, with no setting, and raises no limit alert.
 - A source whose conversion to UTF-8 needs more than the module size limit is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
 
-## Decompressing A VBA Project Counts Against The Scan Time Limit
+## Decompressing A VBA Project Counts Against The Scan Work Limit
 
-- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
+- Every position a module or `dir` stream is decompressed through counts against the scan work limit each time it is checked or written into the project text, whether or not its bytes are written out.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
-- A project whose decompression passes the scan time limit stops the scan as that limit does.
+- A project whose decompression passes the scan work limit stops the scan as that limit does.
 - A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.
 
 ## A VBA Project's Decompression Counts For Less Than The Reference Scanner's Time
 
-- What one read of a project counts against the scan time limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
-- Such a project, read by the reference scanner within its scan time limit, is matched within the same limit, however many triggered expressions read its text again.
+- What one read of a project counts against the scan work limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
+- Such a project, read by the reference scanner within its scan work limit, is matched within the same limit, however many triggered expressions read its text again.
 
 ## An Excel Workbook's Macro Sheet Is Matched As Its Record Listing
 
@@ -91,5 +91,5 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - One of those streams whose bytes 4 and 5 are `78 9c` is scanned as its inflated bytes too, unless it inflates to nothing.
 - One that does not inflate whole names `damaged-structure`, and everything it inflates to before the damage is scanned.
 - Those streams are extra content (`extra-content`): one the extra-content limits leave out names its limit, and the scan is not wholly scanned.
-- Finding them, and holding them until they are scanned, takes nothing of `memory.regenerated-reading` or `limits.scan-time` from the rest of the file.
+- Finding them, and holding them until they are scanned, takes nothing of `memory.container-reading` or `limits.scan-work` from the rest of the file.
 - A comparison report neither scans nor names them, as the reference scanner does neither; `debar comparison-report --unproved-extra-content` scans them.

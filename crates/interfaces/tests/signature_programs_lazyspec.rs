@@ -1363,9 +1363,9 @@ fn memory_program_state_bounds_the_fixed_state_one_run_holds() {
 }
 
 #[test]
-fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_units_of_program_work()
+fn signature_program_runs_count_one_unit_of_the_scan_work_limit_for_every_three_units_of_program_work()
  {
-    let requirement = "Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work";
+    let requirement = "Signature Program Runs Count One Unit Of The Scan Work Limit For Every Three Units Of Program Work";
     let image = running_image();
     let image = Image::open(&image).unwrap();
     assert_eq!(PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, 3, "{requirement}");
@@ -1399,7 +1399,7 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_
     assert_eq!(
         limits_of(&report),
         [Limit::ScanTime],
-        "{requirement}: runs that only set up their state reach the scan time limit"
+        "{requirement}: runs that only set up their state reach the scan work limit"
     );
     let report = report_under(
         &programs_setting_up,
@@ -1426,7 +1426,7 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_
     assert_eq!(
         limits_of(&report),
         [Limit::ScanTime],
-        "{requirement}: a run stopped by what is left of the scan time limit names scan-time"
+        "{requirement}: a run stopped by what is left of the scan work limit names scan-time"
     );
     assert!(
         report.reported.is_empty(),

@@ -495,9 +495,9 @@ impl<'o> PartSource<'o> for Facts {
 }
 
 #[test]
-fn limits_module_outputs_bounds_the_views_entries_and_facts_format_modules_hand_one_scan() {
+fn limits_container_entries_bounds_the_views_entries_and_facts_format_modules_hand_one_scan() {
     const REQUIREMENT: &str =
-        "limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan";
+        "limits.container-entries Bounds The Views, Entries And Facts Format Modules Hand One Scan";
     let image = outputs_image();
     let image = Image::open(&image).unwrap();
     let object = b"TOYC and some bytes";
@@ -506,7 +506,7 @@ fn limits_module_outputs_bounds_the_views_entries_and_facts_format_modules_hand_
         scan_with_modules(
             &image,
             &Held(object),
-            &settings(&[("limits.module-outputs", most.to_string())]),
+            &settings(&[("limits.container-entries", most.to_string())]),
             FormatModules::new(&modules),
             &mut Unobserved,
         )
@@ -1218,9 +1218,9 @@ const MEASURED_NANOSECONDS_TO_OPEN_A_SPILLED_PAGE: [(&str, u64); 2] = [
 ];
 
 #[test]
-fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_time_limit() {
+fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_work_limit() {
     const REQUIREMENT: &str =
-        "Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit";
+        "Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Work Limit";
     let image = compressed_image();
     let image = Image::open(&image).unwrap();
     let contents = member_contents().repeat(8);
@@ -2172,7 +2172,7 @@ fn scan_time_reached_after_matching(program: &[u8]) -> String {
     let report = scan(
         &unlisted,
         &Held(program),
-        &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+        &settings(&[("limits.scan-work", "unbounded".to_owned())]),
         &mut Unobserved,
     );
     format!("{}ms", report.work_spent / work_units_a_millisecond() + 1)
@@ -2190,7 +2190,7 @@ fn hashes_at_most_its_bound_whatever_the_scan_time(
                 image,
                 &Held(program),
                 &settings(&[
-                    ("limits.scan-time", scan_time.to_owned()),
+                    ("limits.scan-work", scan_time.to_owned()),
                     (
                         "limits.section-hash-bytes-per-object-byte",
                         per_object_byte.to_owned(),
@@ -2302,7 +2302,7 @@ fn limits_section_hash_bytes_per_object_byte_bounds_the_bytes_hashed_for_one_win
             &image,
             &Held(&program),
             &settings(&[
-                ("limits.scan-time", scan_time.clone()),
+                ("limits.scan-work", scan_time.clone()),
                 (
                     "limits.section-hash-bytes-per-object-byte",
                     per_object_byte.to_owned(),
@@ -2787,7 +2787,7 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
         &object,
         &[
             (setting, "unbounded".to_owned()),
-            ("limits.scan-time", "1ms".to_owned()),
+            ("limits.scan-work", "1ms".to_owned()),
         ],
     );
     assert_eq!(
@@ -3193,16 +3193,16 @@ fn with_scan_time(
     mut given: Vec<(&'static str, String)>,
     milliseconds: u64,
 ) -> Vec<(&'static str, String)> {
-    given.push(("limits.scan-time", format!("{milliseconds}ms")));
+    given.push(("limits.scan-work", format!("{milliseconds}ms")));
     given
 }
 
 const WORK_IN_A_MILLISECOND_OF_SCAN_TIME: u64 = 31_590;
 
 #[test]
-fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_producing_an_object_again_against_the_scan_time()
+fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_producing_an_object_again_against_the_scan_work_limit()
  {
-    const REQUIREMENT: &str = "memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time";
+    const REQUIREMENT: &str = "memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Work Limit";
     let image = whole_object_image();
     let image = Image::open(&image).unwrap();
     let contents = whole_object_contents();
@@ -3312,7 +3312,7 @@ fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, req
     }
     assert!(
         cut_by_the_scan_time > 0 && cut_by_the_scan_time < most_milliseconds,
-        "{requirement}: the scan time limit cuts {cut_by_the_scan_time} of {most_milliseconds} scans of {}",
+        "{requirement}: the scan work limit cuts {cut_by_the_scan_time} of {most_milliseconds} scans of {}",
         path.display()
     );
 }
@@ -3334,7 +3334,7 @@ fn recognition_that_spends_the_scan_time_names_it(object: &[u8], requirement: &s
         object,
         &[
             (setting, "unbounded".to_owned()),
-            ("limits.scan-time", "1ms".to_owned()),
+            ("limits.scan-work", "1ms".to_owned()),
         ],
     );
     assert_eq!(
@@ -3629,13 +3629,13 @@ fn a_backreference_across_pages_is_charged_and_never_silently_cut(requirement: &
     }
     assert!(
         cut_at_0b_where_held_completes > 0,
-        "{requirement}: no scan time completes held and reaches the scan time limit at 0B: {} at 0B, {} held",
+        "{requirement}: no scan time completes held and reaches the scan work limit at 0B: {} at 0B, {} held",
         paged.work_spent,
         held.work_spent
     );
     assert!(
         cut_keeping_the_early_detection > 0,
-        "{requirement}: no scan cut by the scan time limit at 0B reported the earlier detection"
+        "{requirement}: no scan cut by the scan work limit at 0B reported the earlier detection"
     );
 }
 
@@ -3799,7 +3799,7 @@ fn a_pdf_in_a_zip_member_stops_on_scan_time_named(image: &Image<'_>, requirement
         image,
         test,
         &file,
-        &[held_nowhere(), ("limits.scan-time", "unbounded".to_owned())],
+        &[held_nowhere(), ("limits.scan-work", "unbounded".to_owned())],
     )
     .report;
     let mut every_script: Vec<String> =
@@ -3820,7 +3820,7 @@ fn a_pdf_in_a_zip_member_stops_on_scan_time_named(image: &Image<'_>, requirement
             image,
             test,
             &file,
-            &[held_nowhere(), ("limits.scan-time", scan_time.clone())],
+            &[held_nowhere(), ("limits.scan-work", scan_time.clone())],
         )
         .report;
         assert!(
@@ -5082,7 +5082,7 @@ fn measuring_icons_is_charged_to_the_scan_time(image: &Image<'_>, requirement: &
         scan(
             image,
             &Held(&program),
-            &settings(&[("limits.scan-time", scan_time.to_owned())]),
+            &settings(&[("limits.scan-work", scan_time.to_owned())]),
             &mut Unobserved,
         )
     };
@@ -5130,7 +5130,7 @@ fn icons_are_measured_only_for_a_group_holding_an_icon_signature(
         scan(
             &image,
             &Held(&program),
-            &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+            &settings(&[("limits.scan-work", "unbounded".to_owned())]),
             &mut Unobserved,
         )
         .work_spent
@@ -5168,7 +5168,7 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
             &image,
             &Held(&program),
             &settings(&[
-                ("limits.scan-time", "1ms".to_owned()),
+                ("limits.scan-work", "1ms".to_owned()),
                 ("matching.every-match", every_match.to_owned()),
             ]),
             &mut Unobserved,
@@ -5246,7 +5246,7 @@ fn a_signature_program_trigger_has_its_icons_compared_like_a_detection(
         scan(
             &image,
             &Held(program),
-            &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+            &settings(&[("limits.scan-work", "unbounded".to_owned())]),
             &mut Unobserved,
         )
     };
@@ -5283,7 +5283,7 @@ fn a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
     let image = Image::open(&image).unwrap();
     let program = program_of_many_colours();
     let scanned = |records: NotScannedRecords| {
-        let mut settings = settings(&[("limits.scan-time", "1ms".to_owned())]);
+        let mut settings = settings(&[("limits.scan-work", "1ms".to_owned())]);
         settings.not_scanned = records;
         scan(&image, &Held(&program), &settings, &mut Unobserved)
     };
@@ -5390,7 +5390,7 @@ fn a_likeness_settled_before_the_limit_still_counts_after_it(requirement: &str) 
             &image,
             &Held(&program),
             &settings(&[
-                ("limits.scan-time", scan_time.to_owned()),
+                ("limits.scan-work", scan_time.to_owned()),
                 ("matching.every-match", "true".to_owned()),
             ]),
             &mut Unobserved,
@@ -6118,7 +6118,7 @@ fn finds_within_the_count_count_only_while_the_files_are_unbounded(
     let held_type_finds_named = |bound: &str, files: &str| {
         let given = [
             ("memory.type-finds", bound.to_owned()),
-            ("limits.files", files.to_owned()),
+            ("limits.objects", files.to_owned()),
         ];
         found_and_limits(&image, object, &given)
             .1
@@ -6127,15 +6127,15 @@ fn finds_within_the_count_count_only_while_the_files_are_unbounded(
 
     assert!(
         !held_type_finds_named("0", "64"),
-        "{requirement}: finds within limits.files never count against it"
+        "{requirement}: finds within limits.objects never count against it"
     );
     assert!(
         held_type_finds_named("2", "unbounded"),
-        "{requirement}: with limits.files unbounded, finds within the count count against it"
+        "{requirement}: with limits.objects unbounded, finds within the count count against it"
     );
     assert!(
         !held_type_finds_named("64", "unbounded"),
-        "{requirement}: with limits.files unbounded and room for every find, no limit is named"
+        "{requirement}: with limits.objects unbounded and room for every find, no limit is named"
     );
     let marks = object
         .windows(ACTED_ON_MARK.len())
@@ -6143,11 +6143,11 @@ fn finds_within_the_count_count_only_while_the_files_are_unbounded(
         .count();
     assert!(
         !held_type_finds_named(&marks.to_string(), "unbounded"),
-        "{requirement}: with limits.files unbounded, as many finds within the count as the bound are held"
+        "{requirement}: with limits.objects unbounded, as many finds within the count as the bound are held"
     );
     assert!(
         held_type_finds_named(&(marks - 1).to_string(), "unbounded"),
-        "{requirement}: with limits.files unbounded, the first find within the count beyond the bound names it"
+        "{requirement}: with limits.objects unbounded, the first find within the count beyond the bound names it"
     );
 }
 
@@ -6508,13 +6508,13 @@ fn solid_blocks_kept_left_at_its_default(requirement: &str) {
     assert_eq!(
         largest_solid_blocks(&[
             ("limits.scan-size", "unbounded"),
-            ("limits.solid-blocks-kept", "1MiB"),
+            ("limits.decoded-solid-archive-size", "1MiB"),
         ]),
         Some(1024 * 1024),
         "{requirement}: a value given stands whatever the scan size"
     );
     assert_eq!(
-        largest_solid_blocks(&[("limits.solid-blocks-kept", "unbounded")]),
+        largest_solid_blocks(&[("limits.decoded-solid-archive-size", "unbounded")]),
         None,
         "{requirement}"
     );
@@ -6536,9 +6536,9 @@ fn largest_solid_blocks(given: &[(&str, &str)]) -> Option<u64> {
 }
 
 #[test]
-fn limits_solid_blocks_kept_bounds_the_decoded_solid_blocks_a_scan_keeps_together() {
+fn limits_decoded_solid_archive_size_bounds_the_decoded_solid_blocks_a_scan_keeps_together() {
     const REQUIREMENT: &str =
-        "limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together";
+        "limits.decoded-solid-archive-size Bounds The Decoded Solid Blocks A Scan Keeps Together";
     let image = archives_image();
     let image = Image::open(&image).unwrap();
     let contents = member_contents();
@@ -6549,7 +6549,7 @@ fn limits_solid_blocks_kept_bounds_the_decoded_solid_blocks_a_scan_keeps_togethe
         scan(
             &image,
             &Held(file),
-            &settings(&[("limits.solid-blocks-kept", solid_block_size)]),
+            &settings(&[("limits.decoded-solid-archive-size", solid_block_size)]),
             &mut Unobserved,
         )
     };
@@ -8014,7 +8014,7 @@ impl KeptBoundCase {
     }
 
     fn given(&self) -> Vec<(&'static str, String)> {
-        let mut given = vec![("limits.scan-time", "unbounded".to_owned())];
+        let mut given = vec![("limits.scan-work", "unbounded".to_owned())];
         if let Some(bytes) = self.lowered_file_size {
             given.push(("limits.file-size", format!("{bytes}B")));
         }
@@ -8450,7 +8450,7 @@ fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
 fn generated_files_are_read_back_to_the_bytes_they_were_built_from() {
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
-    let settings = settings(&[("limits.scan-time", "unbounded".to_owned())]);
+    let settings = settings(&[("limits.scan-work", "unbounded".to_owned())]);
     let mut seed = Generator(0x2545_f491_4f6c_dd1d);
     let leaves = || {
         vec![
@@ -8549,7 +8549,7 @@ fn scanned_at_the_default_limits(
     file: &[u8],
     produced_bytes: Option<&str>,
 ) -> (ScanReport, ObjectsReached) {
-    let mut given = vec![("limits.scan-time", "unbounded".to_owned())];
+    let mut given = vec![("limits.scan-work", "unbounded".to_owned())];
     if let Some(produced_bytes) = produced_bytes {
         given.push(("memory.produced-bytes", produced_bytes.to_owned()));
     }
@@ -8689,14 +8689,13 @@ fn detected_inside(report: &ScanReport) -> bool {
 }
 
 #[test]
-fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_again_instead_of_kept()
-{
-    const REQUIREMENT: &str = "memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept";
+fn memory_container_reading_bounds_the_memory_held_to_read_content_decoded_again_instead_of_kept() {
+    const REQUIREMENT: &str = "memory.container-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept";
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let clean = ole2_document_with_a_stream_ending(b"nothing to see");
     let marked = ole2_document_with_a_stream_ending(b"MEMBER-END-MARK");
-    let no_reading = [("memory.regenerated-reading", "0B")];
+    let no_reading = [("memory.container-reading", "0B")];
     let nothing_produced = [("memory.produced-bytes", "0B")];
 
     let clean_without_reading = scanned_reading_within(&image, &clean, &no_reading);
@@ -8859,9 +8858,9 @@ fn zip_file_of_deflated_members(members: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
-fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
+fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const REQUIREMENT: &str =
-        "memory.regenerated-reading Holds What A Container Keeps To Find Its Parts";
+        "memory.container-reading Holds What A Container Keeps To Find Its Parts";
     const MEMBERS: usize = 200;
     const MAIL_PARTS: usize = 2000;
     const OBJECTS: usize = 2000;
@@ -8873,8 +8872,8 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
     members[0] = generated_line(0).into_bytes();
     let archive_marked_first = zip_file_of_deflated_members(&members);
     let document = ole2_document_with_a_stream_ending(b"MEMBER-END-MARK");
-    let list_too_large = [("memory.regenerated-reading", "1KiB")];
-    let no_reading = [("memory.regenerated-reading", "0B")];
+    let list_too_large = [("memory.container-reading", "1KiB")];
+    let no_reading = [("memory.container-reading", "0B")];
     let nothing_produced = [("memory.produced-bytes", "0B")];
 
     let archive_cut = scanned_reading_within(&image, &archive, &list_too_large);

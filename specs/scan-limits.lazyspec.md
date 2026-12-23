@@ -27,12 +27,12 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## A File Is Scanned To Its End However Many Signatures It Triggers That Cannot Report In It
 
 - A file of 17 MiB holding the trigger of 400 logical signatures with a regular expression, each with a container condition the file does not meet, completes with its verdict and the detection at its last bytes.
-- Those signatures add nothing to the work the scan time limit counts.
+- Those signatures add nothing to the work the scan work limit counts.
 
 ## A File Is Scanned To Its End However Many Regular Expressions It Triggers
 
 - With the default limits, a file of 100 MiB holding at its last bytes a match for each of 200 logical signatures' regular expressions, each searched over the whole file, reports all 200 asked for every detection, and the scan completes.
-- The scan takes less than a tenth of the default scan time limit's work.
+- The scan takes less than a tenth of the default scan work limit's work.
 - Scanning it holds at most 32 MiB of memory.
 
 ## An Object Deeper Than The Recursion Limit Is Not Scanned
@@ -65,7 +65,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - An OLE2 stream declaring more than both the file-size limit and what remains of the scan-size limit is skipped and names `file-size`.
 - An OLE2 document whose own length uses up the scan-size limit has none of its streams scanned and names `scan-size`.
 - A page's script cut by the decoded-script limit names `decoded-script-size`.
-- A VBA project left out because it would not fit the memory Debar holds for produced bytes names `held-bytes`.
+- A VBA project left out because it would not fit the memory Debar holds for produced bytes names `produced-bytes`.
 - None of these raises a limit alert.
 - A compressed OLE2 stream inflated past the file-size limit or what remains of the scan-size limit is cut; it names `scan-size` when the first 8,192-byte chunk it drops ends past what remains of the scan-size limit, and `file-size` otherwise.
 - With limit alerts asked for, that cut is reported as its limit's alert.
@@ -74,57 +74,57 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## A Scan's Time Limit Gives The Same Verdict At Any Machine Speed
 
-- The scan time limit is counted in the work a scan does, never on a clock.
+- The scan work limit is counted in the work a scan does, never on a clock.
 - The same file, databases and settings give the same report on every run, however fast or busy the machine.
 
 ## A Scan That Would Exceed Its Time Limit Stops, Keeps What It Found, And Alerts Only When Asked
 
 - The whole scan stops where its time limit is reached; nothing after that point is scanned, except two pieces of work that decide something already started: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`; and the trust check of a detection found before the limit always completes, reading the object once through each level that produces it and taking the digests that check needs.
-- Detections found before it stopped are reported with the scan's verdict, and `scan-time` is named among the limits reached.
-- With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan time limit; without, it raises no alert.
-- A scan time limit of 0 switches it off.
+- Detections found before it stopped are reported with the scan's verdict, and `scan-work` is named among the limits reached.
+- With limit alerts asked for, it is reported as a potentially unwanted detection named for the scan work limit; without, it raises no alert.
+- A scan work limit of 0 switches it off.
 
-## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
+## Every Stage That Works On Scanned Content Counts Against The Scan Work Limit
 
-- Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
+- Decoding compressed content, digesting it and matching it each count against the scan work limit as they are done, every time they are done.
 - Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
 - A filter of a PDF stream that reads more than it writes counts one unit for each 256 bytes it reads, so a stream that decodes to nothing still counts.
 - Normalising plain text counts every byte it reads for the work of normalising it, beside the read and the matching of what it writes, whether that byte is written or not.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
-- A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
+- A gzip file whose decoding alone needs more than the scan work limit stops where the limit is reached and names `scan-work` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
 ## Decompressing A Flash File Or Extracting A ZIP's Members Never Costs More Than It Is Charged
 
-- The instructions spent scanning such a file, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- The instructions spent scanning such a file, beyond a small clean file, are at most the work units it is charged to `limits.scan-work` beyond that file, at the instructions a unit stands for.
 - This holds for zlib-compressed Flash files of 15-bit literal codes, of 1-bit literal codes, of ordinary text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
 - This holds for ZIPs of many empty Deflate members, of many empty stored members, and of many one-byte stored members.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 
-- The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-work` beyond that file, at the instructions a unit stands for.
 - This holds for PDFs of many objects with no dictionary, with a one-name dictionary, with a dictionary of 40 names, with a one-byte stream, and with a one-byte stream after a dictionary of 40 names.
 
 ## Finding A PDF's Scripts And References Takes Work In Proportion To The Document
 
-- Twice as many script names, script strings or references in one object of a PDF are charged at most twice the work units to `limits.scan-time`, but for the rounding of a charge and for the text of the scripts that is written out to be scanned, which is charged by its length.
+- Twice as many script names, script strings or references in one object of a PDF are charged at most twice the work units to `limits.scan-work`, but for the rounding of a charge and for the text of the scripts that is written out to be scanned, which is charged by its length.
 - Script text that `limits.file-size` or `limits.scan-size` would refuse is not written out beyond about the length of its object.
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged beyond that file, at the instructions a unit stands for.
 - This holds for names with a script and without one, for strings that end and strings that do not, and for names and references within a comment.
 
-## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
+## Matching Counts Every Signature Candidate It Checks Against The Scan Work Limit
 
-- Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.
-- A file of 256 KiB whose every byte starts a candidate for each of 400 signatures stops at the default scan time limit and names `scan-time`.
-- With a scan time limit of 1 second, scanning a file of 16 KiB of the same kind runs between 24 and 42 instructions for each unit of that limit's work more than scanning a small clean file.
+- Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan work limit, however many signatures share the bytes there.
+- A file of 256 KiB whose every byte starts a candidate for each of 400 signatures stops at the default scan work limit and names `scan-work`.
+- With a scan work limit of 1 second, scanning a file of 16 KiB of the same kind runs between 24 and 42 instructions for each unit of that limit's work more than scanning a small clean file.
 
-## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit
+## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Work Limit
 
-- A Windows program of 15 MB whose sections hold machine code, small integers and zero padding as ordinary programs do is scanned to its end under the default scan time limit, names no limit reached, and takes at most a fifth of that limit's work.
-- Each file of the standard benchmark corpus's web page and Windows program slices is scanned to its end under the default scan time limit and takes at most a fifth of that limit's work.
+- A Windows program of 15 MB whose sections hold machine code, small integers and zero padding as ordinary programs do is scanned to its end under the default scan work limit, names no limit reached, and takes at most a fifth of that limit's work.
+- Each file of the standard benchmark corpus's web page and Windows program slices is scanned to its end under the default scan work limit and takes at most a fifth of that limit's work.
 
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found
 
-- A scan that reaches the scan time limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
+- A scan that reaches the scan work limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
 - A scan that fails with nothing detected reports the verdict that the file was not wholly scanned, and ends incomplete; when its failure is retryable, such as a spill short of room for its key, `debar scan` gives the file a retryable error record with no verdict instead (`scan-results`).
 - Nothing found is reported only when the whole file was scanned, or when the file is five bytes or less and so is never scanned.
 - The reference's report (`debar comparison-report`) gives such a scan the reference scanner's verdict, nothing found.

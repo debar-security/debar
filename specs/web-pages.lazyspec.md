@@ -80,14 +80,14 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 ## Making A Web Page's Views Never Costs More Than Twice What It Is Charged
 
-- Every byte of a page read to make its views, every byte of a script read, decoded or unpacked, every step over a script's tokens, names and functions, every byte of a view written and every step of a search through a page's style counts against the scan time limit, each time it is done.
+- Every byte of a page read to make its views, every byte of a script read, decoded or unpacked, every step over a script's tokens, names and functions, every byte of a view written and every step of a search through a page's style counts against the scan work limit, each time it is done.
 - Pages built to need the most work for their size take at most twice the instructions the work they are charged stands for, beyond a small clean file.
 - An ordinary page is charged at most twice the instructions its scan takes.
 - Four hundred packed functions, each called at the end of 2 MiB of ordinary code, at most double what the page is charged without them.
 
-## A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There
+## A Page Whose Scripts Take Longer Than The Scan Work Limit Stops There
 
-- A page whose scripts need many times the work `limits.scan-time` allows stops at that limit; `scan-time` is named and, with nothing detected, the page is `incomplete`.
+- A page whose scripts need many times the work `limits.scan-work` allows stops at that limit; `scan-work` is named and, with nothing detected, the page is `incomplete`.
 
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 

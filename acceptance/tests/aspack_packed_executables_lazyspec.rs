@@ -588,7 +588,7 @@ fn an_aspack_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit(
 }
 
 #[test]
-fn copying_decoding_fixing_up_and_handing_out_a_long_block_stops_at_the_scan_time_limit() {
+fn copying_decoding_fixing_up_and_handing_out_a_long_block_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("aspack-long-block-scan-time", None);
     let contents = aspack_packed::one_long_block(LONG_BLOCK_BYTES);
     let found = objects(&directory, &compiled.image, &contents, &[]);

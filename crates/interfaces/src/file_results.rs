@@ -18,7 +18,7 @@ use debar_scan::{
 use serde_json::{Map, Value, json};
 
 use crate::admission::{Admission, AdmittedPeak};
-use crate::comparison_report::{limit_name, lowercase_hex};
+use crate::comparison_report::{self, lowercase_hex};
 use crate::confinement::ConfinementInForce;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
@@ -436,14 +436,14 @@ pub(crate) fn scan_one(
                 None => scan(image, &file, settings, &mut Unobserved),
             },
         ),
-        Err(error) => match input_bound_that_ended(&error) {
-            Some((limit, setting)) => FileResult::Scanned {
+        Err(error) => match input_bound_that_ended(&error).and_then(row_of) {
+            Some(setting) => FileResult::Scanned {
                 path,
                 verdict: FileVerdict::Incomplete,
                 detections: Vec::new(),
                 not_scanned: vec![NotScanned::Limit {
-                    limit,
-                    setting: setting_named(setting),
+                    limit: setting.setting,
+                    setting: Some(setting.name()),
                     content: Content::Required,
                     part: None,
                 }],
@@ -519,8 +519,13 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
         );
     }
     if let Completion::Incomplete(failure) = report.completion {
-        match bound_that_ended(&failure) {
-            Some((limit, setting)) => add(limit, setting_named(setting), Content::Required, None),
+        match bound_that_ended(&failure).and_then(row_of) {
+            Some(setting) => add(
+                setting.setting,
+                Some(setting.name()),
+                Content::Required,
+                None,
+            ),
             None => {
                 return match failure {
                     ScanFailure::Input(error) => {
@@ -555,12 +560,10 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     }
 }
 
-fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> {
+fn bound_that_ended(failure: &ScanFailure) -> Option<SettingId> {
     match failure {
         ScanFailure::Input(error) => input_bound_that_ended(error),
-        ScanFailure::ModuleOutputsBeyondBound { .. } => {
-            Some(("module-outputs", SettingId::ModuleOutputs))
-        }
+        ScanFailure::ModuleOutputsBeyondBound { .. } => Some(SettingId::ContainerEntries),
         ScanFailure::Image(_)
         | ScanFailure::Patterns(_)
         | ScanFailure::Typing(_)
@@ -593,12 +596,10 @@ fn stopped(
     }
 }
 
-fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId)> {
+fn input_bound_that_ended(error: &InputError) -> Option<SettingId> {
     match error {
-        InputError::AllowanceSpent { .. } => {
-            Some(("reads-per-scanned-byte", SettingId::ReadsPerScannedByte))
-        }
-        InputError::WorkSpent => Some(("scan-time", SettingId::ScanTime)),
+        InputError::AllowanceSpent { .. } => Some(SettingId::ReadsPerScannedByte),
+        InputError::WorkSpent => Some(SettingId::ScanWork),
         InputError::Unopenable { .. }
         | InputError::Directory { .. }
         | InputError::NotARegularFile { .. }
@@ -613,26 +614,44 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
     }
 }
 
+fn limit_name(limit: Limit) -> &'static str {
+    match limit {
+        Limit::PictureMemory => "picture",
+        Limit::ScriptMemory => "script",
+        Limit::SpillSpace => "spill-space",
+        _ => id_of_the_setting_bounding(limit)
+            .and_then(row_of)
+            .map_or_else(
+                || comparison_report::limit_name(limit),
+                |setting| setting.setting,
+            ),
+    }
+}
+
 fn setting_bounding(limit: Limit) -> Option<String> {
-    let id = match limit {
-        Limit::ScanTime => SettingId::ScanTime,
+    id_of_the_setting_bounding(limit).and_then(setting_named)
+}
+
+const fn id_of_the_setting_bounding(limit: Limit) -> Option<SettingId> {
+    Some(match limit {
+        Limit::ScanTime => SettingId::ScanWork,
         Limit::LargestFile => SettingId::FileSize,
         Limit::LargestScan => SettingId::ScanSize,
-        Limit::MostFiles => SettingId::Files,
+        Limit::MostFiles => SettingId::Objects,
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
         Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
         Limit::LargestNormalisedText => SettingId::NormalisedTextSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
-        Limit::SignatureTrustMemory => SettingId::SignatureTrust,
-        Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
+        Limit::SignatureTrustMemory => SettingId::CertificateTrustMemory,
+        Limit::RegeneratedReadingMemory => SettingId::ContainerReading,
         Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
-        Limit::ExtraSize => SettingId::ExtraSize,
-        Limit::ExtraFiles => SettingId::ExtraFiles,
-        Limit::AddedScanTime => SettingId::AddedScanTime,
-        Limit::LargestSolidBlocks => SettingId::SolidBlocksKept,
+        Limit::ExtraSize => SettingId::ExtraContent,
+        Limit::ExtraFiles => SettingId::ExtraContentObjects,
+        Limit::AddedScanTime => SettingId::ExtraContentWork,
+        Limit::LargestSolidBlocks => SettingId::DecodedSolidArchiveSize,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
         Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
@@ -665,15 +684,17 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::EmailMimeArguments
         | Limit::EmailMimeParts
         | Limit::TypeFindsLeftOut => return None,
-    };
-    setting_named(id)
+    })
 }
 
 fn setting_named(id: SettingId) -> Option<String> {
+    row_of(id).map(|setting| setting.name())
+}
+
+fn row_of(id: SettingId) -> Option<Setting> {
     settings_table()
-        .iter()
+        .into_iter()
         .find(|setting| setting.id == id)
-        .map(Setting::name)
 }
 
 fn failed_by_input(

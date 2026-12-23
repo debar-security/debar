@@ -46,8 +46,8 @@ copy-directory = "/tmp"
 [limits]
 scan-size = "100MiB"
 file-size = "50MiB"
-files = 1000
-solid-blocks-kept = "128MiB"
+objects = 1000
+decoded-solid-archive-size = "128MiB"
 
 [memory]
 picture-or-script = "64MiB"

@@ -893,8 +893,8 @@ fn stream_named_at_many_offsets() -> Vec<u8> {
 }
 
 #[test]
-fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
-    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
+fn decompressing_a_vba_project_counts_against_the_scan_work_limit() {
+    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Work Limit";
     let (directory, compiled) =
         databases_with("ole2-vba-scan-time", &[("module.ndb", MODULE_PATTERNS)]);
     let matched = |document: &[u8], options: &[&str]| {
@@ -1823,11 +1823,14 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     let unmatched = native_scan(&clean.image, &input, &[]);
     assert_eq!(unmatched["verdict"], "clean", "{REQUIREMENT}: {unmatched}");
 
-    let left_out = native_scan(&clean.image, &input, &["--limits.extra-files=0"]);
+    let left_out = native_scan(&clean.image, &input, &["--limits.extra-content-objects=0"]);
     assert_eq!(left_out["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(
         limits_leaving_content_out(&left_out),
-        [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
+        [(
+            "extra-not-scanned".to_owned(),
+            "extra-content-objects".to_owned()
+        )],
         "{REQUIREMENT}"
     );
 
@@ -1841,7 +1844,7 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     );
     assert_eq!(
         limits_leaving_content_out(&inside),
-        [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+        [("extra-not-scanned".to_owned(), "extra-content".to_owned())],
         "{REQUIREMENT}: a stream not read from the scanned file is held to be scanned"
     );
 
@@ -1946,7 +1949,7 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     };
 
     assert_eq!(
-        detected(&["--memory.regenerated-reading=64KiB"]),
+        detected(&["--memory.container-reading=64KiB"]),
         (true, Vec::new()),
         "{requirement}: {} streams wait",
         waiting.streams
@@ -1955,15 +1958,15 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     let (mut too_little, mut enough) = (0u32, 2_000u32);
     while enough - too_little > 1 {
         let tried = too_little.midpoint(enough);
-        let scan_time = format!("--limits.scan-time={tried}ms");
-        if detected(&[&scan_time, "--limits.extra-files=0"]).0 {
+        let scan_time = format!("--limits.scan-work={tried}ms");
+        if detected(&[&scan_time, "--limits.extra-content-objects=0"]).0 {
             enough = tried;
         } else {
             too_little = tried;
         }
     }
     assert!(
-        detected(&[&format!("--limits.scan-time={enough}ms")]).0,
+        detected(&[&format!("--limits.scan-work={enough}ms")]).0,
         "{requirement}: found in {enough}ms when no stream waits"
     );
 }
@@ -2089,7 +2092,11 @@ fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
             Node::stream("Stream", &stream),
         ]);
         write_file(&input, &document).unwrap();
-        let result = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        let result = native_scan(
+            &compiled.image,
+            &input,
+            &["--limits.extra-content-objects=0"],
+        );
         assert_eq!(
             sorted_native_detections(&result),
             ["Test.Stream.UNOFFICIAL"],

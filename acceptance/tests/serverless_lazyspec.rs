@@ -30,8 +30,8 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     "--spill.space=64MiB",
     "--limits.scan-size=100MiB",
     "--limits.file-size=50MiB",
-    "--limits.files=1000",
-    "--limits.solid-blocks-kept=128MiB",
+    "--limits.objects=1000",
+    "--limits.decoded-solid-archive-size=128MiB",
     "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
 ];
@@ -241,7 +241,7 @@ fn path_text(path: &Path) -> &str {
 const SPILL_STEP: u64 = 16_842_752;
 const MOST_SCANS_SURE_TO_FIT_IN_MEMORY: u64 = 6;
 const SMALL_PEAK: [&str; 3] = [
-    "--limits.files=1000",
+    "--limits.objects=1000",
     "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
 ];

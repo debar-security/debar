@@ -912,7 +912,7 @@ q{b:url(data:;base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x";
     let beyond_the_files_limit = native_result(
         directory,
         image,
-        &["--matching.every-match=true", "--limits.files=2"],
+        &["--matching.every-match=true", "--limits.objects=2"],
         two_images,
     );
     assert_eq!(
@@ -925,14 +925,14 @@ q{b:url(data:;base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x";
         ),
         (
             unofficial(&["Test.StyleImageOne"]),
-            Some(Value::from("files"))
+            Some(Value::from("objects"))
         ),
         "{requirement}: the page and its first image are admitted, the second is not"
     );
     let within_the_files_limit = native_result(
         directory,
         image,
-        &["--matching.every-match=true", "--limits.files=3"],
+        &["--matching.every-match=true", "--limits.objects=3"],
         two_images,
     );
     assert_eq!(
@@ -1126,9 +1126,9 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
 }
 
 #[test]
-fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
+fn a_page_whose_scripts_take_longer_than_the_scan_work_limit_stops_there() {
     const REQUIREMENT: &str =
-        "A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There";
+        "A Page Whose Scripts Take Longer Than The Scan Work Limit Stops There";
     const PAGE_BYTES: usize = 1024 * 1024;
     let (directory, compiled) = pattern_databases(
         "web-pages-stopped",
@@ -1143,13 +1143,13 @@ fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
         let result = native_result(
             &directory,
             &compiled.image,
-            &["--limits.scan-time=100ms"],
+            &["--limits.scan-work=100ms"],
             hostile.page_of(PAGE_BYTES).as_bytes(),
         );
         assert_eq!(result.verdict, "incomplete", "{REQUIREMENT}: {name}");
         assert_eq!(
             result.not_scanned,
-            [json!({"kind": "not-scanned", "limit": "scan-time", "setting": "limits.scan-time"})],
+            [json!({"kind": "not-scanned", "limit": "scan-work", "setting": "limits.scan-work"})],
             "{REQUIREMENT}: {name}"
         );
     }

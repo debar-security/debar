@@ -198,7 +198,7 @@ fn a_part_whose_bytes_run_out_the_work_keeps_the_detections_found_before() {
 }
 
 #[test]
-fn reading_finished_objects_again_neither_fails_nor_moves_the_scan_time_limit() {
+fn reading_finished_objects_again_neither_fails_nor_moves_the_scan_work_limit() {
     let plain = scanned(&mut Unobserved);
     let mut reading_again = ReadAgainToTheEnd {
         failures: Vec::new(),
@@ -324,7 +324,7 @@ fn a_detection_in_a_part_decoded_again_through_filters_found_before_the_work_ran
 }
 
 #[test]
-fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names_the_scan_time_limit()
+fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names_the_scan_work_limit()
  {
     let report = scanned_matching(
         &container_with_a_stored_part(PART_BODY),

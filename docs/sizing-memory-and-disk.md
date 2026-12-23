@@ -59,11 +59,11 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - `memory.read-ahead`, with 256 bytes more for each of its 4 KiB pages;
   - `memory.whole-object-bytes`, or 128 KiB if that is larger;
   - `memory.decoder` (64 MiB);
-  - `memory.regenerated-reading` (40 MiB);
-  - `memory.signature-trust`;
+  - `memory.container-reading` (40 MiB);
+  - `memory.certificate-trust`;
   - `memory.program-state`;
   - `memory.picture-or-script` (2 GiB);
-  - `limits.extra-size` (4 MiB).
+  - `memory.extra-content` (4 MiB).
 - **Bookkeeping, per unit of a setting:**
   - 16 bytes for each 128 KiB chunk one scan can keep;
   - 32 bytes for each 4 KiB page of `limits.program-buffers`, and 64 KiB beside them;
@@ -72,7 +72,7 @@ One scan's peak memory is the sum of these terms (`SCAN_PEAK_SIZING` in `crates/
   - 352 bytes for each of the 65,536 hits one matching pass holds, and for each of `memory.second-pass-programs`;
   - 32 bytes for each entry of `limits.regular-expression-stack`.
 - **For each level of nesting, from the file down to `limits.depth`:**
-  - 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`;
+  - 96 bytes for each of `memory.type-finds`, `limits.objects` and `limits.extra-content-objects`;
   - the walk state a format holds there, at most about 4.6 MiB;
   - 4 KiB.
 
@@ -99,7 +99,7 @@ Everything one scan keeps at once, in memory and spill together, is at most its 
 | `limits.scan-size` again | content a format keeps while it walks an object, such as a PDF's decoded object streams | 419,430,400 |
 | `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate | 134,217,728 |
 | (`limits.depth` + 1) × 1 MiB | how far a decoder may write past a limit before it stops, once per level | 17,825,792 |
-| `limits.solid-blocks-kept` | solid archive folders (7z, LZX CAB), kept decoded while their files are scanned | 2,147,483,648 |
+| `limits.decoded-solid-archive-size` | solid archive folders (7z, LZX CAB), kept decoded while their files are scanned | 2,147,483,648 |
 | **total** | | **4,082,106,368** |
 
 The kept bound is the most that can be kept, not what a typical file keeps. Each term is the cap of one kind of content. A file built to reach every cap at once needs nesting the limits allow, such as a PDF holding a 7z archive holding web pages, so treat the sum as the worst case. It is unbounded when any term is.
@@ -118,7 +118,7 @@ A `spill.space` that is a size is the figure shown whatever the limits are, even
 
 Measured with `debar scan` and the compiled official databases (3,647,104 signatures), one file at a time, at each profile. "Spill" is the largest size of the scan's spill file, sampled every 20 ms or so, so the true peak may be a little higher and a repeated run differs by some megabytes.
 
-| File (size on disk) | Decodes to | Defaults | Serverless profile | Serverless profile with `scan-size`, `file-size` and `solid-blocks-kept` at 100MiB |
+| File (size on disk) | Decodes to | Defaults | Serverless profile | Serverless profile with `scan-size`, `file-size` and `decoded-solid-archive-size` at 100MiB |
 | --- | --- | --- | --- | --- |
 | gzip of zeros (1,043,656 bytes) | 1 GiB, ratio 1,029 : 1 | `file-size`; spill 88,292,864 | `file-size`; spill 33,292,288 | `scan-size`; spill 87,240,192 |
 | gzip of zeros (10,436,260 bytes) | 10 GiB | `file-size`; spill 88,292,864 | `file-size`; spill 25,790,464 | `scan-size`; spill 77,766,144 |
@@ -135,9 +135,9 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.file-size`** stops any one decoded object past it. A decompression bomb usually reaches it first: decoding stops a little past the limit, and that object is not scanned whole.
 - **`limits.scan-size`** stops the scan once the decoded objects scanned add up to it. Many members, or nesting, reach it first.
 - **`limits.depth`** stops nesting deeper than it.
-- **`limits.files`** stops a scan once it has acted on that many objects.
-- **`limits.scan-time`** stops a scan that has spent its time.
-- **`limits.solid-blocks-kept`** stops a solid folder that does not fit.
+- **`limits.objects`** stops a scan once it has acted on that many objects.
+- **`limits.scan-work`** stops a scan that has spent its time.
+- **`limits.decoded-solid-archive-size`** stops a solid folder that does not fit.
 - **`memory.picture-or-script`** leaves an oversized picture without a fingerprint, and an oversized script out of its web page's views.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.
 
@@ -153,7 +153,7 @@ Because a crafted file of any size reaches the limits, the worst case is the sam
 | 100 MB | 2,819,186,820 / 4,092,788,736 | not scanned, `limits.file-size` named |
 | `limits.file-size` (defaults 100 MiB, serverless 50 MiB) | 2,819,186,820 / 4,092,788,736 | 521,885,060 / 960,036,864 |
 
-The serverless profile is `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.files=1000`, which `limits.extra-files` follows, `limits.solid-blocks-kept=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`, the settings [serverless.md](./serverless.md) gives.
+The serverless profile is `limits.scan-size=100MiB`, `limits.file-size=50MiB`, `limits.objects=1000`, which `limits.extra-content-objects` follows, `limits.decoded-solid-archive-size=128MiB`, `memory.picture-or-script=64MiB` and `memory.type-finds=16384`, the settings [serverless.md](./serverless.md) gives.
 
 ## Sizing for your uploads
 
@@ -161,19 +161,19 @@ Take a site that accepts uploads up to 10 MiB, archives included, and assumes th
 
 - **`limits.scan-size` = U × r**: everything decoded from one upload that is scanned.
 - **`limits.file-size` = U × r**: the largest single decoded object scanned whole, such as one member. Set it to U instead to save disk, but a member decoding to more than U is then not scanned whole.
-- **`limits.solid-blocks-kept` = U × r**: a solid archive folder is at most what the upload decodes to.
+- **`limits.decoded-solid-archive-size` = U × r**: a solid archive folder is at most what the upload decodes to.
 - **`memory.picture-or-script`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts inside a web page that need more to normalise, up to about six times their size with what they unpack, unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
 
 From `debar settings --describe` (memory / temporary space, in bytes):
 
-| Upload cap U | All three limits at U × 10 | `scan-size` and `solid-blocks-kept` at U × 10, `file-size` at U, `memory.picture-or-script=64MiB` |
+| Upload cap U | All three limits at U × 10 | `scan-size` and `decoded-solid-archive-size` at U × 10, `file-size` at U, `memory.picture-or-script=64MiB` |
 | --- | --- | --- |
 | 1 MiB | 2,818,722,436 / 269,484,032 | 738,337,284 / 185,270,272 |
 | 10 MiB | 2,818,860,676 / 1,414,791,168 | 738,382,212 / 555,810,816 |
 | 50 MiB | 2,819,475,076 / 6,467,616,768 | 738,581,892 / 2,189,557,760 |
 | 100 MiB | 2,820,243,076 / 12,783,648,768 | 738,831,492 / 4,244,373,504 |
 
-For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture-or-script=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,485,892 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,046,980, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.decoded-solid-archive-size=100MiB` and `memory.picture-or-script=64MiB` need about 0.7 GB of memory and 1.4 GB of temporary space for each scan running at once (738,485,892 and 1,414,791,168 bytes). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.2 GB for each scan. `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 584,046,980, at the cost of nesting deeper than 8 levels.
 
 `limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture-or-script` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 

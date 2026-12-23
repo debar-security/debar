@@ -724,11 +724,11 @@ fn a_jpeg_charged_past_the_scan_time_names_it(directory: &Path, image: &Path, re
         Vec::<Value>::new(),
         "{requirement}: {within}"
     );
-    let cut = native(image, directory, &picture, &["--limits.scan-time=100ms"]);
+    let cut = native(image, directory, &picture, &["--limits.scan-work=100ms"]);
     assert_eq!(cut["verdict"], "incomplete", "{requirement}: {cut}");
     assert!(
         not_scanned(&cut).iter().any(|finding| {
-            finding["limit"] == "scan-time" && finding["setting"] == "limits.scan-time"
+            finding["limit"] == "scan-work" && finding["setting"] == "limits.scan-work"
         }),
         "{requirement}: a JPEG charged past the scan time names it: {cut}"
     );

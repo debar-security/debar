@@ -1001,9 +1001,9 @@ fn a_cab_files_lzx_folder_is_decoded_whole_however_far_back_its_matches_refer() 
 }
 
 #[test]
-fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
+fn a_cab_files_lzx_folders_are_kept_together_within_limits_decoded_solid_archive_size() {
     const REQUIREMENT: &str =
-        "A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept";
+        "A CAB File's LZX Folders Are Kept Together Within limits.decoded-solid-archive-size";
     let (directory, compiled) = databases("cab-solid-blocks", "");
     let inner_file = text_of_length("a file of the nested cabinet", 3000);
     let sibling = noise(41, 1000);
@@ -1024,7 +1024,7 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
     let input = directory.join("nested.cab");
     write_file(&input, &outer).unwrap();
     let seen = |solid_block_size: usize| {
-        let setting = format!("--limits.solid-blocks-kept={solid_block_size}B");
+        let setting = format!("--limits.decoded-solid-archive-size={solid_block_size}B");
         seen_by_signatures_with(&compiled.image, &input, &[&setting]).unwrap()
     };
     let report_of = |lines: &[Value]| {
@@ -1111,7 +1111,10 @@ fn a_later_file_cut_short_for_another_reason_names_it(
     write_file(&input, &archive).unwrap();
     for settings in [
         Vec::new(),
-        vec![format!("--limits.solid-blocks-kept={}B", first.len())],
+        vec![format!(
+            "--limits.decoded-solid-archive-size={}B",
+            first.len()
+        )],
         vec!["--memory.decoder=0B".to_owned()],
     ] {
         let given: Vec<&str> = settings.iter().map(String::as_str).collect();
@@ -1177,7 +1180,7 @@ fn a_file_is_scanned_before_its_folder_is_decoded_past_it(
     let input = directory.join("scanned-before-decoded-past.cab");
     write_file(&input, &archive).unwrap();
     let lines =
-        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=1ms"]).unwrap();
+        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-work=1ms"]).unwrap();
     let [.., report, _ending] = lines.as_slice() else {
         panic!("{requirement}: the scan printed no report");
     };
@@ -1215,7 +1218,7 @@ fn a_file_kept_whole_before_the_setting_is_scanned(
     let mut declared_far = built.bytes.clone();
     let offset_at = built.layout.file_entries_at[1] + 4;
     declared_far[offset_at..offset_at + 4].copy_from_slice(&DECLARED_FAR.to_le_bytes());
-    let setting = format!("--limits.solid-blocks-kept={}B", first.len());
+    let setting = format!("--limits.decoded-solid-archive-size={}B", first.len());
     for (case, archive, settings, limit) in [
         (
             "listed next",
@@ -1232,7 +1235,7 @@ fn a_file_kept_whole_before_the_setting_is_scanned(
         (
             "with one file left to scan",
             &built.bytes,
-            vec![setting.clone(), "--limits.files=2".to_owned()],
+            vec![setting.clone(), "--limits.objects=2".to_owned()],
             "MostFiles",
         ),
     ] {
@@ -1277,7 +1280,10 @@ fn a_far_declared_file_reserves_only_what_is_decoded(
     archive[length_at..length_at + 4].copy_from_slice(&DECLARED_FAR.to_le_bytes());
     let input = directory.join("declared-far.cab");
     write_file(&input, &archive).unwrap();
-    let setting = format!("--limits.solid-blocks-kept={}B", first.len() + second.len());
+    let setting = format!(
+        "--limits.decoded-solid-archive-size={}B",
+        first.len() + second.len()
+    );
     let lines = seen_by_signatures_with(&compiled.image, &input, &[&setting]).unwrap();
     let [.., report, _ending] = lines.as_slice() else {
         panic!("{requirement}: the scan printed no report");

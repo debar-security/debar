@@ -53,13 +53,13 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - An LZX folder is decoded holding its whole window, at most 2 MiB, whatever `memory.decoder` is; that window is held outside `memory.decoder` only while the folder decodes.
 - How far a match refers back is measured in the window, from the byte it writes to the byte it copies, so an offset larger than the window that copies a recent byte refers back only that far.
 
-## A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept
+## A CAB File's LZX Folders Are Kept Together Within limits.decoded-solid-archive-size
 
 - An LZX folder is decoded as far as each of its files needs when the walk reaches that file, so a file is scanned before anything after it in its folder is decoded.
 - What a folder decoded is kept, and its files are read from it, so each byte is decoded once while the folder's history is held between its files.
 - An LZX folder whose history does not fit `memory.decoder` between its files is decoded again from its start, as far as it had reached, when its next file needs more.
-- A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.solid-blocks-kept`.
-- Its files kept whole are scanned; a file past what was kept is not, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.decoded-solid-archive-size`.
+- Its files kept whole are scanned; a file past what was kept is not, `decoded-solid-archive-size` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 - A later file of an LZX folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end, whatever else stops the folder.
 

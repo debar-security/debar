@@ -184,7 +184,7 @@ pub fn seen_by_signatures_within(
         input,
         &[
             &format!("--memory.produced-bytes={held}"),
-            &format!("--limits.scan-time={scan_time_milliseconds}ms"),
+            &format!("--limits.scan-work={scan_time_milliseconds}ms"),
         ],
     )
 }
