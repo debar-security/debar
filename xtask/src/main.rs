@@ -9,6 +9,9 @@ use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
 use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::cost_search::{self, CostSearch};
+use xtask::dependency_audits::{
+    AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, audit_findings,
+};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
@@ -538,13 +541,29 @@ fn check_dependencies(root: &Path) -> Result<(), Failure> {
     let exact_in_the_fuzz_workspace = workspace(&root.join(FUZZ_DIRECTORY))
         .and_then(|fuzz| report_findings(&loose_requirements(&fuzz)));
     let reviewed = check_unsafe_reviews(root);
+    let audited = run_command(
+        root,
+        "cargo",
+        &["vet", "--locked", "--store-path", AUDIT_FOLDER],
+    );
+    let audits_say_why = check_what_audits_say(root);
     every_failure([
         denied,
         denied_in_the_fuzz_workspace,
         exact,
         exact_in_the_fuzz_workspace,
         reviewed,
+        audited,
+        audits_say_why,
     ])
+}
+
+fn check_what_audits_say(root: &Path) -> Result<(), Failure> {
+    report_findings(&audit_findings(
+        &read_text(root, AUDITS)?,
+        &read_text(root, AUDIT_CONFIGURATION)?,
+        &read_text(root, IMPORTED_AUDITS)?,
+    )?)
 }
 
 fn check_unsafe_reviews(root: &Path) -> Result<(), Failure> {

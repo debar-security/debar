@@ -276,12 +276,12 @@
       "doneWhen": "release-check passes, no open security issue, deep security review and full audit done.",
       "have": [
         "Release workflow with attestation",
-        "cargo xtask release-check"
+        "cargo xtask release-check",
+        "cargo-vet audit set, checked on every change"
       ],
       "gaps": [
         "Deep security review of every piece",
         "Full audit incl. ring's C/assembly",
-        "cargo-vet audit set",
         "Reproducible build check"
       ]
     },
