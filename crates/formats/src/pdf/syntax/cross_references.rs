@@ -4,11 +4,11 @@ use crate::pdf::objects::object_id;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
 use crate::pdf::syntax::stream_dictionary::skip_to_the_close;
+use crate::pdf::tokens::is_digit;
 
 const BEFORE_THE_X_OF_STARTXREF: &[u8] = b"start";
 const AFTER_THE_X_OF_STARTXREF: &[u8] = b"ref";
-const START_IS_SOUGHT_WITHIN: u64 = 2048;
-const HEAD_OF_AN_OBJECT_WITHIN: u64 = 1024;
+const BYTES_SOUGHT_FOR_THE_START_FIRST: u64 = 2048;
 const WIDEST_FIELD: u64 = 8;
 const FREE: u64 = 0;
 const IN_THE_DOCUMENT: u64 = 1;
@@ -29,6 +29,7 @@ struct Entry {
 pub struct CrossReferences {
     header: u64,
     entries: ChargedList<Entry>,
+    left_to_read_for_heads: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +60,11 @@ impl Trailer {
 }
 
 impl CrossReferences {
-    pub fn counted_from_a_header_at(header: u64, memory: &BoundedMemory) -> Self {
+    pub fn of<T: Searchable + ?Sized>(text: &T, header: u64, memory: &BoundedMemory) -> Self {
         Self {
             header,
             entries: ChargedList::within(memory),
+            left_to_read_for_heads: text.length(),
         }
     }
 
@@ -100,7 +102,7 @@ impl CrossReferences {
             Ok(Some(Token::Keyword(word))) if word.is(b"xref") => {
                 self.sections_of_a_table(text, &mut lexer)
             }
-            Ok(Some(Token::Count(_))) => Ok(start_of_an_object(text, at, None).map_or(
+            Ok(Some(Token::Count(_))) => Ok(self.start_of_an_object(text, at, None).map_or(
                 TableAt::NoTable,
                 |object_starts| {
                     let mut lexer = Lexer::within(text, object_starts, text.length());
@@ -183,6 +185,20 @@ impl CrossReferences {
         Ok(())
     }
 
+    fn start_of_an_object<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        head_at: u64,
+        wanted: Option<u64>,
+    ) -> Option<u64> {
+        let end = head_at.saturating_add(self.left_to_read_for_heads);
+        let mut lexer = Lexer::within(text, head_at, end.min(text.length()));
+        let start = head_of_an_object(&mut lexer, text, wanted);
+        let read = lexer.at().saturating_sub(head_at);
+        self.left_to_read_for_heads = self.left_to_read_for_heads.saturating_sub(read);
+        start
+    }
+
     fn entry<T: Searchable + ?Sized>(
         &mut self,
         text: &T,
@@ -192,8 +208,9 @@ impl CrossReferences {
         let id = object_id(number, generation);
         let start = if kind == IN_THE_DOCUMENT {
             let from_the_file_s_start = offset.checked_sub(self.header);
-            let start = start_of_an_object(text, offset, Some(number))
-                .or_else(|| start_of_an_object(text, from_the_file_s_start?, Some(number)));
+            let start = self
+                .start_of_an_object(text, offset, Some(number))
+                .or_else(|| self.start_of_an_object(text, from_the_file_s_start?, Some(number)));
             let Some(start) = start else {
                 return Ok(());
             };
@@ -235,9 +252,28 @@ impl<D: Searchable + ?Sized> Fields<'_, D> {
 }
 
 pub fn last_table<T: Searchable + ?Sized>(text: &T) -> Option<u64> {
-    let mut from = text.length().saturating_sub(START_IS_SOUGHT_WITHIN);
+    let mut end = text.length();
+    let mut sought = BYTES_SOUGHT_FOR_THE_START_FIRST;
+    let after_the_keyword = loop {
+        let from = text.length().saturating_sub(sought);
+        if let Some(last) = last_startxref(text, from, end) {
+            break last;
+        }
+        if from == 0 {
+            return None;
+        }
+        end = from;
+        sought = sought.saturating_mul(2);
+    };
+    match Lexer::within(text, after_the_keyword, text.length()).next() {
+        Ok(Some(Token::Count(offset))) => Some(offset),
+        _ => None,
+    }
+}
+
+fn last_startxref<T: Searchable + ?Sized>(text: &T, mut from: u64, end: u64) -> Option<u64> {
     let mut last = None;
-    while let Some(x) = text.find_byte(b'x', from, text.length()) {
+    while let Some(x) = text.find_byte(b'x', from, end) {
         from = x.saturating_add(1);
         let keyword = x.checked_sub(Searchable::length(BEFORE_THE_X_OF_STARTXREF));
         if keyword.is_some_and(|at| holds_at(text, at, BEFORE_THE_X_OF_STARTXREF))
@@ -246,10 +282,7 @@ pub fn last_table<T: Searchable + ?Sized>(text: &T) -> Option<u64> {
             last = Some(from.saturating_add(Searchable::length(AFTER_THE_X_OF_STARTXREF)));
         }
     }
-    match Lexer::within(text, last?, text.length()).next() {
-        Ok(Some(Token::Count(offset))) => Some(offset),
-        _ => None,
-    }
+    last
 }
 
 fn holds_at<T: Searchable + ?Sized>(text: &T, at: u64, wanted: &[u8]) -> bool {
@@ -258,24 +291,26 @@ fn holds_at<T: Searchable + ?Sized>(text: &T, at: u64, wanted: &[u8]) -> bool {
         .all(|(at, byte)| text.byte(at) == Some(*byte))
 }
 
-fn start_of_an_object<T: Searchable + ?Sized>(
+fn head_of_an_object<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
     text: &T,
-    head_at: u64,
     wanted: Option<u64>,
 ) -> Option<u64> {
-    let mut lexer = Lexer::within(
-        text,
-        head_at,
-        head_at.saturating_add(HEAD_OF_AN_OBJECT_WITHIN),
-    );
-    let Ok(Some(Token::Count(number))) = lexer.next() else {
+    let number = whole_number(lexer, text)?;
+    whole_number(lexer, text)?;
+    lexer.skip_white_space_and_comments();
+    (lexer.takes(b"obj") && wanted.is_none_or(|wanted| wanted == number)).then(|| lexer.at())
+}
+
+fn whole_number<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>, text: &T) -> Option<u64> {
+    lexer.skip_white_space_and_comments();
+    if !text.byte(lexer.at()).is_some_and(is_digit) {
         return None;
-    };
-    let (Ok(Some(Token::Count(_))), Ok(Some(Token::Keyword(word)))) = (lexer.next(), lexer.next())
-    else {
-        return None;
-    };
-    (word.is(b"obj") && wanted.is_none_or(|wanted| wanted == number)).then(|| lexer.at())
+    }
+    match lexer.next() {
+        Ok(Some(Token::Count(number))) => Some(number),
+        _ => None,
+    }
 }
 
 fn trailer_dictionary<T: Searchable + ?Sized>(

@@ -58,6 +58,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
+    links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
 }
 
@@ -222,6 +223,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinksInMail {
+    Checked,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Residence {
     Held,
     MadeAgain,
@@ -292,8 +299,20 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             its_member: ItsMember::OnlyHere,
             type_magic: None,
+            links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
+    }
+
+    #[must_use]
+    pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
+        self.links_in_mail = links_in_mail;
+        self
+    }
+
+    #[must_use]
+    pub const fn links_in_mail(&self) -> LinksInMail {
+        self.links_in_mail
     }
 
     #[must_use]
@@ -436,6 +455,47 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
         self.reading_beyond_the_reference.as_ref()
+    }
+
+    pub(crate) fn beyond_the_reference(&self) -> Option<Self> {
+        if !self.content_the_reference_passes_over_is_scanned() {
+            return None;
+        }
+        let work = self.work_beyond_the_reference()?;
+        let memory = self.reading_beyond_the_reference.clone()?;
+        Some(Self {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: self.largest_file(),
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: memory.most().unwrap_or(u64::MAX),
+            most_files: None,
+            live_room: None,
+            work,
+            produced_bytes_held: memory.counts().clone(),
+            regenerated_reading: memory,
+            store: self.store_beyond_the_reference,
+            refusals: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn name_what_was_left_out_of(&mut self, beyond: Self) {
+        for reached in beyond.into_refusals() {
+            match reached {
+                Reached::Alerting(limit)
+                | Reached::Silently(limit)
+                | Reached::BeyondTheReference(limit) => {
+                    self.reached_beyond_the_reference(match limit {
+                        Limit::RegeneratedReadingMemory => Limit::ExtraSize,
+                        limit => limit.of_extra_content(),
+                    });
+                }
+                Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
+            }
+        }
     }
 
     #[must_use]

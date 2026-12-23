@@ -1,6 +1,11 @@
 use std::ops::Range;
 
-use debar_image::{Argument, Arguments, HostCall, LARGEST_SECTION_RECORD, Operand, Width};
+use debar_image::{
+    Argument, Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand,
+    Width,
+};
+
+use crate::instruction_decoding::{LONGEST_INSTRUCTION, instruction_record};
 
 use super::memory::Pointer;
 use super::{ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed};
@@ -15,6 +20,7 @@ const WHENCE_END: u32 = 2;
 const OBJECT_READ_PIECE: usize = 4096;
 const MEMORY_SEARCH_PIECE: u32 = 4096;
 const MEMORY_SEARCH_PIECE_BYTES: usize = 4096;
+const INSTRUCTION_DECODING_WORK: u64 = 8;
 const NULL_POINTER: u64 = 0;
 const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
@@ -117,6 +123,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::FindInMemory => find_in_memory(run, arguments),
         HostCall::ExecutableSection => executable_section(run, arguments),
+        HostCall::DecodeInstruction => decode_instruction(run, arguments),
     })
 }
 
@@ -532,6 +539,45 @@ impl MemorySearch {
 
 fn bytes_counted(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+fn decode_instruction(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let form = &run.rules.instruction_record;
+    let record = checked_pointer(
+        run,
+        arguments,
+        0,
+        form.bytes,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    let available = run.object_length.saturating_sub(run.position);
+    if available == 0 {
+        return Ok(FAILED);
+    }
+    run.charge_work(INSTRUCTION_DECODING_WORK)?;
+    let mut code = [0u8; LONGEST_INSTRUCTION];
+    let length = usize::try_from(available).map_or(LONGEST_INSTRUCTION, |available| {
+        available.min(LONGEST_INSTRUCTION)
+    });
+    let code = code.get_mut(..length).ok_or_else(malformed)?;
+    run.object.read_at(run.position, code)?;
+    let record_bytes = usize::try_from(form.bytes).map_err(|_| malformed())?;
+    let Some(decoded) = instruction_record(code, form) else {
+        let cleared_from = form.places.cleared_when_nothing_decodes;
+        let cleared = record_bytes
+            .checked_sub(usize::from(cleared_from))
+            .and_then(|cleared| [0u8; LARGEST_X86_INSTRUCTION_RECORD].get(..cleared))
+            .ok_or_else(malformed)?;
+        run.memory
+            .write(record.moved_within_region(i32::from(cleared_from)), cleared)?;
+        return Ok(FAILED);
+    };
+    let written = decoded.bytes.get(..record_bytes).ok_or_else(malformed)?;
+    run.memory.write(record, written)?;
+    let next = run
+        .position
+        .saturating_add(u64::try_from(decoded.instruction_length).map_err(|_| malformed())?);
+    Ok(u32::try_from(next & u64::from(u32::MAX)).unwrap_or(FAILED))
 }
 
 fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {

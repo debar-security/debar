@@ -103,12 +103,36 @@ Each case is one `##` section with the same fields, in this order:
 
 ## A PDF stream is scanned as its decoded data wherever the reference scanner starts reading it
 
-- **Debar reports**: in native mode, the detections in a stream, such as an attached file, read and decoded as the PDF format defines it, also where the reference scanner reads its dictionary another way, starts reading its data in the wrong place, stops before its end or leaves its predictions in place. One the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
-- **The reference scanner reports**: for such a stream, only what the undecoded bytes match. It scans any other decoded, as Debar does.
+- **Debar reports**: in native mode, the detections in a stream, such as an attached file, read and decoded as the PDF format defines it, also where the reference scanner reads its dictionary another way, starts reading its data in the wrong place, stops before its end, leaves its predictions in place, or does not see the object the stream is in. A file the document attaches is scanned whatever type it states, an image or a cross-reference stream included, and deciphered where the document is encrypted and the file has no filter. One the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
+- **The reference scanner reports**: for such a stream, only what the bytes it reads match. It scans any other decoded, as Debar does.
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the stream is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/pdf-documents.lazyspec.md`, "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It".
 - **Never a false positive because**: the bytes are the ones a PDF reader decodes, and the ones the reference scanner scans for a stream it reads from the right place.
 - **Admitted by**: the comparison harness's verified cause `pdf-stream`: qpdf, a reader independent of both scanners, decodes the stream, and each detection in it passes only when its SHA-256 equals that extraction's and the reference scanner makes the detection on it under the document's trust and context.
+
+## Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned
+
+- **Debar reports**: in native mode, the detections in every stream an OLE2 document's directory holds: all the streams of a document with 4,096-byte sectors, as many installers have, and the streams beside a directory entry that is damaged; and in what is decoded from those streams, such as a VBA project's source, a macro sheet's listing or a packaged file. What one entry holds never depends on another: a sector two streams share is read for both, a VBA project's modules are read whatever else links to them, and every stream of a module's name with them, and a presentation's storages are found through its own list of its records. A VBA project is read whatever streams lie beside it, and a document's short streams are found whatever size its header calls short. A stream or entry that cannot be followed whole is an `extra-not-scanned` finding naming `damaged-structure`, so a file with nothing detected is `incomplete`.
+- **The reference scanner reports**: only what the streams it reaches match, as far as it reads them, and `OK` when nothing does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the streams are extra content (`specs/extra-content.lazyspec.md`). What an archive inside such a stream decompresses to is held within `limits.extra-size`, so a large installer can name it. The comparison report leaves the streams out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode", "A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named", "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches" and "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says".
+- **Never a false positive because**: each stream holds the bytes the file's own directory and sector tables give it, read as the format's specification states. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
+## Compressed streams of every OLE2 document are scanned as stored and inflated
+
+- **Debar reports**: in native mode, the detections in what a compressed stream inflates to, also in a document whose streams the reference scanner scans only as stored, and the detections in its stored bytes, those after its compressed data included, also where the reference scanner scans only what it inflates to.
+- **The reference scanner reports**: for a Word, PowerPoint or macro document, only what such a stream matches as stored; for any other, only what it inflates to.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "No Compressed OLE2 Stream Goes Unscanned In Native Mode".
+- **Never a false positive because**: the stored bytes are the file's own, and the inflated ones are what the reference scanner's own reading of a compressed stream gives, in a document where it makes one. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
+## The storages of every PowerPoint document are scanned
+
+- **Debar reports**: in native mode, the detections in the storages embedded in a PowerPoint 97 to 2003 document, also where the reference scanner reads none of them or loses its place among them.
+- **The reference scanner reports**: for such a document, only what its streams match as stored. It scans the storages of any other, and so does Debar in every mode.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report leaves these storages out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own".
+- **Never a false positive because**: a storage is inflated from the document by the same rules wherever it lies, and is the same object as in a document whose storages the reference scanner reads. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 

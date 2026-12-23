@@ -7,8 +7,6 @@ use crate::pdf::syntax::stream_dictionary::{CLAIMANTS_TOLD_APART, Claimants};
 use crate::pdf::tokens::{is_digit, is_structure_space};
 
 const OBJECT_KEYWORD: &[u8] = b"obj";
-const DIGITS_OF_A_NUMBER: u64 = 10;
-const WHITE_SPACE_IN_A_HEAD: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
@@ -163,9 +161,6 @@ fn white_space_back<T: Searchable + ?Sized>(text: &T, end: u64) -> Option<u64> {
         && text.byte(before).is_some_and(is_structure_space)
     {
         at = before;
-        if end.saturating_sub(at) > WHITE_SPACE_IN_A_HEAD {
-            return None;
-        }
     }
     (at < end).then_some(at)
 }
@@ -177,9 +172,6 @@ fn digits_back<T: Searchable + ?Sized>(text: &T, end: u64) -> Option<(u64, u64)>
     while let Some(before) = at.checked_sub(1)
         && let Some(digit) = text.byte(before).filter(|byte| is_digit(*byte))
     {
-        if end.saturating_sub(before) > DIGITS_OF_A_NUMBER {
-            return None;
-        }
         let value = u64::from(digit.saturating_sub(b'0'));
         number = number.saturating_add(value.saturating_mul(unit));
         unit = unit.saturating_mul(10);

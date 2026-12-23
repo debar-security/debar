@@ -423,7 +423,7 @@ fn cross_references(
     memory: &BoundedMemory,
     context: &ModuleContext,
 ) -> Result<Result<CrossReferences, NoRoomForTheEntries>, ModuleError> {
-    let mut tables = CrossReferences::counted_from_a_header_at(header, memory);
+    let mut tables = CrossReferences::of(text, header, memory);
     let mut read = BTreeSet::new();
     let mut waiting: Vec<u64> = last_table(text).into_iter().collect();
     while let Some(at) = waiting.pop() {

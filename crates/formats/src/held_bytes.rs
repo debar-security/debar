@@ -67,6 +67,14 @@ impl BoundedMemory {
         }
     }
 
+    pub(crate) const fn counts(&self) -> &ProducedBytesHeld {
+        &self.held
+    }
+
+    pub(crate) const fn most(&self) -> Option<u64> {
+        self.most
+    }
+
     #[must_use]
     pub fn held(&self) -> u64 {
         self.held.bytes()
