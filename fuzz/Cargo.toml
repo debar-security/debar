@@ -442,6 +442,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hfs_plus_volumes"
+path = "../crates/formats/fuzz_targets/hfs_plus_volumes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
 test = false
