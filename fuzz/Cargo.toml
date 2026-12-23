@@ -545,3 +545,10 @@ path = "../crates/formats/fuzz_targets/picture_jpeg_against_the_reference.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tnef_files"
+path = "../crates/formats/fuzz_targets/tnef_files.rs"
+test = false
+doc = false
+bench = false

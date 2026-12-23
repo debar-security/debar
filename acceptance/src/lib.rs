@@ -36,6 +36,7 @@ pub mod small_object_cost;
 pub mod speed_records;
 pub mod swap_cost_corpus;
 pub mod tar_archive;
+pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
 pub mod xz_files;

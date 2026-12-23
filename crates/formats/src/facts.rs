@@ -75,4 +75,5 @@ pub enum Unsupported {
     VbaProjectWithoutUnicodeModuleNames,
     InnoSetupInstaller,
     InstallShieldInstaller,
+    TnefFile,
 }

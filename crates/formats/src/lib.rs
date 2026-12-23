@@ -69,6 +69,7 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod tar;
+mod tnef;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
@@ -153,6 +154,7 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use tnef::{TNEF_FILES, TnefFiles};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
@@ -171,6 +173,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &TNEF_FILES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

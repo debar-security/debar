@@ -10,6 +10,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::tnef_file::{
+    BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, SIGNATURE, TEXT_VALUE, attachment_properties, data,
+    message_properties, message_text, packed_rich_text, property, property_list,
+    rich_text_property, title, tnef_file, version,
+};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -22,6 +27,7 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
@@ -77,6 +83,52 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn planted_tnef_file() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let texts = [
+        text_starting_with(first, 200),
+        text_starting_with(second, 90),
+        text_starting_with(third, 61),
+        text_starting_with(fifth, 80),
+    ];
+    let [attached, body, value, inside] = &texts;
+    let embedded = tnef_file(&[version(), title(b"inner"), data(inside)]);
+    let object = [EMBEDDED_MESSAGE.as_slice(), &embedded].concat();
+    let file = tnef_file(&[
+        version(),
+        message_text(BODY, body),
+        message_properties(&property_list(&[
+            property(TEXT_VALUE, 0x1000, &[value]),
+            rich_text_property(&packed_rich_text(&text_starting_with(fourth, 300))),
+        ])),
+        title(b"a.txt"),
+        data(attached),
+        attachment_properties(&property_list(&[property(
+            OBJECT_VALUE,
+            0x3701,
+            &[&object],
+        )])),
+    ]);
+    let mut texts_at: Vec<Range<usize>> = texts
+        .iter()
+        .map(|text| {
+            let at = file
+                .windows(text.len())
+                .position(|window| window == text)
+                .unwrap();
+            at..at + text.len()
+        })
+        .collect();
+    texts_at.sort_by_key(|range| range.start);
+    let ends = texts_at.iter().map(|range| range.start).chain([file.len()]);
+    let starts = std::iter::once(SIGNATURE.len()).chain(texts_at.iter().map(|range| range.end));
+    Planted {
+        name: "tnef",
+        structure: starts.zip(ends).map(|(start, end)| start..end).collect(),
+        file,
     }
 }
 
@@ -157,8 +209,9 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [planted_ole2_document(), planted_tnef_file()] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }
