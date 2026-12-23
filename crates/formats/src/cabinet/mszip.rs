@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
+use crate::decoded_folder::{FRAME_BYTES, FolderFrames, Frame};
 use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};

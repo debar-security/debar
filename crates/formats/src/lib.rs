@@ -19,6 +19,7 @@ mod compressed_input;
 mod context;
 mod cpio;
 mod decoded_child;
+mod decoded_folder;
 mod decoded_window;
 mod decoder_history;
 mod decoding;
@@ -33,6 +34,7 @@ mod folder_kept;
 mod fsg_packed_executables;
 mod gzip;
 mod held_bytes;
+mod help_file;
 mod html;
 mod in_place_sort;
 mod inflater;
@@ -132,6 +134,7 @@ pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
+pub use help_file::{HELP_FILES, HelpFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
@@ -170,6 +173,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &XZ_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
+    &HELP_FILES,
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,

@@ -83,11 +83,17 @@ impl FolderKept {
                 to.saturating_sub(from),
             )?);
         }
-        if windows.len() == 1 {
-            let only = windows.pop()?;
-            return Some(Rc::new(only));
+        Some(joined(windows))
+    }
+}
+
+pub fn joined(mut windows: Vec<KeptWindow>) -> Rc<dyn ObjectBytes> {
+    match windows.pop() {
+        Some(only) if windows.is_empty() => Rc::new(only),
+        last => {
+            windows.extend(last);
+            Rc::new(JoinedWindows::of(windows))
         }
-        Some(Rc::new(JoinedWindows::of(windows)))
     }
 }
 

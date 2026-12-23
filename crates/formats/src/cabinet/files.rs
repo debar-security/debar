@@ -3,14 +3,13 @@ use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
-use crate::cabinet::folder_bytes::{
-    DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
-};
-use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
+use crate::cabinet::folder_bytes::{StoredFolder, cut_to};
+use crate::cabinet::lzx_folder::LzxFolderOfACabinet;
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::decoded_folder::{DecodedFolder, FRAME_BYTES, FolderFrames, Wanted};
 use crate::limits::Limit;
-use crate::lzx::LZX_STARTING_WORK;
+use crate::lzx::{FileKept, LZX_STARTING_WORK, LzxFolder};
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
@@ -46,7 +45,7 @@ struct Active<'o> {
 enum Decoder<'o> {
     Stored(StoredFolder),
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
-    Lzx(Box<LzxFolder<'o>>),
+    Lzx(Box<LzxFolder<'o, LzxFolderOfACabinet>>),
     NotYetDecoded,
     Refused(Limit),
 }
@@ -269,8 +268,14 @@ impl<'o> Walking<'o> {
                 return Ok(Extraction::Empty);
             }
             cabinet.charge_decoded(starting_work(folder.compression))?;
-            let Some(decoder) = decoder_for(cabinet, folder.compression, layout, blocks, context)
-            else {
+            let Some(decoder) = decoder_for(
+                cabinet,
+                folder.compression,
+                layout,
+                blocks,
+                read_before_up_to,
+                context,
+            ) else {
                 return Ok(Extraction::NoFile);
             };
             self.active = Some(Active {
@@ -323,6 +328,7 @@ fn decoder_for<'o>(
     compression: Compression,
     layout: BlockLayout,
     blocks: DataBlocks,
+    read_before_up_to: u64,
     context: &ModuleContext,
 ) -> Option<Decoder<'o>> {
     Some(match compression {
@@ -336,8 +342,9 @@ fn decoder_for<'o>(
             Err(limit) => Decoder::Refused(limit),
         },
         Compression::Lzx(window) => {
-            match LzxFolder::opened(cabinet, layout, blocks, window, context) {
-                Ok(folder) => Decoder::Lzx(Box::new(folder)),
+            let start = LzxFolderOfACabinet { layout, window };
+            match LzxFolder::opened(cabinet, start, read_before_up_to, context) {
+                Ok(folder) => Decoder::Lzx(Box::new(folder?)),
                 Err(limit) => Decoder::Refused(limit),
             }
         }

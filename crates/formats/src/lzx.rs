@@ -1,5 +1,6 @@
 mod calls;
 mod codes;
+mod folder;
 mod window;
 
 use std::num::NonZeroU64;
@@ -13,6 +14,7 @@ use crate::lzx::calls::{CALL_BYTE, calls_translated_back};
 use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
 use crate::object::Object;
 
+pub use crate::lzx::folder::{FileKept, LzxFolder, StartsAnLzxFolder};
 pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
@@ -99,7 +101,7 @@ struct Codes {
 pub struct LzxFrames<'o, B> {
     input: DecoderInput<'o, B>,
     starts_afresh_every: Option<NonZeroU64>,
-    copied_from_before_its_start: bool,
+    depends_on_where_it_started: bool,
     bit_buffer: u64,
     bits_left: u32,
     bits_after_the_input: u32,
@@ -135,7 +137,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         Self {
             input: DecoderInput::new(object, compressed),
             starts_afresh_every: None,
-            copied_from_before_its_start: false,
+            depends_on_where_it_started: false,
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -202,8 +204,8 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         self.input.handing_out_bytes_after_its_end()
     }
 
-    pub const fn copied_from_before_its_start(&self) -> bool {
-        self.copied_from_before_its_start
+    pub const fn depends_on_where_it_started(&self) -> bool {
+        self.depends_on_where_it_started
     }
 
     pub const fn translates_calls(&self) -> bool {
@@ -535,14 +537,14 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         if self.window_position.saturating_add(length) > self.window_size {
             return Err(Halt::Malformed);
         }
-        if offset == 0 {
-            self.copied_from_before_its_start = true;
+        if offset == 0 || offset > self.window_size {
+            self.depends_on_where_it_started = true;
         }
         let frame_start_total = usize::try_from(self.produced).unwrap_or(usize::MAX);
         let from = if offset > self.window_position {
             let behind_the_start = offset.saturating_sub(self.window_position);
             if offset > frame_start_total {
-                self.copied_from_before_its_start = true;
+                self.depends_on_where_it_started = true;
                 return Err(Halt::Malformed);
             }
             if behind_the_start > self.window_size {
