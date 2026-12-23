@@ -24,7 +24,7 @@ use crate::ole2::project_text_reading::{
 };
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
-use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
+use crate::ole2::zlib_stream::{InflatedStream, inflate};
 use crate::pulled::{Reading, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
@@ -43,7 +43,6 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
 
 pub fn inflated_stream<'o>(
     stream: ChainedStream<'o>,
-    held_at_the_damage: HeldAtTheDamage,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
@@ -69,7 +68,7 @@ pub fn inflated_stream<'o>(
         inflation,
         extent,
         read,
-    } = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
+    } = inflate(&compressed, cut, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent

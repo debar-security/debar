@@ -29,7 +29,6 @@ use crate::ole2::stream_decoding::{
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
 const BITMAPS_BESIDE_THE_UNITS_READ: u64 = 5;
@@ -640,9 +639,7 @@ impl<'o> StreamsLeftOut<'o> {
             file_of_the_package(package, context, pending)?;
         }
         match compressed {
-            Some(compressed) => {
-                inflated_stream(compressed, HeldAtTheDamage::HandedOut, context, pending)
-            }
+            Some(compressed) => inflated_stream(compressed, context, pending),
             None => Ok(()),
         }
     }

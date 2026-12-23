@@ -27,7 +27,6 @@ use crate::ole2::streams_left_out::{
     StreamsLeftOut,
 };
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 pub struct DocumentStreams<'o> {
     document: Object<'o>,
@@ -425,7 +424,7 @@ impl<'o> Pass<'o> {
             return Ok(());
         };
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
-            return inflated_stream(stream, HeldAtTheDamage::LeftOut, context, pending);
+            return inflated_stream(stream, context, pending);
         }
         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
         Ok(())
