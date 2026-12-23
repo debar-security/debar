@@ -1,17 +1,18 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::iso_9660::directory_records::{DirectoryRecord, SHORTEST_RECORD, StoredTwice};
-use crate::iso_9660::reference_reading::{root_record_of, sector_bytes_shown_by};
+use crate::iso_9660::reference_reading::{
+    ImageTheReferenceReads, STANDARD_IDENTIFIER, root_record_of, sector_bytes_shown_by,
+};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::little_endian::Fields;
 use crate::object::Object;
 
 pub const DESCRIPTOR_BYTES: usize = 2048;
 const DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES: u64 = 2454;
-const PRIMARY: u8 = 1;
+const MARK: &[u8] = b"\x01CD001";
 const VERSION_AT: usize = 6;
 const VERSION: u8 = 1;
-const STANDARD_IDENTIFIER: &[u8] = b"CD001";
 const LETTERS_OF_THE_IDENTIFIER_THAT_SUFFICE: usize = 4;
 const VOLUME_BLOCKS_AT: usize = 80;
 const SHORT_FIELDS_STORED_TWICE_AT: [usize; 3] = [120, 124, 128];
@@ -30,7 +31,23 @@ pub enum Placement {
 pub struct Placed {
     pub volume: Volume,
     pub first_descriptor: u64,
-    pub first_session_before: Option<u64>,
+    pub first_session_before: Option<FirstSession>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FirstSession {
+    pub first_descriptor: u64,
+    pub is_read_for_a_mark_of_its_own: bool,
+}
+
+impl Placed {
+    const fn alone(volume: Volume) -> Self {
+        Self {
+            volume,
+            first_descriptor: SYSTEM_AREA_SECTORS,
+            first_session_before: None,
+        }
+    }
 }
 
 pub struct Descriptor(pub [u8; DESCRIPTOR_BYTES]);
@@ -66,19 +83,20 @@ impl Descriptor {
             .count()
             >= LETTERS_OF_THE_IDENTIFIER_THAT_SUFFICE
     }
+}
 
-    fn is_primary(&self) -> bool {
-        self.is_of_the_standard() && self.kind() == PRIMARY
-    }
+fn descriptor_and_the_next_ones_mark(object: &Object<'_>, at: u64) -> Result<Vec<u8>, InputError> {
+    let readable = object
+        .length()
+        .saturating_sub(at)
+        .min(DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES);
+    let mut stored = vec![0u8; usize::try_from(readable).unwrap_or(0)];
+    object.read_at(at, &mut stored)?;
+    Ok(stored)
 }
 
 pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, InputError> {
-    let readable = object
-        .length()
-        .saturating_sub(mark_at)
-        .min(DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES);
-    let mut stored = vec![0u8; usize::try_from(readable).unwrap_or(0)];
-    object.read_at(mark_at, &mut stored)?;
+    let stored = descriptor_and_the_next_ones_mark(object, mark_at)?;
     let sector_bytes = sector_bytes_shown_by(&stored).unwrap_or(SECTOR_DATA_BYTES);
     let root = root_record_of(&stored);
     let place = Place {
@@ -89,11 +107,12 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         root: &root,
     };
     if let Some(volume) = place.volume_with_its_first_descriptor_at(Some(mark_at))? {
-        return Ok(Placement::At(Placed {
-            volume,
-            first_descriptor: SYSTEM_AREA_SECTORS,
-            first_session_before: None,
-        }));
+        return Ok(Placement::At(Placed::alone(volume)));
+    }
+    if let Some(image) = ImageTheReferenceReads::at_the_mark(object, mark_at)?
+        && image.a_record_stands_in_its_root(object)?
+    {
+        return Ok(Placement::At(Placed::alone(image.volume)));
     }
     if !describes_a_volume(&stored) {
         return Ok(if is_followed_by_another_descriptor(&stored) {
@@ -104,23 +123,16 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
     }
     for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
         let first_at = mark_at.checked_sub(before.saturating_mul(sector_bytes));
-        let Some(volume) = place.volume_with_its_first_descriptor_at(first_at)? else {
-            continue;
-        };
-        return Ok(
-            match place.primary_descriptor_leading_to_the_mark_in(&volume)? {
-                LeadingToTheMark::APrimaryOne => Placement::ReadForAnEarlierMark,
-                LeadingToTheMark::NoPrimaryOne | LeadingToTheMark::Nothing => {
-                    Placement::At(Placed {
-                        volume,
-                        first_descriptor: SYSTEM_AREA_SECTORS,
-                        first_session_before: None,
-                    })
-                }
-            },
-        );
+        if let Some(volume) = place.volume_with_its_first_descriptor_at(first_at)? {
+            return place.beside_the_first_descriptors_of(volume);
+        }
     }
     place.in_a_session_after_the_first()
+}
+
+fn bears_the_mark(descriptor_and_the_next_ones_mark: &[u8]) -> bool {
+    descriptor_and_the_next_ones_mark.starts_with(MARK)
+        && sector_bytes_shown_by(descriptor_and_the_next_ones_mark).is_some()
 }
 
 fn describes_a_volume(descriptor: &[u8]) -> bool {
@@ -154,10 +166,9 @@ fn block_sizes_of(descriptor: &[u8]) -> [u32; 3] {
     ]
 }
 
-enum LeadingToTheMark {
-    APrimaryOne,
-    NoPrimaryOne,
-    Nothing,
+struct FirstDescriptors {
+    lead_to_the_mark: bool,
+    bear_a_mark_of_their_own: bool,
 }
 
 struct Place<'p, 'o> {
@@ -197,47 +208,60 @@ impl Place<'_, '_> {
         Ok(None)
     }
 
-    fn primary_descriptor_leading_to_the_mark_in(
-        &self,
-        volume: &Volume,
-    ) -> Result<LeadingToTheMark, InputError> {
-        let mut found = LeadingToTheMark::NoPrimaryOne;
+    fn first_descriptors_of(&self, volume: &Volume) -> Result<FirstDescriptors, InputError> {
+        let mut first = FirstDescriptors {
+            lead_to_the_mark: true,
+            bear_a_mark_of_their_own: false,
+        };
         for sector in SYSTEM_AREA_SECTORS.. {
-            if volume.sector_at(sector) >= self.mark_at {
+            let at = volume.sector_at(sector);
+            if at >= self.mark_at {
                 break;
             }
-            match Descriptor::read(self.object, volume, sector)? {
-                Some(descriptor) if descriptor.is_primary() => {
-                    found = LeadingToTheMark::APrimaryOne;
-                }
-                Some(descriptor) if descriptor.is_of_the_standard() => {}
-                Some(_) | None => return Ok(LeadingToTheMark::Nothing),
+            if !Descriptor::read(self.object, volume, sector)?
+                .is_some_and(|descriptor| descriptor.is_of_the_standard())
+            {
+                first.lead_to_the_mark = false;
+                break;
             }
+            let stored = descriptor_and_the_next_ones_mark(self.object, at)?;
+            first.bear_a_mark_of_their_own |= bears_the_mark(&stored);
         }
-        Ok(found)
+        Ok(first)
+    }
+
+    fn beside_the_first_descriptors_of(&self, volume: Volume) -> Result<Placement, InputError> {
+        let first = self.first_descriptors_of(&volume)?;
+        let mark_sector = self
+            .mark_at
+            .saturating_sub(volume.starts_at)
+            .checked_div(volume.sector_bytes)
+            .unwrap_or(SYSTEM_AREA_SECTORS);
+        Ok(
+            match (first.lead_to_the_mark, first.bear_a_mark_of_their_own) {
+                (true, true) => Placement::ReadForAnEarlierMark,
+                (true, false) => Placement::At(Placed::alone(volume)),
+                (false, _) => Placement::At(Placed {
+                    volume,
+                    first_descriptor: mark_sector,
+                    first_session_before: Some(FirstSession {
+                        first_descriptor: SYSTEM_AREA_SECTORS,
+                        is_read_for_a_mark_of_its_own: first.bear_a_mark_of_their_own,
+                    }),
+                }),
+            },
+        )
     }
 
     fn in_a_session_after_the_first(&self) -> Result<Placement, InputError> {
         let first_at = self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS);
-        let mark_sector = self.mark_at.checked_div(self.sector_bytes).unwrap_or(0);
         if self.mark_at.checked_rem(self.sector_bytes) != Some(0) {
             return Ok(Placement::NoPlaceHoldsItsRoot);
         }
-        let Some(volume) = self.volume_with_its_first_descriptor_at(first_at)? else {
-            return Ok(Placement::NoPlaceHoldsItsRoot);
-        };
-        Ok(
-            match self.primary_descriptor_leading_to_the_mark_in(&volume)? {
-                LeadingToTheMark::APrimaryOne => Placement::ReadForAnEarlierMark,
-                LeadingToTheMark::NoPrimaryOne | LeadingToTheMark::Nothing => {
-                    Placement::At(Placed {
-                        volume,
-                        first_descriptor: mark_sector,
-                        first_session_before: Some(SYSTEM_AREA_SECTORS),
-                    })
-                }
-            },
-        )
+        self.volume_with_its_first_descriptor_at(first_at)?
+            .map_or(Ok(Placement::NoPlaceHoldsItsRoot), |volume| {
+                self.beside_the_first_descriptors_of(volume)
+            })
     }
 }
 

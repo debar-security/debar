@@ -5,8 +5,8 @@ use debar_image::{
     Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, NotScannedRecords, ObjectObserver, ScanReport,
-    ScanSettings, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limits, NotScannedRecords, ObjectObserver,
+    ScanReport, ScanSettings, scan_with_modules,
 };
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -129,10 +129,15 @@ impl Scanned {
 }
 
 pub fn scanned_by(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
+    scanned_within(&Limits::default(), module, disc)
+}
+
+pub fn scanned_within(limits: &Limits, module: &dyn FormatModule, disc: &[u8]) -> Scanned {
     let image = image_knowing_iso_9660_images();
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
+        limits: *limits,
         ..ScanSettings::default()
     };
     let mut parts = Parts::default();

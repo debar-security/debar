@@ -24,21 +24,22 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 
 ## What An ISO 9660 Image Holds Beside Its Two Main Trees Is Scanned As Extra Content
 
-- A boot image no directory lists is scanned.
+- A boot image no directory lists is scanned, and so is one that goes on past the listed file it starts with or holds.
 - The extents of a file of several are scanned each and, joined, as the one file they are.
 - A file stored interleaved is scanned as it reads.
-- A file packed by zisofs is scanned as stored and as it unpacks.
+- A file packed by zisofs is scanned as stored and as it unpacks, also where only its directory record still says that it is packed.
 - The scan is wholly scanned when nothing else was left out.
 
 ## Damage To An ISO 9660 Image Is Named And What Is Left Of It Is Scanned
 
-- A file the end of the image cuts short is scanned as far as it goes, and so is every whole file after it.
+- A file the end of the image cuts short is scanned as far as it goes, and so is every whole file after it. A boot image is treated alike.
 - `damaged-structure` is named, and the scan is not wholly scanned.
+- A directory without a record, and a record whose length or name length is broken, are named; the records after it are read.
 - An image whose directories are missing, or whose descriptors lead to none, is not wholly scanned and names it too.
 
 ## Each Session Of An ISO 9660 Image Is Read And No File Is Scanned Twice For Two Marks Of One Volume
 
-- An image of several sessions holds a mark for each: the files each session lists are scanned.
+- An image of several sessions holds a mark for each: the files each session lists are scanned, also where an earlier session's mark is damaged.
 - The descriptors of one volume can hold several marks: the volume is read for the first and passed over for the others.
 
 ## A UDF Volume Beside An ISO 9660 One Is Named

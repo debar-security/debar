@@ -14,12 +14,12 @@ use crate::object::Object;
 const DESCRIPTOR_BYTES_READ: usize = 2454;
 const NEXT_DESCRIPTOR_WITHIN: std::ops::Range<usize> = 2049..DESCRIPTOR_BYTES_READ;
 const SMALLEST_OFFSET_OF_A_DESCRIPTOR: u64 = 32_768;
-const STANDARD_IDENTIFIER: &[u8] = b"CD001";
+pub const STANDARD_IDENTIFIER: &[u8] = b"CD001";
 const STANDARD_IDENTIFIER_AT: usize = 1;
 const BLOCK_SIZE_AT: usize = 128;
 const ESCAPES_AT: usize = 88;
 const ROOT_RECORD_AT: usize = 156;
-const SUPPLEMENTARY: u8 = 2;
+pub const SUPPLEMENTARY: u8 = 2;
 const TERMINATOR: u8 = 0xff;
 const JOLIET_ESCAPES: [&[u8]; 3] = [b"%/@", b"%/C", b"%/E"];
 const BLOCK_SIZES_READ: [u32; 3] = [512, 1024, 2048];
@@ -54,6 +54,19 @@ impl ImageTheReferenceReads {
             primary_root: root.as_the_reference_reads_it(),
             joliet_root: joliet_root_of(object, &volume)?,
         }))
+    }
+
+    pub fn a_record_stands_in_its_root(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        let Some(at) = self
+            .volume
+            .place_of_a_block_the_reference_reads(u64::from(self.primary_root.block))
+        else {
+            return Ok(false);
+        };
+        let mut stored = [0u8; SHORTEST_RECORD];
+        Ok(read_if_whole(object, at, &mut stored)?
+            && DirectoryRecord::at_the_start_of(&stored).length() >= SHORTEST_RECORD
+            && DirectoryRecord::at_the_start_of(&stored).name_length() > 0)
     }
 }
 

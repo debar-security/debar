@@ -1,4 +1,4 @@
-use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ};
+use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, NAME_AT};
 
 pub const SECTOR_BYTES: usize = 2048;
 
@@ -9,6 +9,7 @@ pub struct RecordsInASector {
     block_bytes: usize,
     standing: Standing,
     searched: bool,
+    a_length_was_broken: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,10 +51,14 @@ impl RecordsInASector {
             block_bytes: usize::try_from(block_bytes).unwrap_or(SECTOR_BYTES),
             standing: Standing::WhereARecordBegins,
             searched: false,
+            a_length_was_broken: false,
         }
     }
 
     pub fn next(&mut self, records_before: u32) -> NextRecord<'_> {
+        if std::mem::take(&mut self.a_length_was_broken) {
+            return NextRecord::BrokenPlace;
+        }
         while self.at < self.end {
             let at = self.at;
             if self.standing == Standing::Anywhere && !self.searched {
@@ -81,11 +86,14 @@ impl RecordsInASector {
                     next: self.after(at, &record),
                     standing: Standing::WhereARecordBegins,
                 },
-                Standing::WhereARecordBegins if is_whole => Step {
-                    at,
-                    next: at.saturating_add(record.length_up_to_its_name()),
-                    standing: Standing::Anywhere,
-                },
+                Standing::WhereARecordBegins if is_whole => {
+                    self.a_length_was_broken = true;
+                    Step {
+                        at,
+                        next: at.saturating_add(NAME_AT),
+                        standing: Standing::Anywhere,
+                    }
+                }
                 Standing::WhereARecordBegins => {
                     self.standing = Standing::Anywhere;
                     self.at = at.saturating_add(1);

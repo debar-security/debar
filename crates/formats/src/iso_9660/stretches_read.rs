@@ -24,11 +24,11 @@ impl StretchesRead {
         }
     }
 
-    pub fn hold(&self, at: u64) -> bool {
+    pub fn hold_all_of(&self, from: u64, end: u64) -> bool {
         self.ends_by_start
-            .range(..=at)
+            .range(..=from)
             .next_back()
-            .is_some_and(|(_, end)| *end > at)
+            .is_some_and(|(_, held_up_to)| *held_up_to >= end)
     }
 
     pub fn next_in(&mut self, from: u64, end: u64) -> NextToRead {
