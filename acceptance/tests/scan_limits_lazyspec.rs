@@ -2,10 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 #[path = "builders/cpio_archive.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
 mod cpio_archive;
 #[path = "builders/rar_archive.rs"]
-#[allow(dead_code, clippy::arithmetic_side_effects)]
+#[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar_archive;
 
 use std::fmt::Write as _;
@@ -2398,6 +2398,7 @@ mod pdf_script_cost {
 mod object_cost {
     #![allow(clippy::arithmetic_side_effects)]
 
+    use std::fmt::Write as _;
     use std::path::Path;
 
     use acceptance::bzip2_files::bzip2_file;
@@ -2551,7 +2552,7 @@ mod object_cost {
              Content-Type: multipart/mixed; boundary=\"b\"\n\n",
         );
         for object in objects {
-            message.push_str(&format!("--b\n{headers}\n\n{}\n", encoded(object)));
+            write!(message, "--b\n{headers}\n\n{}\n", encoded(object)).unwrap();
         }
         message.push_str("--b--\n");
         message.into_bytes()
@@ -2641,10 +2642,12 @@ mod object_cost {
         ("web page", |objects| {
             let mut page = String::from("<html><body>");
             for object in objects {
-                page.push_str(&format!(
-                    "<img src=\"data:application/octet-stream;base64,{}\">\n",
+                writeln!(
+                    page,
+                    "<img src=\"data:application/octet-stream;base64,{}\">",
                     Base64::encode_string(object)
-                ));
+                )
+                .unwrap();
             }
             page.push_str("</body></html>");
             page.into_bytes()
