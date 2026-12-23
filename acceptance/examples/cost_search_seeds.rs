@@ -20,6 +20,8 @@ mod cpio_archive;
 mod encrypted_pdf;
 #[path = "../tests/builders/fsg_packed.rs"]
 mod fsg_packed;
+#[path = "../tests/builders/iso_9660_image.rs"]
+mod iso_9660_image;
 #[path = "../tests/builders/jpegs.rs"]
 mod jpegs;
 #[path = "../tests/builders/lzma_symbols.rs"]
@@ -87,6 +89,26 @@ const TEXT: &[u8] = b"Quarterly notes\n\nThe team met on Monday to review the pl
 const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4,delta,120.00\n";
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
+
+fn disk_images() {
+    use iso_9660_image::{Contents, Node, iso_9660_image};
+    out(
+        "disk_image",
+        "iso9660_two_trees_and_a_boot_image.iso",
+        &iso_9660_image(&Contents {
+            primary: vec![
+                Node::file("README.TXT;1", TEXT),
+                Node::directory("DATA", vec![Node::file("RECORDS.CSV;1", CSV)]),
+            ],
+            joliet: vec![
+                Node::file("Read me first.txt", TEXT),
+                Node::directory("data", vec![Node::file("records.csv", CSV)]),
+                Node::file("main.c", C_SOURCE),
+            ],
+            boot_image: Some(vec![0x90; 2048]),
+        }),
+    );
+}
 
 fn archives() {
     out(
@@ -193,6 +215,7 @@ fn archives() {
         )])
         .unwrap(),
     );
+    disk_images();
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
     for (variant, name) in [
         (Variant::Newc, "newc.cpio"),
