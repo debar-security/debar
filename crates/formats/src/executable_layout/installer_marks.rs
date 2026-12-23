@@ -4,11 +4,17 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
 use crate::executable_layout::windows_executable::{
-    DebugDirectory, ProgramResources, program_with_resources,
+    DebugDirectory, ProgramResources, certificate_table_entry, program_with_resources,
 };
 use crate::facts::Unsupported;
 use crate::little_endian::{Fields, read_within};
 
+const CERTIFICATE_START_BYTES: u64 = 9;
+const CERTIFICATE_REVISION_AT: usize = 4;
+const CERTIFICATE_KIND_AT: usize = 6;
+const CERTIFICATE_REVISIONS: [u16; 2] = [0x0100, 0x0200];
+const SIGNED_DATA: u16 = 2;
+const DER_SEQUENCE: u8 = 0x30;
 const DEBUG_ENTRY_BYTES: usize = 28;
 const DEBUG_ENTRIES_READ_AT_ONCE: u64 = 64 * 28;
 const DEBUG_DATA_BYTES_AT: usize = 16;
@@ -70,14 +76,26 @@ pub fn installer_carrying_its_files(
     Ok(None)
 }
 
-pub fn where_a_certificate_table_at_the_end_starts(
+pub fn where_certificates_at_the_end_start(
     object: &dyn ObjectBytes,
-) -> Result<u64, InputError> {
-    let length = object.length();
-    let Some(program) = program_with_resources(object)? else {
-        return Ok(length);
+) -> Result<Option<u64>, InputError> {
+    let Some(entry) = certificate_table_entry(object)? else {
+        return Ok(None);
     };
-    Ok(length.saturating_sub(program.certificate_table_bytes))
+    let starts_at = u64::from(entry.offset);
+    let left = object.length().saturating_sub(starts_at);
+    if u64::from(entry.size) < left {
+        return Ok(None);
+    }
+    let Some(start) = read_within(object, starts_at, CERTIFICATE_START_BYTES)? else {
+        return Ok(None);
+    };
+    let fields = Fields::of(&start);
+    let is_a_certificate = u64::from(fields.u32_at(0)) <= left
+        && CERTIFICATE_REVISIONS.contains(&fields.u16_at(CERTIFICATE_REVISION_AT))
+        && fields.u16_at(CERTIFICATE_KIND_AT) == SIGNED_DATA
+        && start.last() == Some(&DER_SEQUENCE);
+    Ok(is_a_certificate.then_some(starts_at))
 }
 
 pub fn places_an_install_shield_setup_is_looked_for(

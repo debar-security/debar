@@ -436,6 +436,27 @@ fn program_of(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
     .bytes()
 }
 
+fn claiming_certificates(mut installer: Vec<u8>, from: usize) -> Vec<u8> {
+    let bytes = installer.len() - from;
+    for (at, field) in [(0, from), (4, bytes)] {
+        installer[CERTIFICATE_TABLE_AT + at..][..4]
+            .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
+    }
+    installer
+}
+
+fn certificates() -> Vec<u8> {
+    let mut table = vec![0, 0, 0, 0, 0, 2, 2, 0, 0x30, 0x82, 0, 0xf4];
+    table.resize(256, 0x17);
+    table[..4].copy_from_slice(&256u32.to_le_bytes());
+    table
+}
+
+fn signed(installer: Vec<u8>) -> Vec<u8> {
+    let from = installer.len();
+    claiming_certificates([installer, certificates()].concat(), from)
+}
+
 fn installers_keeping_their_files_elsewhere(contents: &[u8]) -> [(&'static str, Vec<u8>); 3] {
     let after = |fields: &[(usize, [u32; 2])]| {
         let mut program = program_of(vec![section(0x1000, 0x400, 0x200)], 0x600);
@@ -510,11 +531,30 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
         }
     }
     let clean = behind_a_program(&setup_stream(&files[..1]));
-    let native = scanner.native(&clean, &[]);
+    for clean in [clean.clone(), signed(clean)] {
+        let native = scanner.native(&clean, &[]);
+        assert_eq!(
+            native.verdict, "clean",
+            "{REQUIREMENT}: {:?}",
+            native.findings
+        );
+    }
+    let whole = behind_a_program(&setup_stream(&files));
+    let starts_at = whole.len() - setup_stream(&files).len();
+    let second_file_at = starts_at + setup_stream(&files[..1]).len();
+    for claimed_from in [starts_at, second_file_at] {
+        let native = scanner.native(&claiming_certificates(whole.clone(), claimed_from), &[]);
+        assert_eq!(
+            native.detections,
+            [MEMBER],
+            "{REQUIREMENT}: its files claimed as certificates from {claimed_from}: {:?}",
+            native.findings
+        );
+    }
     assert_eq!(
-        native.verdict, "clean",
-        "{REQUIREMENT}: {:?}",
-        native.findings
+        scanner.native(&signed(whole), &[]).detections,
+        [MEMBER],
+        "{REQUIREMENT}: signed"
     );
 }
 

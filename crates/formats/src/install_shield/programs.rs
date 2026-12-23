@@ -6,7 +6,7 @@ use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
-    where_a_certificate_table_at_the_end_starts,
+    where_certificates_at_the_end_start,
 };
 use crate::install_shield::cabinet_tables::Generation;
 use crate::install_shield::chunks::{ChunkInflater, SetFile};
@@ -50,7 +50,7 @@ impl FormatModule for InstallShieldPrograms {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let records_start_at = narrow_packing_layout(&object)?
             .and_then(|layout| where_the_reference_reads_records(&layout, object.length()));
-        let ends_at = where_a_certificate_table_at_the_end_starts(&object)?;
+        let certificates_at = where_certificates_at_the_end_start(&object)?;
         let step = match records_start_at {
             Some(at) => Step::Records(Records::starting_at(
                 object.clone(),
@@ -62,7 +62,7 @@ impl FormatModule for InstallShieldPrograms {
         Ok(Box::new(Carried {
             object,
             records_start_at,
-            ends_at,
+            certificates_at,
             header: None,
             cabinets: KeptCabinets::none_yet(
                 context.regenerated_reading(),
@@ -109,7 +109,7 @@ enum Step<'o> {
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
-    ends_at: u64,
+    certificates_at: Option<u64>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     position: u64,
@@ -160,9 +160,10 @@ impl<'o> PartSource<'o> for Carried<'o> {
                 }
                 Step::TheWholeChainByTheFormat => {
                     self.step = Step::Finished;
-                    self.records_start_at
-                        .filter(|_| self.left_to_the_format)
-                        .and_then(|at| self.read_by_the_format_from(at, context))
+                    match self.records_start_at.filter(|_| self.left_to_the_format) {
+                        Some(at) => self.read_by_the_format_from(at, context)?,
+                        None => None,
+                    }
                 }
                 Step::PlacesTheReferencePassesOver => {
                     self.step = Step::Finished;
@@ -215,7 +216,10 @@ impl<'o> Carried<'o> {
             return Ok(());
         }
         if let Step::Records(records) = &self.step {
-            let after_them = what_follows(records.next_at(), self.ends_at);
+            let after_them = what_follows(
+                records.next_at(),
+                self.end_of_what_starts_at(records.next_at())?,
+            );
             if holds_more_than_padding(&self.object, after_them)? {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
             }
@@ -328,23 +332,40 @@ impl<'o> Carried<'o> {
         self.step = Step::TheWholeChainByTheFormat;
     }
 
+    fn end_of_what_starts_at(&self, at: u64) -> Result<u64, InputError> {
+        let to_the_end = self.object.length();
+        let Some(certificates_at) = self.certificates_at.filter(|starts_at| *starts_at >= at)
+        else {
+            return Ok(to_the_end);
+        };
+        let mut from_the_certificates = Records::starting_at(
+            self.object.clone(),
+            certificates_at,
+            LastRecord::MayEndTheObject,
+        );
+        Ok(match from_the_certificates.next()? {
+            Some(_) => to_the_end,
+            None => certificates_at,
+        })
+    }
+
     fn read_by_the_format_from(
         &self,
         at: u64,
         context: &ModuleContext,
-    ) -> Option<ModuleOutput<'o>> {
-        context
-            .content_the_reference_passes_over_is_scanned()
-            .then(|| {
-                window_of(
-                    ObjectWindow {
-                        offset: at,
-                        length: self.ends_at.saturating_sub(at),
-                    },
-                    Some(ObjectKind::InstallShieldMsi),
-                    FoundBy::DebarAlone,
-                )
-            })
+    ) -> Result<Option<ModuleOutput<'o>>, InputError> {
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(None);
+        }
+        let ends_at = self.end_of_what_starts_at(at)?;
+        Ok(Some(window_of(
+            ObjectWindow {
+                offset: at,
+                length: ends_at.saturating_sub(at),
+            },
+            Some(ObjectKind::InstallShieldMsi),
+            FoundBy::DebarAlone,
+        )))
     }
 
     fn found_only_by_debar(
@@ -353,7 +374,7 @@ impl<'o> Carried<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         for at in places_an_install_shield_setup_is_looked_for(&self.object)? {
             if self.a_setup_starts_at(at)? {
-                return Ok(self.read_by_the_format_from(at, context));
+                return Ok(self.read_by_the_format_from(at, context)?);
             }
         }
         Ok(None)

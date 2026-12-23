@@ -10,7 +10,7 @@ mod windows_executable_icons;
 
 pub(crate) use installer_marks::{
     installer_carrying_its_files, places_an_install_shield_setup_is_looked_for,
-    where_a_certificate_table_at_the_end_starts,
+    where_certificates_at_the_end_start,
 };
 pub(crate) use windows_executable::{
     CertificateTableEntry, PackingLayout, PackingSection, WidePackingLayout, aligned_down,
