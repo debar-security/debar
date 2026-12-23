@@ -3,7 +3,7 @@ use debar_platform::input::InputError;
 use crate::byte_store::Production;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
-    Base64Carry, base64, base64_flush, hex_digit, is_yenc_end, uudecoded_line,
+    Base64Carry, base64, base64_flush, hex_digit, is_yenc_end, uudecoded_line_with_its_blanks,
     yenc_with_both_shifts,
 };
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass};
@@ -173,7 +173,7 @@ impl<'o> Decoding<'o> {
             }
             Decoded::Uuencoded => {
                 if !goes_on {
-                    uudecoded_line(text, piece);
+                    uudecoded_line_with_its_blanks(text, piece);
                 }
             }
             Decoded::YEnc => {

@@ -10,7 +10,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Completion, FormatModules, Matching, ScanSettings, Unobserved, Verdict, scan_with_modules,
+    Completion, FormatModules, Limit, Matching, ScanSettings, Unobserved, Verdict,
+    scan_with_modules,
 };
 use mail_message_from_fuzz_input::{
     MAIL_MARKER, MailShape, STARTS_OF_MAIL, mail_message_with_a_marker_from,
@@ -290,6 +291,14 @@ Content-Transfer-Encoding:\n base64\n{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\
     ]
 }
 
+fn nested_too_deep_in_a_section_gone_past(nested: impl Fn(usize) -> String) -> String {
+    let nested: String = (0..70).map(nested).collect();
+    section(&format!("--abcd\n{nested}\nwords\n")).replace(
+        "multipart/mixed; boundary=\"abcd\"",
+        "multipart/html; boundary=\"abcd\"",
+    )
+}
+
 fn structure_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
     use Found::{Detected, DetectedAndNamed, Named};
     let words = "--abcd\nContent-Type: text/plain\n\nwords\n";
@@ -355,6 +364,7 @@ fn structure_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
                 "\u{feff}{}",
                 in_one_part("base64", MARKER_IN_BASE64)
                     .replace("multipart/mixed", "multipart/html")
+                    .replacen(HEAD, "", 1)
             ),
             Detected,
         ),
@@ -476,6 +486,16 @@ fn encoded_content_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
         ),
         ("a yEnc escape", text(&yenc(MARKER_IN_YENC)), Detected),
         (
+            "a yEnc escape in a part that states an encoding",
+            in_one_part("7bit", &yenc(MARKER_IN_YENC)),
+            Detected,
+        ),
+        (
+            "a yEnc block that never ends",
+            text(&format!("=ybegin line=128 size=9 name=a\n{MARKER_IN_YENC}")),
+            DetectedAndNamed,
+        ),
+        (
             "yEnc behind an unended base64 block",
             text(&format!("begin-base64 644 x\n{}", yenc(MARKER_IN_YENC))),
             DetectedAndNamed,
@@ -505,6 +525,11 @@ fn uuencoded_content_readers_disagree_on() -> Vec<(&'static str, String, Found)>
             DetectedAndNamed,
         ),
         (
+            "uuencoded text whose last line lacks its blanks",
+            text("begin 644 a.exe\n-4$Q!3E1%1$U!4DM%4@\n`\nend"),
+            Detected,
+        ),
+        (
             "uuencoded text, two lines cut to their count",
             text(&uuencoded_behind("M\nM\n")),
             DetectedAndNamed,
@@ -519,20 +544,30 @@ fn uuencoded_content_readers_disagree_on() -> Vec<(&'static str, String, Found)>
             section(&format!(
                 "--abcd\nContent-Type: message/rfc822\n\nTo: z\n\
 Content-Type: multipart/mixed; boundary=\"----=_Next_2\"\n\n------=_Next_2\n\n\
-begin 644 a b.txt\n------=_Next_2\nContent-Transfer-Encoding: base64\n\n\
-{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n------=_Next_2--\n--abcd--\n"
+begin 644 a b.txt\n------=_Next_2\n\
+Content-Type: multipart/mixed; boundary=efgh\n\n--efgh\n\
+Content-Transfer-Encoding: base64\n\n\
+{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n--efgh--\n------=_Next_2--\n--abcd--\n"
             )),
+            Detected,
+        ),
+        (
+            "a line of base64 left out with a uuencoded block",
+            in_one_part(
+                "base64",
+                "d29yZHMg\nbegin 644 abcd\nd29yZHMgUExBTlRFRE1BUktFUiB3b3Jk\nd29yZHMg",
+            ),
             Detected,
         ),
         (
             "a delimiter that ends a uuencoded block left out",
             section(&format!(
                 "--abcd\nContent-Type: message/rfc822\n\nTo: z\n\
-Content-Type: multipart/mixed; boundary=efgh\n\n--efgh\n\n\
-begin 644 a b.txt\n--efgh\nContent-Transfer-Encoding: base64\n\n\
-{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n--efgh--\n--abcd--\n"
+Content-Type: multipart/report; boundary=\"abcd4\"\n\n--abcd4\n\n\
+begin 644 a b.txt\n--abcd4\nContent-Transfer-Encoding: BASE64\n\
+{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n"
             )),
-            Detected,
+            DetectedAndNamed,
         ),
         (
             "prose starting like a uuencoded block",
@@ -620,4 +655,33 @@ Content-Transfer-Encoding: 8bit\n\n{text}\n--abcd--\n"
         found_in(&image, attached("words words").as_bytes()),
         Found::Clean
     );
+}
+
+#[test]
+fn nesting_too_deep_in_a_section_gone_past_names_the_level() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let sections = nested_too_deep_in_a_section_gone_past(|level| {
+        format!("Content-Type: multipart/mixed; boundary=in{level}\n\n--in{level}\n")
+    });
+    let messages = nested_too_deep_in_a_section_gone_past(|_| {
+        "Content-Type: message/rfc822\n\nFrom: a@b.c\n".to_owned()
+    });
+    for message in [sections, messages] {
+        let report = scan_with_modules(
+            &image,
+            &message.as_bytes(),
+            &ScanSettings::default(),
+            FormatModules::built_in(),
+            &mut Unobserved,
+        );
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::DeepestLevel),
+            "{:?}",
+            report.limits
+        );
+    }
 }

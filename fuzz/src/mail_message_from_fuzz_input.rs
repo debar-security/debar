@@ -1,7 +1,7 @@
 pub const MAIL_MARKER: &[u8] = b"PLANTEDMARKER";
 pub const STARTS_OF_MAIL: [&[u8]; 10] = [
     b"P I ",
-    b"\xef\xbb\xbfFrom: ",
+    b"\xef\xbb\xbf",
     b"From ",
     b"From: ",
     b"Received: ",

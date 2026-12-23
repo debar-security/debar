@@ -1,7 +1,7 @@
 use crate::mail::content_left::Decoded;
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::starts_with_ignoring_case;
-use crate::mail::line_decoding::uudecoded_line;
+use crate::mail::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
 use crate::mail::lines::RawLine;
 
 const BINHEX_DATA: &[u8] = b":";
@@ -90,7 +90,9 @@ impl BlockSearch {
         let (ended, line_is_taken) = self.within_the_block(line);
         if line_is_taken {
             self.has_another_reading |= may_be_read_another_way(line)
-                || (matches!(self.within, Within::Yenc { .. }) && text.contains(&YENC_ESCAPE));
+                || (matches!(self.within, Within::Yenc { .. }) && text.contains(&YENC_ESCAPE))
+                || (matches!(self.within, Within::Uuencoded { .. })
+                    && lacks_blanks_at_its_end(text));
             return ended;
         }
         self.within = start_of_a_block(text, after, encodings);
@@ -109,7 +111,8 @@ impl BlockSearch {
                 decoded_a_line: true,
                 damaged: true,
             };
-            self.has_another_reading = may_be_read_another_way(line);
+            self.has_another_reading =
+                may_be_read_another_way(line) || lacks_blanks_at_its_end(text);
         }
         ended
     }

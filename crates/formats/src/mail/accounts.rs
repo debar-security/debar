@@ -176,6 +176,30 @@ mod tests {
     }
 
     #[test]
+    fn a_part_shows_its_content_scanned_whatever_was_handed_on_before_it() {
+        let mut parts = HandedOn::within(&BoundedMemory::bounded_by(None));
+        for (position, to, decoding) in [
+            (40, 60, Decoding::Base64),
+            (12, ENDS, Decoding::Base64),
+            (70, 90, Decoding::AsWritten),
+            (12, ENDS, Decoding::AsWritten),
+        ] {
+            let lines = Span {
+                from: Mark {
+                    position,
+                    storing: Storing::reading_headers(),
+                },
+                to,
+            };
+            parts.record(&Output::Lines { lines, decoding }, Some(to));
+        }
+        let parts = parts.sorted().unwrap();
+        for decoded in [Decoded::Base64, Decoded::AsWritten] {
+            assert!(AlreadyScanned::in_a_part_handed_on(&parts, &content(decoded), 15).is_some());
+        }
+    }
+
+    #[test]
     fn the_objects_own_bytes_show_only_text_as_written_inside_it_scanned() {
         let object = Object::held(vec![b'a'; 100], WorkMeter::unlimited());
         let shown = |found: &ContentLeft| {
