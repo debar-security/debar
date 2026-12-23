@@ -55,7 +55,7 @@ pub struct GenerousReader<'o> {
     line_end: LineEnd,
     after_a_cut: bool,
     after_a_blank_line: bool,
-    a_mailbox: bool,
+    first_line: FirstLine,
     parts_handed_on: u64,
     uncertain: Option<(Delimiter, u64)>,
     headers_broken_off: BrokenOff,
@@ -66,6 +66,13 @@ pub struct GenerousReader<'o> {
 struct PossibleMessage {
     starts: u64,
     content_before_it_ends: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstLine {
+    OfAMessage,
+    ThatMayBeASeparator,
+    ASeparator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,8 +99,13 @@ enum At {
     Preface,
     Headers(Box<Headers>),
     Content(Content),
-    OutsideEveryPart { after: After },
-    ScannedAsAnObject { up_to: u64 },
+    OutsideEveryPart {
+        after: After,
+        encoded: Option<Content>,
+    },
+    ScannedAsAnObject {
+        up_to: u64,
+    },
     LeftUntilTheNextDelimiter,
     TheEnd,
 }
@@ -111,7 +123,10 @@ const AS_WRITTEN: Encodings = Encodings {
     base64: false,
     quoted_printable: false,
 };
-const OUTSIDE_EVERY_PART: At = At::OutsideEveryPart { after: After::Text };
+const OUTSIDE_EVERY_PART: At = At::OutsideEveryPart {
+    after: After::Text,
+    encoded: None,
+};
 
 struct Headers {
     read: HeadersRead,
@@ -180,7 +195,7 @@ impl<'o> GenerousReader<'o> {
             line_end: LineEnd::LikeTheOneBefore,
             after_a_cut: false,
             after_a_blank_line: true,
-            a_mailbox: false,
+            first_line: FirstLine::OfAMessage,
             parts_handed_on: 0,
             uncertain: None,
             headers_broken_off: BrokenOff::No,
@@ -339,7 +354,11 @@ impl<'o> GenerousReader<'o> {
             At::Content(content) => {
                 content.irregular.note(line);
             }
-            At::OutsideEveryPart { .. }
+            At::OutsideEveryPart {
+                encoded: Some(content),
+                ..
+            } => content.irregular.note(line),
+            At::OutsideEveryPart { encoded: None, .. }
             | At::Start
             | At::Preface
             | At::ScannedAsAnObject { .. }
@@ -381,9 +400,9 @@ impl<'o> GenerousReader<'o> {
                 self.reached(delimiter.starting_a_part(), before, line.start, context)?;
             } else if delimiter.kind == DelimiterKind::Closes {
                 self.reached(delimiter, before, line.start, context)?;
-                self.at = At::OutsideEveryPart {
-                    after: After::AnUncertainDelimiter,
-                };
+                if let At::OutsideEveryPart { after, .. } = &mut self.at {
+                    *after = After::AnUncertainDelimiter;
+                }
             } else {
                 context.reached_silently(Limit::DamagedStructure);
             }
@@ -397,7 +416,7 @@ impl<'o> GenerousReader<'o> {
             }
             self.uncertain = Some((delimiter, line.start));
         }
-        if self.a_mailbox && line.text.starts_with(MAILBOX_SEPARATOR) {
+        if self.first_line != FirstLine::OfAMessage && line.text.starts_with(MAILBOX_SEPARATOR) {
             let in_headers = matches!(self.at, At::Start | At::Headers(_));
             let here = PossibleMessage {
                 starts: line.start,
@@ -407,7 +426,7 @@ impl<'o> GenerousReader<'o> {
                 if self.after_a_blank_line || !in_headers {
                     let may_go_on =
                         self.sections.any_part_may_follow() && self.within_encoded_content();
-                    if !self.after_a_blank_line || may_go_on {
+                    if may_go_on {
                         context.reached_silently(Limit::DamagedStructure);
                     }
                     self.another_message(here, context)?;
@@ -444,7 +463,13 @@ impl<'o> GenerousReader<'o> {
         let blank = line.text.trim_ascii().is_empty();
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
             At::Start => {
-                self.a_mailbox = line.text.starts_with(MAILBOX_SEPARATOR);
+                self.first_line = if is_dated_as_a_mailbox_separator(&line.text) {
+                    FirstLine::ASeparator
+                } else if line.text.starts_with(MAILBOX_SEPARATOR) {
+                    FirstLine::ThatMayBeASeparator
+                } else {
+                    FirstLine::OfAMessage
+                };
                 self.at = if line.text.starts_with(COMMUNIGATE_PREFIX) {
                     At::Preface
                 } else {
@@ -493,37 +518,8 @@ impl<'o> GenerousReader<'o> {
                 self.at = At::Content(part);
                 Ok(())
             }
-            At::OutsideEveryPart { after } => {
-                if after != After::Text && is_a_content_header(&line.text) {
-                    if after == After::AnUndeclaredDelimiter {
-                        context.reached_silently(Limit::DamagedStructure);
-                    }
-                    self.blocks.end(line.start);
-                    self.blocks_ended(context)?;
-                    let level = self.sections.innermost().map_or(0, |section| section.level);
-                    self.at = At::Headers(self.headers(
-                        HeadersOf::APart,
-                        level.saturating_add(1),
-                        line.start,
-                    ));
-                    return self.within_what_is_open(line, context);
-                }
-                if !blank {
-                    if after == After::AnUncertainDelimiter {
-                        context.reached_silently(Limit::DamagedStructure);
-                    }
-                    self.sections.text_before_a_delimiter();
-                }
-                self.at = At::OutsideEveryPart {
-                    after: if blank {
-                        after
-                    } else if line.text.starts_with(b"--") {
-                        After::AnUndeclaredDelimiter
-                    } else {
-                        After::Text
-                    },
-                };
-                Ok(())
+            At::OutsideEveryPart { after, encoded } => {
+                self.outside_every_part(after, encoded, line, context)
             }
             At::ScannedAsAnObject { up_to } => {
                 if !blank && (line.ends > up_to || line.is_not_kept_as_written()) {
@@ -537,6 +533,53 @@ impl<'o> GenerousReader<'o> {
                 Ok(())
             }
         }
+    }
+
+    fn outside_every_part(
+        &mut self,
+        after: After,
+        mut encoded: Option<Content>,
+        line: &RawLine,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let blank = line.text.trim_ascii().is_empty();
+        if after != After::Text && is_a_content_header(&line.text) {
+            if after == After::AnUndeclaredDelimiter {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            self.blocks.end(line.start);
+            self.blocks_ended(context)?;
+            if let Some(text) = encoded {
+                self.content_ended(&text, line.start, context)?;
+            }
+            let level = self.sections.innermost().map_or(0, |section| section.level);
+            self.at =
+                At::Headers(self.headers(HeadersOf::APart, level.saturating_add(1), line.start));
+            return self.within_what_is_open(line, context);
+        }
+        if !blank {
+            if after == After::AnUncertainDelimiter {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            self.sections.text_before_a_delimiter();
+        }
+        if let Some(text) = &mut encoded {
+            text.irregular.note(line);
+            if !blank {
+                text.first_text.get_or_insert(line.start);
+            }
+        }
+        self.at = At::OutsideEveryPart {
+            encoded,
+            after: if blank {
+                after
+            } else if line.text.starts_with(b"--") {
+                After::AnUndeclaredDelimiter
+            } else {
+                After::Text
+            },
+        };
+        Ok(())
     }
 
     fn within_headers(
@@ -615,7 +658,7 @@ impl<'o> GenerousReader<'o> {
             headers.read.starts(text);
         } else {
             if ended_at.is_none() && headers.read.states_nothing_yet() && !starts_a_block(text) {
-                if self.a_mailbox && headers.of == HeadersOf::TheFile {
+                if self.first_line == FirstLine::ASeparator && headers.of == HeadersOf::TheFile {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 headers.line_that_is_no_header = Some(line.clone());
@@ -650,7 +693,10 @@ impl<'o> GenerousReader<'o> {
             within,
             ..
         } = *headers;
-        if self.a_mailbox && of == HeadersOf::TheFile && !read.any_header_of_mail() {
+        if self.first_line == FirstLine::ASeparator
+            && of == HeadersOf::TheFile
+            && !read.any_header_of_mail()
+        {
             context.reached_silently(Limit::DamagedStructure);
         }
         let stated = read.finished();
@@ -757,8 +803,11 @@ impl<'o> GenerousReader<'o> {
             .open(stated.boundaries, kind_of_section, level, encodings);
         if is_a_message {
             At::Headers(self.headers(HeadersOf::AnAttachedMessage, level, from))
-        } else if only_a_section && !readings.is_encoded() {
-            OUTSIDE_EVERY_PART
+        } else if only_a_section {
+            At::OutsideEveryPart {
+                after: After::Text,
+                encoded: Content::around_the_parts(from, encodings),
+            }
         } else {
             At::Content(Content::starting(from, readings, Holds::AFile))
         }
@@ -777,6 +826,10 @@ impl<'o> GenerousReader<'o> {
         self.at = match delimiter.kind {
             DelimiterKind::Closes => At::OutsideEveryPart {
                 after: After::AClosingDelimiter,
+                encoded: self
+                    .sections
+                    .innermost()
+                    .and_then(|section| Content::around_the_parts(ends, section.encodings)),
             },
             DelimiterKind::StartsAPart => {
                 let (level, holds_messages) =
@@ -809,10 +862,14 @@ impl<'o> GenerousReader<'o> {
             At::Headers(headers) => {
                 self.headers_ended(headers, at, context)?;
             }
-            At::Content(part) => self.content_ended(&part, content_ends, context)?,
-            At::Start
+            At::Content(part)
+            | At::OutsideEveryPart {
+                encoded: Some(part),
+                ..
+            } => self.content_ended(&part, content_ends, context)?,
+            At::OutsideEveryPart { encoded: None, .. }
+            | At::Start
             | At::Preface
-            | At::OutsideEveryPart { .. }
             | At::ScannedAsAnObject { .. }
             | At::LeftUntilTheNextDelimiter
             | At::TheEnd => {}
@@ -1015,6 +1072,16 @@ fn name_the_sections_never_read(closed: &[Closed], context: &mut ModuleContext) 
 }
 
 impl Content {
+    fn around_the_parts(from: u64, encodings: Encodings) -> Option<Self> {
+        let decoded = Encodings {
+            as_written: false,
+            ..encodings
+        };
+        encodings
+            .is_encoded()
+            .then(|| Self::starting(from, decoded, Holds::AFile))
+    }
+
     fn starting(from: u64, encodings: Encodings, holds: Holds) -> Self {
         Self {
             from,

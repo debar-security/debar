@@ -28,10 +28,56 @@ pub enum LineSource {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stored {
-    Dropped,
+    LeftOut(LeftOut),
     Line(Option<Vec<u8>>),
     UuencodedBlock,
     Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    RepeatedBlankLine,
+    RepeatedLineOfBlanksAndSemicolons,
+    LeadingHeaderLine,
+}
+
+impl LeftOut {
+    const fn holds_text(self) -> bool {
+        match self {
+            Self::RepeatedBlankLine | Self::RepeatedLineOfBlanksAndSemicolons => false,
+            Self::LeadingHeaderLine => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinesGiven {
+    EveryLineOfText { up_to: u64 },
+    NotEveryLineOfText,
+}
+
+impl LinesGiven {
+    const fn none_yet_from(position: u64) -> Self {
+        Self::EveryLineOfText { up_to: position }
+    }
+
+    const fn given_up_to(&mut self, position: u64) {
+        if let Self::EveryLineOfText { up_to } = self {
+            *up_to = position;
+        }
+    }
+
+    const fn left_out(&mut self, line: LeftOut, up_to: u64) {
+        if line.holds_text() {
+            self.left_text_out();
+        } else {
+            self.given_up_to(up_to);
+        }
+    }
+
+    const fn left_text_out(&mut self) {
+        *self = Self::NotEveryLineOfText;
+    }
 }
 
 impl Storing {
@@ -87,7 +133,7 @@ impl Storing {
     fn stored(&mut self, line: &[u8]) -> Stored {
         if self.lines != LineSource::Mailbox {
             if self.drops_a_repeated_line_of_blanks_and_semicolons(line) {
-                return Stored::Dropped;
+                return Stored::LeftOut(LeftOut::RepeatedLineOfBlanksAndSemicolons);
             }
             if self.ends_at_too_many_blank_led_lines(line) {
                 return Stored::Ended;
@@ -102,14 +148,14 @@ impl Storing {
         }
         if line.is_empty() {
             if self.after_a_blank_line && self.lines != LineSource::TextMessageFile {
-                return Stored::Dropped;
+                return Stored::LeftOut(LeftOut::RepeatedBlankLine);
             }
             self.after_a_blank_line = true;
             return Stored::Line(None);
         }
         if self.drops_leading_header_lines {
             if line.starts_with(b"Message-Id: ") || line.starts_with(b"Date: ") {
-                return Stored::Dropped;
+                return Stored::LeftOut(LeftOut::LeadingHeaderLine);
             }
             self.drops_leading_header_lines = false;
         }
@@ -180,7 +226,7 @@ pub struct StoredLines<'o> {
     peeked: Option<StoredLine>,
     uuencoded_blocks: Option<UuencodedBlocks>,
     stretches_looked_at: usize,
-    left_other_lines_out: bool,
+    given: LinesGiven,
 }
 
 enum Read {
@@ -198,7 +244,7 @@ impl<'o> StoredLines<'o> {
             peeked: None,
             uuencoded_blocks: None,
             stretches_looked_at: 0,
-            left_other_lines_out: false,
+            given: LinesGiven::none_yet_from(span.from.position),
         }
     }
 
@@ -246,6 +292,7 @@ impl<'o> StoredLines<'o> {
             self.peeked = None;
             self.reader.move_to(mark.position);
             self.storing = mark.storing;
+            self.given.left_text_out();
         }
     }
 
@@ -260,12 +307,8 @@ impl<'o> StoredLines<'o> {
         self.ended
     }
 
-    pub const fn gave_every_line_up_to(&self) -> Option<u64> {
-        if self.left_other_lines_out {
-            None
-        } else {
-            Some(self.reader.position())
-        }
+    pub const fn lines_given(&self) -> LinesGiven {
+        self.given
     }
 
     pub const fn take_uuencoded_blocks(&mut self) -> Option<UuencodedBlocks> {
@@ -306,15 +349,23 @@ impl<'o> StoredLines<'o> {
                 return Ok(None);
             };
             match self.storing.stored(&text) {
-                Stored::Dropped => {}
-                Stored::Ended => self.ended = true,
+                Stored::LeftOut(line) => self.given.left_out(line, self.reader.position()),
+                Stored::Ended => {
+                    self.given.left_text_out();
+                    self.ended = true;
+                }
                 Stored::UuencodedBlock => {
                     let from = self.reader.position();
                     self.note_a_uuencoded_block(mark, from);
-                    self.left_other_lines_out |= !skip_uuencoded_block(&mut self.reader)?;
+                    if skip_uuencoded_block(&mut self.reader)? {
+                        self.given.given_up_to(self.reader.position());
+                    } else {
+                        self.given.left_text_out();
+                    }
                     return Ok(Some(Read::UuencodedBlock(from)));
                 }
                 Stored::Line(text) => {
+                    self.given.given_up_to(self.reader.position());
                     return Ok(Some(Read::Line(StoredLine {
                         mark,
                         after: self.reader.position(),

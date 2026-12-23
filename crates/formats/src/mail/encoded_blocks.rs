@@ -446,3 +446,156 @@ fn uuencoded(line: &[u8]) -> UuencodedLine {
         UuencodedLine::Damaged
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: Encodings = Encodings {
+        as_written: true,
+        base64: false,
+        quoted_printable: false,
+    };
+    const QUOTED_PRINTABLE: Encodings = Encodings {
+        as_written: false,
+        base64: false,
+        quoted_printable: true,
+    };
+
+    struct Search {
+        blocks: BlockSearch,
+        at: u64,
+    }
+
+    impl Search {
+        fn through(encodings: Encodings, lines: &[&str]) -> Self {
+            let mut search = Self {
+                blocks: BlockSearch::default(),
+                at: 0,
+            };
+            for text in lines {
+                let line = search.line(text);
+                search.blocks.next(&line, line.after(), encodings, false);
+            }
+            search
+        }
+
+        fn line(&mut self, text: &str) -> RawLine {
+            let start = self.at;
+            let ends = start.saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
+            self.at = ends.saturating_add(1);
+            RawLine {
+                start,
+                ends,
+                cut: false,
+                ended_by: b"\n",
+                text: text.as_bytes().to_vec(),
+            }
+        }
+
+        fn ended(&mut self) -> Vec<BlockEnded> {
+            self.blocks.end(self.at);
+            self.blocks.take_ended()
+        }
+    }
+
+    fn block(from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
+        BlockEnded::Block {
+            block: EncodedBlock {
+                from,
+                to,
+                decoded,
+                has_another_reading: false,
+                goes_on_after_padding: false,
+            },
+            damaged,
+        }
+    }
+
+    #[test]
+    fn the_part_line_of_a_yenc_block_is_no_data_and_a_later_one_is() {
+        let mut search = Search::through(
+            TEXT,
+            &["=ybegin a", "=ypart begin=1", "kk", "k", "=yend size=3"],
+        );
+        assert_eq!(search.ended(), [block(25, 30, Decoded::YEnc, false)]);
+    }
+
+    #[test]
+    fn a_yenc_line_read_in_pieces_gives_the_block_another_reading() {
+        let mut search = Search::through(TEXT, &["=ybegin a", "kk"]);
+        let rest = search.line("kk");
+        search.blocks.goes_on(&rest);
+        assert!(matches!(
+            search.ended().as_slice(),
+            [BlockEnded::Block { block, .. }] if block.has_another_reading
+        ));
+    }
+
+    #[test]
+    fn what_a_text_leaves_open_does_not_go_on_in_the_next() {
+        for open in [["> begin 644 a", ""], ["begin 644 a", "`"]] {
+            let first: Vec<&str> = open.into_iter().filter(|line| !line.is_empty()).collect();
+            let mut search = Search::through(TEXT, &first);
+            assert_eq!(search.ended(), []);
+            for text in ["> #86)C", "#86)C"] {
+                let line = search.line(text);
+                search.blocks.next(&line, line.after(), TEXT, false);
+            }
+            assert_eq!(search.ended(), [], "{open:?}");
+        }
+    }
+
+    #[test]
+    fn uuencoded_data_cut_short_by_other_text_is_damaged() {
+        let mut search = Search::through(TEXT, &["begin 644 a", "#86)C", "words, words"]);
+        assert_eq!(search.ended(), [block(12, 18, Decoded::Uuencoded, true)]);
+    }
+
+    #[test]
+    fn data_of_a_block_before_is_not_looked_for_after_another_starts() {
+        let mut search = Search::through(
+            TEXT,
+            &[
+                "begin 644 a",
+                "`",
+                "begin 644 b",
+                "#86)C",
+                "words, words",
+                "#86)C",
+            ],
+        );
+        assert_eq!(search.ended(), [block(26, 32, Decoded::Uuencoded, true)]);
+    }
+
+    #[test]
+    fn only_a_yenc_block_starts_in_text_still_to_be_decoded() {
+        let mut search = Search::through(
+            QUOTED_PRINTABLE,
+            &[
+                "begin-base64 644 a",
+                "QUJD",
+                "====",
+                "begin 644 a",
+                "#86)C",
+                "`",
+            ],
+        );
+        assert_eq!(search.ended(), []);
+        let mut search = Search::through(QUOTED_PRINTABLE, &["=ybegin a", "kk", "=yend size=2"]);
+        assert_eq!(search.ended(), [block(10, 13, Decoded::YEnc, false)]);
+    }
+
+    #[test]
+    fn a_blank_line_changes_something_while_a_block_is_open_or_a_quoted_one_has_started() {
+        for start in ["begin 644 a", "begin-base64 644 a", "=ybegin a"] {
+            let search = Search::through(TEXT, &[start]);
+            assert!(search.blocks.any_block_is_open(), "{start}");
+            assert!(!search.blocks.a_blank_line_changes_nothing(), "{start}");
+        }
+        let quoted = Search::through(TEXT, &["> begin 644 a"]);
+        assert!(!quoted.blocks.any_block_is_open());
+        assert!(!quoted.blocks.a_blank_line_changes_nothing());
+        assert!(BlockSearch::default().a_blank_line_changes_nothing());
+    }
+}

@@ -10,22 +10,19 @@ pub fn is_dated_as_a_mailbox_separator(line: &[u8]) -> bool {
     let Some(named) = line.strip_prefix(MAILBOX_SEPARATOR) else {
         return false;
     };
-    let mut words = [b"".as_slice(); WORDS_OF_A_DATE + WORDS_OF_A_ZONE];
-    let mut count = 0usize;
-    for word in named
+    let mut words = named
         .rsplit(|byte| matches!(byte, b' ' | b'\t'))
-        .filter(|word| !word.is_empty())
-    {
-        let Some(slot) = words.get_mut(count) else {
-            break;
-        };
+        .filter(|word| !word.is_empty());
+    let mut ends = [b"".as_slice(); WORDS_OF_A_DATE + WORDS_OF_A_ZONE];
+    for (slot, word) in ends.iter_mut().zip(&mut words) {
         *slot = word;
-        count = count.saturating_add(1);
     }
-    let [last, fifth, fourth, third, second, first] = words;
-    is_a_date([fifth, fourth, third, second], last)
-        || (is_a_zone(fifth) && is_a_date([fourth, third, second, first], last))
-        || (is_a_zone(last) && is_a_date([fourth, third, second, first], fifth))
+    let [last, fifth, fourth, third, second, first] = ends;
+    let has_an_address_before_its_zoned_date = words.next().is_some();
+    (!first.is_empty() && is_a_date([fifth, fourth, third, second], last))
+        || (has_an_address_before_its_zoned_date
+            && ((is_a_zone(fifth) && is_a_date([fourth, third, second, first], last))
+                || (is_a_zone(last) && is_a_date([fourth, third, second, first], fifth))))
 }
 
 fn is_a_date([time, day, month, weekday]: [&[u8]; 4], year: &[u8]) -> bool {
@@ -78,6 +75,8 @@ mod tests {
             "From a@b.c Someday Jan  3 01:05:34 2026",
             "From",
             "From ",
+            "From Sat Jan  3 01:05:34 2026",
+            "From Sat Jan  3 01:05:34 UTC 2026",
             ">From a@b.c Sat Jan  3 01:05:34 2026",
         ] {
             assert!(

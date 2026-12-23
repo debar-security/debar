@@ -45,6 +45,10 @@ impl Boundaries {
         self.stated.is_empty()
     }
 
+    pub fn hold_an_empty_one(&self) -> bool {
+        self.stated.iter().any(Vec::is_empty)
+    }
+
     pub const fn any_did_not_fit(&self) -> bool {
         self.any_did_not_fit
     }

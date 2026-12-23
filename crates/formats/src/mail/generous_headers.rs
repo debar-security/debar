@@ -174,6 +174,9 @@ impl HeadersRead {
                     &mut self.stated.boundaries,
                 );
             }
+            if self.stated.boundaries.hold_an_empty_one() {
+                self.reached(Limit::DamagedStructure);
+            }
             if self.stated.boundaries.any_did_not_fit() {
                 self.reached(Limit::ExtraSize);
             }

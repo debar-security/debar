@@ -154,7 +154,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         Produced::Bytes(bytes, written) => (Some(bytes), written),
                     };
                     if let Some(handed_on) = &mut self.handed_on {
-                        handed_on.record(&output, written.every_line_up_to);
+                        handed_on.record(&output, written.given);
                     }
                     if let Some(bytes) = bytes {
                         return Ok(Some(ModuleOutput::Part(Part {

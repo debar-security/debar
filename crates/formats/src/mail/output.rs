@@ -10,7 +10,9 @@ use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading, charge_work_on};
-use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
+use crate::mail::stored::{
+    LinesGiven, Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line,
+};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -143,7 +145,7 @@ pub enum Output {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
     pub length: u64,
-    pub every_line_up_to: Option<u64>,
+    pub given: LinesGiven,
 }
 
 pub fn produce(
@@ -163,7 +165,7 @@ pub fn produce(
     }
     Ok(Written {
         length,
-        every_line_up_to: stream.every_line_up_to,
+        given: stream.given,
     })
 }
 
@@ -187,7 +189,7 @@ struct OutputStream<'o> {
     reading: Reading,
     pending: Vec<Source>,
     current: Option<Running<'o>>,
-    every_line_up_to: Option<u64>,
+    given: LinesGiven,
 }
 
 enum Source {
@@ -258,7 +260,7 @@ impl<'o> OutputStream<'o> {
             reading,
             pending,
             current: None,
-            every_line_up_to: None,
+            given: LinesGiven::NotEveryLineOfText,
         }
     }
 
@@ -268,7 +270,7 @@ impl<'o> OutputStream<'o> {
                 if running.next_piece(piece)? {
                     return Ok(true);
                 }
-                self.every_line_up_to = running.gave_every_line_up_to();
+                self.given = running.lines_given();
                 self.current = None;
             }
             let Some(source) = self.pending.pop() else {
@@ -322,11 +324,13 @@ impl<'o> OutputStream<'o> {
 }
 
 impl Running<'_> {
-    const fn gave_every_line_up_to(&self) -> Option<u64> {
+    const fn lines_given(&self) -> LinesGiven {
         match self {
-            Running::Lines { lines, .. } => lines.gave_every_line_up_to(),
-            Running::Text { .. } => None,
-            Running::Uudecoded { reader, .. } => Some(reader.position()),
+            Running::Lines { lines, .. } => lines.lines_given(),
+            Running::Text { .. } => LinesGiven::NotEveryLineOfText,
+            Running::Uudecoded { reader, .. } => LinesGiven::EveryLineOfText {
+                up_to: reader.position(),
+            },
         }
     }
 

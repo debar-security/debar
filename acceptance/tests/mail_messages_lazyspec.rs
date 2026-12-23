@@ -541,6 +541,14 @@ fn messages_with_a_block_or_a_section_gone_past() -> Vec<(String, Vec<u8>)> {
                 )),
             ),
             (
+                "a block in the encoded text after the parts",
+                mail(&format!(
+                    "Content-Transfer-Encoding: quoted-printable\n{}{}",
+                    multipart("mixed", &[HARMLESS_TEXT]),
+                    UUENCODED_PARTBODY.replace('=', "=3D").replace('M', "=4D")
+                )),
+            ),
+            (
                 "a section of no subtype",
                 mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
                     .replace("multipart/mixed", "multipart"),
@@ -881,7 +889,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 20] {
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -895,6 +903,7 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 20] {
         ("recursion", mailbox(&[nested_too_deep, text("words\n")])),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
+        ("damaged-structure", section("; boundary=\"\"")),
         (
             "damaged-structure",
             mail(&multipart("signed", &[HARMLESS_TEXT, HARMLESS_TEXT])).replacen(
@@ -978,6 +987,30 @@ Content-Transfer-Encoding: base64\n\nMIAGCSqGSIb3DQEHAqCA\n",
     ]
 }
 
+fn ordinary_text_that_holds_a_line_like_a_separator() -> Vec<(String, Vec<u8>)> {
+    let words = mail(HARMLESS_TEXT);
+    let without_blank_lines = mailbox(&[words.clone(), words.clone(), words])
+        .replace("\n\nFrom someone@x", "\nFrom someone@x");
+    let like_a_separator = "From my experience of mail we went on.\n\nwords\n";
+    [
+        ("a mailbox of no blank lines", without_blank_lines),
+        ("a text file", like_a_separator.to_owned()),
+        (
+            "a body",
+            mail(&format!("Content-Type: text/plain\n\n{like_a_separator}")),
+        ),
+        (
+            "a part",
+            mail(&multipart(
+                "mixed",
+                &[&format!("Content-Type: text/plain\n\n{like_a_separator}")],
+            )),
+        ),
+    ]
+    .map(|(name, message)| (name.to_owned(), message.into_bytes()))
+    .into()
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1007,7 +1040,7 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     let alternative = inner("alternative", &[HARMLESS_TEXT, HTML]);
     let attached = format!("Content-Type: message/rfc822\n\n{}", mail(HARMLESS_TEXT));
     let attached_page = format!("Content-Type: message/rfc822\n\n{}", mail(HTML));
-    let messages: Vec<(String, Vec<u8>)> = [
+    let mut messages: Vec<(String, Vec<u8>)> = [
         (
             "signed with S/MIME",
             multipart("signed", &[&alternative, SMIME_SIGNATURE]),
@@ -1052,6 +1085,7 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
         ]
     })
     .collect();
+    messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
     for ((name, _), result) in
         messages
             .iter()

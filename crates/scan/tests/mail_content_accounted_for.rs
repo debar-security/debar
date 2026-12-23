@@ -394,6 +394,11 @@ fn structure_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
             DetectedAndNamed,
         ),
         (
+            "a section of an empty boundary",
+            section("--\n\nwords\n----\n").replace("\"abcd\"", ""),
+            Named,
+        ),
+        (
             "a message that is also a section without its boundary",
             format!(
                 "{HEAD}Content-Type: message/rfc822\nContent-Type: multipart/mixed\n\n{HEAD}\nwords\n"
@@ -477,7 +482,22 @@ Content-Transfer-Encoding: base64\n\n{}",
         (
             "a separator after no blank line",
             format!("{DATED}{HEAD}\nwords\n{DATED}{HEAD}\nwords\n"),
+            Clean,
+        ),
+        (
+            "a separator after no blank line and before no message",
+            format!("{DATED}{HEAD}\nwords\n{DATED}words\n"),
             Named,
+        ),
+        (
+            "a text whose first line starts like a separator",
+            "From my experience of mail\nwe went on\n\nand on\n".to_owned(),
+            Clean,
+        ),
+        (
+            "a body whose first line starts like a separator",
+            in_one_part("base64", "RnJvbSBteSBleHBlcmllbmNlCndlIHdlbnQgb24K"),
+            Clean,
         ),
     ]
 }
@@ -996,6 +1016,77 @@ fn a_block_taken_out_of_an_attached_message_handed_on_whole_is_searched() {
         found_in(&image, message.as_bytes()),
         Found::Detected | Found::DetectedAndNamed
     ));
+}
+
+#[test]
+fn content_in_a_line_the_first_reading_leaves_out_is_found() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    for name in ["Date", "Message-Id"] {
+        let body = format!("{name}: words {MARKER_IN_QUOTED_PRINTABLE}\nwords\n");
+        let headers = "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n";
+        let message = format!("{HEAD}{headers}{body}");
+        for (place, message) in [
+            ("a body", message.clone()),
+            ("a part", in_one_part("quoted-printable", &body)),
+            (
+                "an attached message",
+                format!("{HEAD}Content-Type: message/rfc822\n\n{message}"),
+            ),
+            (
+                "a mailbox",
+                format!("{DATED}{HEAD}\nwords\n\n{DATED}{message}"),
+            ),
+        ] {
+            let found = found_in(&image, message.as_bytes());
+            if found != Found::Detected {
+                wrong.push(format!("{name} in {place}: {found:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_block_in_the_encoded_text_around_the_parts_of_a_section_is_found() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let block = String::from_utf8(quoted_printable(uuencoded_marker().as_bytes())).unwrap();
+    let part = "--abcd\n\nwords\n";
+    let encoded = |parts: &str| {
+        section(parts).replace(
+            "Content-Type",
+            "Content-Transfer-Encoding: quoted-printable\nContent-Type",
+        )
+    };
+    let inner = format!(
+        "--abcd\nContent-Type: multipart/mixed; boundary=inner\n\n{block}\n--inner\n\nwords\n--inner--\n"
+    );
+    for (place, message) in [
+        (
+            "before the parts",
+            encoded(&format!("{block}\n{part}--abcd--\n")),
+        ),
+        (
+            "after the parts",
+            encoded(&format!("{part}--abcd--\n{block}\n")),
+        ),
+        (
+            "before the parts of a section inside",
+            encoded(&format!("{inner}--abcd--\n")),
+        ),
+        (
+            "after a closing delimiter with junk",
+            encoded(&format!("{part}--abcd--junk\n{block}\n")),
+        ),
+    ] {
+        let found = found_in(&image, message.as_bytes());
+        assert!(
+            matches!(found, Found::Detected | Found::DetectedAndNamed),
+            "{place}: {found:?}"
+        );
+    }
 }
 
 #[test]
