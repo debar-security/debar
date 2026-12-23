@@ -13,6 +13,7 @@ detected_name=Serverless.Recipe.Detected
 function_memory=1536m
 function_temporary_space=1g
 longest_sandbox_seconds=600
+blocks_of_one_spill_step=4112
 
 settings_of_the_page() {
     awk -v part="$1" '
@@ -29,12 +30,16 @@ build() {
     mkdir -p "$context/databases"
     printf 'an object a serverless function was handed to scan\n' > "$context/detected"
     printf 'an object that no signature matches\n' > "$context/clean"
+    head -c 16777216 /dev/zero > "$context/largest-stream"
     head -c 17825792 /dev/zero > "$context/too-large-to-stream"
+    { cat "$context/too-large-to-stream"; echo detected; } > "$context/detected-too-large-to-stream"
     head -c 419430400 /dev/zero | gzip -9 > "$context/bomb"
     printf '0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n' > "$context/databases/types.ftm"
-    printf '%s:%s:%s\n' \
-        "$(./in-toolchain md5sum "$context/detected" | cut -d' ' -f1)" \
-        "$(length_of "$context/detected")" "$detected_name" > "$context/databases/serverless.hdb"
+    for object in detected detected-too-large-to-stream; do
+        printf '%s:%s:%s\n' \
+            "$(./in-toolchain md5sum "$context/$object" | cut -d' ' -f1)" \
+            "$(length_of "$context/$object")" "$detected_name"
+    done > "$context/databases/serverless.hdb"
     ./in-toolchain target/release/debar-compiler --databases "$context/databases" \
         --image "$context/debar.image" --account "$context/account"
     cp target/release/debar serverless-recipe/handler "$context/"
@@ -64,16 +69,63 @@ stop_sandbox() {
     fi
 }
 
+invoke() {
+    object="$context/$1"
+    length="$2"
+    shift 2
+    docker exec --interactive --env "LENGTH=$length" "$sandbox" /var/task/handler "$@" < "$object"
+}
+
 expect() {
     description="$1"
     expected_exit="$2"
     expected_text="$3"
-    object="$context/$4"
+    object_name="$4"
     shift 4
+    expect_of_length "$description" "$expected_exit" "$expected_text" \
+        "$object_name" "$(length_of "$context/$object_name")" "$@"
+}
+
+expect_of_length() {
+    description="$1"
+    expected_exit="$2"
+    expected_text="$3"
+    shift 3
     outcome=0
-    docker exec --interactive --env "LENGTH=$(length_of "$object")" "$sandbox" \
-        /var/task/handler "$@" < "$object" > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    invoke "$@" > "$context/stdout" 2> "$context/stderr" || outcome=$?
     report "$description" "$expected_exit" "$expected_text"
+}
+
+fail() {
+    echo "FAILED: $1" >&2
+    failures=$((failures + 1))
+}
+
+expect_in_sandbox() {
+    description="$1"
+    shift
+    if docker exec "$sandbox" sh -c "$@"; then
+        echo "ok: $description"
+    else
+        fail "$description"
+    fi
+}
+
+expect_each_its_own_result_at_once() {
+    for round in 1 2 3 4 5; do
+        invoke detected-too-large-to-stream "$(length_of "$context/detected-too-large-to-stream")" \
+            > "$context/stdout-of-detected" 2> "$context/stderr-of-detected" &
+        invocation_of_detected=$!
+        outcome=0
+        invoke too-large-to-stream "$(length_of "$context/too-large-to-stream")" \
+            > "$context/stdout" 2> "$context/stderr" || outcome=$?
+        report "a clean object is clean beside a detected one, round $round" 0 '"verdict":"clean"'
+        outcome=0
+        wait "$invocation_of_detected" || outcome=$?
+        mv "$context/stdout-of-detected" "$context/stdout"
+        mv "$context/stderr-of-detected" "$context/stderr"
+        report "a detected object is detected beside a clean one, round $round" 1 "$detected_name"
+    done
 }
 
 report() {
@@ -89,30 +141,32 @@ report() {
 expect_refused() {
     expect "$@"
     if [ -s "$context/stdout" ]; then
-        echo "FAILED: $1: something was scanned" >&2
-        failures=$((failures + 1))
+        fail "$1: something was scanned"
     fi
 }
 
 kill_an_invocation_while_it_spills() {
     outcome=0
-    docker exec --interactive --env "LENGTH=$(length_of "$context/bomb")" "$sandbox" sh -c '
+    docker exec --interactive --env "LENGTH=$(length_of "$context/bomb")" \
+        --env "BLOCKS_OF_ONE_SPILL_STEP=$blocks_of_one_spill_step" "$sandbox" sh -c '
         free_blocks() { stat --file-system --format %f /tmp; }
         free_before="$(free_blocks)"
         exec 3<&0
         /var/task/debar scan --settings-file /var/task/debar.toml --memory.produced-bytes=0B \
             --limits.file-size=800MiB --limits.scan-size=800MiB --stdin-length "$LENGTH" - <&3 3<&- &
         invocation=$!
-        while [ "$(free_blocks)" -ge "$free_before" ]; do
+        while [ $((free_before - $(free_blocks))) -lt "$BLOCKS_OF_ONE_SPILL_STEP" ]; do
             kill -0 "$invocation" || exit 1
         done
         kill -KILL "$invocation"
+        for left in /tmp/debar-spill-*; do
+            echo "$left" > /tmp/left-by-the-killed-invocation
+        done
         wait "$invocation"
     ' < "$context/bomb" > "$context/stdout" 2> "$context/stderr" || outcome=$?
     report "an invocation is killed while it spills" 137 ""
     if [ -s "$context/stdout" ]; then
-        echo "FAILED: the invocation gave a result before it was killed" >&2
-        failures=$((failures + 1))
+        fail "the invocation gave a result before it was killed"
     fi
 }
 
@@ -135,10 +189,21 @@ check_recipe() {
     expect "the result says how the scan was confined" 0 "\"confinement\":\"$confinement\"" clean
     expect "the image is mapped in place" 1 "$detected_name" detected --image.copy-directory=/proc/none
     expect "an object too large to stream is scanned" 0 '"verdict":"clean"' too-large-to-stream
+    expect_in_sandbox "the object written to temporary space is removed" 'test ! -e /tmp/object'
+    expect_of_length "a short stream is an error" 3 stream-cut-short clean 1000
+    expect_of_length "an object cut short on its way to temporary space is an error" 3 \
+        "received 17825792 bytes" too-large-to-stream 17825793
+    expect_of_length "a length that is no number is an error" 3 "not a number" clean -1
+    expect_each_its_own_result_at_once
     expect "a decompression bomb ends its invocation not wholly scanned" 2 '"limit":"file-size"' bomb
     expect "the invocation after a bomb is unaffected" 1 "$detected_name" detected
     kill_an_invocation_while_it_spills
     expect "the invocation after a killed one is unaffected" 1 "$detected_name" detected
+    expect_in_sandbox "what the killed invocation left is removed" \
+        'read -r left < /tmp/left-by-the-killed-invocation && test ! -e "$left"'
+    expect_in_sandbox "an object a killed invocation left fills temporary space" \
+        'head -c 1073741824 /dev/zero 2>/dev/null > /tmp/object; test -s /tmp/object'
+    expect "the invocation after it is unaffected" 1 "$detected_name" detected
     stop_sandbox
 
     start_sandbox 256m "$function_temporary_space" "$platform"
@@ -147,6 +212,11 @@ check_recipe() {
 
     start_sandbox "$function_memory" 16m "$platform"
     expect_refused "a function with too little temporary space is refused at start" 4 "16777216 bytes free" detected
+    expect "an object temporary space cannot hold is an error" 3 "No space left" too-large-to-stream
+    stop_sandbox
+
+    start_sandbox "$function_memory" 24m "$platform"
+    expect "the largest stream is scanned with none of it in temporary space" 0 '"verdict":"clean"' largest-stream
     stop_sandbox
 
     if [ "$platform" = gvisor ]; then

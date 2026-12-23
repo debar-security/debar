@@ -1,20 +1,38 @@
 #!/bin/sh
 set -eu
 
+could_not_be_scanned=3
 object=/tmp/object
 longest_stream=16777216
 
+outcome="$could_not_be_scanned"
+trap 'exit "$outcome"' EXIT
+
 debar_scan() {
-    /var/task/debar scan --settings-file /var/task/debar.toml "$@"
+    outcome=0
+    /var/task/debar scan --settings-file /var/task/debar.toml "$@" 9>&- || outcome=$?
 }
 
+case "$LENGTH" in
+    '' | *[!0-9]*)
+        echo "handler: LENGTH is not a number of bytes: $LENGTH" >&2
+        exit
+        ;;
+esac
+
+exec 9> /tmp/one-invocation-at-a-time
+flock 9
+trap 'rm -f "$object" || outcome="$could_not_be_scanned"; exit "$outcome"' EXIT
 rm -f "$object"
-outcome=0
+
 if [ "$LENGTH" -le "$longest_stream" ]; then
-    debar_scan "$@" --stdin-length "$LENGTH" - || outcome=$?
+    debar_scan "$@" --stdin-length "$LENGTH" -
 else
     cat > "$object"
-    debar_scan "$@" "$object" || outcome=$?
-    rm -f "$object"
+    received="$(stat --format %s "$object")"
+    if [ "$received" != "$LENGTH" ]; then
+        echo "handler: received $received bytes of an object of $LENGTH" >&2
+        exit
+    fi
+    debar_scan "$@" "$object"
 fi
-exit "$outcome"

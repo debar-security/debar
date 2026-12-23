@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -28,6 +28,8 @@ const GZIP_FILE_TYPE: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";
 const CLEAN_CONTENTS: &[u8] = b"a small clean file to scan\n";
 const CLEAN: i32 = 0;
 const NOT_WHOLLY_SCANNED: i32 = 2;
+const NO_COPY_OF_THE_IMAGE: &str = "--image.copy-directory=/no/such/directory";
+const STATUS_BLOCK_BYTES: u64 = 512;
 const SIGKILL: i32 = 9;
 const MEBIBYTE: usize = 1024 * 1024;
 const BOMB_DECODES_TO_MEBIBYTES: u32 = 400;
@@ -400,7 +402,7 @@ fn instructions_of_one_invocation(function: &Function, image: &Path) -> u64 {
         .arg("scan")
         .arg("--settings-file")
         .arg(function.recipe_settings_file(image))
-        .arg("--confinement.required=false");
+        .args(["--confinement.required=false", NO_COPY_OF_THE_IMAGE]);
     let counted = function
         .streamed(CLEAN_CONTENTS, callgrind)
         .output()
@@ -439,6 +441,21 @@ fn a_serverless_invocation_scans_its_object_within_50_ms_of_starting_with_spill_
             "{REQUIREMENT}: {instructions} instructions"
         );
     }
+
+    let profile = function.directory.join("massif.out");
+    let mut massif = debar_scan_under_massif(&official.image, &profile).unwrap();
+    massif
+        .arg("--settings-file")
+        .arg(function.recipe_settings_file(&official.image))
+        .arg(NO_COPY_OF_THE_IMAGE);
+    let scanned = function.streamed(CLEAN_CONTENTS, massif).output().unwrap();
+    assert_eq!(scanned.status.code(), Some(CLEAN), "{}", said(&scanned));
+    let peak_heap = peak_heap_of(&profile).unwrap();
+    println!("peak heap of an invocation with the official image: {peak_heap}");
+    assert!(
+        peak_heap <= PRIVATE_MEMORY_ONCE_READY_BYTES,
+        "{REQUIREMENT}: {peak_heap} bytes of heap"
+    );
 }
 
 fn described_bytes(settings: &str, name: &str) -> u64 {
@@ -484,6 +501,12 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
     );
     let largest_object = listed_mebibytes(&described, "limits.file-size") * 1024 * 1024;
 
+    assert!(
+        described
+            .lines()
+            .any(|line| line.starts_with("threads.scans = 1 ")),
+        "{REQUIREMENT}: more than one scan at a time"
+    );
     assert!(
         ready_and_scanning <= FUNCTION_MEMORY_BYTES,
         "{REQUIREMENT}: {ready_and_scanning} bytes"
@@ -588,6 +611,21 @@ fn a_decompression_bomb_ends_its_own_serverless_invocation_not_wholly_scanned() 
     assert_eq!(after.stdout, before.stdout, "{REQUIREMENT}");
 }
 
+fn bytes_spilled_by(process: u32, spill_directory: &Path) -> u64 {
+    let Ok(descriptors) = std::fs::read_dir(format!("/proc/{process}/fd")) else {
+        return 0;
+    };
+    descriptors
+        .filter_map(|descriptor| {
+            let descriptor = descriptor.ok()?.path();
+            let opened = std::fs::read_link(&descriptor).ok()?;
+            let spilled_into = std::fs::metadata(&descriptor).ok()?;
+            (opened.starts_with(spill_directory) && spilled_into.is_file())
+                .then(|| spilled_into.blocks() * STATUS_BLOCK_BYTES)
+        })
+        .sum()
+}
+
 fn kill_an_invocation_while_it_spills(function: &Function) -> PathBuf {
     let mut invocation = function
         .recipe_invocation(
@@ -604,23 +642,22 @@ fn kill_an_invocation_while_it_spills(function: &Function) -> PathBuf {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let private_directory = loop {
-        if let Some(made_at_the_first_spill) = entries_of(&function.spill_directory).pop() {
-            break made_at_the_first_spill;
-        }
+    while bytes_spilled_by(invocation.id(), &function.spill_directory) < SPILL_STEP {
         assert!(
             invocation.try_wait().unwrap().is_none(),
             "the invocation ended before it spilled"
         );
         std::thread::yield_now();
-    };
+    }
     invocation.kill().unwrap();
     assert_eq!(
         invocation.wait().unwrap().signal(),
         Some(SIGKILL),
         "the invocation ended before it was killed"
     );
-    private_directory
+    let left = entries_of(&function.spill_directory);
+    assert_eq!(left.len(), 1, "one private directory is left: {left:?}");
+    left[0].clone()
 }
 
 #[test]

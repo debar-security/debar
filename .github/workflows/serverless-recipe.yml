@@ -12,6 +12,8 @@ on:
       - crates/command-line/**
       - crates/platform/**
       - crates/interfaces/**
+      - crates/scan/**
+      - Cargo.lock
       - in-toolchain
       - toolchain-image
   schedule:
@@ -32,6 +34,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
