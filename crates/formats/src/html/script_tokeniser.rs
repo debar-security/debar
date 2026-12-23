@@ -1,4 +1,6 @@
-use crate::html::script_escapes::decode_string_part;
+use std::ops::Range;
+
+use crate::html::script_escapes::{BYTES_OF_A_UNICODE_ESCAPE, decode_string_part};
 use crate::html::script_numbers::{float_value, integer_value};
 
 pub const KEYWORDS: [&[u8]; 57] = [
@@ -179,27 +181,33 @@ impl Tokeniser {
         self.reading = reading;
     }
 
-    pub fn read(&mut self, piece: &[u8], lexemes: &mut dyn FnMut(Lexeme<'_>)) {
-        let mut at = 0usize;
-        while at < piece.len() {
+    pub fn read(
+        &mut self,
+        text: &[u8],
+        slice: Range<usize>,
+        lexemes: &mut dyn FnMut(Lexeme<'_>),
+    ) -> usize {
+        let Range { start: mut at, end } = slice;
+        while at < end {
             at = match self.reading {
-                Reading::BetweenTokens => self.between_tokens(piece, at, lexemes),
-                Reading::BlockComment => self.block_comment(piece, at),
-                Reading::LineComment => self.line_comment(piece, at),
-                Reading::Number { float } => self.number(float, piece, at, lexemes),
-                Reading::String { quote } => self.string(quote, piece, at, lexemes),
-                Reading::Name => self.name(piece, at, lexemes),
+                Reading::BetweenTokens => self.between_tokens(text, at, lexemes),
+                Reading::BlockComment => self.block_comment(text, at..end),
+                Reading::LineComment => self.line_comment(text, at..end),
+                Reading::Number { float } => self.number(float, text, at..end, lexemes),
+                Reading::String { quote } => self.string(quote, text, at..end, lexemes),
+                Reading::Name => self.name(text, at..end, lexemes),
             };
         }
+        at
     }
 
     fn between_tokens(
         &mut self,
-        piece: &[u8],
+        text: &[u8],
         at: usize,
         lexemes: &mut dyn FnMut(Lexeme<'_>),
     ) -> usize {
-        let Some(&byte) = piece.get(at) else {
+        let Some(&byte) = text.get(at) else {
             return at;
         };
         let next = at.saturating_add(1);
@@ -217,7 +225,7 @@ impl Tokeniser {
                 self.start_a_token(Reading::String { quote: byte });
                 next
             }
-            ByteClass::Slash => match piece.get(next) {
+            ByteClass::Slash => match text.get(next) {
                 Some(b'*') => {
                     self.reading = Reading::BlockComment;
                     next.saturating_add(1)
@@ -226,9 +234,9 @@ impl Tokeniser {
                     self.reading = Reading::LineComment;
                     next.saturating_add(1)
                 }
-                _ => operator(piece, at, lexemes),
+                _ => operator(text, at, lexemes),
             },
-            ByteClass::Operator => operator(piece, at, lexemes),
+            ByteClass::Operator => operator(text, at, lexemes),
             ByteClass::Punctuation => {
                 lexemes(Lexeme::Punctuation(byte));
                 next
@@ -236,33 +244,40 @@ impl Tokeniser {
         }
     }
 
-    fn block_comment(&mut self, piece: &[u8], at: usize) -> usize {
-        let rest = piece.get(at..).unwrap_or_default();
+    fn block_comment(&mut self, text: &[u8], slice: Range<usize>) -> usize {
+        let Range { start: at, end } = slice;
+        let closing_may_end_at = end.saturating_add(1).min(text.len());
+        let rest = text.get(at..closing_may_end_at).unwrap_or_default();
         match rest.windows(2).position(|pair| pair == b"*/") {
             Some(start) => {
                 self.reading = Reading::BetweenTokens;
                 at.saturating_add(start).saturating_add(2)
             }
-            None => piece.len(),
+            None => end,
         }
     }
 
-    fn line_comment(&mut self, piece: &[u8], at: usize) -> usize {
-        self.reading = Reading::BetweenTokens;
-        let rest = piece.get(at..).unwrap_or_default();
-        rest.iter()
-            .position(|&byte| byte == b' ' || byte == b'\n')
-            .map_or(piece.len(), |end| at.saturating_add(end))
+    fn line_comment(&mut self, text: &[u8], slice: Range<usize>) -> usize {
+        let Range { start: at, end } = slice;
+        let rest = text.get(at..end).unwrap_or_default();
+        let closing = rest.iter().position(|&byte| byte == b' ' || byte == b'\n');
+        if closing.is_some() || end >= text.len() {
+            self.reading = Reading::BetweenTokens;
+        }
+        closing.map_or(end, |closing| at.saturating_add(closing))
     }
 
     fn number(
         &mut self,
         mut float: bool,
-        piece: &[u8],
-        mut at: usize,
+        text: &[u8],
+        slice: Range<usize>,
         lexemes: &mut dyn FnMut(Lexeme<'_>),
     ) -> usize {
-        while let Some(&byte) = piece.get(at) {
+        let Range { start: mut at, end } = slice;
+        while at < end
+            && let Some(&byte) = text.get(at)
+        {
             if byte.is_ascii_digit() || (byte == b'.' && !float) {
                 float |= byte == b'.';
                 self.text.push(byte);
@@ -271,7 +286,7 @@ impl Tokeniser {
             }
             if matches!(byte, b'e' | b'E') && float {
                 self.text.push(byte);
-                match piece.get(at.saturating_add(1)) {
+                match text.get(at.saturating_add(1)) {
                     None => {
                         self.finish_number(true, lexemes);
                         self.start_a_token(Reading::Name);
@@ -308,29 +323,43 @@ impl Tokeniser {
     fn string(
         &mut self,
         quote: u8,
-        piece: &[u8],
-        at: usize,
+        text: &[u8],
+        slice: Range<usize>,
         lexemes: &mut dyn FnMut(Lexeme<'_>),
     ) -> usize {
-        let closing = (at..piece.len()).find(|&index| {
-            piece.get(index) == Some(&quote)
+        let Range { start: at, end } = slice;
+        let escapes_end_by = end
+            .saturating_add(BYTES_OF_A_UNICODE_ESCAPE)
+            .min(text.len());
+        let closing = (at..escapes_end_by).find(|&index| {
+            text.get(index) == Some(&quote)
                 && index
                     .checked_sub(1)
-                    .and_then(|before| piece.get(before))
+                    .and_then(|before| text.get(before))
                     .is_none_or(|&before| before != b'\\')
         });
-        let end = closing.unwrap_or(piece.len());
-        decode_string_part(piece.get(at..end).unwrap_or_default(), &mut self.text);
         let Some(closing) = closing else {
-            return piece.len();
+            let part = text.get(at..escapes_end_by).unwrap_or_default();
+            let decoded = decode_string_part(part, end.saturating_sub(at), &mut self.text);
+            return at.saturating_add(decoded);
         };
+        let part = text.get(at..closing).unwrap_or_default();
+        decode_string_part(part, part.len(), &mut self.text);
         self.reading = Reading::BetweenTokens;
         lexemes(Lexeme::String(&self.text));
         closing.saturating_add(1)
     }
 
-    fn name(&mut self, piece: &[u8], mut at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
-        while let Some(&byte) = piece.get(at) {
+    fn name(
+        &mut self,
+        text: &[u8],
+        slice: Range<usize>,
+        lexemes: &mut dyn FnMut(Lexeme<'_>),
+    ) -> usize {
+        let Range { start: mut at, end } = slice;
+        while at < end
+            && let Some(&byte) = text.get(at)
+        {
             if continues_a_name(byte) {
                 self.text.push(byte);
                 at = at.saturating_add(1);
@@ -338,13 +367,13 @@ impl Tokeniser {
             }
             if byte == b'\\' {
                 let after = at.saturating_add(1);
-                match piece.get(after) {
+                match text.get(after) {
                     Some(b'u') => {
                         self.text.push(b'\\');
                         at = after.saturating_add(1);
                         continue;
                     }
-                    Some(_) if after.saturating_add(1) == piece.len() => at = piece.len(),
+                    Some(_) if after.saturating_add(1) == text.len() => at = text.len(),
                     _ => at = after,
                 }
             }
@@ -368,8 +397,8 @@ impl Tokeniser {
     }
 }
 
-fn operator(piece: &[u8], at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
-    let rest = piece.get(at..).unwrap_or_default();
+fn operator(text: &[u8], at: usize, lexemes: &mut dyn FnMut(Lexeme<'_>)) -> usize {
+    let rest = text.get(at..).unwrap_or_default();
     let longest = OPERATORS
         .iter()
         .enumerate()
@@ -392,7 +421,7 @@ mod tests {
         let mut tokeniser = Tokeniser::new();
         let mut read = Vec::new();
         for piece in pieces {
-            tokeniser.read(piece, &mut |lexeme| {
+            tokeniser.read(piece, 0..piece.len(), &mut |lexeme| {
                 read.push(match lexeme {
                     Lexeme::Name(name) => format!("name {}", String::from_utf8_lossy(name)),
                     Lexeme::Var => "var".to_owned(),

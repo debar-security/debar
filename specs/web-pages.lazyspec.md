@@ -88,10 +88,13 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 ## Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else
 
 - Where a page's scripts take long to unpack, the page without comments, the page without tags and its `data:` files are matched before the unpacking goes on.
+- What matching the scripts needs is kept back from the `data:` files: where they take all the rest of `limits.scan-work`, the files not yet scanned are left out, `scan-work` is named, and the scripts are matched as far as they were unpacked.
+- The `data:` files take nothing of `limits.objects` or `limits.scan-size` from the scripts' own views, which are admitted as they would have been before them.
 - Unpacking then takes what is left of `limits.scan-work`, but for what writing and matching the scripts as they stand needs.
 - Where that is not enough, the script unpacking stopped in and every script after it are written as they stand, the page's scripts are matched whole, `scan-work` is named and, with nothing detected, the page is `incomplete`.
 - This holds wherever the scripts stand in the page, whether they are few or many.
 - Where matching the scripts takes longer than was set aside for it, what was detected before is kept and `scan-work` is named.
+- A script cut by `limits.decoded-script-size` is named whether the scripts are unpacked at once or later.
 
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 

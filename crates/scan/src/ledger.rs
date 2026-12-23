@@ -1,8 +1,8 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, Limit, Room, ScanRoom};
-use debar_matching::{ScanStop, StopReason, WorkMeter};
+use debar_matching::{ScanStop, StopReason, WorkMeter, WorkSetAside};
 
 use crate::scan_time::{ScanTime, work_meter_for};
 use crate::settings::Limits;
@@ -30,6 +30,13 @@ struct Counts {
 }
 
 impl Counts {
+    const fn admitted(&self) -> Admitted {
+        Admitted {
+            files: self.files.get(),
+            scanned_bytes: self.scanned_bytes.get(),
+        }
+    }
+
     fn copied(&self) -> Self {
         Self {
             files: Cell::new(self.files.get()),
@@ -48,6 +55,19 @@ pub(crate) struct RoomOfAModuleRun {
     work: WorkMeter,
     held_by_this_run: Cell<u64>,
     kept_beyond_by_this_run: Cell<u64>,
+    set_aside: RefCell<Option<SetAsideForLaterViews>>,
+    admitted_as_of: Cell<Option<Admitted>>,
+}
+
+struct SetAsideForLaterViews {
+    work: Option<WorkSetAside>,
+    admitted: Admitted,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Admitted {
+    files: u64,
+    scanned_bytes: u64,
 }
 
 impl Ledger {
@@ -163,7 +183,12 @@ impl Ledger {
     }
 
     pub(crate) fn room(&self) -> Room {
-        room_from(&self.limits, &self.counts, &self.work)
+        room_from(
+            &self.limits,
+            self.counts.admitted(),
+            &self.counts,
+            &self.work,
+        )
     }
 
     pub(crate) fn room_of_a_module_run(&self) -> RoomOfAModuleRun {
@@ -173,19 +198,37 @@ impl Ledger {
             work: self.work.clone(),
             held_by_this_run: Cell::new(0),
             kept_beyond_by_this_run: Cell::new(0),
+            set_aside: RefCell::new(None),
+            admitted_as_of: Cell::new(None),
         }
+    }
+}
+
+impl RoomOfAModuleRun {
+    pub(crate) fn only_what_is_set_aside_is_left(&self) -> bool {
+        self.set_aside
+            .borrow()
+            .as_ref()
+            .and_then(|set_aside| set_aside.work.as_ref())
+            .is_some_and(WorkSetAside::is_all_that_is_left)
+    }
+
+    fn admitted(&self) -> Admitted {
+        self.admitted_as_of
+            .get()
+            .unwrap_or_else(|| self.counts.admitted())
     }
 }
 
 impl ScanRoom for RoomOfAModuleRun {
     fn room(&self) -> Room {
-        room_from(&self.limits, &self.counts, &self.work)
+        room_from(&self.limits, self.admitted(), &self.counts, &self.work)
     }
 
     fn room_to_hold(&self) -> Option<u64> {
         self.limits.largest_scan.map(|largest| {
             largest
-                .saturating_sub(self.counts.scanned_bytes.get())
+                .saturating_sub(self.admitted().scanned_bytes)
                 .saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
                 .saturating_sub(self.counts.held_for_objects_not_yet_handed_on.get())
                 .saturating_sub(self.counts.kept_beyond_handed_on_parts.get())
@@ -211,6 +254,20 @@ impl ScanRoom for RoomOfAModuleRun {
         );
         self.kept_beyond_by_this_run.set(bytes);
     }
+
+    fn set_aside_for_later_views(&self, units: u64) {
+        *self.set_aside.borrow_mut() = Some(SetAsideForLaterViews {
+            work: self.work.set_aside(units),
+            admitted: self.admitted(),
+        });
+    }
+
+    fn take_up_what_was_set_aside(&self) {
+        if let Some(SetAsideForLaterViews { work, admitted }) = self.set_aside.take() {
+            drop(work);
+            self.admitted_as_of.set(Some(admitted));
+        }
+    }
 }
 
 impl Drop for RoomOfAModuleRun {
@@ -220,17 +277,17 @@ impl Drop for RoomOfAModuleRun {
     }
 }
 
-fn room_from(limits: &Limits, counts: &Counts, work: &WorkMeter) -> Room {
+fn room_from(limits: &Limits, admitted: Admitted, counts: &Counts, work: &WorkMeter) -> Room {
     Room {
         scan_time_spent: work.ran_out(),
         largest_file: limits.largest_file,
         scan_bytes_left: limits.largest_scan.map(|largest| {
             largest
-                .saturating_sub(counts.scanned_bytes.get())
+                .saturating_sub(admitted.scanned_bytes)
                 .saturating_sub(counts.held_for_objects_not_yet_handed_on.get())
         }),
         files_left: limits
             .most_files
-            .map(|most| most.saturating_sub(counts.files.get())),
+            .map(|most| most.saturating_sub(admitted.files)),
     }
 }
