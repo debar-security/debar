@@ -21,12 +21,9 @@ const SECTORS_AN_END_MAY_BE_SHORT_OF_THE_LAST_ANCHOR: [u64; 5] = [0, 1, 2, 150, 
 const DESCRIPTOR_BYTES: usize = 512;
 const MAIN_SEQUENCE_AT: usize = 16;
 const RESERVE_SEQUENCE_AT: usize = 24;
-const SEQUENCE_NUMBER_AT: usize = 16;
 const NEXT_SEQUENCE_AT: usize = 20;
 const PARTITION_NUMBER_AT: usize = 22;
 const PARTITION_START_AT: usize = 188;
-const VOLUME_NAME: std::ops::Range<usize> = 84..212;
-const VOLUME_NAME_BYTES: usize = 128;
 const BLOCK_BYTES_AT: usize = 212;
 const FILE_SETS_AT: usize = 248;
 const MAPS_LENGTH_AT: usize = 264;
@@ -53,7 +50,6 @@ pub enum SequenceStanding {
 pub struct PartitionDescribed {
     pub number: u16,
     pub starts_at_sector: u32,
-    written_as: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +58,6 @@ pub struct VolumeDescribed {
     pub file_sets: AllocationDescriptor,
     pub descriptor_at: u64,
     pub maps_length: usize,
-    name: [u8; VOLUME_NAME_BYTES],
-    written_as: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +120,7 @@ impl SequencesFound {
                     .work()
                     .charge_within_the_budget(units_to_check(DESCRIPTOR_BYTES))?;
                 let tag = Tag::of(&anchor);
-                if tag.is(ANCHOR) && tag.is_sound() && u64::from(tag.location) == sector {
+                if tag.is(ANCHOR) && tag.belongs_at(sector) {
                     found.standing = AnchorStanding::Sound;
                     found.add_those_of(&anchor, sector_bytes);
                 }
@@ -174,73 +168,91 @@ impl Sequence {
             standing: SequenceStanding::Read,
         };
         let mut already_read = StretchesRead::within(memory);
+        let mut goes_on_at = ChargedList::within(memory);
         let mut next = Some((stored.first_sector, stored.length));
-        while let Some((first_sector, length)) = next.take() {
+        while let Some((first_sector, length)) = next {
             let start = u64::from(first_sector).saturating_mul(stored.sector_bytes);
-            let end = start.saturating_add(u64::from(length));
-            next = sequence.read_descriptors(start..end, &mut already_read, volume, object)?;
+            let sectors = start..start.saturating_add(u64::from(length));
+            sequence.read_descriptors(
+                sectors,
+                &mut goes_on_at,
+                &mut already_read,
+                volume,
+                object,
+            )?;
+            next = goes_on_at.pop();
         }
+        sequence
+            .partitions
+            .sort_by_key(|partition| (partition.number, partition.starts_at_sector));
         Ok(sequence)
+    }
+
+    pub fn partitions_numbered(&self, number: u16) -> &[PartitionDescribed] {
+        let partitions = self.partitions.as_slice();
+        let from = partitions.partition_point(|partition| partition.number < number);
+        let to = partitions.partition_point(|partition| partition.number <= number);
+        partitions.get(from..to).unwrap_or_default()
     }
 
     fn read_descriptors(
         &mut self,
         sectors: std::ops::Range<u64>,
+        goes_on_at: &mut ChargedList<(u32, u32)>,
         already_read: &mut StretchesRead,
         volume: &Volume,
         object: &Object<'_>,
-    ) -> Result<Option<(u32, u32)>, InputError> {
+    ) -> Result<(), InputError> {
         let sector = &mut vec![0u8; usize::try_from(self.sector_bytes).unwrap_or(DESCRIPTOR_BYTES)];
         let mut at = sectors.start;
         while at < sectors.end {
             match already_read.next_in(at, at.saturating_add(self.sector_bytes)) {
                 NextToRead::Stretch { .. } => {}
-                NextToRead::Nothing => return Ok(None),
+                NextToRead::Nothing => return Ok(()),
                 NextToRead::NoRoomToNoteIt => {
                     self.standing = SequenceStanding::NoRoom;
-                    return Ok(None);
+                    return Ok(());
                 }
             }
             if !volume.read_at_the_address(at, sector, object)? {
                 self.something_was_damaged();
-                return Ok(None);
+                return Ok(());
             }
             object.work().charge_within_the_budget(
-                UNITS_FOR_A_DESCRIPTOR.saturating_add(units_to_check(sector.len())),
+                UNITS_FOR_A_DESCRIPTOR
+                    .saturating_add(units_to_check(sector.len()))
+                    .saturating_add(units_to_compare(self.partitions.len())),
             )?;
             if is_unrecorded(sector) {
-                return Ok(None);
+                return Ok(());
             }
-            let described = self.partitions.len().saturating_add(self.volumes.len());
-            object.work().charge_within_the_budget(
-                u64::try_from(described)
-                    .unwrap_or(u64::MAX)
-                    .saturating_mul(UNITS_FOR_ONE_COMPARED),
-            )?;
             let tag = Tag::of(sector);
-            if !tag.is_sound() {
+            if !tag.belongs_at(at.checked_div(self.sector_bytes).unwrap_or(0)) {
                 self.something_was_damaged();
             }
             let fields = Fields::of(sector);
             match tag.identifier {
-                TERMINATING if tag.standing != Standing::NoTag => return Ok(None),
-                SEQUENCE_GOES_ON => {
-                    return Ok(Some((
-                        fields.u32_at(NEXT_SEQUENCE_AT.saturating_add(4)),
-                        fields.u32_at(NEXT_SEQUENCE_AT),
-                    )));
-                }
+                TERMINATING if tag.standing != Standing::NoTag => return Ok(()),
+                SEQUENCE_GOES_ON => self.note_the_room(goes_on_at.pushed((
+                    fields.u32_at(NEXT_SEQUENCE_AT.saturating_add(4)),
+                    fields.u32_at(NEXT_SEQUENCE_AT),
+                ))),
                 PARTITION => self.add_a_partition(PartitionDescribed {
                     number: fields.u16_at(PARTITION_NUMBER_AT),
                     starts_at_sector: fields.u32_at(PARTITION_START_AT),
-                    written_as: fields.u32_at(SEQUENCE_NUMBER_AT),
                 }),
                 LOGICAL_VOLUME => self.add_a_volume(sector, at),
                 _ => {}
             }
             at = at.saturating_add(self.sector_bytes);
         }
-        Ok(None)
+        Ok(())
+    }
+
+    const fn note_the_room(&mut self, there_was_some: bool) {
+        if !there_was_some {
+            self.standing = SequenceStanding::NoRoom;
+        }
     }
 
     fn something_was_damaged(&mut self) {
@@ -250,17 +262,9 @@ impl Sequence {
     }
 
     fn add_a_partition(&mut self, partition: PartitionDescribed) {
-        let mut before = None;
-        self.partitions.for_each_mut(|other| {
-            if other.number == partition.number {
-                if other.written_as <= partition.written_as {
-                    *other = partition;
-                }
-                before = Some(());
-            }
-        });
-        if before.is_none() && !self.partitions.pushed(partition) {
-            self.standing = SequenceStanding::NoRoom;
+        if !self.partitions.as_slice().contains(&partition) {
+            let there_was_room = self.partitions.pushed(partition);
+            self.note_the_room(there_was_room);
         }
     }
 
@@ -275,31 +279,20 @@ impl Sequence {
             self.something_was_damaged();
             return;
         }
-        let mut name = [0u8; VOLUME_NAME_BYTES];
-        if let Some(found) = stored.get(VOLUME_NAME) {
-            name.copy_from_slice(found);
-        }
-        let volume = VolumeDescribed {
+        let there_was_room = self.volumes.pushed(VolumeDescribed {
             block_bytes,
             file_sets: AllocationDescriptor::long_at(stored, FILE_SETS_AT),
             descriptor_at,
             maps_length,
-            name,
-            written_as: fields.u32_at(SEQUENCE_NUMBER_AT),
-        };
-        let mut before = None;
-        self.volumes.for_each_mut(|other| {
-            if other.name == volume.name {
-                if other.written_as <= volume.written_as {
-                    *other = volume;
-                }
-                before = Some(());
-            }
         });
-        if before.is_none() && !self.volumes.pushed(volume) {
-            self.standing = SequenceStanding::NoRoom;
-        }
+        self.note_the_room(there_was_room);
     }
+}
+
+fn units_to_compare(partitions: usize) -> u64 {
+    u64::try_from(partitions)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(UNITS_FOR_ONE_COMPARED)
 }
 
 impl VolumeDescribed {

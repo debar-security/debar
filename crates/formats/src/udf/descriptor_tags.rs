@@ -17,6 +17,8 @@ pub const FILE_ENTRY: u16 = 261;
 pub const EXTENDED_FILE_ENTRY: u16 = 266;
 pub const TAG_BYTES: usize = 16;
 
+const VERSION_AT: usize = 2;
+const VERSIONS_OF_THE_STANDARD: [u16; 2] = [2, 3];
 const CHECKSUM_AT: usize = 4;
 const CHECK_AT: usize = 8;
 const CHECKED_LENGTH_AT: usize = 10;
@@ -30,6 +32,7 @@ pub struct Tag {
     pub identifier: u16,
     pub location: u32,
     pub standing: Standing,
+    version: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,7 @@ impl Tag {
             } else {
                 Standing::ItsContentIsDamaged
             },
+            version: fields.u16_at(VERSION_AT),
         }
     }
 
@@ -80,6 +84,12 @@ impl Tag {
 
     pub fn is_sound(self) -> bool {
         self.standing == Standing::Sound
+    }
+
+    pub fn belongs_at(self, location: u64) -> bool {
+        self.is_sound()
+            && VERSIONS_OF_THE_STANDARD.contains(&self.version)
+            && u64::from(self.location) == location
     }
 }
 

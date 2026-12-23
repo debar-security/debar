@@ -21,6 +21,7 @@ use crate::udf::extents::{Extents, RunsOfExtents};
 use crate::udf::recognition::{MarksOfTheStandard, is_marked_as_a_udf_image};
 use crate::udf::volume_descriptors::AnchorStanding;
 use crate::udf::volume_listing::UdfListing;
+use crate::udf::{RoomForThem, files_read_for_the_first_mark};
 
 const BOOT_RECORD: u8 = 0;
 const PRIMARY: u8 = 1;
@@ -154,6 +155,7 @@ impl VolumeListing {
     }
 
     fn read_a_volume(&mut self, placed: &Placed, object: &Object<'_>) -> Result<(), InputError> {
+        self.finish_the_udf_volume();
         self.volume = placed.volume;
         self.directories_read = StretchesRead::within(&self.memory);
         self.path_tables_read = StretchesRead::within(&self.memory);
@@ -264,14 +266,12 @@ impl VolumeListing {
                         return Ok(Some(file));
                     }
                     if let Some(from_sector) = self.session_read_last.take() {
-                        self.finish_the_udf_volume();
                         self.add(StepLeft::Descriptors { from_sector });
                         continue;
                     }
                     let Some(placed) = self.read_last.take() else {
                         return Ok(None);
                     };
-                    self.finish_the_udf_volume();
                     self.read_a_volume(&placed, object)?;
                 }
             }
@@ -316,16 +316,10 @@ impl VolumeListing {
             return Ok(());
         }
         let files = std::mem::replace(&mut self.files, FilesListed::within(&self.memory));
-        let mut udf = UdfListing::of(
-            self.volume,
-            SYSTEM_AREA_SECTORS,
-            files,
-            &self.memory,
-            object,
-        )?;
-        while udf.next_file(object)?.is_some() {}
-        self.left.for_want_of_room |= udf.left_unread().for_want_of_room;
-        self.files = udf.files_listed();
+        let (files, room) =
+            files_read_for_the_first_mark(self.volume, files, &self.memory, object)?;
+        self.left.for_want_of_room |= room == RoomForThem::TooLittle;
+        self.files = files;
         Ok(())
     }
 
@@ -372,6 +366,7 @@ impl VolumeListing {
             session_starts_at_sector: from_sector,
             its_marks_stand,
         };
+        self.finish_the_udf_volume();
         self.udf = udf_beside(false);
         let mut ended = false;
         for sector in from_sector.. {

@@ -149,11 +149,16 @@ pub fn sealed_again(descriptor: &mut [u8]) {
     let field = |at: usize| u16::from_le_bytes([descriptor[at], descriptor[at + 1]]);
     let location = u32::from_le_bytes(descriptor[12..16].try_into().unwrap());
     let end = 16 + usize::from(field(10));
-    let again = tagged(
+    let mut again = tagged(
         field(0),
         &descriptor[16..end],
         usize::try_from(location).unwrap(),
     );
+    again[2..4].copy_from_slice(&descriptor[2..4]);
+    again[4] = 0;
+    again[4] = again[..16]
+        .iter()
+        .fold(0, |sum, byte| sum.wrapping_add(*byte));
     descriptor[..end].copy_from_slice(&again);
 }
 
@@ -451,9 +456,17 @@ impl Disc {
 
     fn partition_maps(&self) -> (usize, Vec<u8>) {
         let physical = vec![1, 6, 1, 0, 0, 0];
+        let revision = match self.volume.partition {
+            PartitionKind::VirtualByTheFirstRevision => [0x50, 1],
+            PartitionKind::Physical
+            | PartitionKind::Spared
+            | PartitionKind::Virtual
+            | PartitionKind::Metadata => [0x01, 2],
+        };
         let second = |name: &str, rest: &[u8]| {
             let mut map = vec![2, 64, 0, 0];
             map.extend(entity(name));
+            map[28..30].copy_from_slice(&revision);
             map.extend([1, 0, 0, 0]);
             map.extend(rest);
             map.resize(64, 0);

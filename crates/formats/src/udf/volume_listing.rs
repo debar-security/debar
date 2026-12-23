@@ -47,6 +47,7 @@ pub struct UdfListing {
 #[derive(Clone, Copy)]
 struct VolumeToRead {
     described: VolumeDescribed,
+    partition_taken: usize,
     table: TableWanted,
 }
 
@@ -152,6 +153,7 @@ impl UdfListing {
         for described in sequence.volumes.as_slice() {
             self.left.for_want_of_room |= !self.volumes_left.pushed(VolumeToRead {
                 described: *described,
+                partition_taken: 0,
                 table: TableWanted::TheLastOne,
             });
         }
@@ -170,6 +172,7 @@ impl UdfListing {
         let mapped = MapsRead {
             sequence,
             described: &next.described,
+            partition_taken: next.partition_taken,
             volume: &self.volume,
             object,
             memory: &self.memory,
@@ -179,6 +182,12 @@ impl UdfListing {
         let Some(mapped) = mapped else {
             return Ok(None);
         };
+        if mapped.another_partition_may_be_meant && next.table == TableWanted::TheLastOne {
+            self.left.for_want_of_room |= !self.volumes_left.pushed(VolumeToRead {
+                partition_taken: next.partition_taken.saturating_add(1),
+                ..next
+            });
+        }
         if self.volumes_read.contains(&mapped.told_apart) {
             return Ok(None);
         }
@@ -196,8 +205,8 @@ impl UdfListing {
             directory: None,
             directories_listed: FilesListed::within(&self.memory),
             earlier: mapped.table_before.map(|table| VolumeToRead {
-                described: next.described,
                 table: TableWanted::At(table),
+                ..next
             }),
         };
         self.left.for_want_of_room |= !read.file_sets.pushed(EntryToRead {
@@ -315,7 +324,7 @@ impl UdfListing {
         let key = wanted.at.place.key();
         self.left.for_want_of_room |=
             already_read.next_in(key, key.saturating_add(1)) == NextToRead::NoRoomToNoteIt;
-        self.left.something_was_damaged |= !tag.is_sound() || tag.location != wanted.at.place.block;
+        self.left.something_was_damaged |= !tag.belongs_at(u64::from(wanted.at.place.block));
     }
 
     fn read_a_file_set(
