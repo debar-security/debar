@@ -30,6 +30,7 @@ mod settled_bytes;
 mod types_found;
 
 mod verification;
+mod wanted_bytes;
 mod whole_object;
 mod work_meter;
 

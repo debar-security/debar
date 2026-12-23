@@ -165,6 +165,7 @@ impl ByteSet {
         Self(set)
     }
 
+    #[inline]
     #[must_use]
     pub fn contains(&self, byte: u8) -> bool {
         self.0
