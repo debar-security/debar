@@ -5,6 +5,7 @@ use crate::mail::header_text::{
     field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
     with_encoded_words_decoded, without_comments_or_as_is, without_trailing_unprintables,
 };
+use crate::mail::message_start::field_of;
 use crate::mail::similarity::{IDENTICAL, similarity};
 use crate::mail::stored::{is_c_blank, is_c_space};
 
@@ -115,6 +116,7 @@ pub enum TransferEncoding {
 }
 
 const UUENCODE_NAME: &[u8] = b"uuencode";
+const SEPARATORS_AFTER_A_NAME: &[u8] = b"()<>@,;:\\\"/[]?=";
 
 const TRANSFER_ENCODINGS: [(&[u8], TransferEncoding); 12] = [
     (b"7bit", TransferEncoding::AsWritten),
@@ -131,11 +133,30 @@ const TRANSFER_ENCODINGS: [(&[u8], TransferEncoding); 12] = [
     (UUENCODE_NAME, TransferEncoding::Uuencode),
 ];
 
-pub fn encoding_named_as_one(value: &[u8]) -> Option<TransferEncoding> {
-    let name = value.trim_ascii();
-    let name = name.strip_suffix(b";").unwrap_or(name);
-    let name = name.trim_prefix(b"\"").trim_suffix(b"\"").trim_ascii();
-    TRANSFER_ENCODINGS
+const NAMES_MAIL_READERS_KNOW: [(&[u8], TransferEncoding); 11] = [
+    (b"7bit", TransferEncoding::AsWritten),
+    (b"8bit", TransferEncoding::EightBit),
+    (b"binary", TransferEncoding::Binary),
+    (b"base64", TransferEncoding::Base64),
+    (b"quoted-printable", TransferEncoding::QuotedPrintable),
+    (UUENCODE_NAME, TransferEncoding::Uuencode),
+    (b"x-uuencode", TransferEncoding::Uuencode),
+    (b"uue", TransferEncoding::Uuencode),
+    (b"x-uue", TransferEncoding::Uuencode),
+    (b"x-yencode", TransferEncoding::Yencode),
+    (b"x-binhex", TransferEncoding::Binhex),
+];
+
+pub fn encoding_a_mail_reader_knows(value: &[u8]) -> Option<TransferEncoding> {
+    let decoded = with_encoded_words_decoded(value);
+    let value = without_comments_or_as_is(decoded.as_deref().unwrap_or(value));
+    let name = value
+        .trim_ascii()
+        .trim_prefix(b"\"")
+        .trim_ascii_start()
+        .split(|byte| !byte.is_ascii_graphic() || SEPARATORS_AFTER_A_NAME.contains(byte))
+        .next()?;
+    NAMES_MAIL_READERS_KNOW
         .into_iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, encoding)| encoding)
@@ -181,6 +202,20 @@ pub enum HeaderLine {
     Unread,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeaderReading {
+    #[default]
+    WithItsQuirks,
+    AsMailReadersDo,
+}
+
+impl HeaderReading {
+    pub fn ends_the_field_above(self, line: &[u8]) -> bool {
+        self == Self::AsMailReadersDo
+            && (line.is_empty() || field_of(line).is_some_and(|(name, _)| !name.contains(&b'=')))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartHeaders {
     pub media_type: MediaType,
@@ -191,10 +226,17 @@ pub struct PartHeaders {
     parameters_read_before_the_media_type: BTreeSet<Vec<u8>>,
     pub limits_reached: Vec<Limit>,
     work_of_comparing_names_in_bytes: usize,
-    states_what_is_no_encoding: bool,
+    header_reading: HeaderReading,
 }
 
 impl PartHeaders {
+    pub fn reading(header_reading: HeaderReading) -> Self {
+        Self {
+            header_reading,
+            ..Self::default()
+        }
+    }
+
     pub fn encoding(&self) -> TransferEncoding {
         self.encodings
             .first()
@@ -209,12 +251,6 @@ impl PartHeaders {
     pub fn reached(&mut self, limit: Limit) {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
-        }
-    }
-
-    pub fn keep_only_an_encoding_named_as_one(&mut self) {
-        if self.states_what_is_no_encoding {
-            self.encodings.clear();
         }
     }
 
@@ -255,11 +291,14 @@ impl PartHeaders {
         let cleaned = without_comments_or_as_is(value);
         match header {
             ContentHeader::Type => self.read_content_type(value, &cleaned),
-            ContentHeader::TransferEncoding => {
-                let is_named = encoding_named_as_one(&cleaned).is_some();
-                self.states_what_is_no_encoding |= !is_named;
-                self.add_transfer_encoding(&cleaned);
-            }
+            ContentHeader::TransferEncoding => match self.header_reading {
+                HeaderReading::WithItsQuirks => self.add_transfer_encoding(&cleaned),
+                HeaderReading::AsMailReadersDo => {
+                    if let Some(encoding) = encoding_a_mail_reader_knows(value) {
+                        self.states(encoding);
+                    }
+                }
+            },
             ContentHeader::Disposition => self.read_disposition(&cleaned),
         }
     }
@@ -371,6 +410,12 @@ impl PartHeaders {
         }
     }
 
+    fn states(&mut self, encoding: TransferEncoding) {
+        if !self.encodings.contains(&encoding) {
+            self.encodings.push(encoding);
+        }
+    }
+
     fn a_name_is_compared(&mut self, times: usize) {
         self.work_of_comparing_names_in_bytes = self
             .work_of_comparing_names_in_bytes
@@ -389,9 +434,7 @@ impl PartHeaders {
             self.a_name_is_compared(1);
             let score = similarity(token, name);
             if score == IDENTICAL {
-                if !self.encodings.contains(&encoding) {
-                    self.encodings.push(encoding);
-                }
+                self.states(encoding);
                 return;
             }
             if score > best {

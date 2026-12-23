@@ -2,8 +2,7 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2, memrchr2};
 
-use crate::mail::header_text::without_comments_or_as_is;
-use crate::mail::headers::{TransferEncoding, encoding_named_as_one};
+use crate::mail::headers::{TransferEncoding, encoding_a_mail_reader_knows};
 use crate::mail::stored::is_c_blank;
 use crate::object::Object;
 
@@ -217,7 +216,7 @@ const fn begins_a_known_name(first: u8) -> bool {
     )
 }
 
-fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
+pub fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let colon = memchr(b':', line)?;
     let (name, rest) = line.split_at_checked(colon)?;
     let value = rest.strip_prefix(b":")?;
@@ -239,8 +238,7 @@ impl ContentStated {
                 media_type_of(stated.unwrap_or_default()).map_or(self.goes_on, holds_parts)
             }
             ContentField::TransferEncoding => {
-                encoding_named_as_one(&without_comments_or_as_is(&self.value))
-                    .is_some_and(TransferEncoding::decodes)
+                encoding_a_mail_reader_knows(&self.value).is_some_and(TransferEncoding::decodes)
             }
         }
     }
@@ -530,6 +528,10 @@ mod tests {
             "\"base64\"",
             "base64;",
             "base64 (a comment)",
+            "(a comment) base64",
+            "base64; words",
+            "base64 or not",
+            "=?us-ascii?Q?base64?=",
         ] {
             let header = format!("X-Odd: 1\nContent-Transfer-Encoding: {encoding}\n\nQUJD");
             assert_eq!(opened_from(header.as_bytes()), Some(0), "{encoding}");
@@ -543,8 +545,10 @@ mod tests {
             "chunked",
             "other",
             "base 64",
-            "base64 or not",
-            "base64; words",
+            "truck",
+            "not base64",
+            "<base64>",
+            "base64.",
         ] {
             let header = format!("X-Odd: 1\nContent-Transfer-Encoding: {as_written}\n\nQUJD");
             assert_eq!(opened_from(header.as_bytes()), None, "{as_written}");

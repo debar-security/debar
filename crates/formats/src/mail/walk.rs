@@ -6,7 +6,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
-use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
+use crate::mail::headers::{HeaderReading, MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
@@ -20,9 +20,9 @@ use crate::mail::stored::{
 use crate::mail::text_lines::TextPosition;
 use crate::mail::typed_bounces::{LineTyping, TypedBounce, typed_bounces};
 use crate::mail::what_is_opened::{
-    can_delimit_parts, first_encoded_after_its_header, is_written_in, message_from,
-    something_is_found_in,
+    can_delimit_parts, first_encoded_after_its_header, message_from, something_is_found_in,
 };
+use crate::mail::written_encodings::is_written_in;
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
@@ -166,7 +166,7 @@ pub struct Walker<'r, 'o> {
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
-    bounces_handed_on_from: Option<u64>,
+    bounces_opened_from: Option<u64>,
     texts_with_links: ChargedList<Output>,
     memory: BoundedMemory,
     notable: NotableLines,
@@ -193,7 +193,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
-            bounces_handed_on_from: None,
+            bounces_opened_from: None,
             texts_with_links: ChargedList::within(memory),
             memory: memory.clone(),
             notable: NotableLines::none_read_yet(),
@@ -254,7 +254,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         let has_body = self.has_lines(message.body)?;
         let status = if has_body {
-            self.body(self.part(message, self.standing), None, 0)?
+            self.body(Part::new(message, self.standing), None, 0)?
         } else {
             Status::Done
         };
@@ -307,18 +307,19 @@ impl<'r, 'o> Walker<'r, 'o> {
             self.standing,
         );
         let outer_has_markers = self.markers(&whole)?.any();
-        let Some(inner) = read_inner_message(self.object, span, outer_has_markers)? else {
+        let Some(inner) = self.inner_message_in(span, outer_has_markers)? else {
             return Ok(None);
         };
         self.note_the_limits_of(&inner);
         if !self.has_lines(inner.body)? {
             return Ok(Some(Status::Done));
         }
-        self.body(self.part(inner, self.standing), None, 0)
+        self.body(Part::new(inner, self.standing), None, 0)
             .map(Some)
     }
 
     fn planned(self, status: Status) -> Plan {
+        let opens_only_what_is_found = self.opens_only_what_is_found();
         let (folder_scanned, limit) = match status {
             Status::Done | Status::AttachmentsNotSaved | Status::Unexpected => (true, None),
             Status::Failed => (false, None),
@@ -328,18 +329,37 @@ impl<'r, 'o> Walker<'r, 'o> {
         Plan {
             at_once: self.at_once.into_items(),
             folder: self.folder.into_items(),
-            folder_scanned,
+            folder_scanned: folder_scanned || opens_only_what_is_found,
             limit,
             limits_reached_silently: self.limits_reached,
             texts_with_links: self.texts_with_links.into_items(),
         }
     }
 
-    fn part(&self, mut message: Message, standing: Standing) -> Part {
-        if self.standing == Standing::OwnTextOfTheObject {
-            message.headers.keep_only_an_encoding_named_as_one();
+    fn opens_only_what_is_found(&self) -> bool {
+        self.standing == Standing::OwnTextOfTheObject
+    }
+
+    fn header_reading(&self) -> HeaderReading {
+        match self.standing {
+            Standing::Part => HeaderReading::WithItsQuirks,
+            Standing::OwnTextOfTheObject => HeaderReading::AsMailReadersDo,
         }
-        Part::new(message, standing)
+    }
+
+    fn inner_message_in(
+        &self,
+        body: Span,
+        outer_has_markers: bool,
+    ) -> Result<Option<Message>, InputError> {
+        let names = self.header_reading();
+        let mut inner = read_inner_message(self.object, body, outer_has_markers, names)?;
+        if self.opens_only_what_is_found()
+            && let Some(inner) = &mut inner
+        {
+            inner.markers = Markers::FromEveryLine;
+        }
+        Ok(inner)
     }
 
     fn has_lines(&self, body: Option<Span>) -> Result<bool, InputError> {
@@ -376,7 +396,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let mut own_text: Option<Vec<TextSegment>> = None;
         let text_given = inherited.is_some();
         if !self.has_lines(main.message.body)? {
-            return self.tail(main, status);
+            return self.tail(main, status, level);
         }
         let subtype = subtype_of(&main.message.headers.subtype);
         let mut media = main.message.headers.media_type;
@@ -401,10 +421,16 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Multipart => {
                 match self.multipart(&mut main, inherited, &mut own_text, text_given, level)? {
                     Some(status) => return Ok(status),
-                    None => return self.tail(main, status),
+                    None => return self.tail(main, status, level),
+                }
+            }
+            MediaType::Message if self.opens_only_what_is_found() => {
+                if let Some(attached) = self.message_attached_to(&main)? {
+                    return self.body(attached, None, level.saturating_add(1));
                 }
             }
             MediaType::Message => return self.inner_message(&main, level),
+            MediaType::Application | MediaType::Extension if self.opens_only_what_is_found() => {}
             MediaType::Application | MediaType::Extension => {
                 if self.export(&mut main, ExportRule::ByWhatTheExportLeaves)? {
                     self.files = self.files.saturating_add(1);
@@ -415,36 +441,28 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Audio | MediaType::Image | MediaType::Video => {}
         }
         if !text_given && let Some(text) = &own_text {
-            self.typed_bounces(text, main.standing)?;
+            status = self.typed_bounces(text, &main, level)?;
         }
-        status = self.tail(main, status)?;
-        Ok(status)
+        if status != Status::Done {
+            return Ok(status);
+        }
+        self.tail(main, status, level)
     }
 
-    fn tail(&mut self, mut main: Part, status: Status) -> Result<Status, InputError> {
+    fn tail(&mut self, mut main: Part, status: Status, level: u32) -> Result<Status, InputError> {
+        if self.opens_only_what_is_found() {
+            return Ok(match self.what_is_found_in(&main, level)? {
+                Status::TooDeep => Status::TooDeep,
+                Status::TooManyFiles => Status::TooManyFiles,
+                _ => status,
+            });
+        }
         let markers = self.markers(&main)?;
-        let encoding_line = match main.message.body {
-            Some(body) if main.is_the_objects_own_text() => {
-                first_encoded_after_its_header(self.object, body)?
-                    .filter(|line| !self.held_by_a_bounce(line.position))
-            }
-            Some(_) | None => markers.encoding_line,
-        };
         let save_it = if main.message.headers.media_type == MediaType::Message {
             markers.encoding_line.is_some()
-        } else if let (Some(_), Some(body)) = (markers.encoding_line, main.message.body) {
-            if let Some(encoding_line) = encoding_line {
-                self.planned_in_the_folder(
-                    Output::Bounce {
-                        lines: Span {
-                            from: encoding_line,
-                            to: body.to,
-                        },
-                    }
-                    .into(),
-                );
-                self.files = self.files.saturating_add(1);
-            }
+        } else if let (Some(encoding_line), Some(body)) = (markers.encoding_line, main.message.body)
+        {
+            self.handed_on_from(encoding_line, body.to);
             false
         } else {
             true
@@ -455,29 +473,129 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(status)
     }
 
+    fn handed_on_from(&mut self, encoding_line: Mark, to: u64) {
+        let lines = Span {
+            from: encoding_line,
+            to,
+        };
+        self.planned_in_the_folder(Output::Bounce { lines }.into());
+        self.files = self.files.saturating_add(1);
+    }
+
+    fn what_is_found_in(&mut self, main: &Part, level: u32) -> Result<Status, InputError> {
+        let Some(body) = main.message.body else {
+            return Ok(Status::Done);
+        };
+        let handed_on = self.decoded_as_it_states(main)?;
+        let Some((line, found)) = first_encoded_after_its_header(self.object, body)? else {
+            return Ok(Status::Done);
+        };
+        let is_in_a_message_handed_on = handed_on == HandedOn::ItsText
+            && message_from(self.object, body.from, body.to)?
+                .and_then(|message| message.body)
+                .is_some_and(|its_body| line.position < its_body.from.position);
+        if is_in_a_message_handed_on || self.held_by_a_bounce(line.position) {
+            return Ok(Status::Done);
+        }
+        self.found_message(found, level)
+    }
+
+    fn found_message(&mut self, found: Message, level: u32) -> Result<Status, InputError> {
+        self.note_the_limits_of(&found);
+        let found = Part::new(found, Standing::OwnTextOfTheObject);
+        self.body(found, None, level.saturating_add(1))
+    }
+
+    fn decoded_as_it_states(&mut self, part: &Part) -> Result<HandedOn, InputError> {
+        let Some(body) = part.message.body else {
+            return Ok(HandedOn::Nothing);
+        };
+        let mut outputs: Vec<Output> = Vec::new();
+        let mut plan = |lines, decoding| {
+            let output = Output::Lines { lines, decoding };
+            if !outputs.contains(&output) {
+                outputs.push(output);
+            }
+        };
+        let yenc = self.markers(part)?.yenc_data;
+        if let Some(YencStart::At(from)) = yenc {
+            plan(Span { from, to: body.to }, Decoding::YEnc);
+        }
+        let encodings = &part.message.headers.encodings;
+        for encoding in encodings {
+            let is_begun_by_a_marker = *encoding == TransferEncoding::Yencode && yenc.is_some();
+            if is_begun_by_a_marker
+                || part.is_the_objects_own_text() && !is_written_in(self.object, body, *encoding)?
+            {
+                continue;
+            }
+            plan(body, decoding_of(*encoding));
+        }
+        if encodings.is_empty() && !part.is_the_objects_own_text() {
+            plan(body, Decoding::AsWritten);
+        }
+        let mut handed_on = HandedOn::Nothing;
+        for output in outputs {
+            handed_on = match output {
+                Output::Lines {
+                    decoding: Decoding::AsWritten | Decoding::QuotedPrintable,
+                    ..
+                } => HandedOn::ItsText,
+                _ => handed_on.or_something_else(),
+            };
+            self.planned_at_once(output);
+            self.files = self.files.saturating_add(1);
+        }
+        Ok(handed_on)
+    }
+
+    fn message_attached_to(&mut self, main: &Part) -> Result<Option<Part>, InputError> {
+        let Some(body) = main.message.body else {
+            return Ok(None);
+        };
+        if !main.message.headers.attaches_a_message() {
+            return Ok(None);
+        }
+        let Some(inner) = self.inner_message_in(body, true)? else {
+            return Ok(None);
+        };
+        self.note_the_limits_of(&inner);
+        Ok(inner
+            .body
+            .is_some()
+            .then(|| Part::new(inner, self.standing)))
+    }
+
     fn typed_bounces(
         &mut self,
         text: &[TextSegment],
-        standing: Standing,
-    ) -> Result<(), InputError> {
+        main: &Part,
+        level: u32,
+    ) -> Result<Status, InputError> {
         let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
         if found.cut {
             self.reached(Limit::RegeneratedReadingMemory);
         }
         let mut bounces = found.bounces.peekable();
         if bounces.peek().is_none() {
-            return Ok(());
+            return Ok(Status::Done);
+        }
+        if main.is_the_objects_own_text() {
+            for bounce in bounces {
+                if let Some((from, message)) = self.message_to_be_opened(&bounce)? {
+                    self.bounces_opened_from.get_or_insert(from);
+                    let status = self.found_message(message, level)?;
+                    if matches!(status, Status::TooDeep | Status::TooManyFiles) {
+                        return Ok(status);
+                    }
+                }
+            }
+            return Ok(Status::Done);
         }
         let Some(held) = self.held_text(text.to_vec()) else {
-            return Ok(());
+            return Ok(Status::Done);
         };
         for bounce in bounces {
-            if standing == Standing::OwnTextOfTheObject {
-                let Some(from) = self.message_to_be_opened(&bounce)? else {
-                    continue;
-                };
-                self.bounces_handed_on_from.get_or_insert(from);
-            }
             self.planned_at_once(Output::TypedBounce {
                 text: held.clone(),
                 from: bounce.from,
@@ -486,10 +604,13 @@ impl<'r, 'o> Walker<'r, 'o> {
             });
             self.files = self.files.saturating_add(1);
         }
-        Ok(())
+        Ok(Status::Done)
     }
 
-    fn message_to_be_opened(&self, bounce: &TypedBounce) -> Result<Option<u64>, InputError> {
+    fn message_to_be_opened(
+        &self,
+        bounce: &TypedBounce,
+    ) -> Result<Option<(u64, Message)>, InputError> {
         let Some(from) = bounce.from.stored_at() else {
             return Ok(None);
         };
@@ -501,15 +622,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             position: from,
             storing: Storing::reading_headers(),
         };
-        let opened = match message_from(self.object, starts_at, to)? {
-            Some(message) => something_is_found_in(self.object, message)?,
-            None => false,
+        let Some(message) = message_from(self.object, starts_at, to)? else {
+            return Ok(None);
         };
-        Ok(opened.then_some(from))
+        let is_opened = something_is_found_in(self.object, message.clone())?;
+        Ok(is_opened.then_some((from, message)))
     }
 
     fn held_by_a_bounce(&self, position: u64) -> bool {
-        self.bounces_handed_on_from
+        self.bounces_opened_from
             .is_some_and(|from| from <= position)
     }
 
@@ -528,14 +649,14 @@ impl<'r, 'o> Walker<'r, 'o> {
                 return Ok(Status::Failed);
             };
             let outer_has_markers = self.markers(main)?.any();
-            let Some(inner) = read_inner_message(self.object, body, outer_has_markers)? else {
+            let Some(inner) = self.inner_message_in(body, outer_has_markers)? else {
                 return Ok(Status::Failed);
             };
             self.note_the_limits_of(&inner);
             if inner.body.is_none() {
                 return Ok(Status::Failed);
             }
-            let attached = self.part(inner, self.standing);
+            let attached = Part::new(inner, self.standing);
             return self.body(attached, None, level.saturating_add(1));
         }
         if headers
@@ -574,7 +695,11 @@ impl<'r, 'o> Walker<'r, 'o> {
         else {
             return Ok(None);
         };
-        let subtype = subtype_of(&main.message.headers.subtype);
+        let subtype = if self.opens_only_what_is_found() {
+            Subtype::Mixed
+        } else {
+            subtype_of(&main.message.headers.subtype)
+        };
         let mut section = Section {
             main_alive: true,
             status: Status::Done,
@@ -608,8 +733,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             };
             let part = self.read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
             self.note_the_limits_of(&part);
-            let part = self.part(part, standing);
-            self.part_as_read(main, &mut section, subtype, part)?;
+            self.part_as_read(main, &mut section, subtype, Part::new(part, standing))?;
         }
         self.note_the_limits_of_the_lines(&lines);
         if section.kept_too_many || section.kept.len() >= MOST_PARTS_KEPT {
@@ -810,7 +934,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         in_headers: &mut bool,
         end: u64,
     ) -> Result<Message, InputError> {
-        let mut part = PartHeaders::default();
+        let mut part = PartHeaders::reading(self.header_reading());
         let mut body_from: Option<Mark> = None;
         let mut body_to = end;
         let mut current = Some(first);
@@ -844,7 +968,9 @@ impl<'r, 'o> Walker<'r, 'o> {
         in_headers: &mut bool,
     ) -> Result<(), InputError> {
         let Some(text) = line.text.as_deref() else {
-            if let Some(next) = lines.peek()?.and_then(|next| next.text.as_deref()) {
+            if !self.opens_only_what_is_found()
+                && let Some(next) = lines.peek()?.and_then(|next| next.text.as_deref())
+            {
                 if part.encoding() == TransferEncoding::AsWritten
                     && part.media_type == MediaType::Application
                     && contains(next, b"base64")
@@ -868,7 +994,11 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         let mut full = crate::mail::header_text::without_comments_or_as_is(text);
         let mut current = line;
-        while is_folded_into(current.text(), lines.peek()?) {
+        while is_folded_into(current.text(), lines.peek()?)
+            && !lines
+                .peek()?
+                .is_some_and(|next| self.header_reading().ends_the_field_above(next.text()))
+        {
             let Some(next) = lines.next_line()? else {
                 break;
             };
@@ -903,13 +1033,14 @@ impl<'r, 'o> Walker<'r, 'o> {
             | MediaType::Video
             | MediaType::Extension => {}
             MediaType::Unstated => {
-                let part_markers = self.markers(&part)?;
+                let holds_binhex =
+                    !self.opens_only_what_is_found() && self.markers(&part)?.binhex_line.is_some();
                 if *main_alive {
-                    if part_markers.binhex_line.is_some() {
+                    if holds_binhex {
                         self.binhex_export(main)?;
                     }
                     *main_alive = false;
-                } else if part_markers.binhex_line.is_some() {
+                } else if holds_binhex {
                     self.binhex_export(&mut part)?;
                     part.message.body = None;
                     part.message.headers = PartHeaders::default();
@@ -919,7 +1050,10 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Text => {
                 let disposition = part.message.headers.disposition().to_vec();
                 if !disposition.eq_ignore_ascii_case(b"attachment") {
-                    if !disposition.is_empty() && !disposition.eq_ignore_ascii_case(b"inline") {
+                    if !disposition.is_empty()
+                        && !disposition.eq_ignore_ascii_case(b"inline")
+                        && !self.opens_only_what_is_found()
+                    {
                         return Ok(());
                     }
                     *main_alive = false;
@@ -933,13 +1067,10 @@ impl<'r, 'o> Walker<'r, 'o> {
                 }
             }
             MediaType::Message => {
-                let unencoded = matches!(
-                    part.message.headers.encoding(),
-                    TransferEncoding::AsWritten
-                        | TransferEncoding::EightBit
-                        | TransferEncoding::Binary
-                );
-                if unencoded && self.markers(&part)?.encoding_line.is_none() {
+                if !self.opens_only_what_is_found()
+                    && !part.message.headers.encoding().decodes()
+                    && self.markers(&part)?.encoding_line.is_none()
+                {
                     return Ok(());
                 }
                 self.save_text_part(&mut part)?;
@@ -957,10 +1088,10 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn binhex_export(&mut self, message: &mut Part) -> Result<(), InputError> {
+        if self.opens_only_what_is_found() {
+            return Ok(());
+        }
         if message.message.headers.encoding() == TransferEncoding::AsWritten {
-            if message.is_the_objects_own_text() {
-                return Ok(());
-            }
             message.headers().add_transfer_encoding(b"x-binhex");
         }
         if self.export(message, ExportRule::ByWhatTheExportLeaves)? {
@@ -970,6 +1101,9 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn check_links_in(&mut self, part: &mut Part) -> Result<(), InputError> {
+        if self.opens_only_what_is_found() {
+            return Ok(());
+        }
         let Some(body) = part.message.body else {
             return Ok(());
         };
@@ -1007,6 +1141,9 @@ impl<'r, 'o> Walker<'r, 'o> {
         if !self.has_lines(Some(body))? {
             return Ok(false);
         }
+        if self.opens_only_what_is_found() {
+            return Ok(self.decoded_as_it_states(part)? != HandedOn::Nothing);
+        }
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
         let exports = export_encodings(&mut part.message.headers, &mut yenc);
@@ -1019,9 +1156,6 @@ impl<'r, 'o> Walker<'r, 'o> {
                 from: from.unwrap_or(body.from),
                 to: body.to,
             };
-            if part.is_the_objects_own_text() && !is_written_in(self.object, lines, encoding)? {
-                continue;
-            }
             let output = Output::Lines { lines, decoding };
             let last = index.saturating_add(1) == count && exports.completed;
             let at_once = last
@@ -1098,6 +1232,22 @@ impl<'r, 'o> Walker<'r, 'o> {
             self.reached(Limit::EmailLineFolds);
         }
         Ok(found)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandedOn {
+    Nothing,
+    ItsText,
+    SomethingElse,
+}
+
+impl HandedOn {
+    const fn or_something_else(self) -> Self {
+        match self {
+            Self::ItsText => Self::ItsText,
+            Self::Nothing | Self::SomethingElse => Self::SomethingElse,
+        }
     }
 }
 
@@ -1239,9 +1389,12 @@ mod tests {
             message.as_bytes().to_vec(),
             debar_matching::WorkMeter::unlimited(),
         );
-        let Opened::Message(message) =
-            open_message_file(&object, FirstLineEnds::AtALineFeed).unwrap()
-        else {
+        let Opened::Message(message) = open_message_file(
+            &object,
+            FirstLineEnds::AtALineFeed,
+            HeaderReading::WithItsQuirks,
+        )
+        .unwrap() else {
             panic!("not a message");
         };
         let mut walker = Walker::new(

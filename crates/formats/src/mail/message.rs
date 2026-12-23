@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::limits::Limit;
 use crate::mail::boundaries::is_boundary_start;
 use crate::mail::header_text::{field, without_comments_or_as_is, without_trailing_unprintables};
-use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
+use crate::mail::headers::{HeaderLine, HeaderReading, MediaType, PartHeaders, content_header};
 use crate::mail::lines::{
     LineReader, Reading, charge_work_on, up_to_the_first_nul, without_line_ends,
 };
@@ -84,6 +84,7 @@ fn charge_an_unfinished_header(object: &Object<'_>, length: usize) -> Result<(),
 pub fn open_message_file(
     object: &Object<'_>,
     first_line_ends: FirstLineEnds,
+    header_reading: HeaderReading,
 ) -> Result<Opened, InputError> {
     let mut reader = LineReader::new(object, 0, object.length(), Reading::First);
     let first = match first_line_ends {
@@ -114,7 +115,7 @@ pub fn open_message_file(
         };
         first_line = FirstLine::Ended(next.text);
     }
-    let mut reading = TopHeaders::new(object.length());
+    let mut reading = TopHeaders::new(object.length(), header_reading);
     let mut line = first_line.text();
     loop {
         let start = reader.position();
@@ -196,6 +197,7 @@ enum HeaderStep {
 
 struct TopHeaders {
     end: u64,
+    header_reading: HeaderReading,
     headers: PartHeaders,
     storing: Storing,
     found_a_header: bool,
@@ -208,10 +210,11 @@ struct TopHeaders {
 }
 
 impl TopHeaders {
-    fn new(end: u64) -> Self {
+    fn new(end: u64, header_reading: HeaderReading) -> Self {
         Self {
             end,
-            headers: PartHeaders::default(),
+            header_reading,
+            headers: PartHeaders::reading(header_reading),
             storing: Storing::reading_headers(),
             found_a_header: false,
             boundary: None,
@@ -291,6 +294,10 @@ impl TopHeaders {
             && let Some(step) = self.blank_continuation(object)?
         {
             return Ok(step);
+        }
+        if !self.pending.is_empty() && self.header_reading.ends_the_field_above(line) {
+            let header = std::mem::take(&mut self.pending);
+            read_a_header(object, &mut self.headers, &header)?;
         }
         if line.is_empty() && self.pending.is_empty() {
             if !self.found_a_header {
@@ -380,7 +387,7 @@ impl TopHeaders {
     }
 
     fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::new(self.end))
+        std::mem::replace(self, Self::new(self.end, self.header_reading))
     }
 }
 
@@ -422,10 +429,11 @@ pub fn read_inner_message(
     object: &Object<'_>,
     body: Span,
     outer_has_markers: bool,
+    header_reading: HeaderReading,
 ) -> Result<Option<Message>, InputError> {
     let mut lines = StoredLines::new(object, body, Reading::Again);
     let mut storing = Storing::reading_headers();
-    let mut headers = PartHeaders::default();
+    let mut headers = PartHeaders::reading(header_reading);
     let mut found_a_header = false;
     let mut in_headers = true;
     let mut pending: Option<Vec<u8>> = None;
@@ -450,6 +458,11 @@ pub fn read_inner_message(
                 to: body.to,
             });
             break;
+        }
+        if header_reading.ends_the_field_above(text)
+            && let Some(collected) = pending.take()
+        {
+            read_a_header(object, &mut headers, &without_comments_or_as_is(&collected))?;
         }
         if line.text.is_none() {
             if !found_a_header {

@@ -14,6 +14,7 @@ mod text_lines;
 mod typed_bounces;
 mod walk;
 mod what_is_opened;
+mod written_encodings;
 
 use crate::charged_list::ChargedItems;
 
@@ -21,6 +22,7 @@ use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::{ModuleContext, OpenedAs};
 use crate::limits::Limit;
+use crate::mail::headers::HeaderReading;
 use crate::mail::lines::Reading;
 use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
 use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
@@ -218,11 +220,15 @@ impl<'o> MessageParts<'o> {
             None => None,
         };
         let mut walker = self.walker(context, line_typing);
-        let first_line_ends = match context.opened_as() {
-            OpenedAs::TheKindItIsTypedAs => FirstLineEnds::AtALineFeed,
-            OpenedAs::AKindItsBeginningShows => FirstLineEnds::AtAnyLineEnd,
+        let (first_line_ends, header_reading) = match context.opened_as() {
+            OpenedAs::TheKindItIsTypedAs => {
+                (FirstLineEnds::AtALineFeed, HeaderReading::WithItsQuirks)
+            }
+            OpenedAs::AKindItsBeginningShows => {
+                (FirstLineEnds::AtAnyLineEnd, HeaderReading::AsMailReadersDo)
+            }
         };
-        let mut message = match open_message_file(&self.object, first_line_ends)? {
+        let mut message = match open_message_file(&self.object, first_line_ends, header_reading)? {
             Opened::Nothing => return Ok(None),
             Opened::Mailbox => {
                 let mut separators = MailboxSeparators::new(&self.object);
