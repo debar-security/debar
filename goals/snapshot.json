@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T03:40:10Z",
+ "generatedAt": "2026-12-23T03:48:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -236,7 +236,7 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 1,
     "active": 1,
     "waiting": 0
@@ -294,6 +294,16 @@
       "branch": "fix/826-attachments-after-a-name-holding-stream",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 842,
+     "title": "Page text and objects in some PDF streams are not read",
+     "url": "https://github.com/debar-security/debar/issues/842",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
@@ -1012,7 +1022,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1346,7 +1356,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
