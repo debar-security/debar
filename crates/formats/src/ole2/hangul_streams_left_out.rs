@@ -132,7 +132,7 @@ impl HangulStreamsLeftOut {
                 })
             };
             let compressed = Compressed {
-                compressed_as: CompressedAs::RawDeflate,
+                method: CompressedAs::RawDeflate,
                 begins_at: BYTES_BEFORE_THE_CIPHERED,
                 not_whole: &mut not_whole,
             };

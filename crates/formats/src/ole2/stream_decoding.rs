@@ -77,18 +77,18 @@ pub enum NotWhole {
 }
 
 pub struct Compressed<'n> {
-    pub compressed_as: CompressedAs,
+    pub method: CompressedAs,
     pub begins_at: u64,
     pub not_whole: &'n mut dyn FnMut(&mut ModuleContext) -> Result<NotWhole, ModuleError>,
 }
 
 impl<'n> Compressed<'n> {
     pub fn from_its_start(
-        compressed_as: CompressedAs,
+        method: CompressedAs,
         not_whole: &'n mut dyn FnMut(&mut ModuleContext) -> Result<NotWhole, ModuleError>,
     ) -> Self {
         Self {
-            compressed_as,
+            method,
             begins_at: 0,
             not_whole,
         }
@@ -98,7 +98,7 @@ impl<'n> Compressed<'n> {
 pub fn inflated_stream<'o>(
     stream: Box<dyn Regenerable + 'o>,
     Compressed {
-        compressed_as,
+        method,
         begins_at,
         not_whole,
     }: Compressed<'_>,
@@ -116,7 +116,7 @@ pub fn inflated_stream<'o>(
     let owed = context.content_owed();
     let lies = stream.where_it_lies();
     let Some(compressed) = Object::regenerable(stream, context.work(), reading_charged)
-        .onward_from(compressed_as.starts_at())
+        .onward_from(method.starts_at())
     else {
         return Ok(None);
     };
@@ -130,7 +130,7 @@ pub fn inflated_stream<'o>(
         inflation,
         extent,
         read,
-    } = compressed_as.inflate(&compressed, cut, production.as_mut())?;
+    } = method.inflate(&compressed, cut, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -164,7 +164,7 @@ pub fn inflated_stream<'o>(
         },
     };
     let read = begins_at
-        .saturating_add(compressed_as.starts_at())
+        .saturating_add(method.starts_at())
         .saturating_add(read);
     let ended_whole = matches!((&inflation, &extent), (Inflation::Whole, Extent::Whole));
     pending.push_back(owed.handed_on_as(part_found_by(

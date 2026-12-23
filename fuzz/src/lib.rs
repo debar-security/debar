@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../acceptance/src/hangul_document.rs"]
+#[allow(dead_code)]
+mod hangul_document;
+mod hangul_document_from_fuzz_input;
 #[path = "../../acceptance/src/held_bytes_losses.rs"]
 mod held_bytes_losses;
+#[path = "../../acceptance/src/ole2_document.rs"]
+#[allow(dead_code)]
+mod ole2_document;
 mod ole2_workbook_from_fuzz_input;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
@@ -12,6 +19,7 @@ mod spilled_chunk_length;
 pub mod test_container;
 mod within_the_allocator_bound;
 
+pub use hangul_document_from_fuzz_input::hangul_document_from;
 pub use ole2_workbook_from_fuzz_input::ole2_workbook_from;
 pub use produced_bytes_oracle::seen_alike_however_many_produced_bytes_are_held;
 pub use rar5_archive_from_fuzz_input::{RAR5_SETTINGS_BYTES, rar5_archive_from};

@@ -156,12 +156,12 @@ fn a_compressed_hwp_5_documents_streams_are_scanned_as_their_inflated_bytes() {
     let contents: Vec<Vec<u8>> = names.iter().map(|name| text(name, 9_000)).collect();
     let summary = raw_deflate(&text("summary", 5_000));
     let streams = |flags: u32| -> Vec<Node> {
-        let named = names
+        let compressed = names
             .iter()
             .zip(&contents)
             .map(|(name, contents)| Node::stream(name, &raw_deflate(contents)));
         std::iter::once(header_stream(flags))
-            .chain(named)
+            .chain(compressed)
             .chain([Node::stream("PrvText", &summary)])
             .collect()
     };
@@ -449,8 +449,8 @@ fn an_hwp_5_document_that_needs_a_password_or_a_licence_is_named_as_encrypted() 
 type DocumentOf = fn(usize) -> Vec<u8>;
 
 fn documents_that_multiply_work() -> [(&'static str, DocumentOf); 6] {
-    fn of(name: &str, contents: Vec<u8>, streams: usize) -> Vec<u8> {
-        let named = |number: usize| Node::stream(&format!("{name}{number:04X}"), &contents);
+    fn of(name: &str, contents: &[u8], streams: usize) -> Vec<u8> {
+        let named = |number: usize| Node::stream(&format!("{name}{number:04X}"), contents);
         ole2_document(
             &[
                 header_stream(COMPRESSED),
@@ -463,19 +463,19 @@ fn documents_that_multiply_work() -> [(&'static str, DocumentOf); 6] {
     }
     [
         ("streams that inflate to nothing", |scale| {
-            of("BIN", vec![0xff; 8], 64 * scale)
+            of("BIN", &[0xff; 8], 64 * scale)
         }),
         ("streams of a few bytes", |scale| {
-            of("Section", raw_deflate(b"some text"), 64 * scale)
+            of("Section", &raw_deflate(b"some text"), 64 * scale)
         }),
         ("streams of other names", |scale| {
-            of("Other", raw_deflate(&text("other", 2_000)), 32 * scale)
+            of("Other", &raw_deflate(&text("other", 2_000)), 32 * scale)
         }),
         ("a bomb", |scale| {
-            of("Section", raw_deflate(&vec![0; 2_000_000 * scale]), 1)
+            of("Section", &raw_deflate(&vec![0; 2_000_000 * scale]), 1)
         }),
         ("many blocks of nothing", |scale| {
-            of("Section", [0, 0, 0, 0xff, 0xff].repeat(40_000 * scale), 1)
+            of("Section", &[0, 0, 0, 0xff, 0xff].repeat(40_000 * scale), 1)
         }),
         ("items without end", |scale| {
             let items: Vec<u16> = (0..=u16::MAX).cycle().take(20_000 * scale).collect();

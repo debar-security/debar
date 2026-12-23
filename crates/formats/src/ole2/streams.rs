@@ -430,13 +430,13 @@ impl<'o> Pass<'o> {
         else {
             return Ok(());
         };
-        let compressed_as = self
+        let method = self
             .findings
             .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
-        if let Some(compressed_as) = compressed_as {
+        if let Some(method) = method {
             let beginning = StreamsBeginning::of(&stream)?;
-            let is_distributed = compressed_as == CompressedAs::RawDeflate
-                && starts_as_a_distributed_stream(&beginning);
+            let is_distributed =
+                method == CompressedAs::RawDeflate && starts_as_a_distributed_stream(&beginning);
             let mut not_whole = |context: &mut ModuleContext| {
                 Ok(
                     if is_distributed && context.beyond_the_reference().is_some()
@@ -448,9 +448,9 @@ impl<'o> Pass<'o> {
                     },
                 )
             };
-            let compressed = Compressed::from_its_start(compressed_as, &mut not_whole);
+            let compressed = Compressed::from_its_start(method, &mut not_whole);
             let whole_up_to = inflated_stream(Box::new(stream), compressed, context, pending)?;
-            if compressed_as == CompressedAs::RawDeflate
+            if method == CompressedAs::RawDeflate
                 && let Some(up_to) = whole_up_to
                 && let Some(beyond) = context.beyond_the_reference()
             {

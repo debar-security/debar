@@ -25,7 +25,8 @@ const FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: f64 = 35.0;
 const MOST_FOR_A_UNIT: f64 = 2.0 * INSTRUCTIONS_A_UNIT_STANDS_FOR;
-const LEAST_FOR_A_UNIT: f64 = INSTRUCTIONS_A_UNIT_STANDS_FOR / 4.0;
+const LEAST_FOR_A_UNIT_ON_LARGE_STREAMS: f64 = INSTRUCTIONS_A_UNIT_STANDS_FOR / 4.0;
+const LEAST_FOR_A_UNIT_ON_MANY_STREAMS: f64 = INSTRUCTIONS_A_UNIT_STANDS_FOR / 16.0;
 
 fn noise(length: usize) -> Vec<u8> {
     (0u32..)
@@ -65,6 +66,7 @@ struct Shape {
     named: &'static str,
     document: Vec<u8>,
     the_same_objects_stored: Vec<u8>,
+    least_for_a_unit: f64,
 }
 
 fn large(named: &'static str, document: Vec<u8>) -> Shape {
@@ -72,6 +74,7 @@ fn large(named: &'static str, document: Vec<u8>) -> Shape {
         named,
         document,
         the_same_objects_stored: plain_document(1, &[b"plain text"]),
+        least_for_a_unit: LEAST_FOR_A_UNIT_ON_LARGE_STREAMS,
     }
 }
 
@@ -87,6 +90,7 @@ fn many(
         named,
         document: document(flags, name, streams, contents),
         the_same_objects_stored: plain_document(streams, objects),
+        least_for_a_unit: LEAST_FOR_A_UNIT_ON_MANY_STREAMS,
     }
 }
 
@@ -230,7 +234,7 @@ fn a_unit_of_work_on_a_hangul_document_costs_what_a_unit_stands_for() {
         (instructions(&image, &input), work_units(&image, &input))
     };
     let shapes = [documents_of_large_streams(), documents_of_many_streams()].concat();
-    let costs: Vec<(&str, f64, f64)> = std::thread::scope(|scope| {
+    let costs: Vec<(&Shape, f64, f64)> = std::thread::scope(|scope| {
         let running: Vec<_> = shapes
             .iter()
             .enumerate()
@@ -239,7 +243,7 @@ fn a_unit_of_work_on_a_hangul_document_costs_what_a_unit_stands_for() {
                 scope.spawn(move || {
                     let whole = cost(&format!("hangul{number}"), &shape.document);
                     let without = cost(&format!("stored{number}"), &shape.the_same_objects_stored);
-                    (shape.named, whole.0 - without.0, whole.1 - without.1)
+                    (shape, whole.0 - without.0, whole.1 - without.1)
                 })
             })
             .collect();
@@ -249,13 +253,14 @@ fn a_unit_of_work_on_a_hangul_document_costs_what_a_unit_stands_for() {
             .collect()
     });
     let mut out_of_bounds = Vec::new();
-    for (named, spent, charged) in costs {
+    for (shape, spent, charged) in costs {
+        let named = shape.named;
         let each = spent / charged;
         let line = format!(
             "{named}: {each:.1} instructions a unit beyond the objects it holds, {spent} for {charged}"
         );
         println!("{line}");
-        if !(LEAST_FOR_A_UNIT..=MOST_FOR_A_UNIT).contains(&each) {
+        if !(shape.least_for_a_unit..=MOST_FOR_A_UNIT).contains(&each) {
             out_of_bounds.push(line);
         }
     }

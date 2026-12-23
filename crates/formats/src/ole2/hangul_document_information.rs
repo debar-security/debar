@@ -33,9 +33,9 @@ impl ItemsNeverCompressed {
         }
     }
 
-    pub fn listed_in<'o>(
+    pub fn listed_in(
         document_information: Option<StreamChain>,
-        sectors: &Rc<Sectors<'o>>,
+        sectors: &Rc<Sectors<'_>>,
         context: &ModuleContext,
     ) -> Result<Self, ModuleError> {
         let Some(chain) = document_information else {
