@@ -41,7 +41,7 @@ struct Forgetting {
 
 struct Forgotten<'o> {
     parts: Box<dyn PartSource<'o> + 'o>,
-    forgotten: Vec<usize>,
+    left_out: Vec<usize>,
     part: usize,
 }
 
@@ -65,7 +65,7 @@ impl FormatModule for Forgetting {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
             parts: HELP_FILES.open(object, context)?,
-            forgotten: self.the_parts.clone(),
+            left_out: self.the_parts.clone(),
             part: 0,
         }))
     }
@@ -83,7 +83,7 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
             }
             let part = self.part;
             self.part += 1;
-            if !self.forgotten.contains(&part) {
+            if !self.left_out.contains(&part) {
                 return Ok(output);
             }
         }
@@ -371,7 +371,7 @@ fn a_page_the_reference_reads_otherwise_is_scanned_both_ways() {
     let short_of_the_end = changed(&written, RESET_TABLE, 4, &1u32.to_le_bytes());
     let (report, parts) = scanned(Vec::new(), &short_of_the_end);
     assert_eq!(report.verdict, Verdict::NotWhollyScanned);
-    assert!(!parts.found_by(FoundBy::TheReference).is_empty());
+    assert_ne!(parts.found_by(FoundBy::TheReference), Vec::<&[u8]>::new());
 
     let unlisted_table = changed(&written, SECTION_LENGTH, 0, &0u64.to_le_bytes());
     let (report, parts) = scanned(Vec::new(), &unlisted_table);

@@ -439,11 +439,7 @@ Test.C:CL_TYPE_MSCHM:*:^/c\\.htm$:*:*:*:2:*:
         [sha256(&large)],
         "{REQUIREMENT}: the file-count limit"
     );
-    let names: Vec<String> = found
-        .iter()
-        .flat_map(|object| detections(object))
-        .map(|name| name.to_string())
-        .collect();
+    let names: Vec<String> = found.iter().flat_map(detections).collect();
     assert!(
         names.contains(&MAX_FILES.to_owned()),
         "{REQUIREMENT}: {names:?}"
