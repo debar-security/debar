@@ -35,6 +35,7 @@ pub mod signed_executable;
 pub mod small_object_cost;
 pub mod speed_records;
 pub mod swap_cost_corpus;
+pub mod szdd_file;
 pub mod tar_archive;
 pub mod vba_project;
 pub mod windows_executable;

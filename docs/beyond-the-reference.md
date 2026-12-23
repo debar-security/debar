@@ -124,6 +124,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content".
 - **Never a false positive because**: no detection is added. A document is named only on what its own tables and streams state.
 
+## A file packed by COMPRESS.EXE is unpacked as its format defines
+
+- **Debar reports**: in native mode, the detections in what an SZDD file unpacks to: also where the file keeps the last letter of its name, as most files on Windows setup disks do, where it was packed by the early method `B`, as files on Microsoft's own driver kit disks were, and where it declares more than a size limit allows; and in the content read as the format defines it, with spaces before its start and the length the header declares, where that differs from what the reference scanner scans. A file whose header is cut short, whose data does not end with its content or whose method is neither of the format's two names `damaged-structure` or `undecoded-compression`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: only what the file's own bytes match for a file that keeps a letter, is of the early method or declares too much; for any other, also what the content matches, with zero bytes before its start and its length rounded up to 2,048 bytes; and nothing about damage.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/szdd-files.lazyspec.md`, "An SZDD File Is Unpacked In Native Mode As Its Format Defines" and "An SZDD File Whose Data Does Not End With Its Content Is Named As Damaged".
+- **Never a false positive because**: the content is the original file, as the format's own programs restore it. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

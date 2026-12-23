@@ -211,10 +211,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
+
+## Files packed by COMPRESS.EXE in its two rarer formats
+
+- **What**: Files of the format QuickBASIC's installer used, which start with `SZ` and a space, and files of the later KWAJ format, which start with `KWAJ`.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it, and it is not named, because no signature database gives such a file a type of its own. The common format, `SZDD`, is unpacked (`specs/szdd-files.lazyspec.md`).
+- **Why**: Not built.
+- **Status**: Not yet. No roadmap piece plans it.
 
 ## Disk images and file systems
 

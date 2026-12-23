@@ -68,6 +68,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod szdd;
 mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -152,6 +153,7 @@ pub use signature_program::{
     run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
+pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
@@ -166,6 +168,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &GZIP_FILES,
     &BZIP2_FILES,
     &XZ_FILES,
+    &SZDD_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
     &RAR_ARCHIVES,
