@@ -106,7 +106,7 @@ impl Decompression<'_, '_> {
         if filled.decoding == Decoding::Going {
             filled = stream.fill(&mut [0u8; 1])?;
         }
-        if filled.decoding == Decoding::Failed {
+        if filled.decoding == Decoding::Failed && (filled.written == 0 || written < unpacked.len()) {
             return Ok(Decompressed::EndsTheWalk);
         }
         *self.a_file_was_decompressed = true;
