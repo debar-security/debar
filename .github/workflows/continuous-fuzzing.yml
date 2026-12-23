@@ -73,7 +73,7 @@ jobs:
             --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u)"
           open_issues="$(gh api --paginate "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             | jq --slurp 'add // [] | map(select(.pull_request == null))')"
-          unreported=0
+          incomplete=0
           for target in ${found:-no-target}; do
             if [ "$target" = no-target ]; then
               title="The night's fuzzing of main did not finish"
@@ -89,15 +89,15 @@ jobs:
               "$marker" > report.md
             known="$(jq --raw-output --arg marker "$marker" \
               'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
-            if [ -n "$known" ]; then
-              gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md || unreported=1
-            else
-              gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md --label bug --label "$GOAL_LABEL" \
-                || gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md \
-                || unreported=1
+            if [ -n "$known" ] && gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md \
+              && [ "$(gh api "repos/$REPOSITORY/issues/$known" --jq .state)" = open ]; then
+              gh issue edit "$known" --repo "$REPOSITORY" --add-label bug --add-label "$GOAL_LABEL" || incomplete=1
+            elif ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md --label bug --label "$GOAL_LABEL"; then
+              incomplete=1
+              gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md || true
             fi
           done
-          exit "$unreported"
+          exit "$incomplete"
 
   prune:
     name: clusterfuzzlite (prune the corpus)

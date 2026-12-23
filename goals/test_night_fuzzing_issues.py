@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ directory = os.environ["FAKE_GH"]
 scenario = json.load(open(directory + "/scenario.json"))
 if arguments[0] == "api":
     path = next(argument for argument in arguments if argument.startswith("repos/"))
+    if path == "repos/o/r/issues/5":
+        print(scenario["state_after_the_comment"])
+        sys.exit()
     if "--paginate" not in arguments or path in scenario["refused"]:
         sys.exit(1)
     if path.startswith("repos/o/r/actions/runs/7/artifacts?"):
@@ -47,12 +51,12 @@ if arguments[0] == "api":
     else:
         sys.exit("unexpected " + path)
 else:
-    body = open(arguments[arguments.index("--body-file") + 1]).read()
+    body = open(arguments[arguments.index("--body-file") + 1]).read() if "--body-file" in arguments else ""
     with open(directory + "/calls", "a") as calls:
         calls.write(json.dumps({{"arguments": arguments, "body": body}}) + "\\n")
     if arguments[1] == "comment" and scenario["comments_refused"]:
         sys.exit(1)
-    sys.exit("--label" in arguments and scenario["labels_missing"])
+    sys.exit(("--label" in arguments or "--add-label" in arguments) and scenario["labels_missing"])
 """
 
 
@@ -66,10 +70,10 @@ def report_script():
 
 
 class NightFuzzingIssues(unittest.TestCase):
-    def report(self, artifacts, open_issues=(), refused=(), labels_missing=False, comments_refused=False):
+    def report(self, artifacts, open_issues=(), refused=(), labels_missing=False, comments_refused=False, state_after_the_comment="open"):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory)
-            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "labels_missing": labels_missing, "comments_refused": comments_refused}
+            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "labels_missing": labels_missing, "comments_refused": comments_refused, "state_after_the_comment": state_after_the_comment}
             (fake / "scenario.json").write_text(json.dumps(scenario))
             (fake / "gh").write_text(FAKE_GH.format(python=sys.executable))
             (fake / "gh").chmod(0o755)
@@ -106,7 +110,8 @@ class NightFuzzingIssues(unittest.TestCase):
         _, first = self.report(["crashes-flash_files"])
         done, calls = self.report(["crashes-flash_files"], [{"number": 4, "body": None}, {"number": 5, "body": first[0]["body"]}])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"]])
+        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"], ["issue", "edit", "5"]])
+        self.assertEqual(calls[1]["arguments"][3:], ["--repo", "o/r", "--add-label", "bug", "--add-label", GOAL])
 
     def test_an_open_issue_of_another_target_is_not_taken_for_this_ones(self):
         _, first = self.report(["crashes-picture_tiff_files"])
@@ -120,17 +125,24 @@ class NightFuzzingIssues(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("did not finish", " ".join(calls[0]["arguments"]))
 
-    def test_a_find_that_cannot_be_reported_fails_the_job_and_the_others_still_are(self):
+    def test_a_find_whose_issue_is_closed_meanwhile_or_refuses_a_comment_gets_a_new_one(self):
         _, first = self.report(["crashes-a"])
-        done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], comments_refused=True)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(calls[-1]["arguments"][:2], ["issue", "create"])
-        self.assertIn("`b`", calls[-1]["body"])
+        for circumstance in [{"state_after_the_comment": "closed"}, {"comments_refused": True}]:
+            done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], **circumstance)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            created = [call["body"] for call in calls if call["arguments"][1] == "create"]
+            self.assertEqual(len(created), 2)
+            self.assertIn("`a`", created[0])
+            self.assertIn("`b`", created[1])
 
-    def test_a_missing_label_does_not_lose_the_find(self):
-        done, calls = self.report(["crashes-flash_files"], labels_missing=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
+    def test_a_missing_label_loses_no_find_and_fails_the_job(self):
+        _, first = self.report(["crashes-a"])
+        done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], labels_missing=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(calls[0]["arguments"][:3], ["issue", "comment", "5"])
+        self.assertEqual(calls[-1]["arguments"][:2], ["issue", "create"])
         self.assertNotIn("--label", calls[-1]["arguments"])
+        self.assertIn("`b`", calls[-1]["body"])
 
     def test_it_fails_rather_than_guess_when_github_does_not_answer(self):
         for path in ["repos/o/r/actions/runs/7/artifacts?per_page=100", "repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"]:
@@ -143,11 +155,31 @@ class NightFuzzingIssues(unittest.TestCase):
 
     def test_the_night_starts_the_long_fuzzing_whose_failure_counts(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn('  schedule:\n    - cron: "23 1 * * *"\n', workflow)
+        self.assertEqual(
+            workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0],
+            '  schedule:\n    - cron: "23 1 * * *"\n    - cron: "53 6 * * 0"\n  workflow_dispatch:\n',
+        )
         self.assertIn("    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 1 * * *'\n", workflow)
         self.assertIn("          mode: batch\n          fuzz-seconds: 16200\n", workflow)
         self.assertNotIn("continue-on-error", workflow)
         self.assertEqual(workflow.count('REPORT_TIMEOUTS: "true"'), workflow.count("actions/run_fuzzers@"))
+
+    def test_the_night_fuzzes_every_target_whatever_it_compiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, out, tools = (Path(directory) / name for name in ["source", "out", "tools"])
+            built = source / "debar/fuzz/target/x86_64-unknown-linux-gnu/release"
+            for folder in [built, out, tools]:
+                folder.mkdir(parents=True)
+            (source / "rust-toolchain-nightly").write_text("nightly")
+            targets = re.findall(r'\[\[bin\]\]\nname = "(\w+)"', (ROOT / "fuzz" / "Cargo.toml").read_text())
+            self.assertGreater(len(targets), 40)
+            for target in targets:
+                (built / target).write_text("")
+            (tools / "cargo").write_text("#!/bin/sh\n[ \"$2\" != list ] || echo '" + " ".join(targets) + "'\n")
+            (tools / "cargo").chmod(0o755)
+            environment = {"PATH": f"{tools}:{os.environ['PATH']}", "SRC": str(source), "OUT": str(out)}
+            subprocess.run(["bash", "-eu", str(ROOT / ".clusterfuzzlite" / "build.sh")], env=environment, check=True)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), sorted(targets))
 
 
 if __name__ == "__main__":

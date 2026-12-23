@@ -510,6 +510,18 @@ fn a_folder_kept_on_another_disk_is_named_as_its_containers_are() {
 }
 
 #[test]
+fn it_refuses_when_docker_does_not_answer() {
+    let checkout = Checkout::new("no-docker");
+    checkout.stand_in("../stand-ins/docker", "#!/bin/sh\nexit 1\n");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("docker does not answer"));
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
 fn it_refuses_while_containers_that_cannot_be_stopped_use_the_checkout() {
     let checkout = Checkout::new("containers-that-stay");
     fs::write(checkout.container(), "").unwrap();

@@ -66,7 +66,7 @@ bring_checkout_to_the_commit() {
 
 stop_containers() {
     for _ in 1 2 3 4 5; do
-        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null || true)"
+        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null)" || return 1
         [ -n "$containers" ] || return 0
         docker rm --force $containers >/dev/null 2>&1 || sleep 1
     done
@@ -87,7 +87,7 @@ finish() {
     if stop_containers; then
         rmdir "$running"
     else
-        echo "check-as-ci: containers still use $checkout; stop them, then remove the empty folder $running" >&2
+        echo "check-as-ci: containers may still use $checkout; stop them, then remove the empty folder $running" >&2
     fi
 }
 
@@ -117,7 +117,7 @@ mkdir "$running" 2>/dev/null ||
 trap finish EXIT
 trap 'exit 130' HUP INT PIPE QUIT TERM
 
-stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
+stop_containers || refuse "docker does not answer, or containers of an earlier run still use $checkout and cannot be stopped"
 bring_checkout_to_the_commit ||
     refuse "cannot bring $checkout to $commit; when git's message above does not say how, keep what its fuzz/artifacts holds, remove the folder and start again"
 cd "$checkout"
