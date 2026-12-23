@@ -894,6 +894,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/zip/bytes_in_use.rs",
+        name: "LONGEST_DESCRIPTOR",
+        basis: Basis::Format {
+            fact: "a ZIP data descriptor is at most its four-byte mark, a four-byte checksum and two eight-byte sizes, 24 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/directory.rs",
+        name: "LONGEST_COMMENT",
+        basis: Basis::Format {
+            fact: "the end record of a ZIP archive gives its comment's length in two bytes, and the comment ends the archive",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/rar/comment_text.rs",
         name: "LONGEST_COMMENT_TEXT",
         basis: Basis::Observed {

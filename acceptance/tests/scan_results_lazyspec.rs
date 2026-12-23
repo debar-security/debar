@@ -3367,6 +3367,8 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     text.into_bytes()
 }
 
+type StreamOf = fn(&ArchiveInAStream) -> Vec<u8>;
+
 struct ArchiveInAStream {
     before_it: Vec<u8>,
     archive: Vec<u8>,
@@ -3502,6 +3504,15 @@ impl ArchiveInAStream {
         let mut stream = [self.before_it.as_slice(), &self.archive].concat();
         stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
         stream.extend_from_slice(&self.last_sector);
+        stream
+    }
+
+    fn stream_ending_in_padding(&self) -> Vec<u8> {
+        let mut stream = self.stream();
+        let last_sector_at = stream.len().saturating_sub(self.last_sector.len());
+        if let Some(last_sector) = stream.get_mut(last_sector_at..) {
+            last_sector.fill(b' ');
+        }
         stream
     }
 
@@ -3658,20 +3669,23 @@ fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> 
             whole,
         });
     }
-    for (name, archive) in [
+    let undamaged_as: [(&str, ArchiveInAStream, StreamOf); 2] = [
         (
             "ole2-document-holding-a-cabinet-across-exchanged-sectors",
             cabinet_whose_data_starts_a_sector()?,
+            ArchiveInAStream::stream,
         ),
         (
             "ole2-document-whose-raw-bytes-give-a-zip-member-another-end",
             zip_member_with_another_end_in_the_last_sector()?,
+            ArchiveInAStream::stream_ending_in_padding,
         ),
-    ] {
+    ];
+    for (name, archive, undamaged) in undamaged_as {
         cases.push(DamagedAndWhole {
             name,
             damaged: archive.in_a_document_across_exchanged_sectors(&[])?,
-            whole: ole2_document(&[Node::stream("Data", &archive.stream())]),
+            whole: ole2_document(&[Node::stream("Data", &undamaged(&archive))]),
         });
     }
     Ok(cases)

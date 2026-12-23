@@ -155,8 +155,34 @@ pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>
     }))
 }
 
-pub fn holds_its_headers(object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?.is_some())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadersHeld {
+    Whole,
+    Damaged,
+    NoProgram,
+}
+
+pub fn headers_held(object: &dyn ObjectBytes) -> Result<HeadersHeld, InputError> {
+    if parsed(object, SectionsBeyondTheEnd::KeptEmpty)?.is_some() {
+        return Ok(HeadersHeld::Whole);
+    }
+    Ok(if points_to_a_new_header(object)? {
+        HeadersHeld::Damaged
+    } else {
+        HeadersHeld::NoProgram
+    })
+}
+
+fn points_to_a_new_header(object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    let Some(pointer) = read_within(object, NEW_HEADER_POINTER_AT, 4)? else {
+        return Ok(false);
+    };
+    let new_header_at = HeaderFields::of(&pointer, ByteOrder::Little)
+        .u32_at(0)
+        .unwrap_or(0);
+    let magic_length = u64::try_from(NEW_HEADER_MAGIC.len()).unwrap_or(0);
+    let magic = read_within(object, u64::from(new_header_at), magic_length)?;
+    Ok(new_header_at != 0 && magic.as_deref() == Some(NEW_HEADER_MAGIC))
 }
 
 pub fn certificate_table_entry(

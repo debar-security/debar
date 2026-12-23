@@ -1,12 +1,12 @@
 use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, ItsMember, Limit, LinksInMail, ModuleContext,
-    ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole,
-    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
-    Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge,
-    ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    ExtentFound, Fact, FormatModule, HeaderCheck, ItsMember, LeftOutOfAFind, Limit, LinksInMail,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
+    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
     WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
@@ -489,6 +489,7 @@ impl Child {
 }
 
 const FOUND_AS_ONE_MEMBER: ObjectKind = ObjectKind::Zip;
+const SHORTEST_MARK: u64 = 4;
 const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
@@ -1160,7 +1161,53 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        self.name_an_archive_ending_the_object_that_lists_what_is_not_there(kind)?;
         self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)
+    }
+
+    fn name_an_archive_ending_the_object_that_lists_what_is_not_there(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<(), ScanFailure> {
+        let its_own_module_reads_it = self
+            .modules
+            .claiming(FOUND_AS_ONE_MEMBER)
+            .any(|module| module.kinds().contains(&kind));
+        if its_own_module_reads_it || self.settings.not_scanned != NotScannedRecords::Kept {
+            return Ok(());
+        }
+        let mut members_found_at: Vec<u64> = self
+            .current()
+            .objects_its_search_found
+            .iter()
+            .filter(|found| found.scanned_as == FOUND_AS_ONE_MEMBER)
+            .map(|found| found.starts_at)
+            .collect();
+        members_found_at.sort_unstable();
+        if members_found_at.is_empty() && self.current().may_end_in_a_directory == Some(false) {
+            return Ok(());
+        }
+        let apart = self.accounts.read_apart(&self.current().bytes);
+        match self
+            .modules
+            .list_what_is_not_there(&apart, &members_found_at)
+        {
+            Ok(Some(listed_at)) => {
+                if !self.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, listed_at) {
+                    self.limit_reached_silently(Limit::DamagedStructure);
+                }
+            }
+            Err(ModuleError::Input(InputError::WorkSpent)) => {
+                self.record_left_unscanned(ACCOUNT_NOT_CHECKED);
+            }
+            Ok(None)
+            | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {}
+            Err(ModuleError::Input(failure)) => return Err(failure.into()),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        }
+        Ok(())
     }
 
     fn steps_after_own_bytes(
@@ -3239,6 +3286,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         types_found: &[TypeFound],
     ) -> Result<Flow, ScanFailure> {
         let mut last_taken = 0u64;
+        let mut last_checked_end = 0u64;
         for found in types_found {
             let description = self.description(found.kind)?;
             let Some(action) = description.offset_action else {
@@ -3262,6 +3310,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Recording::WithinTheCount => {}
                 }
                 if found.offset <= last_taken {
+                    if found.offset < last_checked_end
+                        && last_checked_end < found.offset.saturating_add(SHORTEST_MARK)
+                    {
+                        self.name_a_find_cut_by_the_one_before(action, found, passed_as);
+                    }
                     continue;
                 }
                 last_taken = found.offset;
@@ -3293,6 +3346,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         scanned_as: embedded.scanned_as,
                         starts_at: found.offset,
                     };
+                    let taken_before = last_taken;
                     let checked = self.embedded_find_checked(
                         find,
                         u64::from(embedded.starts_before_the_match),
@@ -3302,10 +3356,32 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     if checked == Flow::Abort {
                         return Ok(Flow::Abort);
                     }
+                    if last_taken > taken_before {
+                        last_checked_end = last_taken.saturating_add(1);
+                    }
                 }
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn name_a_find_cut_by_the_one_before(
+        &mut self,
+        action: OffsetAction,
+        found: &TypeFound,
+        passed_as: ObjectKind,
+    ) {
+        let OffsetAction::Embedded(embedded) = action else {
+            return;
+        };
+        let find = EmbeddedFind {
+            found_by: FoundBy::TheReference,
+            found_kind: found.kind,
+            found_in: passed_as,
+            scanned_as: embedded.scanned_as,
+            starts_at: found.offset,
+        };
+        self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage);
     }
 
     fn embedded_find_checked(
@@ -3340,8 +3416,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let bytes = match check {
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => from,
-            Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => {
+            Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) => {
                 return Ok(Flow::Continue);
+            }
+            Ok(HeaderCheck::LeavesOut(left_out)) => {
+                let find = EmbeddedFind { starts_at, ..find };
+                return Ok(self.name_a_find_left_out(&find, left_out));
+            }
+            Err(ModuleError::Damaged { .. }) => {
+                let find = EmbeddedFind { starts_at, ..find };
+                return Ok(self.name_a_find_left_out(&find, LeftOutOfAFind::ForItsDamage));
             }
             Err(ModuleError::Input(error)) => return Err(error.into()),
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
@@ -3374,6 +3458,42 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::Refused(_)
             | Child::Queued
             | Child::FailedOnItsOwn => Flow::Continue,
+        })
+    }
+
+    fn name_a_find_left_out(&mut self, find: &EmbeddedFind, left_out: LeftOutOfAFind) -> Flow {
+        if !self.content_left_unscanned_matters()
+            || self.embedding_of(find) == Embedding::FragmentOfAMemberAPartScanned
+            || self.a_part_was_searched_for(find.scanned_as, find.starts_at)
+        {
+            return Flow::Continue;
+        }
+        match left_out {
+            LeftOutOfAFind::ForItsDamage => self.limit_reached_silently(Limit::DamagedStructure),
+            LeftOutOfAFind::NamedBy(fact) => {
+                if let Some(left) = left_unscanned_by(fact) {
+                    self.record_left_unscanned(left);
+                }
+                Flow::Continue
+            }
+        }
+    }
+
+    fn a_part_was_searched_for(&mut self, kind: ObjectKind, at: u64) -> bool {
+        let account = self.current().account.as_ref();
+        if account.is_some_and(|account| account.a_part_scanned_the_byte_at(at)) {
+            return true;
+        }
+        let carrying = self
+            .current_mut()
+            .bytes_its_parts_carry
+            .holding_whole(at, at.saturating_add(1));
+        carrying.is_some_and(|carrying| {
+            carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
+                || self
+                    .modules
+                    .claiming(kind)
+                    .any(|module| module.kinds().contains(&carrying.part.searched_as))
         })
     }
 
@@ -3664,6 +3784,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.ledger.work(),
         );
         self.ending_archive_left_unproved(ending_archive_search)?;
+        let modules = self.modules;
+        if let Some(may_end_in_one) =
+            watched.with_its_last_bytes(|last_bytes| modules.may_end_in_a_directory(last_bytes))
+        {
+            self.current_mut().may_end_in_a_directory = Some(may_end_in_one);
+        }
         if let Some(reads) = watched.finish() {
             self.sighted(Sight::Matched {
                 matched_as: selection.kind(),

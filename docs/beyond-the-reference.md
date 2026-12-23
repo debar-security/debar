@@ -92,6 +92,22 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".
 - **Never a false positive because**: each stream is read from the file by the same rules, and is the same object, as in a workbook whose streams the reference scanner does scan. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## A ZIP archive holding content no member was scanned from is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use`, with the cause `not-accounted-for`, for a ZIP archive holding bytes between its start and its end record that no scanned member was read from and that are no record of its own; `damaged-structure` for one whose local header and directory disagree about a member. The archive is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/zip-archives.lazyspec.md`, "A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It".
+- **Never a false positive because**: no detection is added. An archive is named only on what its own headers, directory and bytes hold.
+
+## An archive found inside another file and not opened is named
+
+- **Debar reports**: `damaged-structure`, `encrypted-archive-member` or `zip64-member-sizes` for a file in whose bytes a ZIP local header, a cabinet or a Windows program is found and then not opened, and for a file that ends in the directory of a ZIP listing a member that is not where it should be, such as the last volume of a split archive. The file is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/zip-archives.lazyspec.md`, "An Archive Found Inside Another File And Not Opened Is Named".
+- **Never a false positive because**: no detection is added. A mark is named only where most of the header behind it is as its format has it.
+
 ## What a damaged ZIP member decodes to before its damage is scanned
 
 - **Debar reports**: in native mode, the detections in what a deflated ZIP member decodes to before the point where its data is corrupt. The member's damage is named as `damaged-structure` as well, and an `extra-not-scanned` finding names the limit when the extra-content limits leave the bytes out. Compatibility mode and the comparison report scan none of it. A member flagged as encrypted is left out, since what it decodes to is not its content, and so is one compressed with Deflate64, bzip2 or Implode, which no comparison proves yet (`docs/not-scanned.md`).

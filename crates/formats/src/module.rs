@@ -56,6 +56,20 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn may_end_in_its_directory(&self, last_bytes: &[u8]) -> bool {
+        let _ = last_bytes;
+        false
+    }
+
+    fn lists_what_is_not_there(
+        &self,
+        object: &Object<'_>,
+        members_found_at: &[u64],
+    ) -> Result<Option<u64>, ModuleError> {
+        let _ = (object, members_found_at);
+        Ok(None)
+    }
+
     fn extent_found_beyond_the_reference(
         &self,
         from: &Object<'_>,
@@ -106,7 +120,14 @@ pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
     HoldsToTheEnd,
-    Fails,
+    HoldsNothingOfItsFormat { because: &'static str },
+    LeavesOut(LeftOutOfAFind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutOfAFind {
+    ForItsDamage,
+    NamedBy(Fact),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

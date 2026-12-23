@@ -5,14 +5,19 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use crate::cpio_archive::{Entry, Variant, cpio_archive};
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
 };
-use acceptance::zip_archive::{Member, zip_archive, zip_archive_listing};
+use acceptance::zip_archive::{Member, end_record, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -857,4 +862,317 @@ fn central_directory_length(archive: &[u8]) -> usize {
     let end = archive.len() - 22;
     let offset = u32::from_le_bytes(archive[end + 16..end + 20].try_into().unwrap());
     archive.len() - usize::try_from(offset).unwrap()
+}
+
+const CABINET_TYPES: &str = "\
+0:0:4d534346:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+0:0:303730373031:CPIO-NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
+0:0:303730373037:CPIO-ODC:CL_TYPE_ANY:CL_TYPE_CPIO_ODC
+";
+const HOST: &[u8] = b"\x01\x02 bytes of a file that holds an archive \xff\x00";
+const HEADER_TO_ITS_NAME: usize = 30;
+const FLAGS_AT: usize = 6;
+const COMPRESSED_SIZE_AT: usize = 18;
+const REAL_SIZE_AT: usize = 22;
+
+fn named_by_a_native_scan(
+    image: &Path,
+    directory: &Path,
+    contents: &[u8],
+) -> (String, Vec<String>) {
+    let input = directory.join("accounted-for");
+    write_file(&input, contents).unwrap();
+    let result = native_scan(image, &input, &[]);
+    let mut named: Vec<String> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .map(|finding| {
+            finding["what"]
+                .as_str()
+                .or_else(|| finding["limit"].as_str())
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    named.sort();
+    named.dedup();
+    (result["verdict"].as_str().unwrap().to_owned(), named)
+}
+
+fn plain_members() -> [Member; 2] {
+    [
+        Member::deflated("a.txt", &text_holding(b"nothing", "the first member")),
+        Member::deflated("b.txt", &text_holding(b"nothing", "the second member")),
+    ]
+}
+
+fn with_the_first_header(archive: &[u8], at: usize, value: &[u8]) -> Vec<u8> {
+    let start = archive
+        .windows(4)
+        .position(|window| window == b"PK\x03\x04")
+        .unwrap();
+    let mut changed = archive.to_vec();
+    changed[start + at..start + at + value.len()].copy_from_slice(value);
+    changed
+}
+
+#[test]
+fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str =
+        "A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It";
+    let (directory, compiled) = databases("zip-accounted-for", "");
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+    let [first, second] = plain_members();
+    let archive = zip_archive(&[first.clone(), second.clone()]);
+    let clean = ("clean".to_owned(), Vec::new());
+    let incomplete = |what: &str| ("incomplete".to_owned(), vec![what.to_owned()]);
+
+    assert_eq!(named(&archive), clean, "{REQUIREMENT}: intact");
+    let folder = [
+        Member::stored("folder/", b""),
+        first.clone(),
+        Member::deflated("empty", b""),
+    ];
+    assert_eq!(
+        named(&zip_archive(&folder)),
+        clean,
+        "{REQUIREMENT}: empty entries"
+    );
+
+    let hidden = [first.stored_data(), second.stored_data()].concat();
+    let two_streams = Member::coded("a.txt", DEFLATED, 0, &hidden, &first.contents);
+    assert_eq!(
+        named(&zip_archive(&[two_streams, second.clone()])),
+        incomplete("bytes-in-use"),
+        "{REQUIREMENT}: data after a member's stream"
+    );
+    let shorter = u32::try_from(second.stored_data().len() / 2).unwrap();
+    for (at, value, change) in [
+        (COMPRESSED_SIZE_AT, shorter.to_le_bytes(), "half the data"),
+        (COMPRESSED_SIZE_AT, [0; 4], "no data"),
+        (REAL_SIZE_AT, shorter.to_le_bytes(), "another size"),
+    ] {
+        assert_eq!(
+            named(&with_the_first_header(&archive, at, &value)),
+            incomplete("damaged-structure"),
+            "{REQUIREMENT}: a local header saying {change}"
+        );
+    }
+    let hiding = zip_archive(&[Member::coded(
+        "a.txt",
+        DEFLATED,
+        0,
+        &hidden,
+        &first.contents,
+    )]);
+    assert_eq!(
+        objects(&directory, &compiled.image, &hiding, &[])[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}: the comparison report"
+    );
+}
+
+const REFUSED_HEADERS: [(&str, usize, &[u8], &str); 6] = [
+    (
+        "sizes after the data",
+        FLAGS_AT,
+        &[8, 0],
+        "damaged-structure",
+    ),
+    (
+        "a masked header",
+        FLAGS_AT,
+        &[1, 0x20],
+        "encrypted-archive-member",
+    ),
+    ("no data", COMPRESSED_SIZE_AT, &[0; 4], "damaged-structure"),
+    ("no size", REAL_SIZE_AT, &[0; 4], "damaged-structure"),
+    (
+        "data past the end",
+        COMPRESSED_SIZE_AT,
+        &[0xff, 0xff, 0xf, 0],
+        "damaged-structure",
+    ),
+    (
+        "ZIP64 sizes",
+        COMPRESSED_SIZE_AT,
+        &[0xff; 4],
+        "zip64-member-sizes",
+    ),
+];
+
+fn databases_typing_archives_inside_other_files() -> (acceptance::ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory("zip-found-and-refused").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", [FILE_TYPES, CABINET_TYPES].concat()),
+        ("local.ndb", BODIES.to_owned()),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+#[test]
+fn a_find_is_named_by_what_is_left_of_its_header() {
+    const REQUIREMENT: &str = "An Archive Found Inside Another File And Not Opened Is Named";
+    const VERSION_AT: usize = 4;
+    let (directory, compiled) = databases_typing_archives_inside_other_files();
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+    let incomplete = (
+        "incomplete".to_owned(),
+        vec!["damaged-structure".to_owned()],
+    );
+    let [first, second] = plain_members();
+    let alone = |member: &Member| [HOST, &member.local_record()].concat();
+
+    let streamed = with_the_first_header(&alone(&first), FLAGS_AT, &[8, 0]);
+    for (field, version) in [("no field", 20), ("its version", 0xff)] {
+        assert_eq!(
+            named(&with_the_first_header(&streamed, VERSION_AT, &[version, 0])),
+            incomplete,
+            "{REQUIREMENT}: {field} damaged"
+        );
+    }
+
+    let two_bytes_too_many = u32::try_from(first.stored_data().len() + 2).unwrap();
+    let reaching_into_the_next = with_the_first_header(
+        &[&alone(&first)[..], &second.local_record()].concat(),
+        COMPRESSED_SIZE_AT,
+        &two_bytes_too_many.to_le_bytes(),
+    );
+    assert_eq!(
+        named(&reaching_into_the_next),
+        (
+            "incomplete".to_owned(),
+            vec!["bytes-in-use".to_owned(), "damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}: a header the member before it reaches into"
+    );
+
+    let whole = zip_archive(&[first.clone(), second]);
+    let sizes_in_its_directory_alone = with_the_first_header(&whole, FLAGS_AT, &[8, 0]);
+    for variant in [Variant::Newc, Variant::Odc] {
+        let entry = Entry::file("archive.zip", &sizes_in_its_directory_alone);
+        assert_eq!(
+            named(&cpio_archive(variant, &[entry, Entry::trailer()])),
+            ("clean".to_owned(), Vec::new()),
+            "{REQUIREMENT}: a ZIP scanned whole as an entry of a {}",
+            variant.type_name()
+        );
+    }
+
+    let one_member = [HOST, &zip_archive(std::slice::from_ref(&first))].concat();
+    assert_eq!(
+        named(&with_the_first_header(&one_member, 3, &[5])),
+        incomplete,
+        "{REQUIREMENT}: the only member listed, not found"
+    );
+
+    let mut hidden_behind_a_lie = with_the_first_header(&[HOST, &whole].concat(), 3, &[5]);
+    let second_listed_at = hidden_behind_a_lie
+        .windows(4)
+        .rposition(|window| window == b"PK\x01\x02")
+        .unwrap();
+    let size_listed_at = second_listed_at + 20;
+    hidden_behind_a_lie[size_listed_at..size_listed_at + 4].fill(0);
+    assert_eq!(
+        named(&hidden_behind_a_lie),
+        incomplete,
+        "{REQUIREMENT}: a member not found beside one listed as empty"
+    );
+
+    let inside = [HOST, &whole].concat();
+    let smaller = u32::try_from(first.contents.len() - 1).unwrap();
+    assert_eq!(
+        named(&with_the_first_header(
+            &inside,
+            REAL_SIZE_AT,
+            &smaller.to_le_bytes()
+        )),
+        incomplete,
+        "{REQUIREMENT}: a member found with another size than the directory lists"
+    );
+}
+
+#[test]
+fn an_archive_found_inside_another_file_and_not_opened_is_named() {
+    const REQUIREMENT: &str = "An Archive Found Inside Another File And Not Opened Is Named";
+    let (directory, compiled) = databases_typing_archives_inside_other_files();
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+    let clean = ("clean".to_owned(), Vec::new());
+    let incomplete = |what: &str| ("incomplete".to_owned(), vec![what.to_owned()]);
+
+    let archive = [HOST, &zip_archive(&plain_members()), HOST].concat();
+    assert_eq!(named(&archive), clean, "{REQUIREMENT}: every member opened");
+    for (change, at, value, what) in REFUSED_HEADERS {
+        let (verdict, found) = named(&with_the_first_header(&archive, at, value));
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {change}");
+        assert!(
+            found.contains(&what.to_owned()),
+            "{REQUIREMENT}: {change}: {found:?}"
+        );
+    }
+
+    let [first, second] = plain_members();
+    let members = [first.local_record(), second.local_record()].concat();
+    let split_at = members.len() - second.stored_data().len() / 2;
+    let first_volume = [b"PK\x07\x08", &members[..split_at]].concat();
+    assert_eq!(
+        named(&first_volume),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: the first volume of a split archive"
+    );
+    let central = second.central_record(0);
+    let mut end = end_record(1, &central, 0);
+    end[4] = 1;
+    let last_volume = [&members[split_at..], &central, &end].concat();
+    assert_eq!(
+        named(&last_volume),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: the last volume of a split archive"
+    );
+    let header_cut = [HOST, &first.local_record()[..HEADER_TO_ITS_NAME - 5]].concat();
+    assert_eq!(
+        named(&header_cut),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: a header cut short"
+    );
+    let unmarked = with_the_first_header(&archive, 3, &[5]);
+    assert_eq!(
+        named(&unmarked),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: a member listed and not found"
+    );
+
+    let mut cabinet =
+        b"MSCF\0\0\0\0\x40\0\0\0\0\0\0\0\x2c\0\0\0\0\0\0\0\x03\x01\x01\0\x01\0".to_vec();
+    cabinet.extend_from_slice(&[0; 40]);
+    assert_eq!(
+        named(&[HOST, &cabinet].concat()),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: a cabinet whose file has no name"
+    );
+
+    for nothing in [
+        &b"PK\x03\x04 is what a ZIP starts with, and more words follow it here"[..],
+        b"PK\x03\x04",
+        b"MSCF is what a cabinet starts with, and more words follow it here",
+    ] {
+        assert_eq!(
+            named(&[HOST, nothing].concat()),
+            clean,
+            "{REQUIREMENT}: a mark with nothing after it"
+        );
+    }
+    assert_eq!(
+        objects(&directory, &compiled.image, &first_volume, &[])[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}: the comparison report"
+    );
 }

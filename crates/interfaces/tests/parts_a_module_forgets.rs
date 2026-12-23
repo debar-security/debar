@@ -6,9 +6,15 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -36,10 +42,14 @@ mod scans_by_one_module;
 #[path = "../../../acceptance/src/seven_zip_archive.rs"]
 #[allow(dead_code)]
 mod seven_zip_archive;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
+use bzip2_files::bzip2_file;
 use debar_formats::{
     AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage,
+    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -48,6 +58,7 @@ use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
+use zip_archive::{Member, zip_archive};
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -220,5 +231,24 @@ fn a_file_or_comment_of_a_rar_archive_a_module_forgets_is_named_whichever_it_is(
             archive
         };
         each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+}
+
+#[test]
+fn a_member_of_a_zip_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 90_000, 9];
+    let texts: Vec<Vec<u8>> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let bzip2 = |name: &str, text: &[u8]| Member::coded(name, 12, 0, &bzip2_file(text), text);
+    for member in [Member::stored, Member::deflated, bzip2] {
+        let members: Vec<Member> = texts
+            .iter()
+            .enumerate()
+            .map(|(number, text)| member(&format!("member{number}"), text))
+            .collect();
+        let archive = zip_archive(&members);
+        each_part_forgotten_is_named(&ZIP_ARCHIVES, &archive, lengths.len());
     }
 }

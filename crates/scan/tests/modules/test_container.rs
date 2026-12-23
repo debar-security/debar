@@ -162,13 +162,17 @@ impl FormatModule for TestContainer {
     ) -> Result<HeaderCheck, ModuleError> {
         let mut header = [0u8; 8];
         if from.length() < HEADER_LENGTH {
-            return Ok(HeaderCheck::Fails);
+            return Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                because: "no test container",
+            });
         }
         from.read_at(0, &mut header)?;
         let (magic, declared) = header.split_at(MAGIC.len());
         let length = u64::from(u32::from_le_bytes(declared.try_into().unwrap_or([0; 4])));
         if magic != MAGIC || length < HEADER_LENGTH {
-            return Ok(HeaderCheck::Fails);
+            return Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                because: "no test container",
+            });
         }
         Ok(HeaderCheck::Holds { length })
     }

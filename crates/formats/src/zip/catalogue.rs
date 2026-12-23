@@ -156,7 +156,7 @@ impl Catalogue {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let position = self.counted.saturating_add(1);
-        let (entry, local_header_offset, sizes, length) =
+        let (entry, local_header_offset, listed, length) =
             match central_record_at(object, at, position)? {
                 CentralParse::EndOfDirectory => {
                     self.phase = Phase::OrderingTheCentralRecords;
@@ -170,31 +170,34 @@ impl Catalogue {
                 CentralParse::Record {
                     entry,
                     local_header_offset,
-                    sizes,
+                    listed,
                     length,
-                } => (entry, local_header_offset, sizes, length),
+                } => (entry, local_header_offset, listed, length),
             };
         self.beside_the_members.central_records.end = at.saturating_add(length);
+        let listed_name = entry.name.clone();
         self.pending.push_back(Indexed::Entry(entry));
-        let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
-            LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
-            LocalParse::Rejected { entry, because } => {
-                self.pending.push_back(Indexed::Entry(entry));
-                self.pending
-                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
-                Record::UNREAD
-            }
-            LocalParse::Accepted { entry, record } => {
-                self.pending.push_back(Indexed::Entry(entry));
-                self.pending.extend(
+        let record =
+            match local_record_at(object, local_header_offset, Some(listed.sizes), position)? {
+                LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
+                LocalParse::Rejected { entry, because } => {
+                    self.pending.push_back(Indexed::Entry(entry));
+                    self.pending
+                        .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                    Record::UNREAD
+                }
+                LocalParse::Accepted { entry, record } => {
+                    let named_alike = entry.name == listed_name;
+                    self.pending.push_back(Indexed::Entry(entry));
+                    self.pending.extend(
+                        record
+                            .disagrees_with(listed, named_alike)
+                            .and_then(|because| named_as_left_out(because, context))
+                            .map(Indexed::Fact),
+                    );
                     record
-                        .leaves_out_what_is_past_it(sizes)
-                        .and_then(|because| named_as_left_out(because, context))
-                        .map(Indexed::Fact),
-                );
-                record
-            }
-        };
+                }
+            };
         if !self.records.pushed(record) {
             context.reached_silently(Limit::RegeneratedReadingMemory);
             self.central_records_cut = true;

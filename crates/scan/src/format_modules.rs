@@ -48,6 +48,26 @@ impl<'r> FormatModules<'r> {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    pub(crate) fn may_end_in_a_directory(self, last_bytes: &[u8]) -> bool {
+        self.modules
+            .iter()
+            .any(|module| module.may_end_in_its_directory(last_bytes))
+    }
+
+    pub(crate) fn list_what_is_not_there(
+        self,
+        object: &Object<'_>,
+        members_found_at: &[u64],
+    ) -> Result<Option<u64>, ModuleError> {
+        for module in self.modules {
+            let listed_at = module.lists_what_is_not_there(object, members_found_at)?;
+            if listed_at.is_some() {
+                return Ok(listed_at);
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn extent_found_beyond_the_reference(
         self,
         kind: ObjectKind,

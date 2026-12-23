@@ -87,7 +87,10 @@ pub struct EntrySeen {
 pub(crate) struct ReadsWatched<'b> {
     bytes: &'b dyn ChargedObjectBytes,
     runs: Option<RefCell<Vec<ReadRun>>>,
+    last_bytes: RefCell<Vec<u8>>,
 }
+
+const LAST_BYTES_KEPT: usize = 1024;
 
 struct ReadRun {
     offset: u64,
@@ -100,6 +103,34 @@ impl<'b> ReadsWatched<'b> {
         Self {
             bytes,
             runs: watching.then(|| RefCell::new(Vec::new())),
+            last_bytes: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn with_its_last_bytes<T>(&self, use_them: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        let kept = self.last_bytes.borrow();
+        let last_bytes = match self.bytes.bytes_in_memory() {
+            Some(in_memory) => in_memory
+                .get(in_memory.len().saturating_sub(LAST_BYTES_KEPT)..)
+                .unwrap_or_default(),
+            None => kept.as_slice(),
+        };
+        (last_bytes.length() == self.last_bytes_wanted()).then(|| use_them(last_bytes))
+    }
+
+    fn last_bytes_wanted(&self) -> u64 {
+        self.length()
+            .min(u64::try_from(LAST_BYTES_KEPT).unwrap_or(u64::MAX))
+    }
+
+    fn keep_the_last_bytes_of(&self, offset: u64, read: &[u8]) {
+        let kept_from = self.length().saturating_sub(self.last_bytes_wanted());
+        let kept_so_far = self.last_bytes.borrow().as_slice().length();
+        let next = kept_from.saturating_add(kept_so_far);
+        let continues_them = (offset..offset.saturating_add(read.length())).contains(&next);
+        let from = usize::try_from(next.saturating_sub(offset)).unwrap_or(usize::MAX);
+        if let Some(more) = read.get(from..).filter(|_| continues_them) {
+            self.last_bytes.borrow_mut().extend_from_slice(more);
         }
     }
 
@@ -125,6 +156,7 @@ impl<'b> ReadsWatched<'b> {
     }
 
     fn watched(&self, offset: u64, read: &[u8]) -> Result<(), InputError> {
+        self.keep_the_last_bytes_of(offset, read);
         let Some(runs) = &self.runs else {
             return Ok(());
         };

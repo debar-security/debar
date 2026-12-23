@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
@@ -13,6 +15,26 @@ const LONGEST_NAME_TESTED: u64 = 255;
 const ENCRYPTED: u16 = 0x0001;
 const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
+const FLAGS_OF_NO_MEANING: u16 = 0xd780;
+const VERSION_MASK: u16 = 0x00ff;
+const LATEST_VERSION: u16 = 63;
+const METHODS_DEFINED: [(u16, u16); 2] = [(0, 20), (93, 99)];
+const METHOD_ENDS_AT: usize = 10;
+const PATH_LENGTHS: RangeInclusive<usize> = 1..=4096;
+const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
+const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
+pub const DEFLATED: u16 = 8;
+pub const DEFLATED_64: u16 = 9;
+pub const BZIP2: u16 = 12;
+const NOTHING_DEFLATED: [&[u8]; 4] = [
+    b"\x03\x00",
+    b"\x01\x00\x00\xff\xff",
+    b"\x00\x00\x00\xff\xff\x03\x00",
+    b"\x00\x00\x00\xff\xff\x01\x00\x00\xff\xff",
+];
+const BZIP2_MARK_AND_LEVEL: usize = 4;
+const NOTHING_IN_BZIP2_AFTER_ITS_LEVEL: &[u8] = b"\x17\x72\x45\x38\x50\x90\0\0\0\0";
+const ENCRYPTION_HEADER_LENGTH: u64 = 12;
 const DATA_DESCRIPTOR_LENGTH: u64 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,13 +49,23 @@ pub struct Record {
 }
 
 impl Record {
-    pub const fn leaves_out_what_is_past_it(&self, central: DeclaredSizes) -> Option<Rejection> {
-        if self.encrypted || self.compressed_size >= central.compressed {
+    pub const fn disagrees_with(&self, central: Listed, named_alike: bool) -> Option<Rejection> {
+        if self.encrypted {
             None
-        } else if central.compressed == SIZE_IN_A_ZIP64_FIELD {
+        } else if central.sizes.compressed == SIZE_IN_A_ZIP64_FIELD
+            || central.sizes.real == SIZE_IN_A_ZIP64_FIELD
+        {
             Some(Rejection::SizesInZip64Fields)
-        } else {
+        } else if self.compressed_size < central.sizes.compressed {
             Some(Rejection::CutShort)
+        } else if self.compressed_size != central.sizes.compressed
+            || self.real_size != central.sizes.real
+            || self.method != central.method
+            || !named_alike
+        {
+            Some(Rejection::HeadersDisagree)
+        } else {
+            None
         }
     }
 
@@ -69,11 +101,18 @@ pub struct DeclaredSizes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listed {
+    pub sizes: DeclaredSizes,
+    pub method: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Masked,
     SizesInZip64Fields,
     SizesNowhereGiven,
     CutShort,
+    HeadersDisagree,
 }
 
 pub enum LocalParse {
@@ -87,6 +126,42 @@ pub enum LocalParse {
         entry: ContainerEntry,
         record: Record,
     },
+}
+
+pub struct ItsStartHeld<'b> {
+    object: &'b dyn ObjectBytes,
+    start: Vec<u8>,
+}
+
+impl<'b> ItsStartHeld<'b> {
+    pub fn read_from(object: &'b dyn ObjectBytes) -> Result<Self, InputError> {
+        let held = object
+            .length()
+            .min(LOCAL_HEADER_LENGTH.saturating_add(LONGEST_NAME_TESTED));
+        Ok(Self {
+            object,
+            start: read_within(object, 0, held)?.unwrap_or_default(),
+        })
+    }
+}
+
+impl ObjectBytes for ItsStartHeld<'_> {
+    fn length(&self) -> u64 {
+        self.object.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let held = usize::try_from(offset)
+            .ok()
+            .and_then(|from| self.start.get(from..from.checked_add(into.len())?));
+        match held {
+            Some(held) => {
+                into.copy_from_slice(held);
+                Ok(())
+            }
+            None => self.object.read_at(offset, into),
+        }
+    }
 }
 
 pub fn local_record_at(
@@ -166,13 +241,73 @@ pub fn local_record_at(
     Ok(LocalParse::Accepted { entry, record })
 }
 
+pub fn reads_as_a_local_header(object: &ItsStartHeld<'_>) -> bool {
+    let bytes = object.start.as_slice();
+    let fixed_length = usize::try_from(LOCAL_HEADER_LENGTH).unwrap_or(usize::MAX);
+    let (fixed, after) = bytes.split_at(fixed_length.min(bytes.len()));
+    let fields = Fields::of(fixed);
+    let name_length = usize::from(fields.u16_at(26));
+    let name = after
+        .get(..name_length.min(after.len()))
+        .unwrap_or_default();
+    let as_its_format_has_them = [
+        fields.u16_at(4) & VERSION_MASK <= LATEST_VERSION,
+        fields.u16_at(6) & FLAGS_OF_NO_MEANING == 0,
+        METHODS_DEFINED
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&fields.u16_at(8))),
+        (fixed.len() < fixed_length || PATH_LENGTHS.contains(&name_length))
+            && name.iter().all(|byte| *byte >= b' '),
+    ];
+    let fields_right = as_its_format_has_them
+        .iter()
+        .filter(|right| **right)
+        .count();
+    fixed.len() >= METHOD_ENDS_AT
+        && fixed.starts_with(&LOCAL_HEADER_MAGIC)
+        && fields_right.saturating_add(FIELDS_THAT_MAY_BE_DAMAGED) >= as_its_format_has_them.len()
+}
+
+pub fn holds_nothing(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    if record.real_size != 0 {
+        return Ok(false);
+    }
+    if record.compressed_size > 0 {
+        return nothing_was_compressed(record, object);
+    }
+    let after = read_within(object, record.end(), 2)?;
+    Ok(after.is_none_or(|after| after == START_OF_EVERY_MAGIC))
+}
+
+fn nothing_was_compressed(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    let of_nothing_in_bzip2 =
+        BZIP2_MARK_AND_LEVEL.saturating_add(NOTHING_IN_BZIP2_AFTER_ITS_LEVEL.len());
+    if record.encrypted {
+        return Ok(record.compressed_size
+            <= ENCRYPTION_HEADER_LENGTH
+                .saturating_add(u64::try_from(of_nothing_in_bzip2).unwrap_or(u64::MAX)));
+    }
+    if record.compressed_size > u64::try_from(of_nothing_in_bzip2).unwrap_or(u64::MAX) {
+        return Ok(false);
+    }
+    let data_starts_at = record.offset.saturating_add(record.header_length);
+    let Some(data) = read_within(object, data_starts_at, record.compressed_size)? else {
+        return Ok(false);
+    };
+    Ok(match record.method {
+        DEFLATED | DEFLATED_64 => NOTHING_DEFLATED.contains(&data.as_slice()),
+        BZIP2 => data.get(BZIP2_MARK_AND_LEVEL..) == Some(NOTHING_IN_BZIP2_AFTER_ITS_LEVEL),
+        _ => false,
+    })
+}
+
 pub enum CentralParse {
     EndOfDirectory,
     EndAfter(ContainerEntry),
     Record {
         entry: ContainerEntry,
         local_header_offset: u64,
-        sizes: DeclaredSizes,
+        listed: Listed,
         length: u64,
     },
 }
@@ -219,7 +354,10 @@ pub fn central_record_at(
     Ok(CentralParse::Record {
         entry,
         local_header_offset: u64::from(fields.u32_at(42)),
-        sizes,
+        listed: Listed {
+            sizes,
+            method: fields.u16_at(10),
+        },
         length: CENTRAL_HEADER_LENGTH
             .saturating_add(name_length)
             .saturating_add(extra_length)
@@ -238,4 +376,62 @@ fn tested_name(
         name.truncate(end);
     }
     Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::DeflateEncoder;
+
+    use super::*;
+
+    const STORED: u16 = 0;
+
+    fn said_to_hold_nothing(method: u16, encrypted: bool, data: &[u8]) -> bool {
+        let record = Record {
+            compressed_size: u64::try_from(data.len()).unwrap(),
+            method,
+            encrypted,
+            ..Record::UNREAD
+        };
+        holds_nothing(&record, &[data, b"PK"].concat().as_slice()).unwrap()
+    }
+
+    fn deflated(content: &[u8], flushed: bool) -> Vec<u8> {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(content).unwrap();
+        if flushed {
+            encoder.flush().unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn an_entry_said_to_be_empty_holds_nothing_only_where_its_data_says_so_too() {
+        for flushed in [false, true] {
+            let nothing = deflated(b"", flushed);
+            assert!(
+                said_to_hold_nothing(DEFLATED, false, &nothing),
+                "{nothing:x?}"
+            );
+            assert!(said_to_hold_nothing(DEFLATED_64, false, &nothing));
+        }
+        let nothing_in_bzip2 = b"BZh9\x17\x72\x45\x38\x50\x90\0\0\0\0";
+        assert!(said_to_hold_nothing(BZIP2, false, nothing_in_bzip2));
+        assert!(said_to_hold_nothing(STORED, false, b""));
+        assert!(said_to_hold_nothing(STORED, true, &[7; 12]));
+
+        assert!(!said_to_hold_nothing(
+            DEFLATED,
+            false,
+            &deflated(b"ten bytes!", false)
+        ));
+        assert!(!said_to_hold_nothing(STORED, false, b"ten bytes!"));
+        assert!(!said_to_hold_nothing(BZIP2, false, b"BZh91AY&SY1234"));
+        assert!(!said_to_hold_nothing(STORED, true, &[7; 40]));
+    }
 }

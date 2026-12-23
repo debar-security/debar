@@ -79,3 +79,20 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 ## An Encrypted ZIP Member Is Scanned As The Bytes It Stores
 
 - With no password to try, a stored member flagged as encrypted is scanned as the bytes the archive holds for it.
+
+## A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It
+
+- An archive with nothing detected is `incomplete`, never `clean`, when between its first byte and its end record it holds bytes that no scanned member was read from, that are no header, record or descriptor of its own, and that nothing else names. They name `bytes-in-use` with the cause `not-accounted-for`: data left in a member after its compressed stream ends, data between members, a member whose header is damaged and that the directory does not list, and data of a member said to hold none.
+- An archive whose local header and directory disagree about a member's name, method or sizes names `damaged-structure`.
+- Padding of one repeated byte, an entry that holds nothing, a data descriptor with or without its mark and with sizes of four or eight bytes, and the block an Android package is signed in name nothing.
+- An intact archive whose members are all scanned names nothing.
+- The comparison report does not change.
+
+## An Archive Found Inside Another File And Not Opened Is Named
+
+- Where a ZIP local header, a cabinet or a Windows program is found in a file's own bytes and is not opened, the file is `incomplete` where nothing is detected. It names `damaged-structure`, `encrypted-archive-member` for a masked header and `zip64-member-sizes` for sizes kept in ZIP64 fields.
+- This holds for a member whose sizes follow its data, one said to hold no data and not to be empty, one whose data reaches past the end of the file, such as the last member in a volume of a split archive, a header cut short, a cabinet whose header does not read whole or that declares less than its header takes, and a program whose headers are damaged.
+- So does a file ending in the directory of a ZIP that lists a member not found where it should be, or found with other fields, and the last volume of a split archive that starts inside a member.
+- A mark that no header follows, an entry that holds nothing, and what a part of the file scanned on its own holds name nothing here.
+- A volume of a split archive that holds only the middle of a member cannot be told from other data, and names nothing.
+- The comparison report does not change.

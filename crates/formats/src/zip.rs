@@ -1,7 +1,9 @@
+mod bytes_in_use;
 mod catalogue;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
+mod directory;
 mod headers;
 mod imploded;
 mod members;
@@ -11,14 +13,20 @@ mod shannon_fano;
 
 use debar_image::ObjectKind;
 
-use crate::accounts::AccountsForItself;
+use debar_platform::input::InputError;
+
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ModuleError,
+    ObjectWindow, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::zip::headers::{LocalParse, local_record_at};
+use crate::zip::headers::{
+    ItsStartHeld, LocalParse, holds_nothing, local_record_at, reads_as_a_local_header,
+};
 use crate::zip::members::Members;
+use crate::zip::members_left_out::left_out_of_a_find;
 
 const POSITION_OF_A_CHECKED_HEADER: u64 = 0;
 
@@ -34,6 +42,17 @@ const CLAIMED_KINDS: [ObjectKind; 5] = [
     ObjectKind::HangulOpen,
 ];
 
+impl StatesBytesInUse for ZipArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, accounts, each)
+    }
+}
+
 impl FormatModule for ZipArchives {
     fn kinds(&self) -> &[ObjectKind] {
         &CLAIMED_KINDS
@@ -44,7 +63,7 @@ impl FormatModule for ZipArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet { listed_as: "ZIP" }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -60,25 +79,55 @@ impl FormatModule for ZipArchives {
         from: &Object<'_>,
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
-        let record = match local_record_at(from, 0, None, POSITION_OF_A_CHECKED_HEADER)? {
-            LocalParse::NoHeader | LocalParse::HeaderCutShort => return Ok(HeaderCheck::Fails),
-            LocalParse::Rejected { entry, .. } => {
-                entries(entry);
-                return Ok(HeaderCheck::Fails);
+        let from = &ItsStartHeld::read_from(from)?;
+        let (entry, found) = match local_record_at(from, 0, None, POSITION_OF_A_CHECKED_HEADER)? {
+            LocalParse::NoHeader | LocalParse::HeaderCutShort => {
+                return Ok(left_out_if_it_is_a_header(
+                    from,
+                    LeftOutOfAFind::ForItsDamage,
+                ));
             }
-            LocalParse::Accepted { entry, record } => {
-                if entries(entry) == AfterTheEntry::Stop {
-                    return Ok(HeaderCheck::Fails);
-                }
-                record
-            }
+            LocalParse::Rejected { entry, because } => (entry, Err(because)),
+            LocalParse::Accepted { entry, record } => (entry, Ok(record)),
         };
-        if record.compressed_size == 0 || record.real_size == 0 {
-            return Ok(HeaderCheck::Fails);
+        let after_the_entry = entries(entry);
+        match found {
+            Err(because) => Ok(left_out_if_it_is_a_header(
+                from,
+                left_out_of_a_find(because),
+            )),
+            Ok(_) if after_the_entry == AfterTheEntry::Stop => {
+                Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                    because: "a header whose entry ended the scan",
+                })
+            }
+            Ok(record) if holds_nothing(&record, from)? => {
+                Ok(HeaderCheck::HoldsNothingOfItsFormat {
+                    because: "a ZIP entry that holds nothing",
+                })
+            }
+            Ok(record) if record.compressed_size == 0 || record.real_size == 0 => Ok(
+                left_out_if_it_is_a_header(from, LeftOutOfAFind::ForItsDamage),
+            ),
+            Ok(record) => Ok(HeaderCheck::Holds {
+                length: record.end(),
+            }),
         }
-        Ok(HeaderCheck::Holds {
-            length: record.end(),
-        })
+    }
+
+    fn may_end_in_its_directory(&self, last_bytes: &[u8]) -> bool {
+        directory::may_hold_an_end_record(last_bytes)
+    }
+
+    fn lists_what_is_not_there(
+        &self,
+        object: &Object<'_>,
+        members_found_at: &[u64],
+    ) -> Result<Option<u64>, ModuleError> {
+        Ok(directory::lists_what_is_not_there(
+            object,
+            members_found_at,
+        )?)
     }
 
     fn refined_kind(
@@ -91,5 +140,15 @@ impl FormatModule for ZipArchives {
             return Ok(None);
         }
         Ok(office_open::office_kind(object, entries)?)
+    }
+}
+
+fn left_out_if_it_is_a_header(from: &ItsStartHeld<'_>, left_out: LeftOutOfAFind) -> HeaderCheck {
+    if reads_as_a_local_header(from) {
+        HeaderCheck::LeavesOut(left_out)
+    } else {
+        HeaderCheck::HoldsNothingOfItsFormat {
+            because: "a ZIP mark with no local header after it",
+        }
     }
 }

@@ -36,6 +36,7 @@ use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use rar_archive::Format;
 use rar_of_each_version::PackedBy;
@@ -54,10 +55,13 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const OLE2_MAGIC_BYTES: usize = 8;
+const ZIP_MAGIC_BYTES: usize = 4;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
 struct Planted {
@@ -305,6 +309,49 @@ fn rar5_headers_resealed(file: &mut [u8]) {
     }
 }
 
+fn planted_zip_archive(inside: &[u8]) -> Planted {
+    let members: Vec<Member> = MARKERS
+        .iter()
+        .zip([200, 900, 70, 5_000, 400])
+        .enumerate()
+        .map(|(number, (marker, length))| {
+            let text = text_starting_with(marker, length);
+            let name = format!("{number}.txt");
+            if number == 1 {
+                Member::stored(&name, &text)
+            } else {
+                Member::deflated(&name, &text)
+            }
+        })
+        .collect();
+    let archive = zip_archive(&members);
+    let start = inside.len();
+    let starts_with = |mark: &'static [u8], length: usize| {
+        archive
+            .windows(mark.len())
+            .enumerate()
+            .filter(move |(_, window)| *window == mark)
+            .map(move |(at, _)| start + at..start + at + length)
+    };
+    let mut structure: Vec<Range<usize>> = starts_with(b"PK\x03\x04", 35)
+        .chain(starts_with(b"PK\x01\x02", 51))
+        .chain(starts_with(b"PK\x05\x06", 22))
+        .collect();
+    if inside.is_empty() {
+        structure[0].start = ZIP_MAGIC_BYTES;
+    }
+    Planted {
+        name: if inside.is_empty() {
+            "zip".to_owned()
+        } else {
+            "zip-in-a-file".to_owned()
+        },
+        resealed: |_| {},
+        structure,
+        file: [inside, &archive, inside].concat(),
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -390,6 +437,8 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_ole2_document(),
         planted_7z_archive(),
         planted_rar14_archive(),
+        planted_zip_archive(b""),
+        planted_zip_archive(b"\x01\x02 bytes of a file that holds an archive \xff\x00"),
     ];
     every.extend(PackedBy::ALL.map(planted_rar_archive));
     for planted in every {

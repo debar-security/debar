@@ -548,6 +548,11 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn its_end_looked_at_for_a_directory(document: &[u8]) -> u64 {
+    const LAST_BYTES_LOOKED_AT: usize = 1024;
+    u64::try_from(document.len().min(LAST_BYTES_LOOKED_AT)).unwrap()
+}
+
 fn after_a_first_line_that_inflates_to_nothing(second_line: &[u8]) -> Vec<u8> {
     [&[0x78, 0x9c, b'\r'], second_line].concat()
 }
@@ -585,19 +590,16 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
             scanned.report.completion
         );
     }
-    let first_decoding_read_once = 1;
-    let decodings = first_decoding_read_once
-        + built_once
-            .bytes_read_again
-            .div_ceil(u64::try_from(once.len()).unwrap());
     let filters = u64::try_from(RETRIED_FLATE_FILTERS).unwrap();
     let retried_length = u64::try_from(retried.len()).unwrap();
-    let most = decodings * (filters + 1) * retried_length;
+    let most = (filters + 1) * retried_length;
     let least = filters * retried_length;
     let read_again = built_for_each_filter.bytes_read_again;
     assert!(
-        built_once.bytes_read_again == 0 && (least..most).contains(&read_again),
-        "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}, in {decodings} decodings"
+        built_once.bytes_read_again
+            == its_end_looked_at_for_a_directory(&pdf_with_one_stream(&once, 1))
+            && (least..most).contains(&read_again),
+        "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}"
     );
 }
 
@@ -8836,7 +8838,8 @@ fn memory_decoder_bounds_the_input_a_retried_pdf_filter_holds_to_read_again() {
         );
     }
     assert_eq!(
-        held.bytes_read_again, 0,
+        held.bytes_read_again,
+        its_end_looked_at_for_a_directory(&document),
         "{REQUIREMENT}: input held within the setting is read again from where it is held"
     );
     let failed_attempt = u64::try_from(FAILED_ATTEMPT_BYTES).unwrap();
