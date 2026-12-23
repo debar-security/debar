@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
+use std::ops::Range;
+
+use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
 
 use crate::cosine_transform::SIDE;
 use crate::fingerprint_bits::ShrunkenPicture;
@@ -10,6 +13,10 @@ const SHRUNKEN_SIDE: u32 = 32;
 const KERNEL_REACH: f32 = 3.0;
 const BYTES_PER_SUM: u64 = 4;
 const SHRUNKEN_PIXELS: u64 = 1024;
+const ROWS_ADDED_AT_ONCE: usize = 4;
+const COLUMNS_ADDED_AT_ONCE: usize = 512;
+const ROWS_WAITING: u64 = 4;
+const _: () = assert!(ROWS_ADDED_AT_ONCE == 4 && ROWS_WAITING == 4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PictureSize {
@@ -154,6 +161,44 @@ fn weighted_sum(first: u32, weights: &[f32], samples: impl Iterator<Item = f32>)
     total
 }
 
+#[expect(clippy::inline_always)]
+#[inline(always)]
+fn add_weighted_rows(
+    sums: &mut [f32],
+    levels: &[[f32; COLUMNS_ADDED_AT_ONCE]; ROWS_ADDED_AT_ONCE],
+    weights: &[f32],
+    first_weighted: u32,
+    rows: Range<u32>,
+) {
+    let mut every_row = [None; ROWS_ADDED_AT_ONCE];
+    for (slot, row) in every_row.iter_mut().zip(rows) {
+        *slot = row
+            .checked_sub(first_weighted)
+            .and_then(|place| weights.get(usize::try_from(place).ok()?))
+            .copied();
+    }
+    let [first, second, third, fourth] = levels;
+    if let [Some(one), Some(two), Some(three), Some(four)] = every_row {
+        for ((((sum, first), second), third), fourth) in sums
+            .iter_mut()
+            .zip(first)
+            .zip(second)
+            .zip(third)
+            .zip(fourth)
+        {
+            *sum = *sum + first * one + second * two + third * three + fourth * four;
+        }
+        return;
+    }
+    for (levels, weight) in levels.iter().zip(every_row) {
+        if let Some(weight) = weight {
+            for (sum, level) in sums.iter_mut().zip(levels) {
+                *sum += level * weight;
+            }
+        }
+    }
+}
+
 pub(crate) struct ShrinkingPlan {
     size: PictureSize,
     path: Path,
@@ -207,6 +252,7 @@ impl ShrinkingPlan {
                 let (rows, weights) = most_open_at_once(&self.downward_spans);
                 rows.saturating_mul(width)
                     .saturating_mul(BYTES_PER_SUM)
+                    .saturating_add(ROWS_WAITING.saturating_mul(width))
                     .saturating_add(weights.saturating_mul(BYTES_PER_SUM))
                     .saturating_add(across_weights)
             }
@@ -266,6 +312,7 @@ impl ShrinkingPlan {
             plan: self,
             across_weights,
             next_row: 0,
+            waiting: Vec::new(),
             open: VecDeque::new(),
             next_output: 0,
             held,
@@ -283,6 +330,7 @@ pub(crate) struct Shrinking {
     plan: ShrinkingPlan,
     across_weights: [Vec<f32>; SIDE],
     next_row: u32,
+    waiting: Vec<u8>,
     open: VecDeque<OpenRow>,
     next_output: usize,
     held: Vec<u8>,
@@ -306,15 +354,35 @@ impl Shrinking {
                 }
             }
             Path::Held => self.held.extend_from_slice(grey),
-            Path::Streamed => self.add_streamed_row(row, grey),
+            Path::Streamed => self.add_streamed_row(grey),
         }
     }
 
-    fn add_streamed_row(&mut self, row: u32, grey: &[u8]) {
-        let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
+    fn width(&self) -> usize {
+        usize::try_from(self.plan.size.width).unwrap_or(usize::MAX)
+    }
+
+    fn add_streamed_row(&mut self, grey: &[u8]) {
+        let width = self.width();
+        if self.waiting.capacity() == 0 {
+            self.waiting
+                .reserve_exact(width.saturating_mul(ROWS_ADDED_AT_ONCE));
+        }
+        self.waiting.extend(grey.iter().take(width));
+        if self.waiting.len() >= width.saturating_mul(ROWS_ADDED_AT_ONCE) {
+            with_the_widest_vectors(RowsWaiting(self));
+        }
+    }
+
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
+    fn add_the_rows_waiting(&mut self) {
+        let width = self.width();
+        let count = u32::try_from(self.waiting.len().checked_div(width).unwrap_or(0)).unwrap_or(0);
+        let rows = self.next_row.saturating_sub(count)..self.next_row;
         let opened = self.next_output.saturating_add(self.open.len());
         for span in self.plan.downward_spans.iter().skip(opened) {
-            if span.first > row {
+            if span.first >= rows.end {
                 break;
             }
             self.open.push_back(OpenRow {
@@ -322,25 +390,36 @@ impl Shrinking {
                 sums: vec![0.0; width],
             });
         }
-        for (span, open) in self
-            .plan
-            .downward_spans
-            .iter()
-            .skip(self.next_output)
-            .zip(self.open.iter_mut())
-        {
-            let Some(weight) = open
-                .weights
-                .get(usize::try_from(row.saturating_sub(span.first)).unwrap_or(usize::MAX))
-            else {
-                continue;
-            };
-            for (sum, value) in open.sums.iter_mut().zip(grey) {
-                *sum += f32::from(*value) * weight;
+        let mut levels = [[0.0_f32; COLUMNS_ADDED_AT_ONCE]; ROWS_ADDED_AT_ONCE];
+        for start in (0..width).step_by(COLUMNS_ADDED_AT_ONCE) {
+            let end = start.saturating_add(COLUMNS_ADDED_AT_ONCE).min(width);
+            for (levels, row) in levels.iter_mut().zip(self.waiting.chunks_exact(width)) {
+                for (level, grey) in levels
+                    .iter_mut()
+                    .zip(row.get(start..end).unwrap_or_default())
+                {
+                    *level = f32::from(*grey);
+                }
+            }
+            for (span, open) in self
+                .plan
+                .downward_spans
+                .iter()
+                .skip(self.next_output)
+                .zip(self.open.iter_mut())
+            {
+                add_weighted_rows(
+                    open.sums.get_mut(start..end).unwrap_or_default(),
+                    &levels,
+                    &open.weights,
+                    span.first,
+                    rows.clone(),
+                );
             }
         }
+        self.waiting.clear();
         while let Some(span) = self.plan.downward_spans.get(self.next_output) {
-            if span.end > row.saturating_add(1) {
+            if span.end > rows.end {
                 break;
             }
             let Some(finished) = self.open.pop_front() else {
@@ -365,6 +444,9 @@ impl Shrinking {
     }
 
     pub(crate) fn finish(mut self) -> ShrunkenPicture {
+        if !self.waiting.is_empty() {
+            with_the_widest_vectors(RowsWaiting(&mut self));
+        }
         if self.plan.path == Path::Held {
             let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
             let held = std::mem::take(&mut self.held);
@@ -383,6 +465,18 @@ impl Shrinking {
             }
         }
         self.shrunken
+    }
+}
+
+struct RowsWaiting<'shrinking>(&'shrinking mut Shrinking);
+
+impl VectorWork for RowsWaiting<'_> {
+    type Outcome = ();
+
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
+    fn done(self) {
+        self.0.add_the_rows_waiting();
     }
 }
 

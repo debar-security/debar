@@ -65,7 +65,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture
 
 - A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
-- A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size is not, since its whole picture and every component's coefficients are held.
+- A progressive JPEG of the same size is not, since every component's coefficients are held, nor is a baseline one whose components arrive in separate scans, since its whole picture is held beside them.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
 

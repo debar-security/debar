@@ -8,9 +8,9 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::jpeg_baseline_rows::BaselineFrame;
+use crate::jpeg_frames::JpegFrame;
 use crate::jpeg_segments::{Corrupt, DecoderState, MarksCounted};
-use crate::pixel_colours::{PixelLayout, grey_in_place, grey_row};
+use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
 
@@ -74,7 +74,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     }
 
     let frame = first_scan
-        .and_then(|(state, entropy_start)| BaselineFrame::of(state, entropy_start))
+        .and_then(|(state, entropy_start)| JpegFrame::of(state, entropy_start))
         .filter(|frame| header.is_read_alike_by(frame));
     if let Some(frame) = frame {
         return fingerprint_by_mcu_rows(&object, &marks, &header, frame, memory, held_object, pay);
@@ -108,17 +108,15 @@ fn fingerprint_by_mcu_rows<E>(
     object: &[u8],
     marks: &MarksCounted,
     header: &Header,
-    frame: BaselineFrame,
+    frame: JpegFrame,
     memory: Option<u64>,
     held_object: u64,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
     let size = header.frame.size;
     let plan = ShrinkingPlan::new(size, true);
-    let grey_row_bytes = u64::from(size.width);
     let need = frame
         .held_bytes()
-        .saturating_add(grey_row_bytes)
         .saturating_add(held_object)
         .saturating_add(plan.working_bytes())
         .saturating_add(DECODER_FIXED_BYTES);
@@ -128,14 +126,13 @@ fn fingerprint_by_mcu_rows<E>(
         header.work(marks, object_length_of(object), &plan),
     )?;
 
-    let layout = frame.output();
-    let mut grey = vec![0_u8; usize_of(grey_row_bytes)];
+    if frame.is_progressive() {
+        paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+    }
+
     let mut shrinking = plan.start();
     frame
-        .decode(object, |row| {
-            grey_row(layout, row, &mut grey);
-            shrinking.take_row(&grey);
-        })
+        .decode(object, |grey| shrinking.take_row(grey))
         .map_err(|Corrupt| refusal_of_a_damaged_picture(object))?;
     Ok(fingerprint_of(&shrinking.finish()))
 }
@@ -254,7 +251,7 @@ impl Header {
         })
     }
 
-    fn is_read_alike_by(&self, frame: &BaselineFrame) -> bool {
+    fn is_read_alike_by(&self, frame: &JpegFrame) -> bool {
         frame.output() == self.layout && frame.size() == self.frame.size
     }
 

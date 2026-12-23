@@ -1,4 +1,6 @@
-use crate::jpeg_entropy::{BLOCK_SAMPLES, Block};
+use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
+
+use crate::jpeg_entropy::{BLOCK_SAMPLES, Block, CoefficientsRead};
 
 pub(crate) const BLOCK_SIDE: usize = 8;
 
@@ -15,26 +17,71 @@ const LARGEST_SAMPLE: i32 = 255;
 
 pub(crate) type SampleBlock = [u8; BLOCK_SAMPLES];
 
-pub(crate) fn samples_of(coefficients: &Block, coefficients_decoded: usize) -> SampleBlock {
-    let only_dc = coefficients_decoded <= MOST_DC_ONLY_COEFFICIENTS_DECODED
-        || (coefficients_decoded > MOST_COEFFICIENTS_IN_THE_TOP_LEFT_QUARTER
-            && coefficients
-                .iter()
-                .skip(1)
-                .all(|coefficient| *coefficient == 0));
+pub(crate) enum Samples {
+    Flat(u8),
+    Varied(SampleBlock),
+}
+
+pub(crate) fn samples_of(coefficients: &Block, read: CoefficientsRead) -> Samples {
+    let only_dc = read.up_to <= MOST_DC_ONLY_COEFFICIENTS_DECODED
+        || (read.up_to > MOST_COEFFICIENTS_IN_THE_TOP_LEFT_QUARTER
+            && read.all_but_the_first_are_zero());
     if only_dc {
-        let level = coefficients[0]
-            .wrapping_add(DC_ONLY_ROUNDING)
-            .wrapping_shr(DC_ONLY_SHIFT);
-        return [clamped(level); BLOCK_SAMPLES];
+        return flat_samples_of(coefficients[0]);
     }
+    varied_samples_of(
+        coefficients,
+        read.lie_in_the_first_four_rows(),
+        read.lie_in_the_first_four_columns(),
+    )
+}
+
+pub(crate) fn varied_samples_of(
+    coefficients: &Block,
+    in_the_first_four_rows: bool,
+    in_the_first_four_columns: bool,
+) -> Samples {
+    Samples::Varied(match (in_the_first_four_rows, in_the_first_four_columns) {
+        (true, true) => with_the_widest_vectors(Transform::<4, 4>(coefficients)),
+        (true, false) => with_the_widest_vectors(Transform::<4, 8>(coefficients)),
+        (false, true) => with_the_widest_vectors(Transform::<8, 4>(coefficients)),
+        (false, false) => with_the_widest_vectors(Transform::<8, 8>(coefficients)),
+    })
+}
+
+struct Transform<'block, const ROWS: usize, const COLUMNS: usize>(&'block Block);
+
+impl<const ROWS: usize, const COLUMNS: usize> VectorWork for Transform<'_, ROWS, COLUMNS> {
+    type Outcome = SampleBlock;
+
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
+    fn done(self) -> SampleBlock {
+        transformed::<ROWS, COLUMNS>(self.0)
+    }
+}
+
+pub(crate) fn flat_samples_of(first_coefficient: i32) -> Samples {
+    let level = first_coefficient
+        .wrapping_add(DC_ONLY_ROUNDING)
+        .wrapping_shr(DC_ONLY_SHIFT);
+    Samples::Flat(clamped(level))
+}
+
+#[expect(clippy::inline_always)]
+#[inline(always)]
+fn transformed<const ROWS: usize, const COLUMNS: usize>(coefficients: &Block) -> SampleBlock {
     let mut columns_done = [0_i32; BLOCK_SAMPLES];
-    for column in 0..BLOCK_SIDE {
+    for column in 0..COLUMNS {
         let read = |row: usize| {
-            sample(
-                coefficients,
-                row.wrapping_mul(BLOCK_SIDE).wrapping_add(column),
-            )
+            if row < ROWS {
+                sample(
+                    coefficients,
+                    row.wrapping_mul(BLOCK_SIDE).wrapping_add(column),
+                )
+            } else {
+                0
+            }
         };
         let outputs = one_dimension(
             [
@@ -65,7 +112,13 @@ pub(crate) fn samples_of(coefficients: &Block, coefficients_decoded: usize) -> S
         .iter()
         .zip(samples.as_chunks_mut::<BLOCK_SIDE>().0.iter_mut())
     {
-        let read = |index: usize| inputs.get(index).copied().unwrap_or(0);
+        let read = |index: usize| {
+            if index < COLUMNS {
+                inputs.get(index).copied().unwrap_or(0)
+            } else {
+                0
+            }
+        };
         let levels = one_dimension(
             [
                 read(0),
@@ -91,6 +144,8 @@ fn sample(coefficients: &Block, index: usize) -> i32 {
     coefficients.get(index).copied().unwrap_or(0)
 }
 
+#[expect(clippy::inline_always)]
+#[inline(always)]
 fn one_dimension(inputs: [i32; BLOCK_SIDE], rounding: i32, shift: u32) -> [i32; BLOCK_SIDE] {
     let [i0, i1, i2, i3, i4, i5, i6, i7] = inputs;
     let rotated = i2.wrapping_add(i6).wrapping_mul(2217);
@@ -131,4 +186,50 @@ fn one_dimension(inputs: [i32; BLOCK_SIDE], rounding: i32, shift: u32) -> [i32; 
 
 fn clamped(level: i32) -> u8 {
     u8::try_from(level.clamp(0, LARGEST_SAMPLE)).unwrap_or(u8::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Samples, samples_of, transformed};
+    use crate::jpeg_entropy::{BLOCK_SAMPLES, Block, CoefficientsRead};
+
+    #[test]
+    fn a_block_is_transformed_the_same_whichever_of_its_coefficients_are_known_to_be_zero() {
+        let mut state = 0x5eed_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        for place in 0..BLOCK_SAMPLES {
+            for others in 0..40 {
+                let mut block: Block = [0; BLOCK_SAMPLES];
+                for index in [Some(0), Some(place)]
+                    .into_iter()
+                    .chain((0..others).map(|_| None))
+                {
+                    let index =
+                        index.unwrap_or_else(|| usize::try_from(next()).unwrap_or(0) & place);
+                    if let Some(slot) = block.get_mut(index) {
+                        *slot = i32::try_from(next() % 4_001)
+                            .unwrap_or(0)
+                            .wrapping_sub(2_000);
+                    }
+                }
+                let whole = transformed::<8, 8>(&block);
+                let mut read = CoefficientsRead::ONLY_THE_FIRST;
+                read.up_to = BLOCK_SAMPLES;
+                for (index, value) in block.iter().enumerate().skip(1) {
+                    if *value != 0 {
+                        read.add(index, *value);
+                    }
+                }
+                match samples_of(&block, read) {
+                    Samples::Flat(level) => assert_eq!([level; BLOCK_SAMPLES], whole, "{block:?}"),
+                    Samples::Varied(samples) => assert_eq!(samples, whole, "{block:?}"),
+                }
+            }
+        }
+    }
 }

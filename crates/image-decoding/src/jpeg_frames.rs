@@ -1,30 +1,35 @@
-use crate::jpeg_entropy::{BLOCK_SAMPLES, BitReader, Block, BlockTables};
+use std::ops::Range;
+
+use crate::jpeg_entropy::{BLOCK_SAMPLES, BitReader, Block, BlockTables, CoefficientsRead};
 use crate::jpeg_inverse_transform::{BLOCK_SIDE, samples_of};
 use crate::jpeg_segments::{
     ByteCursor, Corrupt, DecoderState, InputColours, MOST_COMPONENTS, Marker,
 };
-use crate::pixel_colours::PixelLayout;
+use crate::luma_as_grey::{
+    ColourOffsets, Extremes, grey_of_coloured_luma, luma_is_the_grey_within,
+};
+use crate::pixel_colours::{PixelLayout, grey_row};
 use crate::shrinking::PictureSize;
+
+mod progressive_scans;
+mod sample_plane;
+
+use progressive_scans::KeptBlocks;
+use sample_plane::SamplePlane;
 
 const MARK: u8 = 0xff;
 const STUFFING: u8 = 0x00;
 const DAMAGED_ROW_LEVEL: u8 = 128;
 const UNWRITTEN_ROW_LEVEL: u8 = 0;
-const LUMA_WEIGHT: i32 = 16384;
-const RED_FROM_CR: i32 = 22970;
-const BLUE_FROM_CB: i32 = 29032;
-const GREEN_FROM_CR: i32 = -11700;
-const GREEN_FROM_CB: i32 = -5638;
-const COLOUR_PRECISION: u32 = 14;
-const COLOUR_ROUNDING: i32 = (1 << (COLOUR_PRECISION - 1)) - 1;
-const CHROMA_CENTRE: i32 = 128;
 const LARGEST_LEVEL: i32 = 255;
-const NEAR_WEIGHT: i16 = 3;
-const BLEND_ROUNDING: i16 = 2;
+const NEAR_WEIGHT: u16 = 3;
+const BLEND_ROUNDING: u16 = 2;
 const BLEND_SHIFT: u32 = 2;
 const BLINN_ROUNDING: i32 = 128;
 const BLINN_SHIFT: u32 = 8;
 const RGB_BYTES: usize = 3;
+const CHROMA_AND_LUMA: usize = 3;
+const UNIT_COLUMN_BYTES: usize = 2 * size_of::<Extremes>() + 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Upsampling {
@@ -45,11 +50,11 @@ impl Upsampling {
         }
     }
 
-    const fn is_vertical(self) -> bool {
+    fn is_vertical(self) -> bool {
         matches!(self, Self::Vertical | Self::Both)
     }
 
-    const fn is_horizontal(self) -> bool {
+    fn is_horizontal(self) -> bool {
         matches!(self, Self::Horizontal | Self::Both)
     }
 }
@@ -63,7 +68,7 @@ struct ComponentLayout {
     quantisation: [i32; BLOCK_SAMPLES],
 }
 
-pub(crate) struct BaselineFrame {
+pub(crate) struct JpegFrame {
     state: DecoderState,
     entropy_start: usize,
     width: usize,
@@ -83,15 +88,16 @@ enum RowEnd {
     Terminate,
 }
 
-impl BaselineFrame {
+impl JpegFrame {
     pub(crate) fn of(mut state: DecoderState, entropy_start: usize) -> Option<Self> {
         let count = state.components.len();
-        if state.motion_jpeg || !state.every_component_is_in_the_first_scan() {
+        if state.motion_jpeg || !(state.progressive || state.every_component_is_in_the_first_scan())
+        {
             return None;
         }
         state.colours = resolved_colours(state.colours, count)?;
         let output = output_of(count, state.colours)?;
-        if !tables_present(&state) {
+        if !state.progressive && !tables_present(&state) {
             return None;
         }
         let width = usize::from(state.width);
@@ -137,6 +143,33 @@ impl BaselineFrame {
         self.output
     }
 
+    pub(crate) const fn is_progressive(&self) -> bool {
+        self.state.progressive
+    }
+
+    fn blocks_kept(&self, component: &ComponentLayout) -> usize {
+        if self.state.progressive {
+            (component.stride / BLOCK_SIDE)
+                .saturating_mul(component.blocks_down)
+                .saturating_mul(self.mcu_rows)
+        } else {
+            0
+        }
+    }
+
+    fn luma_may_be_the_grey(&self) -> bool {
+        self.state.colours == InputColours::YCbCr
+            && self.components.len() >= 3
+            && self
+                .components
+                .first()
+                .is_some_and(|luma| luma.upsampling == Upsampling::None)
+    }
+
+    fn unit_width(&self) -> usize {
+        self.padded_width.checked_div(self.mcu_columns).unwrap_or(0)
+    }
+
     pub(crate) fn size(&self) -> PictureSize {
         PictureSize {
             width: u32::from(self.state.width),
@@ -148,7 +181,7 @@ impl BaselineFrame {
         let planes: usize = self
             .components
             .iter()
-            .map(|component| component.stride.saturating_mul(component.rows))
+            .map(|component| SamplePlane::held_bytes(component.stride, component.rows))
             .fold(0, usize::saturating_add);
         let carried: usize = self
             .components
@@ -172,19 +205,40 @@ impl BaselineFrame {
             .padded_width
             .saturating_mul(self.components.len())
             .saturating_add(widest_stride);
-        let output_row = self.width.saturating_mul(self.output.bytes_per_pixel());
+        let output_row = self
+            .width
+            .saturating_mul(self.output.bytes_per_pixel().saturating_add(1));
+        let unit_columns = self
+            .mcu_columns
+            .saturating_mul(self.components.len())
+            .saturating_mul(UNIT_COLUMN_BYTES);
+        let coefficients = self
+            .components
+            .iter()
+            .map(|component| {
+                self.blocks_kept(component)
+                    .saturating_mul(KeptBlocks::BYTES_OF_A_BLOCK)
+            })
+            .fold(0, usize::saturating_add);
         u64::try_from(
             planes
                 .saturating_add(carried)
                 .saturating_add(row_scratch)
-                .saturating_add(output_row),
+                .saturating_add(output_row)
+                .saturating_add(unit_columns)
+                .saturating_add(coefficients),
         )
         .unwrap_or(u64::MAX)
     }
 
     pub(crate) fn decode(self, object: &[u8], emit: impl FnMut(&[u8])) -> Result<(), Corrupt> {
+        let progressive = self.state.progressive;
         let mut decoding = Decoding::start(self, object, emit);
-        decoding.every_mcu_row()
+        if progressive {
+            decoding.every_progressive_scan()
+        } else {
+            decoding.every_mcu_row()
+        }
     }
 }
 
@@ -209,25 +263,28 @@ struct Carried {
 }
 
 struct Decoding<'object, Emit: FnMut(&[u8])> {
-    frame: BaselineFrame,
+    frame: JpegFrame,
     cursor: ByteCursor<'object>,
     reader: BitReader,
     dc_predictions: [i32; MOST_COMPONENTS],
-    planes: Vec<Vec<u8>>,
+    planes: Vec<SamplePlane>,
+    kept: Vec<KeptBlocks>,
     carried: Vec<Carried>,
     component_rows: Vec<Vec<u8>>,
     vertical_row: Vec<u8>,
-    output_row: Vec<u8>,
+    colour_row: Vec<u8>,
+    grey_row: Vec<u8>,
+    colour_matters: ColourMatters,
     rows_emitted: usize,
     emit: Emit,
 }
 
 impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
-    fn start(frame: BaselineFrame, object: &'object [u8], emit: Emit) -> Self {
+    fn start(frame: JpegFrame, object: &'object [u8], emit: Emit) -> Self {
         let planes = frame
             .components
             .iter()
-            .map(|component| vec![0_u8; component.stride.saturating_mul(component.rows)])
+            .map(|component| SamplePlane::dark(component.stride, component.rows))
             .collect();
         let carried = frame
             .components
@@ -259,6 +316,11 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             reader: BitReader::new(),
             dc_predictions: [0; MOST_COMPONENTS],
             planes,
+            kept: frame
+                .components
+                .iter()
+                .map(|component| KeptBlocks::all_zero(frame.blocks_kept(component)))
+                .collect(),
             carried,
             component_rows: frame
                 .components
@@ -266,7 +328,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 .map(|_| vec![0; frame.padded_width])
                 .collect(),
             vertical_row: vec![0; widest_stride],
-            output_row: vec![0; frame.width.saturating_mul(frame.output.bytes_per_pixel())],
+            colour_row: vec![0; frame.width.saturating_mul(frame.output.bytes_per_pixel())],
+            grey_row: vec![0; frame.width],
+            colour_matters: ColourMatters::everywhere_in(&frame),
             rows_emitted: 0,
             emit,
             frame,
@@ -281,7 +345,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 return Ok(());
             }
             let end = self.decode_mcu_row()?;
-            self.emit_mcu_row(mcu_row, mcu_row == last)?;
+            self.emit_the_unit_row(mcu_row, mcu_row == last)?;
             match end {
                 RowEnd::Continue => {}
                 RowEnd::AnotherScan => {
@@ -339,14 +403,18 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 self.restart_where_due()?;
                 continue;
             }
-            if self.reader.marker.is_some() && self.reader.bits_left() == 0 {
+            if self.reader.marker.is_some() && self.reader.has_used_every_bit() {
                 break;
             }
         }
         self.marker_after_the_row()
     }
 
-    fn decode_block(&mut self, position: usize, block: &mut Block) -> Result<usize, Corrupt> {
+    fn decode_block(
+        &mut self,
+        position: usize,
+        block: &mut Block,
+    ) -> Result<CoefficientsRead, Corrupt> {
         let state = &self.frame.state;
         let component = state.components.get(position).ok_or(Corrupt)?;
         let layout = self.frame.components.get(position).ok_or(Corrupt)?;
@@ -375,7 +443,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         block_row: usize,
         block_column: usize,
         block: &Block,
-        decoded: usize,
+        read: CoefficientsRead,
     ) {
         let (Some(layout), Some(plane)) = (
             self.frame.components.get(position),
@@ -383,25 +451,14 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         ) else {
             return;
         };
-        let samples = samples_of(block, decoded);
         let column = mcu_column
             .saturating_mul(layout.blocks_across)
-            .saturating_add(block_column)
-            .saturating_mul(BLOCK_SIDE);
-        let first_row = block_row.saturating_mul(BLOCK_SIDE);
-        for (row, block_samples) in samples.as_chunks::<BLOCK_SIDE>().0.iter().enumerate() {
-            let start = first_row
-                .saturating_add(row)
-                .saturating_mul(layout.stride)
-                .saturating_add(column);
-            if let Some(slot) = plane.get_mut(start..start.saturating_add(BLOCK_SIDE)) {
-                slot.copy_from_slice(block_samples);
-            }
-        }
+            .saturating_add(block_column);
+        plane.place(block_row, column, &samples_of(block, read));
     }
 
     fn restart_where_due(&mut self) -> Result<(), Corrupt> {
-        self.reader.refill(&mut self.cursor)?;
+        self.reader.refill_at_a_restart(&mut self.cursor)?;
         if self.frame.state.restart_interval != 0
             && self.reader.marker.is_none()
             && !self.reader.seen_the_end_of_image
@@ -451,7 +508,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         }
     }
 
-    fn emit_mcu_row(&mut self, mcu_row: usize, last: bool) -> Result<(), Corrupt> {
+    fn emit_the_unit_row(&mut self, mcu_row: usize, last: bool) -> Result<(), Corrupt> {
+        self.colour_matters
+            .judge(&self.frame, &self.planes, mcu_row == 0);
         let rows_of_a_unit = self.frame.largest_vertical.saturating_mul(BLOCK_SIDE);
         if !self.frame.vertically_sampled {
             for row in 0..rows_of_a_unit {
@@ -469,6 +528,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             self.emit_row(RowSource::Current { row, mcu_row })?;
         }
         self.carry_the_last_rows();
+        self.colour_matters.carry();
         Ok(())
     }
 
@@ -481,24 +541,21 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             .zip(&mut self.carried)
         {
             if layout.upsampling.is_vertical() {
-                copy_row(
-                    plane,
-                    layout.stride,
-                    layout.rows.saturating_sub(1),
+                copy_into(
+                    plane.row(layout.rows.saturating_sub(1)),
                     &mut carried.last_rows,
                 );
-                copy_row(
-                    plane,
-                    layout.stride,
-                    layout.rows.saturating_sub(2),
+                copy_into(
+                    plane.row(layout.rows.saturating_sub(2)),
                     &mut carried.second_last_row,
                 );
             } else {
-                let length = carried.last_rows.len();
-                let start = plane.len().saturating_sub(length);
-                if let Some(rows) = plane.get(start..) {
-                    carried.last_rows.copy_from_slice(rows);
-                }
+                let rows = carried
+                    .last_rows
+                    .len()
+                    .checked_div(layout.stride)
+                    .unwrap_or(0);
+                copy_into(plane.last_rows(rows), &mut carried.last_rows);
             }
         }
     }
@@ -507,24 +564,79 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         if self.rows_emitted >= self.frame.height {
             return Ok(());
         }
-        for position in 0..self.frame.components.len() {
-            self.fill_component_row(position, source);
+        if self.frame.luma_may_be_the_grey() {
+            self.take_luma_as_the_grey(source);
+            let unit_width = self.frame.unit_width();
+            let mut column = 0;
+            while let Some(run) = self.colour_matters.next_run(source, column) {
+                column = run.end;
+                self.make_grey_of_the_colours(
+                    source,
+                    run.start.saturating_mul(unit_width)..run.end.saturating_mul(unit_width),
+                )?;
+            }
+        } else {
+            self.make_grey_of_the_colours(source, 0..self.frame.padded_width)?;
         }
-        let written = convert_colours(
-            self.frame.state.colours,
-            &self.component_rows,
-            self.frame.width,
-            &mut self.output_row,
-        )?;
-        if !written {
-            self.output_row.fill(UNWRITTEN_ROW_LEVEL);
-        }
-        (self.emit)(&self.output_row);
+        (self.emit)(&self.grey_row);
         self.rows_emitted = self.rows_emitted.saturating_add(1);
         Ok(())
     }
 
-    fn fill_component_row(&mut self, position: usize, source: RowSource) {
+    fn take_luma_as_the_grey(&mut self, source: RowSource) {
+        if let (Some(layout), Some(plane), Some(carried)) = (
+            self.frame.components.first(),
+            self.planes.first(),
+            self.carried.first(),
+        ) {
+            let luma = match source {
+                RowSource::Carried { row } => row_of(&carried.last_rows, layout.stride, row),
+                RowSource::Current { row, .. } => plane.row(row),
+            };
+            copy_into(luma, &mut self.grey_row);
+        }
+    }
+
+    fn make_grey_of_the_colours(
+        &mut self,
+        source: RowSource,
+        columns: Range<usize>,
+    ) -> Result<(), Corrupt> {
+        for position in 0..self.frame.components.len() {
+            self.fill_component_row(position, source, columns.clone());
+        }
+        let columns = columns.start..columns.end.min(self.frame.width);
+        let grey = self.grey_row.get_mut(columns.clone()).ok_or(Corrupt)?;
+        if self.frame.state.colours == InputColours::YCbCr
+            && let [luma, blue, red, ..] = self.component_rows.as_slice()
+        {
+            grey_of_coloured_luma(
+                luma.get(columns.clone()).ok_or(Corrupt)?,
+                blue.get(columns.clone()).ok_or(Corrupt)?,
+                red.get(columns).ok_or(Corrupt)?,
+                grey,
+            );
+            return Ok(());
+        }
+        let pixel_bytes = self.frame.output.bytes_per_pixel();
+        let bytes =
+            columns.start.saturating_mul(pixel_bytes)..columns.end.saturating_mul(pixel_bytes);
+        let colours = self.colour_row.get_mut(bytes).ok_or(Corrupt)?;
+        let written = convert_colours(
+            self.frame.state.colours,
+            &self.component_rows,
+            columns,
+            colours,
+        )?;
+        if written {
+            grey_row(self.frame.output, colours, grey);
+        } else {
+            grey.fill(UNWRITTEN_ROW_LEVEL);
+        }
+        Ok(())
+    }
+
+    fn fill_component_row(&mut self, position: usize, source: RowSource, columns: Range<usize>) {
         let (Some(layout), Some(plane), Some(carried), Some(target)) = (
             self.frame.components.get(position),
             self.planes.get(position),
@@ -534,65 +646,40 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             return;
         };
         let stride = layout.stride;
-        if !layout.upsampling.is_vertical() {
-            let samples = match source {
+        let samples = if layout.upsampling.is_horizontal() {
+            columns.start / 2..columns.end.div_ceil(2)
+        } else {
+            columns.clone()
+        };
+        let read = samples.start.saturating_sub(1)..samples.end.saturating_add(1).min(stride);
+        let row = if layout.upsampling.is_vertical() {
+            let (centre, neighbour) = rows_blended(layout, plane, carried, source);
+            blend_down(
+                centre.get(read.clone()).unwrap_or_default(),
+                neighbour.get(read.clone()).unwrap_or_default(),
+                self.vertical_row.get_mut(read).unwrap_or_default(),
+            );
+            self.vertical_row.get(..stride).unwrap_or_default()
+        } else {
+            match source {
                 RowSource::Carried { row } => row_of(&carried.last_rows, stride, row),
-                RowSource::Current { row, .. } => row_of(plane, stride, row),
-            };
-            if layout.upsampling.is_horizontal() {
-                upsample_across(samples, target);
-            } else {
-                copy_into(samples, target);
-            }
-            return;
-        }
-        let (centre, neighbour) = match source {
-            RowSource::Carried { row } => {
-                let neighbour = if row == 0 {
-                    &carried.second_last_row[..]
-                } else {
-                    row_of(plane, stride, 0)
-                };
-                (&carried.last_rows[..], neighbour)
-            }
-            RowSource::Current { row, mcu_row } => {
-                let sample_row = row / 2;
-                let upper = row % 2 == 0;
-                let neighbour = if upper {
-                    match (sample_row, mcu_row) {
-                        (0, 0) => row_of(plane, stride, 0),
-                        (0, _) => &carried.last_rows[..],
-                        _ => row_of(plane, stride, sample_row.saturating_sub(1)),
-                    }
-                } else if sample_row.saturating_add(1) >= layout.rows {
-                    row_of(plane, stride, sample_row)
-                } else {
-                    row_of(plane, stride, sample_row.saturating_add(1))
-                };
-                (row_of(plane, stride, sample_row), neighbour)
+                RowSource::Current { row, .. } => plane.row(row),
             }
         };
-        let blended = &mut self.vertical_row;
-        for ((slot, near), far) in blended.iter_mut().zip(centre).zip(neighbour) {
-            let level = NEAR_WEIGHT
-                .wrapping_mul(i16::from(*near))
-                .wrapping_add(BLEND_ROUNDING)
-                .wrapping_add(i16::from(*far))
-                .wrapping_shr(BLEND_SHIFT);
-            *slot = u8::try_from(level).unwrap_or(u8::MAX);
-        }
-        let blended = blended.get(..stride).unwrap_or_default();
         if layout.upsampling.is_horizontal() {
-            upsample_across(blended, target);
+            upsample_across(row, samples, target);
         } else {
-            copy_into(blended, target);
+            copy_into(
+                row.get(columns.clone()).unwrap_or_default(),
+                target.get_mut(columns).unwrap_or_default(),
+            );
         }
     }
 
     fn fill_the_rest(&mut self, level: u8) {
-        self.output_row.fill(level);
+        self.grey_row.fill(level);
         while self.rows_emitted < self.frame.height {
-            (self.emit)(&self.output_row);
+            (self.emit)(&self.grey_row);
             self.rows_emitted = self.rows_emitted.saturating_add(1);
         }
     }
@@ -604,18 +691,10 @@ enum RowSource {
     Current { row: usize, mcu_row: usize },
 }
 
-fn row_of(plane: &[u8], stride: usize, row: usize) -> &[u8] {
+fn row_of(rows: &[u8], stride: usize, row: usize) -> &[u8] {
     let start = row.saturating_mul(stride);
-    plane
-        .get(start..start.saturating_add(stride))
+    rows.get(start..start.saturating_add(stride))
         .unwrap_or_default()
-}
-
-fn copy_row(plane: &[u8], stride: usize, row: usize, into: &mut [u8]) {
-    let samples = row_of(plane, stride, row);
-    if samples.len() == into.len() {
-        into.copy_from_slice(samples);
-    }
 }
 
 fn copy_into(samples: &[u8], target: &mut [u8]) {
@@ -624,48 +703,223 @@ fn copy_into(samples: &[u8], target: &mut [u8]) {
     }
 }
 
-fn upsample_across(samples: &[u8], target: &mut [u8]) {
-    let blend = |near: u8, far: u8| {
-        let level = NEAR_WEIGHT
-            .wrapping_mul(i16::from(near))
-            .wrapping_add(i16::from(far))
-            .wrapping_add(BLEND_ROUNDING)
-            .wrapping_shr(BLEND_SHIFT);
-        u8::try_from(level).unwrap_or(u8::MAX)
-    };
-    let last = samples.len().saturating_sub(1);
-    for (index, pair) in target.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-        let near = samples.get(index).copied().unwrap_or(0);
-        let left = samples.get(index.saturating_sub(1)).copied().unwrap_or(0);
-        let right = samples.get(index.saturating_add(1)).copied().unwrap_or(0);
-        let [even, odd] = pair;
-        *even = if index == 0 { near } else { blend(near, left) };
-        *odd = if index == last {
-            near
-        } else {
-            blend(near, right)
-        };
+fn rows_blended<'rows>(
+    layout: &ComponentLayout,
+    plane: &'rows SamplePlane,
+    carried: &'rows Carried,
+    source: RowSource,
+) -> (&'rows [u8], &'rows [u8]) {
+    match source {
+        RowSource::Carried { row } => {
+            let neighbour = if row == 0 {
+                &carried.second_last_row[..]
+            } else {
+                plane.row(0)
+            };
+            (&carried.last_rows[..], neighbour)
+        }
+        RowSource::Current { row, mcu_row } => {
+            let sample_row = row / 2;
+            let upper = row % 2 == 0;
+            let neighbour = if upper {
+                match (sample_row, mcu_row) {
+                    (0, 0) => plane.row(0),
+                    (0, _) => &carried.last_rows[..],
+                    _ => plane.row(sample_row.saturating_sub(1)),
+                }
+            } else if sample_row.saturating_add(1) >= layout.rows {
+                plane.row(sample_row)
+            } else {
+                plane.row(sample_row.saturating_add(1))
+            };
+            (plane.row(sample_row), neighbour)
+        }
     }
+}
+
+#[inline]
+fn blend(near: u8, far: u8) -> u8 {
+    let level = NEAR_WEIGHT
+        .wrapping_mul(u16::from(near))
+        .wrapping_add(u16::from(far))
+        .wrapping_add(BLEND_ROUNDING)
+        .wrapping_shr(BLEND_SHIFT);
+    u8::try_from(level).unwrap_or(u8::MAX)
+}
+
+fn blend_down(centre: &[u8], neighbour: &[u8], blended: &mut [u8]) {
+    for ((slot, near), far) in blended.iter_mut().zip(centre).zip(neighbour) {
+        *slot = blend(*near, *far);
+    }
+}
+
+fn upsample_across(row: &[u8], samples: Range<usize>, target: &mut [u8]) {
+    let last = row.len().saturating_sub(1);
+    let inner = samples.start.max(1)..samples.end.min(last);
+    let pairs = target.as_chunks_mut::<2>().0;
+    for index in [samples.start, samples.end.saturating_sub(1)] {
+        if inner.contains(&index) {
+            continue;
+        }
+        let near = row.get(index).copied().unwrap_or(0);
+        let beside = |index: usize| row.get(index).map_or(near, |far| blend(near, *far));
+        if let Some(pair) = pairs.get_mut(index) {
+            *pair = [
+                if index == 0 {
+                    near
+                } else {
+                    beside(index.saturating_sub(1))
+                },
+                if index >= last {
+                    near
+                } else {
+                    beside(index.saturating_add(1))
+                },
+            ];
+        }
+    }
+    let read = inner.start.saturating_sub(1)..inner.end.saturating_add(1);
+    for (pair, window) in pairs
+        .get_mut(inner)
+        .unwrap_or_default()
+        .iter_mut()
+        .zip(row.get(read).unwrap_or_default().windows(3))
+    {
+        if let [left, near, right] = window {
+            *pair = [blend(*near, *left), blend(*near, *right)];
+        }
+    }
+}
+
+struct ColourMatters {
+    unit_columns: usize,
+    extremes: Vec<Vec<Extremes>>,
+    carried_extremes: Vec<Vec<Extremes>>,
+    in_the_current_rows: Vec<bool>,
+    in_the_carried_rows: Vec<bool>,
+}
+
+impl ColourMatters {
+    fn everywhere_in(frame: &JpegFrame) -> Self {
+        let unit_columns = if frame.luma_may_be_the_grey() {
+            frame.mcu_columns
+        } else {
+            0
+        };
+        let extremes = vec![vec![Extremes::NONE; unit_columns]; CHROMA_AND_LUMA];
+        Self {
+            unit_columns,
+            carried_extremes: extremes.clone(),
+            extremes,
+            in_the_current_rows: vec![true; unit_columns],
+            in_the_carried_rows: vec![true; unit_columns],
+        }
+    }
+
+    fn judge(&mut self, frame: &JpegFrame, planes: &[SamplePlane], first: bool) {
+        if self.unit_columns == 0 {
+            return;
+        }
+        for ((layout, plane), extremes) in
+            frame.components.iter().zip(planes).zip(&mut self.extremes)
+        {
+            plane.extremes_of_unit_columns(layout.blocks_across, extremes);
+        }
+        let [luma, blue, red] = self.extremes.as_slice() else {
+            return;
+        };
+        let [carried_luma, carried_blue, carried_red] = self.carried_extremes.as_slice() else {
+            return;
+        };
+        let widened = |upsampled: fn(Upsampling) -> bool| {
+            frame
+                .components
+                .iter()
+                .any(|component| upsampled(component.upsampling))
+        };
+        let reach = usize::from(widened(Upsampling::is_horizontal));
+        let above = !first && widened(Upsampling::is_vertical);
+        for (column, (current, carried)) in self
+            .in_the_current_rows
+            .iter_mut()
+            .zip(&mut self.in_the_carried_rows)
+            .enumerate()
+        {
+            let around = |current: &[Extremes], carried: &[Extremes]| {
+                let near = beside(current, column, reach);
+                if above {
+                    near.joined_with(beside(carried, column, reach))
+                } else {
+                    near
+                }
+            };
+            let (blue, red) = (around(blue, carried_blue), around(red, carried_red));
+            let matters = |luma: &[Extremes]| {
+                luma.get(column)
+                    .is_none_or(|luma| !luma_is_the_grey_within(*luma, blue, red))
+            };
+            *current = matters(luma);
+            *carried = above && matters(carried_luma);
+        }
+    }
+
+    fn carry(&mut self) {
+        std::mem::swap(&mut self.extremes, &mut self.carried_extremes);
+    }
+
+    fn next_run(&self, source: RowSource, from: usize) -> Option<Range<usize>> {
+        let matters = match source {
+            RowSource::Carried { .. } => &self.in_the_carried_rows,
+            RowSource::Current { .. } => &self.in_the_current_rows,
+        };
+        let rest = matters.get(from..)?;
+        let start = from.saturating_add(rest.iter().position(|matters| *matters)?);
+        let length = matters
+            .get(start..)?
+            .iter()
+            .take_while(|matters| **matters)
+            .count();
+        Some(start..start.saturating_add(length))
+    }
+}
+
+fn beside(extremes: &[Extremes], column: usize, reach: usize) -> Extremes {
+    let columns = column.saturating_sub(reach)
+        ..column
+            .saturating_add(reach)
+            .saturating_add(1)
+            .min(extremes.len());
+    extremes
+        .get(columns)
+        .unwrap_or_default()
+        .iter()
+        .fold(Extremes::NONE, |joined, extremes| {
+            joined.joined_with(*extremes)
+        })
 }
 
 fn convert_colours(
     colours: InputColours,
     rows: &[Vec<u8>],
-    width: usize,
+    columns: Range<usize>,
     output: &mut [u8],
 ) -> Result<bool, Corrupt> {
-    let row = |index: usize| rows.get(index).map_or(&[][..], Vec::as_slice);
+    let row = |index: usize| {
+        rows.get(index)
+            .and_then(|row| row.get(columns.clone()))
+            .unwrap_or_default()
+    };
     let has_a_fourth = rows.len() > 3;
     if rows.len() == 1 {
         return match colours {
             InputColours::Grey | InputColours::YCbCr => {
-                copy_into(row(0), output.get_mut(..width).unwrap_or_default());
+                copy_into(row(0), output);
                 Ok(true)
             }
             InputColours::Cmyk | InputColours::Ycck | InputColours::Rgb => Err(Corrupt),
         };
     }
-    let pixels = output.as_chunks_mut::<RGB_BYTES>().0.iter_mut().take(width);
+    let pixels = output.as_chunks_mut::<RGB_BYTES>().0.iter_mut();
     match colours {
         InputColours::Rgb => {
             for (((pixel, red), green), blue) in pixels.zip(row(0)).zip(row(1)).zip(row(2)) {
@@ -675,7 +929,7 @@ fn convert_colours(
         }
         InputColours::YCbCr => {
             for (((pixel, luma), blue), red) in pixels.zip(row(0)).zip(row(1)).zip(row(2)) {
-                pixel.copy_from_slice(&rgb_of(*luma, *blue, *red));
+                pixel.copy_from_slice(&ColourOffsets::of(*blue, *red).colour_of(*luma));
             }
             Ok(true)
         }
@@ -687,10 +941,10 @@ fn convert_colours(
         }
         InputColours::Ycck => {
             for (((pixel, luma), blue), red) in pixels.zip(row(0)).zip(row(1)).zip(row(2)) {
-                pixel.copy_from_slice(&rgb_of(*luma, *blue, *red));
+                pixel.copy_from_slice(&ColourOffsets::of(*blue, *red).colour_of(*luma));
             }
             if has_a_fourth {
-                let pixels = output.as_chunks_mut::<RGB_BYTES>().0.iter_mut().take(width);
+                let pixels = output.as_chunks_mut::<RGB_BYTES>().0.iter_mut();
                 for (pixel, black) in pixels.zip(row(3)) {
                     for channel in pixel {
                         *channel = blinn(u8::MAX.wrapping_sub(*channel), *black);
@@ -715,20 +969,6 @@ fn convert_colours(
             Ok(true)
         }
     }
-}
-
-fn rgb_of(luma: u8, blue: u8, red: u8) -> [u8; 3] {
-    let red_difference = i32::from(red).wrapping_sub(CHROMA_CENTRE);
-    let blue_difference = i32::from(blue).wrapping_sub(CHROMA_CENTRE);
-    let base = i32::from(luma)
-        .wrapping_mul(LUMA_WEIGHT)
-        .wrapping_add(COLOUR_ROUNDING);
-    let red = base.wrapping_add(red_difference.wrapping_mul(RED_FROM_CR));
-    let green = base
-        .wrapping_add(red_difference.wrapping_mul(GREEN_FROM_CR))
-        .wrapping_add(blue_difference.wrapping_mul(GREEN_FROM_CB));
-    let blue = base.wrapping_add(blue_difference.wrapping_mul(BLUE_FROM_CB));
-    [red, green, blue].map(|level| level_byte(level.wrapping_shr(COLOUR_PRECISION)))
 }
 
 fn blinn(level: u8, black: u8) -> u8 {
