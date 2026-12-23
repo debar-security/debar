@@ -28,10 +28,12 @@ pub enum Placement {
     NoVolume,
 }
 
+#[derive(Debug, Clone)]
 pub struct Placed {
     pub volume: Volume,
     pub first_descriptor: u64,
     pub first_session_before: Option<FirstSession>,
+    pub where_the_object_starts: Option<Box<Self>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +48,7 @@ impl Placed {
             volume,
             first_descriptor: SYSTEM_AREA_SECTORS,
             first_session_before: None,
+            where_the_object_starts: None,
         }
     }
 }
@@ -73,6 +76,10 @@ impl Descriptor {
 
     pub fn identifier(&self) -> &[u8] {
         self.0.get(1..6).unwrap_or_default()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.0.iter().all(|byte| *byte == 0)
     }
 
     pub fn is_of_the_standard(&self) -> bool {
@@ -107,12 +114,12 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         root: &root,
     };
     if let Some(volume) = place.volume_with_its_first_descriptor_at(Some(mark_at))? {
-        return Ok(Placement::At(Placed::alone(volume)));
+        return place.beside_one_where_the_object_starts(Placed::alone(volume));
     }
     if let Some(image) = ImageTheReferenceReads::at_the_mark(object, mark_at)?
         && image.a_record_stands_in_its_root(object)?
     {
-        return Ok(Placement::At(Placed::alone(image.volume)));
+        return place.beside_one_where_the_object_starts(Placed::alone(image.volume));
     }
     if !describes_a_volume(&stored) {
         return Ok(if is_followed_by_another_descriptor(&stored) {
@@ -124,10 +131,24 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
     for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
         let first_at = mark_at.checked_sub(before.saturating_mul(sector_bytes));
         if let Some(volume) = place.volume_with_its_first_descriptor_at(first_at)? {
-            return place.beside_the_first_descriptors_of(volume);
+            return match place.beside_the_first_descriptors_of(volume)? {
+                Placement::At(placed) => place.beside_one_where_the_object_starts(placed),
+                Placement::ReadForAnEarlierMark
+                | Placement::NoPlaceHoldsItsRoot
+                | Placement::NoVolume => {
+                    place
+                        .where_the_object_starts()
+                        .map(|placement| match placement {
+                            Placement::At(placed) => Placement::At(placed),
+                            Placement::ReadForAnEarlierMark
+                            | Placement::NoPlaceHoldsItsRoot
+                            | Placement::NoVolume => Placement::ReadForAnEarlierMark,
+                        })
+                }
+            };
         }
     }
-    place.in_a_session_after_the_first()
+    place.where_the_object_starts()
 }
 
 fn bears_the_mark(descriptor_and_the_next_ones_mark: &[u8]) -> bool {
@@ -248,12 +269,25 @@ impl Place<'_, '_> {
                         first_descriptor: SYSTEM_AREA_SECTORS,
                         is_read_for_a_mark_of_its_own: first.bear_a_mark_of_their_own,
                     }),
+                    where_the_object_starts: None,
                 }),
             },
         )
     }
 
-    fn in_a_session_after_the_first(&self) -> Result<Placement, InputError> {
+    fn beside_one_where_the_object_starts(
+        &self,
+        mut placed: Placed,
+    ) -> Result<Placement, InputError> {
+        if placed.volume.starts_at > 0
+            && let Placement::At(other) = self.where_the_object_starts()?
+        {
+            placed.where_the_object_starts = Some(Box::new(other));
+        }
+        Ok(Placement::At(placed))
+    }
+
+    fn where_the_object_starts(&self) -> Result<Placement, InputError> {
         let first_at = self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS);
         if self.mark_at.checked_rem(self.sector_bytes) != Some(0) {
             return Ok(Placement::NoPlaceHoldsItsRoot);
@@ -280,5 +314,7 @@ pub fn begins_as_a_directory(
     }
     object.read_at(at, &mut stored)?;
     let itself = DirectoryRecord::at_the_start_of(&stored);
-    Ok(itself.names_itself() && itself.extent().is_said_to_be(block))
+    Ok(itself.names_itself()
+        && (itself.extent().is_said_to_be(block)
+            || (itself.is_a_directory() && itself.fields_agree())))
 }

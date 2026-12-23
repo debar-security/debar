@@ -1,4 +1,3 @@
-use crate::iso_9660::zisofs::PackedAs;
 use crate::little_endian::Fields;
 
 pub const SHORTEST_RECORD: usize = 34;
@@ -14,8 +13,6 @@ const GAP_AT: usize = 27;
 const NAME_LENGTH_AT: usize = 32;
 const DIRECTORY: u8 = 2;
 const GOES_ON_IN_THE_NEXT_RECORD: u8 = 0x80;
-const PACKED_FILE: [u8; 2] = *b"ZF";
-const PACKED_FROM: usize = 4;
 const ITSELF: u8 = 0;
 const ITS_PARENT: u8 = 1;
 
@@ -128,24 +125,10 @@ impl<'b> DirectoryRecord<'b> {
         }
     }
 
-    pub fn how_its_file_is_packed(&self) -> Option<PackedAs> {
-        let mut left = self
-            .bytes
+    pub fn system_use(&self) -> &'b [u8] {
+        self.bytes
             .get(self.length_up_to_its_name()..self.length())
-            .unwrap_or_default();
-        loop {
-            let [first, second, length, ..] = *left else {
-                return None;
-            };
-            let (field, rest) = left.split_at_checked(usize::from(length))?;
-            if [first, second] == PACKED_FILE {
-                return PackedAs::stated_by_a_name(field.get(PACKED_FROM..)?);
-            }
-            if field.is_empty() {
-                return None;
-            }
-            left = rest;
-        }
+            .unwrap_or_default()
     }
 
     pub fn fields_agree(&self) -> bool {
