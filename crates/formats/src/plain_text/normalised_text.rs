@@ -35,8 +35,19 @@ impl PieceLength {
     }
 }
 
+static ACTIONS: [ByteAction; 256] = {
+    let mut actions = [ByteAction::Dropped; 256];
+    let mut rest = actions.as_mut_slice();
+    let mut byte = 0u8;
+    while let Some((action, after)) = rest.split_first_mut() {
+        *action = action_for(byte);
+        byte = byte.wrapping_add(1);
+        rest = after;
+    }
+    actions
+};
+
 struct Normaliser {
-    actions: [ByteAction; 256],
     piece: PieceLength,
     raw_into_the_piece: u64,
     space_written: bool,
@@ -45,9 +56,6 @@ struct Normaliser {
 impl Normaliser {
     fn new(piece: PieceLength) -> Self {
         Self {
-            actions: std::array::from_fn(|byte| {
-                u8::try_from(byte).map_or(ByteAction::Dropped, action_for)
-            }),
             piece,
             raw_into_the_piece: 0,
             space_written: false,
@@ -61,8 +69,7 @@ impl Normaliser {
                 self.space_written = false;
             }
             self.raw_into_the_piece = self.raw_into_the_piece.saturating_add(1);
-            match self
-                .actions
+            match ACTIONS
                 .get(usize::from(byte))
                 .copied()
                 .unwrap_or(ByteAction::Dropped)

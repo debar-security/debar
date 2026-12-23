@@ -961,6 +961,39 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
             "{REQUIREMENT}: a local header saying {change}"
         );
     }
+    let last_listed_at = archive
+        .windows(4)
+        .rposition(|window| window == b"PK\x01\x02")
+        .unwrap();
+    let listed_offset_at = last_listed_at + 42;
+    let end_at = archive.len() - 22;
+    for (at, value, change) in [
+        (
+            last_listed_at + 8,
+            &[1, 0][..],
+            "a member listed as encrypted",
+        ),
+        (listed_offset_at, &[3, 0], "a member listed where none is"),
+        (end_at + 12, &[0; 8], "a directory where none is"),
+    ] {
+        let mut changed = archive.clone();
+        changed[at..at + value.len()].copy_from_slice(value);
+        assert_eq!(
+            named(&changed),
+            incomplete("damaged-structure"),
+            "{REQUIREMENT}: {change}"
+        );
+        assert_eq!(
+            named(&[HOST, &changed].concat()),
+            incomplete("damaged-structure"),
+            "An Archive Found Inside Another File And Not Opened Is Named: {change}"
+        );
+    }
+    assert_eq!(
+        named(&[&archive[..], &hidden].concat()),
+        clean,
+        "{REQUIREMENT}: bytes behind the end record"
+    );
     let hiding = zip_archive(&[Member::coded(
         "a.txt",
         DEFLATED,

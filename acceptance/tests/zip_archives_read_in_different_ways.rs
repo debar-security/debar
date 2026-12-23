@@ -1,0 +1,971 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "builders/zip_of_any_fields.rs"]
+#[allow(dead_code)]
+mod zip_of_any_fields;
+
+use std::collections::BTreeMap;
+use std::process::Command;
+
+use acceptance::cabinet::{Compression, File, Folder};
+use acceptance::zip_archive::deflate;
+use acceptance::{compile, release_binaries, scratch_directory, write_file};
+use serde_json::Value;
+
+use crate::zip_of_any_fields::{
+    AnyMember, ENCRYPTED, NO_MEANING, STREAMED, TOLD_ELSEWHERE, archive_of, end_of, laid_out,
+    zip64_ends,
+};
+
+const FILE_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:504b0708:ZIP-VOLUMES:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:4d534346:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
+";
+const HOST: &[u8] = b"\x01\x02 bytes of a file that holds an archive \xff\x00";
+const MARKED: &[u8] = b"PK\x07\x08";
+const MASKED: u16 = 0x2001;
+const EVERY_MATCH: &str = "--matching.every-match=true";
+const DAMAGED: &str = "damaged-structure";
+const IN_USE: &str = "bytes-in-use";
+const ZIP64: &str = "zip64-member-sizes";
+const ENCRYPTED_MEMBER: &str = "encrypted-archive-member";
+
+struct Case {
+    shape: &'static str,
+    file: Vec<u8>,
+    named: &'static [&'static str],
+}
+
+fn case(shape: &'static str, file: Vec<u8>, named: &'static [&'static str]) -> Case {
+    Case { shape, file, named }
+}
+
+fn text(words: &str) -> Vec<u8> {
+    words.repeat(30).into_bytes()
+}
+
+fn first() -> AnyMember {
+    AnyMember::deflated("a.txt", &text("first alpha "))
+}
+
+fn second() -> AnyMember {
+    AnyMember::deflated("b.txt", &text("second bravo "))
+}
+
+fn hidden() -> Vec<u8> {
+    deflate(&text("hidden charlie "))
+}
+
+fn unknown_to_a_carver() -> AnyMember {
+    second().of_no_known_version_or_flags()
+}
+
+fn in_a_file(archive: &[u8]) -> Vec<u8> {
+    [HOST, archive].concat()
+}
+
+fn extra_field(kind: u16, value: &[u8]) -> Vec<u8> {
+    [
+        &kind.to_le_bytes()[..],
+        &u16::try_from(value.len()).unwrap().to_le_bytes(),
+        value,
+    ]
+    .concat()
+}
+
+fn named_in_each(directory: &str, files_scanned: &[&[u8]], setting: &str) -> Vec<Vec<String>> {
+    let scratch = scratch_directory(directory).unwrap();
+    let databases = scratch.join("databases");
+    let files = scratch.join("files");
+    std::fs::create_dir(&databases).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ndb"),
+        b"Test.Nothing:0:*:00112233445566778899aabbccddeeff\n",
+    )
+    .unwrap();
+    let compiled = compile(&databases, &scratch, "loose").unwrap();
+    for (index, file) in files_scanned.iter().enumerate() {
+        write_file(&files.join(index.to_string()), file).unwrap();
+    }
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .args(["scan", "--output.format=json-lines", setting, "--image"])
+        .args([&compiled.image, &files])
+        .output()
+        .unwrap();
+    let mut named: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let result: Value = serde_json::from_str(line).unwrap();
+        let path = result["path"].as_str().unwrap();
+        let index = path.rsplit('/').next().unwrap().parse().unwrap();
+        let mut left_out: Vec<String> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["what"].as_str().or(finding["limit"].as_str()))
+            .map(|what| what.unwrap().to_owned())
+            .collect();
+        left_out.sort();
+        left_out.dedup();
+        named.insert(index, left_out);
+    }
+    assert_eq!(named.len(), files_scanned.len());
+    named.into_values().collect()
+}
+
+fn check_each(directory: &str, cases: &[Case]) {
+    let files: Vec<&[u8]> = cases.iter().map(|case| case.file.as_slice()).collect();
+    let named = named_in_each(directory, &files, EVERY_MATCH);
+    let otherwise: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter(|(index, case)| named[*index] != case.named)
+        .map(|(index, case)| format!("{}: {:?}, not {:?}", case.shape, named[index], case.named))
+        .collect();
+    assert!(otherwise.is_empty(), "{otherwise:#?}");
+}
+
+fn listed_by_a_directory_inside_a_comment(member: &AnyMember) -> Vec<u8> {
+    let [small, large] = [
+        AnyMember::stored("ok.txt", &text("plain ")),
+        AnyMember::stored("fill.txt", &text("plain words ").repeat(8)),
+    ];
+    let large_at = small.local_record().len();
+    let members = [small.local_record(), large.local_record()].concat();
+    let holding = large.whose(|large| large.listed_comment = member.local_record());
+    let told_of = [small.central_record(0), holding.central_record(large_at)].concat();
+    let member_at = members.len() + told_of.len() - member.local_record().len();
+    let further_on = told_of.len() + 1;
+    let directory = member.central_record(member_at - further_on);
+    let end = end_of(1, directory.len(), members.len(), b"");
+    [&members[..], &told_of, &[0], &directory, &end].concat()
+}
+
+fn listed_by_zip64_end_records_alone(member: &AnyMember) -> Vec<u8> {
+    let kept = first();
+    let kept_directory = kept.central_record(0);
+    let kept_end = end_of(
+        1,
+        kept_directory.len(),
+        kept.local_record().len(),
+        &member.local_record(),
+    );
+    let earlier = [kept.local_record(), kept_directory.clone(), kept_end].concat();
+    let member_at = earlier.len() - member.local_record().len();
+    let directory = [kept_directory, member.central_record(member_at)].concat();
+    let ends = zip64_ends(
+        2,
+        directory.len(),
+        earlier.len(),
+        earlier.len() + directory.len(),
+    );
+    [earlier, directory, ends].concat()
+}
+
+fn inside_the_extra_field_of_another(member: &AnyMember, other_is_listed: bool) -> Vec<u8> {
+    let held = extra_field(0x4242, &member.local_record());
+    let other = first().whose(|other| {
+        other.local.extra = held;
+        other.is_listed = other_is_listed;
+    });
+    let member_at = 30 + other.local.name.len() + 4;
+    let mut laid = laid_out(&[other]);
+    laid.directory
+        .extend_from_slice(&member.central_record(member_at));
+    laid.entries += 1;
+    laid.ended(b"")
+}
+
+fn inside_the_data_of_another(member: &AnyMember) -> Vec<u8> {
+    let before = text("plain words ");
+    let other =
+        AnyMember::stored("ok.bin", &[&before[..], &member.local_record()].concat()).unlisted();
+    let member_at = 30 + other.local.name.len() + before.len();
+    let mut laid = laid_out(&[other]);
+    laid.directory = member.central_record(member_at);
+    laid.entries = 1;
+    laid.ended(b"")
+}
+
+fn listed_a_few_bytes_short_with_another_method() -> Vec<u8> {
+    let laid = laid_out(&[first(), second().whose(|member| member.listed.method = 12)]);
+    let end = end_of(2, laid.directory.len(), laid.members.len() - 3, b"");
+    let mut directory = laid.directory.clone();
+    let second_listed_at = directory.len() - 9;
+    let at = u32::from_le_bytes(
+        directory[second_listed_at..second_listed_at + 4]
+            .try_into()
+            .unwrap(),
+    );
+    directory[second_listed_at..second_listed_at + 4].copy_from_slice(&(at - 3).to_le_bytes());
+    [laid.members, directory, end].concat()
+}
+
+#[test]
+fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_out() {
+    let streamed = second().streamed(MARKED);
+    let masked = second().whose(|member| member.local.flags = 0x2000);
+    let cut = second().whose(|member| member.local.compressed = 1_000_000);
+    let another_volume = |member: AnyMember| member.whose(|member| member.listed_volume = 1);
+    let encrypted_where_listed = AnyMember::stored("b.txt", &text("cipher "))
+        .whose(|member| member.listed.flags = ENCRYPTED);
+    let long_comment = [b'c'; 2000];
+    check_each(
+        "zip-read-in-different-ways",
+        &[
+            case(
+                "two directories, sizes after the data",
+                listed_by_a_directory_inside_a_comment(&streamed),
+                &[DAMAGED],
+            ),
+            case(
+                "two directories, a masked header",
+                listed_by_a_directory_inside_a_comment(&masked),
+                &[DAMAGED],
+            ),
+            case(
+                "two directories, a header cut short",
+                listed_by_a_directory_inside_a_comment(&cut),
+                &[DAMAGED],
+            ),
+            case(
+                "ZIP64 end records, sizes after the data",
+                listed_by_zip64_end_records_alone(&streamed),
+                &[DAMAGED],
+            ),
+            case(
+                "ZIP64 end records, a whole member",
+                listed_by_zip64_end_records_alone(&second()),
+                &[],
+            ),
+            case(
+                "offsets a few bytes short, another method",
+                listed_a_few_bytes_short_with_another_method(),
+                &[DAMAGED],
+            ),
+            case(
+                "in an extra field, not listed beside it",
+                in_a_file(&inside_the_extra_field_of_another(&second(), false)),
+                &[DAMAGED],
+            ),
+            case(
+                "in an extra field, listed beside it",
+                in_a_file(&inside_the_extra_field_of_another(&second(), true)),
+                &[DAMAGED],
+            ),
+            case(
+                "in an extra field, said to be on another volume",
+                in_a_file(&inside_the_extra_field_of_another(
+                    &another_volume(second()),
+                    true,
+                )),
+                &[DAMAGED],
+            ),
+            case(
+                "in the data of another",
+                in_a_file(&inside_the_data_of_another(&unknown_to_a_carver())),
+                &[DAMAGED],
+            ),
+            case(
+                "a header of no known kind before a long comment",
+                in_a_file(&laid_out(&[unknown_to_a_carver()]).ended(&long_comment)),
+                &[DAMAGED],
+            ),
+            case(
+                "a header of no known kind said to be on another volume",
+                in_a_file(&archive_of(&[
+                    first(),
+                    another_volume(unknown_to_a_carver()),
+                ])),
+                &[DAMAGED],
+            ),
+            case(
+                "encrypted where listed alone",
+                archive_of(&[first(), encrypted_where_listed.clone()]),
+                &[DAMAGED],
+            ),
+            case(
+                "encrypted where listed alone, in a file",
+                in_a_file(&archive_of(&[encrypted_where_listed])),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+fn between_two(more: &[u8]) -> Vec<u8> {
+    archive_of(&[first().followed_by(more), second()])
+}
+
+fn after_two_streamed_with_no_directory(sizes: &[u8]) -> Vec<u8> {
+    let last = second().whose(|member| {
+        member.local.flags = STREAMED;
+        member.then = sizes.to_vec();
+    });
+    laid_out(&[first(), last]).members
+}
+
+fn wide_sizes(member: &AnyMember) -> [u8; 16] {
+    let mut sizes = [0; 16];
+    sizes[..4].copy_from_slice(&member.listed.real.to_le_bytes());
+    sizes[8..12].copy_from_slice(&member.listed.compressed.to_le_bytes());
+    sizes
+}
+
+fn signed_in_a_block(said_to_start: u64, before_it: &[u8]) -> Vec<u8> {
+    let laid = laid_out(&[first(), second()]);
+    let content = [7; 200];
+    let length = 224u64;
+    let block = [
+        &(length + said_to_start).to_le_bytes()[..],
+        &content,
+        &length.to_le_bytes(),
+        b"APK Sig Block 42",
+    ]
+    .concat();
+    let at = laid.members.len() + before_it.len() + block.len();
+    let end = end_of(2, laid.directory.len(), at, b"");
+    [&laid.members[..], before_it, &block, &laid.directory, &end].concat()
+}
+
+fn listed_backwards() -> Vec<u8> {
+    let members: Vec<AnyMember> = (0..8)
+        .map(|index| AnyMember::deflated(&index.to_string(), &text("plain words ")).streamed(b""))
+        .collect();
+    let mut laid = laid_out(&members);
+    let length = laid.directory.len() / members.len();
+    laid.directory = laid
+        .directory
+        .chunks(length)
+        .rev()
+        .collect::<Vec<_>>()
+        .concat();
+    laid.ended(b"")
+}
+
+#[test]
+fn what_lies_between_the_members_is_named_unless_the_format_puts_it_there() {
+    let compressed = second().local.compressed.to_le_bytes();
+    let cut_sizes = [&[1, 2, 3, 4][..], &compressed].concat();
+    check_each(
+        "zip-between-its-members",
+        &[
+            case("content", between_two(&hidden()), &[IN_USE]),
+            case(
+                "content behind the end record",
+                [archive_of(&[first(), second()]), hidden()].concat(),
+                &[],
+            ),
+            case("a signing block", signed_in_a_block(0, b""), &[]),
+            case(
+                "a signing block after padding",
+                signed_in_a_block(0, &[0; 4096]),
+                &[],
+            ),
+            case(
+                "a signing block of two sizes",
+                signed_in_a_block(3, b""),
+                &[IN_USE],
+            ),
+            case(
+                "an end record in the comment that leads to no directory",
+                laid_out(&[first(), second().streamed(MARKED)])
+                    .ended(&[&b"a comment "[..], &end_of(0, 0, 10_000_000, b"")].concat()),
+                &[IN_USE],
+            ),
+            case(
+                "sizes cut short at the end",
+                [&laid_out(&[first(), second()]).members[..], &cut_sizes].concat(),
+                &[IN_USE],
+            ),
+            case(
+                "a central record behind a mark of many volumes",
+                [MARKED, &between_two(&first().central_record(0))].concat(),
+                &[],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_record_between_the_members_is_no_content_and_what_follows_it_is() {
+    let comment = second().whose(|member| member.listed_comment = hidden());
+    let as_a_comment = |at: usize| between_two(&comment.central_record(at));
+    let second_starts_at = as_a_comment(0)
+        .windows(4)
+        .rposition(|window| window == b"PK\x03\x04")
+        .unwrap();
+    let [compressed, real] = [second().local.compressed, second().local.real];
+    let in_eight_bytes = [
+        &[1, 2, 3, 4][..],
+        &u64::from(compressed).to_le_bytes(),
+        &u64::from(real).to_le_bytes(),
+    ]
+    .concat();
+    let far_hidden = |distance: usize| {
+        let far = [vec![0; distance], vec![b'x'; 40]].concat();
+        between_two(&far)
+    };
+    check_each(
+        "zip-records-between-its-members",
+        &[
+            case(
+                "an extra data record",
+                between_two(b"PK\x06\x08\0\0\0\0"),
+                &[],
+            ),
+            case("a digital signature", between_two(b"PK\x05\x05\0\0"), &[]),
+            case(
+                "a ZIP64 end record",
+                between_two(&[&b"PK\x06\x06"[..], &[0; 52]].concat()),
+                &[],
+            ),
+            case(
+                "a ZIP64 locator",
+                between_two(&[&b"PK\x06\x07"[..], &[0; 16]].concat()),
+                &[],
+            ),
+            case("a mark of one volume", between_two(b"PK00"), &[]),
+            case("a mark of many volumes", between_two(MARKED), &[IN_USE]),
+            case(
+                "a mark of many volumes before all members",
+                [MARKED, &archive_of(&[first(), second()])].concat(),
+                &[],
+            ),
+            case(
+                "an end record in the way",
+                between_two(&end_of(0, 0, 0, b"")),
+                &[],
+            ),
+            case(
+                "an end record with a comment in the way",
+                between_two(&end_of(0, 0, 0, &hidden())),
+                &[],
+            ),
+            case(
+                "a central record listing an earlier member",
+                as_a_comment(0),
+                &[],
+            ),
+            case(
+                "a central record listing a later member",
+                as_a_comment(second_starts_at),
+                &[IN_USE],
+            ),
+            case(
+                "sizes in eight bytes at the end",
+                after_two_streamed_with_no_directory(&in_eight_bytes),
+                &[DAMAGED],
+            ),
+            case(
+                "sizes in eight bytes behind a member that has them",
+                [&laid_out(&[first(), second()]).members[..], &in_eight_bytes].concat(),
+                &[],
+            ),
+            case(
+                "members listed backwards, their sizes unmarked",
+                listed_backwards(),
+                &[],
+            ),
+            case(
+                "content across a window of the search",
+                far_hidden(65_535),
+                &[IN_USE],
+            ),
+            case("padding", between_two(&vec![0; 70_000]), &[]),
+        ],
+    );
+}
+
+#[test]
+fn a_member_with_sizes_in_eight_bytes_is_compared_as_any_other() {
+    let sizes = wide_sizes(&second());
+    let listed_wide = |sizes: &[u8]| {
+        second().whose(|member| {
+            member.listed.extra =
+                [extra_field(0x5455, &[1, 2, 3, 4, 5]), extra_field(1, sizes)].concat();
+            (member.listed.compressed, member.listed.real) = (TOLD_ELSEWHERE, TOLD_ELSEWHERE);
+        })
+    };
+    let one_more = {
+        let mut sizes = sizes;
+        sizes[0] += 1;
+        sizes
+    };
+    let listed_nowhere = second().whose(|member| member.listed.compressed = TOLD_ELSEWHERE);
+    let local_wide = second().whose(|member| {
+        member.local.extra = extra_field(1, &sizes);
+        (member.local.compressed, member.local.real) = (TOLD_ELSEWHERE, TOLD_ELSEWHERE);
+    });
+    let whole = |member: AnyMember| archive_of(&[member, first()]);
+    let its_start_told_wide = |at: usize| {
+        let start = u64::try_from(at).unwrap().to_le_bytes();
+        let member = second().whose(|member| {
+            member.listed.extra = extra_field(1, &start);
+            member.listed_at = Some(TOLD_ELSEWHERE);
+        });
+        whole(member)
+    };
+    check_each(
+        "zip-sizes-in-eight-bytes",
+        &[
+            case("listed", whole(listed_wide(&sizes)), &[]),
+            case(
+                "listed, in a file",
+                in_a_file(&whole(listed_wide(&sizes))),
+                &[],
+            ),
+            case(
+                "listed as one more",
+                whole(listed_wide(&one_more)),
+                &[DAMAGED],
+            ),
+            case(
+                "listed as one more, in a file",
+                in_a_file(&whole(listed_wide(&one_more))),
+                &[DAMAGED],
+            ),
+            case("listed in no field", whole(listed_nowhere), &[ZIP64]),
+            case("in its own header", whole(local_wide), &[ZIP64]),
+            case("its start listed", its_start_told_wide(0), &[]),
+            case("its start listed wrong", its_start_told_wide(3), &[DAMAGED]),
+        ],
+    );
+}
+
+fn many() -> Vec<AnyMember> {
+    (0..12)
+        .map(|index| AnyMember::stored(&format!("m{index}"), &text("plain words ").repeat(4)))
+        .collect()
+}
+
+fn many_moved_by_padding_before_the_directory() -> Vec<u8> {
+    let laid = laid_out(&many());
+    let end = end_of(12, laid.directory.len(), laid.members.len(), b"");
+    in_a_file(&[&laid.members[..], &[0; 4], &laid.directory, &end].concat())
+}
+
+fn many_moved_after_the_first(padding: usize) -> Vec<u8> {
+    let laid = laid_out(&many());
+    let (before, after) = laid.members.split_at(many()[0].local_record().len());
+    let directory_at = laid.members.len() + padding;
+    let end = end_of(12, laid.directory.len(), directory_at, b"");
+    in_a_file(&[before, &vec![0; padding], after, &laid.directory, &end].concat())
+}
+
+fn of_another_volume() -> Vec<u8> {
+    let mut whole = archive_of(&[first(), second()]);
+    let end = whole.len() - 22;
+    whole[end + 4] = 1;
+    whole
+}
+
+fn unmarked() -> AnyMember {
+    second().whose(|member| member.local.mark = *b"PK\x03\x05")
+}
+
+fn directory_told_by_its_start_alone() -> Vec<u8> {
+    let laid = laid_out(&[first()]);
+    let member_at = HOST.len() + laid.members.len();
+    let directory = unmarked().central_record(member_at);
+    let members = [HOST, &laid.members, &unmarked().local_record()].concat();
+    let end = end_of(1, 0, members.len(), b"");
+    [&members[..], &directory, &end, b"more bytes"].concat()
+}
+
+fn ending_in_a_directory_told_nowhere() -> Vec<u8> {
+    let laid = laid_out(&[first(), unknown_to_a_carver()]);
+    let end = end_of(2, 0, laid.directory.len(), b"");
+    in_a_file(&[laid.members, laid.directory, end].concat())
+}
+
+#[test]
+fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
+    let odd = unknown_to_a_carver;
+    let long_comment = vec![b'c'; 0xffff];
+    let ending =
+        |members: &[AnyMember], comment: &[u8]| in_a_file(&laid_out(members).ended(comment));
+    let mut comment_cut_short = ending(&[first(), odd()], b"");
+    let comment_length_at = comment_cut_short.len() - 2;
+    comment_cut_short[comment_length_at] = 80;
+    comment_cut_short.extend_from_slice(b"short");
+    let cut_end_in_its_comment = [&b"PK\x05\x06"[..], &[0; 16], &[80, 0]].concat();
+    check_each(
+        "zip-directory-ending-a-file",
+        &[
+            case("every member found", ending(&[first(), second()], b""), &[]),
+            case(
+                "every member found, the longest comment",
+                ending(&[first(), second()], &long_comment),
+                &[],
+            ),
+            case(
+                "one not found, the longest comment",
+                ending(&[first(), odd()], &long_comment),
+                &[DAMAGED],
+            ),
+            case(
+                "the one mark damaged, before a comment",
+                ending(&[unmarked()], &[b'k'; 900]),
+                &[DAMAGED],
+            ),
+            case(
+                "a directory told by its start alone, before more bytes",
+                directory_told_by_its_start_alone(),
+                &[DAMAGED],
+            ),
+            case("a comment cut short", comment_cut_short, &[DAMAGED]),
+            case(
+                "an end record cut short in the comment",
+                ending(&[first(), odd()], &cut_end_in_its_comment),
+                &[DAMAGED],
+            ),
+            case(
+                "a directory told nowhere",
+                ending_in_a_directory_told_nowhere(),
+                &[DAMAGED],
+            ),
+            case(
+                "a host longer than the search",
+                [vec![b'q'; 300_000], ending(&[odd()], &[b'k'; 900])].concat(),
+                &[DAMAGED],
+            ),
+            case(
+                "padding before the directory",
+                many_moved_by_padding_before_the_directory(),
+                &[],
+            ),
+            case(
+                "padding after the first member",
+                many_moved_after_the_first(4),
+                &[],
+            ),
+            case(
+                "more after the first member than padding takes",
+                many_moved_after_the_first(400),
+                &[DAMAGED],
+            ),
+            case(
+                "a volume that starts with a member's header",
+                of_another_volume(),
+                &[],
+            ),
+            case(
+                "a volume that starts with the letters of every mark",
+                [b"PK of another kind", &of_another_volume()[..]].concat(),
+                &[],
+            ),
+            case(
+                "another compressed size in the first header",
+                in_a_file(&archive_of(&[
+                    second().whose(|member| member.local.compressed -= 3),
+                    first(),
+                ])),
+                &[DAMAGED],
+            ),
+            case(
+                "a volume that starts inside a member",
+                of_another_volume()[9..].to_vec(),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_member_found_with_other_fields_than_the_directory_lists_is_named() {
+    let differing =
+        |change: fn(&mut AnyMember)| in_a_file(&archive_of(&[first(), second().whose(change)]));
+    check_each(
+        "zip-found-with-other-fields",
+        &[
+            case(
+                "no compressed size listed",
+                differing(|member| member.listed.compressed = 0),
+                &[DAMAGED],
+            ),
+            case(
+                "no real size listed",
+                differing(|member| member.listed.real = 0),
+                &[DAMAGED],
+            ),
+            case(
+                "another method listed",
+                differing(|member| member.listed.method = 12),
+                &[DAMAGED],
+            ),
+            case(
+                "another length of the name listed",
+                differing(|member| member.listed.name = b"longer.txt".to_vec()),
+                &[DAMAGED],
+            ),
+            case(
+                "masked in both headers",
+                differing(|member| {
+                    member.local.flags = MASKED;
+                    member.listed.flags = MASKED;
+                }),
+                &[ENCRYPTED_MEMBER],
+            ),
+            case(
+                "encrypted in both headers",
+                differing(|member| {
+                    member.local.flags = ENCRYPTED;
+                    member.listed.flags = ENCRYPTED;
+                }),
+                &[ENCRYPTED_MEMBER],
+            ),
+        ],
+    );
+}
+
+fn behind_a_member_reaching_into_it_by(bytes: u32) -> Vec<u8> {
+    let reaching = AnyMember::stored("s", b"0123456789").whose(|member| {
+        member.local.compressed += bytes;
+        member.local.real += bytes;
+    });
+    in_a_file(&laid_out(&[reaching, second()]).members)
+}
+
+fn whole_cabinet_said_to_take(length: Option<u32>) -> Vec<u8> {
+    let files = vec![File::new("a.txt", &text("words of a cabinet "))];
+    let mut whole =
+        acceptance::cabinet::cabinet(&[Folder::of(Compression::Stored, files)]).unwrap();
+    if let Some(length) = length {
+        whole[8..12].copy_from_slice(&length.to_le_bytes());
+    }
+    in_a_file(&whole)
+}
+
+fn cabinet(length: u32, reserved: u8, version: u16, files: u16) -> Vec<u8> {
+    let mut header = b"MSCF".to_vec();
+    header.extend_from_slice(&[reserved, 0, 0, 0]);
+    header.extend_from_slice(&length.to_le_bytes());
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&44u32.to_le_bytes());
+    header.extend_from_slice(&[0; 4]);
+    for value in [version, 1, files, 0, 0, 0] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(&[0; 60]);
+    in_a_file(&header)
+}
+
+fn said_to_be_empty(method: u16, data: &[u8], then: &[u8]) -> Vec<u8> {
+    let member = AnyMember::stored("e.txt", b"").whose(|member| {
+        member.local.method = method;
+        member.listed.method = method;
+        member.data = data.to_vec();
+        let compressed = u32::try_from(data.len()).unwrap();
+        member.local.compressed = compressed;
+        member.listed.compressed = compressed;
+        member.then = then.to_vec();
+    });
+    in_a_file(&laid_out(&[member]).members)
+}
+
+fn program_of(points_to: u8, after_its_mark: usize) -> Vec<u8> {
+    let mut program = vec![0; 64];
+    program[..2].copy_from_slice(b"MZ");
+    program[0x3c] = points_to;
+    program.extend_from_slice(b"PE\0\0");
+    program.resize(program.len() + after_its_mark, 0);
+    in_a_file(&program)
+}
+
+fn too_long_whose(change: fn(&mut AnyMember)) -> Vec<u8> {
+    let member = second().whose(|member| {
+        member.local.compressed = 1_000_000;
+        change(member);
+    });
+    in_a_file(&laid_out(&[member]).members)
+}
+
+#[test]
+fn a_mark_a_program_holds_as_a_constant_is_no_header() {
+    let constant = |after: &[u8]| in_a_file(&[b"PK\x03\x04", after].concat());
+    let words = b" words that follow a mark held as a constant in a program";
+    check_each(
+        "zip-marks-as-constants",
+        &[
+            case("zeros after a mark", constant(&[0; 60]), &[]),
+            case(
+                "a version and zeros after a mark",
+                constant(&[&[20][..], &[0; 59]].concat()),
+                &[],
+            ),
+            case("words after a mark", constant(words), &[]),
+            case(
+                "code after a mark",
+                constant(&[&[0x74, 0x0a, 0x31, 0xc0, 0xc3][..], &[0x90; 50]].concat()),
+                &[],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_mark_is_a_damaged_header_only_where_the_fields_after_it_tell_so() {
+    check_each(
+        "zip-marks-in-files",
+        &[
+            case(
+                "every other field whole",
+                too_long_whose(|_| ()),
+                &[DAMAGED],
+            ),
+            case(
+                "no known version",
+                too_long_whose(|member| member.local.version = 200),
+                &[DAMAGED],
+            ),
+            case(
+                "flags of no meaning",
+                too_long_whose(|member| member.local.flags = NO_MEANING),
+                &[DAMAGED],
+            ),
+            case(
+                "no known version and flags of no meaning",
+                too_long_whose(|member| {
+                    member.local.version = 200;
+                    member.local.flags = NO_MEANING;
+                }),
+                &[],
+            ),
+            case(
+                "control characters in the name",
+                too_long_whose(|member| member.local.name = b"a\x01b.txt".to_vec()),
+                &[DAMAGED],
+            ),
+            case(
+                "no known version, control characters in the name",
+                too_long_whose(|member| {
+                    member.local.version = 200;
+                    member.local.name = b"a\x01b.txt".to_vec();
+                }),
+                &[],
+            ),
+            case(
+                "no known version, a zero byte in the name",
+                too_long_whose(|member| {
+                    member.local.version = 200;
+                    member.local.name = b"a\0b.txt".to_vec();
+                }),
+                &[],
+            ),
+            case(
+                "known flags and method, no known version, a zero byte in the name",
+                too_long_whose(|member| {
+                    member.local.version = 200;
+                    member.local.flags = 0x0800;
+                    member.local.name = b"a\0b.txt".to_vec();
+                }),
+                &[],
+            ),
+            case(
+                "an empty member before another mark",
+                said_to_be_empty(0, b"", b"PK"),
+                &[],
+            ),
+            case(
+                "an empty member before content",
+                said_to_be_empty(0, b"", b"content of a member that says it has none"),
+                &[DAMAGED],
+            ),
+            case(
+                "nothing, deflated",
+                said_to_be_empty(8, b"\x03\0", b""),
+                &[],
+            ),
+            case(
+                "something said to be nothing",
+                said_to_be_empty(8, b"junk", b""),
+                &[DAMAGED],
+            ),
+            case(
+                "content said to be nothing",
+                said_to_be_empty(8, &hidden(), b""),
+                &[DAMAGED],
+            ),
+            case(
+                "a cabinet that lists a file",
+                cabinet(400, 0, 0x0103, 1),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn what_lies_in_a_file_and_is_not_opened_is_named_unless_it_holds_nothing() {
+    check_each(
+        "zip-found-and-not-opened",
+        &[
+            case(
+                "a header the member before it reaches one byte into",
+                behind_a_member_reaching_into_it_by(1),
+                &[DAMAGED],
+            ),
+            case(
+                "a header the member before it reaches three bytes into",
+                behind_a_member_reaching_into_it_by(3),
+                &[DAMAGED],
+            ),
+            case(
+                "a mark that is all the data of the member before it",
+                behind_a_member_reaching_into_it_by(4),
+                &[],
+            ),
+            case("a whole cabinet", whole_cabinet_said_to_take(None), &[]),
+            case(
+                "a cabinet said to take one byte",
+                whole_cabinet_said_to_take(Some(1)),
+                &[DAMAGED],
+            ),
+            case(
+                "a cabinet that lists no file",
+                cabinet(400, 0, 0x0103, 0),
+                &[DAMAGED],
+            ),
+            case(
+                "a cabinet of another version that lists no file",
+                cabinet(400, 0, 0x0204, 0),
+                &[],
+            ),
+            case(
+                "a cabinet with a reserved field set that lists no file",
+                cabinet(400, 4, 0x0103, 0),
+                &[],
+            ),
+            case(
+                "a program cut after its mark",
+                program_of(64, 3),
+                &[DAMAGED],
+            ),
+            case(
+                "letters of a program that point elsewhere",
+                program_of(16, 3),
+                &[],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_directory_there_was_no_time_to_check_is_named() {
+    let file = in_a_file(&archive_of(&[unknown_to_a_carver()]));
+    for milliseconds in 1..=4 {
+        let limit = format!("--limits.scan-time={milliseconds}ms");
+        let named = named_in_each("zip-no-time-to-check", &[&file], &limit);
+        assert_ne!(named, [Vec::<String>::new()], "{limit}");
+    }
+}

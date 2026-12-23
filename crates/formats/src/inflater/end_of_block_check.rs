@@ -72,7 +72,7 @@ pub struct EndOfBlockCheck {
     step: Step,
     lengths: u32,
     code_length_lengths: [u8; CODE_LENGTH_CODES],
-    lookup: [CodeLengthCode; LOOKUP_ENTRIES],
+    lookup: Vec<CodeLengthCode>,
 }
 
 impl EndOfBlockCheck {
@@ -81,10 +81,9 @@ impl EndOfBlockCheck {
     }
 
     pub const fn of_a_zlib_stream() -> Self {
-        Self {
-            zlib_header_unread: true,
-            ..Self::of_a_raw_stream()
-        }
+        let mut check = Self::of_a_raw_stream();
+        check.zlib_header_unread = true;
+        check
     }
 
     pub const fn of_the_block_after(bits: u64, count: u32) -> Self {
@@ -95,7 +94,7 @@ impl EndOfBlockCheck {
             step: Step::BlockStart,
             lengths: 0,
             code_length_lengths: [0; CODE_LENGTH_CODES],
-            lookup: [CodeLengthCode { symbol: 0, bits: 0 }; LOOKUP_ENTRIES],
+            lookup: Vec::new(),
         }
     }
 
@@ -188,7 +187,7 @@ impl EndOfBlockCheck {
             }
             Step::CodeLengthCodes { .. } => {
                 if self.gives_every_code_no_length() {
-                    self.lookup.fill(NO_LENGTH_READ_AS_ONE_BIT);
+                    self.lookup = vec![NO_LENGTH_READ_AS_ONE_BIT; LOOKUP_ENTRIES];
                 } else if self.lookup_built().is_none() {
                     return Some(BlockHeader::LeftToTheDecoder);
                 }
@@ -256,6 +255,7 @@ impl EndOfBlockCheck {
     }
 
     fn lookup_built(&mut self) -> Option<()> {
+        self.lookup = vec![CodeLengthCode::default(); LOOKUP_ENTRIES];
         let mut filled = 0usize;
         let mut code = 0u32;
         for bits in 1..=LONGEST_CODE_LENGTH_CODE {

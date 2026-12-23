@@ -64,9 +64,10 @@ pub trait FormatModule: Sync {
     fn lists_what_is_not_there(
         &self,
         object: &Object<'_>,
-        members_found_at: &[u64],
+        marks: MarksOfMembers,
+        members_accounted_for_at: &[u64],
     ) -> Result<Option<u64>, ModuleError> {
-        let _ = (object, members_found_at);
+        let _ = (object, marks, members_accounted_for_at);
         Ok(None)
     }
 
@@ -122,6 +123,12 @@ pub enum HeaderCheck {
     HoldsToTheEnd,
     HoldsNothingOfItsFormat { because: &'static str },
     LeavesOut(LeftOutOfAFind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarksOfMembers {
+    Found,
+    NoneFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

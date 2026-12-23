@@ -2,14 +2,15 @@ use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
     ExtentFound, Fact, FormatModule, HeaderCheck, ItsMember, LeftOutOfAFind, Limit, LinksInMail,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
-    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
-    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
-    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    MarksOfMembers, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld,
+    ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable,
+    RunEnd, RunFailure, ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept,
+    Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
+    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table, links_in,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -72,7 +73,7 @@ use crate::settings::{
     CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
-use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
+use crate::sightings::{AlertClass, EntrySeen, LastBytes, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
@@ -1161,14 +1162,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        self.name_an_archive_ending_the_object_that_lists_what_is_not_there(kind)?;
-        self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)
+        let flow = self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)?;
+        if flow == Flow::Continue {
+            self.name_an_archive_ending_the_object_that_lists_what_is_not_there(kind)?;
+        }
+        Ok(flow)
     }
 
     fn name_an_archive_ending_the_object_that_lists_what_is_not_there(
         &mut self,
         kind: ObjectKind,
     ) -> Result<(), ScanFailure> {
+        let marks = self.current().marks_of_members;
+        if marks == MarksOfMembers::NoneFound
+            && self.current().may_end_in_a_directory == Some(false)
+        {
+            return Ok(());
+        }
         let its_own_module_reads_it = self
             .modules
             .claiming(FOUND_AS_ONE_MEMBER)
@@ -1176,21 +1186,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if its_own_module_reads_it || self.settings.not_scanned != NotScannedRecords::Kept {
             return Ok(());
         }
-        let mut members_found_at: Vec<u64> = self
+        let mut accounted_for_at: Vec<u64> = self
             .current()
             .objects_its_search_found
             .iter()
             .filter(|found| found.scanned_as == FOUND_AS_ONE_MEMBER)
             .map(|found| found.starts_at)
+            .chain(self.current().members_left_out_by_name_at.iter().copied())
             .collect();
-        members_found_at.sort_unstable();
-        if members_found_at.is_empty() && self.current().may_end_in_a_directory == Some(false) {
-            return Ok(());
-        }
+        accounted_for_at.sort_unstable();
         let apart = self.accounts.read_apart(&self.current().bytes);
         match self
             .modules
-            .list_what_is_not_there(&apart, &members_found_at)
+            .list_what_is_not_there(&apart, marks, &accounted_for_at)
         {
             Ok(Some(listed_at)) => {
                 if !self.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, listed_at) {
@@ -3405,6 +3413,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Continue);
         }
+        if find.scanned_as == FOUND_AS_ONE_MEMBER {
+            self.current_mut().marks_of_members = MarksOfMembers::Found;
+        }
         let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
@@ -3467,6 +3478,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             || self.a_part_was_searched_for(find.scanned_as, find.starts_at)
         {
             return Flow::Continue;
+        }
+        if find.scanned_as == FOUND_AS_ONE_MEMBER {
+            self.current_mut()
+                .members_left_out_by_name_at
+                .push(find.starts_at);
         }
         match left_out {
             LeftOutOfAFind::ForItsDamage => self.limit_reached_silently(Limit::DamagedStructure),
@@ -3767,7 +3783,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             retyped: self.current().arrival == Arrival::Retyped,
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
-        let watched = ReadsWatched::new(&bytes, self.observer.records_sightings());
+        let last_bytes = match self.current().may_end_in_a_directory {
+            Some(_) => LastBytes::NotAskedFor,
+            None => LastBytes::Kept,
+        };
+        let watched = ReadsWatched::new(&bytes, self.observer.records_sightings(), last_bytes);
         let ending_archive_search = EndingArchiveSearch::default();
         let admits_beyond_the_reference =
             self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);

@@ -1,6 +1,6 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
-    ModuleError, Object, Stage,
+    MarksOfMembers, ModuleError, Object, Stage,
 };
 use debar_image::ObjectKind;
 
@@ -57,10 +57,12 @@ impl<'r> FormatModules<'r> {
     pub(crate) fn list_what_is_not_there(
         self,
         object: &Object<'_>,
-        members_found_at: &[u64],
+        marks: MarksOfMembers,
+        members_accounted_for_at: &[u64],
     ) -> Result<Option<u64>, ModuleError> {
         for module in self.modules {
-            let listed_at = module.lists_what_is_not_there(object, members_found_at)?;
+            let listed_at =
+                module.lists_what_is_not_there(object, marks, members_accounted_for_at)?;
             if listed_at.is_some() {
                 return Ok(listed_at);
             }

@@ -4,23 +4,25 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
+use crate::zip::listed_sizes::told_by_a_central_record;
 
 pub const LOCAL_HEADER_MAGIC: [u8; 4] = *b"PK\x03\x04";
 const SIZE_IN_A_ZIP64_FIELD: u64 = 0xffff_ffff;
 const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
-const CENTRAL_HEADER_LENGTH: u64 = 46;
+pub const CENTRAL_HEADER_LENGTH: u64 = 46;
 const LONGEST_NAME_TESTED: u64 = 255;
 const ENCRYPTED: u16 = 0x0001;
 const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
 const FLAGS_OF_NO_MEANING: u16 = 0xd780;
 const VERSION_MASK: u16 = 0x00ff;
-const LATEST_VERSION: u16 = 63;
+const VERSIONS_NEEDED: [u16; 14] = [10, 11, 20, 21, 25, 27, 45, 46, 50, 51, 52, 61, 62, 63];
 const METHODS_DEFINED: [(u16, u16); 2] = [(0, 20), (93, 99)];
 const METHOD_ENDS_AT: usize = 10;
 const PATH_LENGTHS: RangeInclusive<usize> = 1..=4096;
+const FIELDS_THAT_TELL_A_HEADER: usize = 2;
 const FIELDS_THAT_MAY_BE_DAMAGED: usize = 1;
 const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
 pub const DEFLATED: u16 = 8;
@@ -46,20 +48,24 @@ pub struct Record {
     pub method: u16,
     pub flags: u16,
     pub encrypted: bool,
+    pub name_length: u64,
 }
 
 impl Record {
     pub const fn disagrees_with(&self, central: Listed, named_alike: bool) -> Option<Rejection> {
+        if self.encrypted != central.encrypted {
+            return Some(Rejection::HeadersDisagree);
+        }
         if self.encrypted {
-            None
-        } else if central.sizes.compressed == SIZE_IN_A_ZIP64_FIELD
-            || central.sizes.real == SIZE_IN_A_ZIP64_FIELD
-        {
-            Some(Rejection::SizesInZip64Fields)
-        } else if self.compressed_size < central.sizes.compressed {
+            return None;
+        }
+        let Some(told) = central.told_sizes else {
+            return Some(Rejection::SizesInZip64Fields);
+        };
+        if self.compressed_size < told.compressed {
             Some(Rejection::CutShort)
-        } else if self.compressed_size != central.sizes.compressed
-            || self.real_size != central.sizes.real
+        } else if self.compressed_size != told.compressed
+            || self.real_size != told.real
             || self.method != central.method
             || !named_alike
         {
@@ -77,6 +83,7 @@ impl Record {
         method: 0,
         flags: 0,
         encrypted: false,
+        name_length: 0,
     };
 
     pub const fn data_offset(&self) -> u64 {
@@ -103,7 +110,10 @@ pub struct DeclaredSizes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listed {
     pub sizes: DeclaredSizes,
+    pub told_sizes: Option<DeclaredSizes>,
     pub method: u16,
+    pub encrypted: bool,
+    pub name_length: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +241,7 @@ pub fn local_record_at(
         method: fields.u16_at(8),
         flags,
         encrypted: flags & ENCRYPTED != 0,
+        name_length,
     };
     if flags & SIZES_IN_A_DATA_DESCRIPTOR != 0
         && (remaining.saturating_sub(sizes.compressed) < DATA_DESCRIPTOR_LENGTH
@@ -241,31 +252,67 @@ pub fn local_record_at(
     Ok(LocalParse::Accepted { entry, record })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    ForAHeader,
+    Nothing,
+    AgainstOne,
+}
+
+impl Telling {
+    const fn of(field: u16, is_one_a_header_has: bool) -> Self {
+        match (field, is_one_a_header_has) {
+            (0, _) => Self::Nothing,
+            (_, true) => Self::ForAHeader,
+            (_, false) => Self::AgainstOne,
+        }
+    }
+}
+
 pub fn reads_as_a_local_header(object: &ItsStartHeld<'_>) -> bool {
     let bytes = object.start.as_slice();
-    let fixed_length = usize::try_from(LOCAL_HEADER_LENGTH).unwrap_or(usize::MAX);
-    let (fixed, after) = bytes.split_at(fixed_length.min(bytes.len()));
-    let fields = Fields::of(fixed);
-    let name_length = usize::from(fields.u16_at(26));
-    let name = after
-        .get(..name_length.min(after.len()))
-        .unwrap_or_default();
-    let as_its_format_has_them = [
-        fields.u16_at(4) & VERSION_MASK <= LATEST_VERSION,
-        fields.u16_at(6) & FLAGS_OF_NO_MEANING == 0,
-        METHODS_DEFINED
-            .iter()
-            .any(|(first, last)| (*first..=*last).contains(&fields.u16_at(8))),
-        (fixed.len() < fixed_length || PATH_LENGTHS.contains(&name_length))
-            && name.iter().all(|byte| *byte >= b' '),
-    ];
-    let fields_right = as_its_format_has_them
+    if bytes.len() < METHOD_ENDS_AT || !bytes.starts_with(&LOCAL_HEADER_MAGIC) {
+        return false;
+    }
+    let fields = Fields::of(bytes);
+    let (version, flags, method) = (fields.u16_at(4), fields.u16_at(6), fields.u16_at(8));
+    let is_a_method = METHODS_DEFINED
         .iter()
-        .filter(|right| **right)
-        .count();
-    fixed.len() >= METHOD_ENDS_AT
-        && fixed.starts_with(&LOCAL_HEADER_MAGIC)
-        && fields_right.saturating_add(FIELDS_THAT_MAY_BE_DAMAGED) >= as_its_format_has_them.len()
+        .any(|(first, last)| (*first..=*last).contains(&method));
+    let told_by = [
+        Telling::of(version, VERSIONS_NEEDED.contains(&(version & VERSION_MASK))),
+        Telling::of(flags, flags & FLAGS_OF_NO_MEANING == 0),
+        Telling::of(method, is_a_method),
+        what_its_name_tells(bytes, usize::from(fields.u16_at(26))),
+        what_stored_sizes_tell(&fields, method),
+    ];
+    let telling = |wanted| told_by.iter().filter(|told| **told == wanted).count();
+    telling(Telling::ForAHeader) >= FIELDS_THAT_TELL_A_HEADER
+        && telling(Telling::AgainstOne) <= FIELDS_THAT_MAY_BE_DAMAGED
+}
+
+fn what_its_name_tells(header: &[u8], length: usize) -> Telling {
+    let fixed_length = usize::try_from(LOCAL_HEADER_LENGTH).unwrap_or(usize::MAX);
+    let Some((_, after)) = header.split_at_checked(fixed_length) else {
+        return Telling::Nothing;
+    };
+    let name = after.get(..length.min(after.len())).unwrap_or_default();
+    if !PATH_LENGTHS.contains(&length) || name.contains(&0) {
+        Telling::AgainstOne
+    } else if name.iter().all(|byte| *byte >= b' ') {
+        Telling::ForAHeader
+    } else {
+        Telling::Nothing
+    }
+}
+
+fn what_stored_sizes_tell(fields: &Fields<'_>, method: u16) -> Telling {
+    let (compressed, real) = (fields.u32_at(18), fields.u32_at(22));
+    if method == 0 && compressed != 0 && compressed == real {
+        Telling::ForAHeader
+    } else {
+        Telling::Nothing
+    }
 }
 
 pub fn holds_nothing(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
@@ -356,13 +403,53 @@ pub fn central_record_at(
         local_header_offset: u64::from(fields.u32_at(42)),
         listed: Listed {
             sizes,
+            told_sizes: told_by_a_central_record(object, at, &fields)?.sizes,
             method: fields.u16_at(10),
+            encrypted: fields.u16_at(8) & ENCRYPTED != 0,
+            name_length,
         },
         length: CENTRAL_HEADER_LENGTH
             .saturating_add(name_length)
             .saturating_add(extra_length)
             .saturating_add(comment_length),
     })
+}
+
+pub struct NameInAHeader {
+    pub at: u64,
+    pub length: u64,
+    pub tested: Vec<u8>,
+}
+
+impl NameInAHeader {
+    fn is_tested_whole(&self) -> bool {
+        self.tested.as_slice().length() == self.length
+    }
+}
+
+pub fn named_alike(
+    object: &dyn ObjectBytes,
+    one: &NameInAHeader,
+    other: &NameInAHeader,
+) -> Result<bool, InputError> {
+    if one.length != other.length {
+        return Ok(false);
+    }
+    if one.is_tested_whole() && other.is_tested_whole() {
+        return Ok(alike_but_for_separators(&one.tested, &other.tested));
+    }
+    let whole = |name: &NameInAHeader| read_within(object, name.at, name.length);
+    Ok(alike_but_for_separators(
+        &whole(one)?.unwrap_or_default(),
+        &whole(other)?.unwrap_or_default(),
+    ))
+}
+
+fn alike_but_for_separators(one: &[u8], other: &[u8]) -> bool {
+    let as_one_separator = |byte: &u8| if *byte == b'\\' { b'/' } else { *byte };
+    one.iter()
+        .map(as_one_separator)
+        .eq(other.iter().map(as_one_separator))
 }
 
 fn tested_name(
@@ -419,6 +506,13 @@ mod tests {
                 "{nothing:x?}"
             );
             assert!(said_to_hold_nothing(DEFLATED_64, false, &nothing));
+        }
+        let in_empty_stored_blocks: [&[u8]; 2] = [
+            b"\x01\x00\x00\xff\xff",
+            b"\x00\x00\x00\xff\xff\x01\x00\x00\xff\xff",
+        ];
+        for nothing in in_empty_stored_blocks {
+            assert!(said_to_hold_nothing(DEFLATED, false, nothing));
         }
         let nothing_in_bzip2 = b"BZh9\x17\x72\x45\x38\x50\x90\0\0\0\0";
         assert!(said_to_hold_nothing(BZIP2, false, nothing_in_bzip2));

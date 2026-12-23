@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::read_within;
 use crate::module::{AfterTheEntry, ContainerEntry};
+use crate::zip::directories::the_end_record_the_reference_reads;
 use crate::zip::headers::{
     CentralParse, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, central_record_at,
 };
@@ -101,9 +102,10 @@ fn named_in_the_central_directory(
     object: &dyn ObjectBytes,
     entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
 ) -> Result<Option<ObjectKind>, InputError> {
-    let Some(mut at) = crate::zip::catalogue::central_directory_offset(object)? else {
+    let Some(end_record) = the_end_record_the_reference_reads(object)? else {
         return Ok(None);
     };
+    let mut at = end_record.directory_said_to_start_at();
     let mut position = 0u64;
     loop {
         position = position.saturating_add(1);

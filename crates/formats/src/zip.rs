@@ -3,12 +3,14 @@ mod catalogue;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
-mod directory;
+mod directories;
 mod headers;
 mod imploded;
+mod listed_sizes;
 mod members;
 mod members_left_out;
 mod office_open;
+mod read_in_pieces;
 mod shannon_fano;
 
 use debar_image::ObjectKind;
@@ -18,8 +20,8 @@ use debar_platform::input::InputError;
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ModuleError,
-    ObjectWindow, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, MarksOfMembers,
+    ModuleError, ObjectWindow, PartSource, Stage,
 };
 use crate::object::Object;
 use crate::zip::headers::{
@@ -116,17 +118,19 @@ impl FormatModule for ZipArchives {
     }
 
     fn may_end_in_its_directory(&self, last_bytes: &[u8]) -> bool {
-        directory::may_hold_an_end_record(last_bytes)
+        directories::may_hold_an_end_record(last_bytes)
     }
 
     fn lists_what_is_not_there(
         &self,
         object: &Object<'_>,
-        members_found_at: &[u64],
+        marks: MarksOfMembers,
+        members_accounted_for_at: &[u64],
     ) -> Result<Option<u64>, ModuleError> {
-        Ok(directory::lists_what_is_not_there(
+        Ok(directories::lists_what_is_not_there(
             object,
-            members_found_at,
+            marks,
+            members_accounted_for_at,
         )?)
     }
 

@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
+use debar_formats::{
+    ChargedRoom, ExecutableFacts, MarksOfMembers, Object, Regenerable, ReleasedLater,
+};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -35,6 +37,10 @@ impl Arrival {
             Self::Part | Self::NormalisedPart | Self::View => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
+    }
+
+    const fn holds_text_made_from_a_layer(self) -> bool {
+        matches!(self, Self::View | Self::NormalisedPart)
     }
 }
 
@@ -71,6 +77,8 @@ pub(crate) struct Layer<'o> {
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) may_end_in_a_directory: Option<bool>,
+    pub(crate) marks_of_members: MarksOfMembers,
+    pub(crate) members_left_out_by_name_at: Vec<u64>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
@@ -127,7 +135,9 @@ impl<'o> Layer<'o> {
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
-            may_end_in_a_directory: None,
+            may_end_in_a_directory: arrival.holds_text_made_from_a_layer().then_some(false),
+            marks_of_members: MarksOfMembers::NoneFound,
+            members_left_out_by_name_at: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
@@ -365,7 +375,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| !matches!(layer.arrival, Arrival::View | Arrival::NormalisedPart))
+            .filter(|layer| !layer.arrival.holds_text_made_from_a_layer())
     }
 
     fn placed_at(&self) -> Option<usize> {

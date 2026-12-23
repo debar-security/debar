@@ -7,20 +7,19 @@ use crate::context::ModuleContext;
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::little_endian::{Fields, read_within};
+use crate::little_endian::read_within;
 use crate::module::ContainerEntry;
+use crate::object::Object;
+use crate::zip::directories::{
+    END_RECORD_LENGTH, directories_told_of, one_listing_what_was_not_found,
+    the_end_record_the_reference_reads,
+};
 use crate::zip::headers::{
-    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
-    local_record_at,
+    CENTRAL_HEADER_LENGTH, CentralParse, DeclaredSizes, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC,
+    LocalParse, NameInAHeader, Record, central_record_at, local_record_at, named_alike,
 };
 use crate::zip::members_left_out::named_as_left_out;
 
-const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
-const END_RECORD_LENGTH: u64 = 22;
-const END_RECORD_READ: u64 = 20;
-const COMMENT_LENGTH_BYTES: usize = 2;
-const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
-const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
 const SEARCH_CHUNK: u64 = 64 * 1024;
@@ -41,6 +40,8 @@ pub struct Catalogue {
     listed: usize,
     central_records_cut: bool,
     beside_the_members: BesideTheMembers,
+    directory_followed_at: Option<u64>,
+    left_out_by_name_at: ChargedList<u64>,
     retained: Option<Retained>,
 }
 
@@ -80,6 +81,7 @@ enum Phase {
     OrderingTheCentralRecords,
     SearchingGaps(Gaps),
     MergingFoundRecords,
+    CheckingTheDirectoriesNotFollowed,
     Finished,
 }
 
@@ -106,13 +108,15 @@ impl Catalogue {
             listed: 0,
             central_records_cut: false,
             beside_the_members: BesideTheMembers::default(),
+            directory_followed_at: None,
+            left_out_by_name_at: ChargedList::within(memory),
             retained: None,
         }
     }
 
     pub fn next(
         &mut self,
-        object: &dyn ObjectBytes,
+        object: &Object<'_>,
         context: &mut ModuleContext,
     ) -> Result<Indexed, InputError> {
         loop {
@@ -121,12 +125,17 @@ impl Catalogue {
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
-                    self.phase = match end_record(object)? {
+                    self.phase = match the_end_record_the_reference_reads(object)? {
                         Some(end_record) => {
-                            let at = end_record.central_directory_offset;
+                            let at = end_record.directory_said_to_start_at();
+                            let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
+                            self.directory_followed_at = Some(at);
                             self.beside_the_members = BesideTheMembers {
                                 central_records: Span { start: at, end: at },
-                                end_record_comment: end_record.comment,
+                                end_record_comment: Span {
+                                    start: comment_at,
+                                    end: comment_at.saturating_add(end_record.comment_length),
+                                },
                             };
                             Phase::WalkingTheCentralDirectory { at }
                         }
@@ -140,6 +149,10 @@ impl Catalogue {
                 Phase::OrderingTheCentralRecords => self.order_the_central_records(),
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
                 Phase::MergingFoundRecords => self.merge_found_records(context),
+                Phase::CheckingTheDirectoriesNotFollowed => {
+                    self.check_the_directories_not_followed(object, context)?;
+                    self.phase = Phase::Finished;
+                }
                 Phase::Finished => {
                     let records =
                         std::mem::replace(&mut self.records, ChargedList::within(&self.memory));
@@ -175,19 +188,32 @@ impl Catalogue {
                 } => (entry, local_header_offset, listed, length),
             };
         self.beside_the_members.central_records.end = at.saturating_add(length);
-        let listed_name = entry.name.clone();
+        let listed_name = NameInAHeader {
+            at: at.saturating_add(CENTRAL_HEADER_LENGTH),
+            length: listed.name_length,
+            tested: entry.name.clone().unwrap_or_default(),
+        };
         self.pending.push_back(Indexed::Entry(entry));
         let record =
             match local_record_at(object, local_header_offset, Some(listed.sizes), position)? {
-                LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
+                LocalParse::NoHeader | LocalParse::HeaderCutShort => {
+                    self.directory_followed_at = None;
+                    Record::UNREAD
+                }
                 LocalParse::Rejected { entry, because } => {
                     self.pending.push_back(Indexed::Entry(entry));
                     self.pending
                         .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                    note_as_named(&mut self.left_out_by_name_at, local_header_offset, context);
                     Record::UNREAD
                 }
                 LocalParse::Accepted { entry, record } => {
-                    let named_alike = entry.name == listed_name;
+                    let local_name = NameInAHeader {
+                        at: local_header_offset.saturating_add(LOCAL_HEADER_LENGTH),
+                        length: record.name_length,
+                        tested: entry.name.clone().unwrap_or_default(),
+                    };
+                    let named_alike = named_alike(object, &local_name, &listed_name)?;
                     self.pending.push_back(Indexed::Entry(entry));
                     self.pending.extend(
                         record
@@ -321,6 +347,7 @@ impl Catalogue {
                 if !a_mark_in_names_and_comments {
                     self.pending
                         .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                    note_as_named(&mut self.left_out_by_name_at, candidate, context);
                 }
                 candidate.saturating_add(1)
             }
@@ -371,7 +398,45 @@ impl Catalogue {
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
             self.leave_every_member_out(context);
         }
-        self.phase = Phase::Finished;
+        self.phase = Phase::CheckingTheDirectoriesNotFollowed;
+    }
+
+    fn check_the_directories_not_followed(
+        &mut self,
+        object: &Object<'_>,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        if !context.records_wanted() {
+            return Ok(());
+        }
+        let told = directories_told_of(object)?;
+        if told.lists_members_in_none().is_some() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        let mut others = told.directories;
+        others.retain(|directory| Some(directory.starts_at) != self.directory_followed_at);
+        if others.is_empty() {
+            return Ok(());
+        }
+        self.left_out_by_name_at.sort_by_key(|at| *at);
+        let records = self.records.as_slice();
+        let left_out = self.left_out_by_name_at.as_slice();
+        let found_or_named_from = |from: u64| {
+            let record = records.partition_point(|record| record.offset < from);
+            let named = left_out.partition_point(|at| *at < from);
+            let record = records.get(record).map(|record| record.offset);
+            record.into_iter().chain(left_out.get(named).copied()).min()
+        };
+        if one_listing_what_was_not_found(object, &others, found_or_named_from)?.is_some() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        Ok(())
+    }
+}
+
+fn note_as_named(named_at: &mut ChargedList<u64>, at: u64, context: &mut ModuleContext) {
+    if !named_at.pushed(at) {
+        context.reached_silently(Limit::RegeneratedReadingMemory);
     }
 }
 
@@ -412,74 +477,6 @@ fn ordering_of(records: &[Record]) -> Ordered {
         }
     }
     Ordered::Kept
-}
-
-pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
-    Ok(end_record(object)?.map(|end_record| end_record.central_directory_offset))
-}
-
-struct EndRecord {
-    central_directory_offset: u64,
-    comment: Span,
-}
-
-fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
-    let length = object.length();
-    let Some(last_start) = length.checked_sub(END_RECORD_LENGTH) else {
-        return Ok(None);
-    };
-    let mut chunk_end = last_start.saturating_add(END_RECORD_READ);
-    while chunk_end > 1 {
-        let chunk_start = chunk_end.saturating_sub(SEARCH_CHUNK).max(1);
-        let Some(chunk) = read_within(object, chunk_start, chunk_end.saturating_sub(chunk_start))?
-        else {
-            return Ok(None);
-        };
-        let mut candidates = chunk
-            .windows(END_RECORD_MAGIC.len())
-            .enumerate()
-            .filter(|(_, window)| *window == END_RECORD_MAGIC)
-            .map(|(index, _)| chunk_start.saturating_add(u64::try_from(index).unwrap_or(0)))
-            .filter(|start| *start <= last_start)
-            .collect::<Vec<u64>>();
-        candidates.reverse();
-        for start in candidates {
-            let Some(fixed) = read_within(object, start, END_RECORD_READ)? else {
-                continue;
-            };
-            let offset = u64::from(Fields::of(&fixed).u32_at(CENTRAL_DIRECTORY_OFFSET_AT));
-            if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
-                return Ok(Some(EndRecord {
-                    central_directory_offset: offset,
-                    comment: comment_after(start, chunk_start, &chunk),
-                }));
-            }
-        }
-        let overlap = u64::try_from(END_RECORD_MAGIC.len())
-            .unwrap_or(0)
-            .saturating_sub(1);
-        chunk_end = chunk_start.saturating_add(overlap);
-        if chunk_start <= 1 {
-            break;
-        }
-    }
-    Ok(None)
-}
-
-fn comment_after(end_record: u64, chunk_start: u64, chunk: &[u8]) -> Span {
-    let start = end_record.saturating_add(END_RECORD_LENGTH);
-    let length = usize::try_from(
-        end_record
-            .saturating_add(END_RECORD_READ)
-            .saturating_sub(chunk_start),
-    )
-    .ok()
-    .and_then(|at| chunk.get(at..at.checked_add(COMMENT_LENGTH_BYTES)?))
-    .map_or(0, |field| Fields::of(field).u16_at(0));
-    Span {
-        start,
-        end: start.saturating_add(u64::from(length)),
-    }
 }
 
 fn next_local_magic(

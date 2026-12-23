@@ -901,7 +901,7 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/zip/directory.rs",
+        path: "crates/formats/src/zip/directories.rs",
         name: "LONGEST_COMMENT",
         basis: Basis::Format {
             fact: "the end record of a ZIP archive gives its comment's length in two bytes, and the comment ends the archive",

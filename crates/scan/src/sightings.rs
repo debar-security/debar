@@ -87,10 +87,16 @@ pub struct EntrySeen {
 pub(crate) struct ReadsWatched<'b> {
     bytes: &'b dyn ChargedObjectBytes,
     runs: Option<RefCell<Vec<ReadRun>>>,
-    last_bytes: RefCell<Vec<u8>>,
+    last_bytes: Option<RefCell<Vec<u8>>>,
 }
 
 const LAST_BYTES_KEPT: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastBytes {
+    Kept,
+    NotAskedFor,
+}
 
 struct ReadRun {
     offset: u64,
@@ -99,16 +105,20 @@ struct ReadRun {
 }
 
 impl<'b> ReadsWatched<'b> {
-    pub(crate) fn new(bytes: &'b dyn ChargedObjectBytes, watching: bool) -> Self {
+    pub(crate) fn new(
+        bytes: &'b dyn ChargedObjectBytes,
+        watching: bool,
+        last_bytes: LastBytes,
+    ) -> Self {
         Self {
             bytes,
             runs: watching.then(|| RefCell::new(Vec::new())),
-            last_bytes: RefCell::new(Vec::new()),
+            last_bytes: (last_bytes == LastBytes::Kept).then(|| RefCell::new(Vec::new())),
         }
     }
 
     pub(crate) fn with_its_last_bytes<T>(&self, use_them: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let kept = self.last_bytes.borrow();
+        let kept = self.last_bytes.as_ref()?.borrow();
         let last_bytes = match self.bytes.bytes_in_memory() {
             Some(in_memory) => in_memory
                 .get(in_memory.len().saturating_sub(LAST_BYTES_KEPT)..)
@@ -124,13 +134,16 @@ impl<'b> ReadsWatched<'b> {
     }
 
     fn keep_the_last_bytes_of(&self, offset: u64, read: &[u8]) {
+        let Some(last_bytes) = &self.last_bytes else {
+            return;
+        };
         let kept_from = self.length().saturating_sub(self.last_bytes_wanted());
-        let kept_so_far = self.last_bytes.borrow().as_slice().length();
+        let kept_so_far = last_bytes.borrow().as_slice().length();
         let next = kept_from.saturating_add(kept_so_far);
         let continues_them = (offset..offset.saturating_add(read.length())).contains(&next);
         let from = usize::try_from(next.saturating_sub(offset)).unwrap_or(usize::MAX);
         if let Some(more) = read.get(from..).filter(|_| continues_them) {
-            self.last_bytes.borrow_mut().extend_from_slice(more);
+            last_bytes.borrow_mut().extend_from_slice(more);
         }
     }
 
@@ -156,7 +169,6 @@ impl<'b> ReadsWatched<'b> {
     }
 
     fn watched(&self, offset: u64, read: &[u8]) -> Result<(), InputError> {
-        self.keep_the_last_bytes_of(offset, read);
         let Some(runs) = &self.runs else {
             return Ok(());
         };
@@ -186,11 +198,13 @@ impl ObjectBytes for ReadsWatched<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_at(offset, into)?;
+        self.keep_the_last_bytes_of(offset, into);
         self.watched(offset, into)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
+        self.keep_the_last_bytes_of(offset, into);
         self.watched(offset, into)
     }
 

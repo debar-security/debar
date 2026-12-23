@@ -334,6 +334,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet.
 - **Status**: Not yet ([#824](https://github.com/debar-security/debar/issues/824)).
 
+## What lies behind the end of a ZIP archive
+
+- **What**: Bytes behind a ZIP archive's end record and its comment, such as a 7z, tar or gzip file joined to it.
+- **What Debar does instead**: The archive is matched as its own bytes, those included, and a ZIP member found there is scanned, as is a RAR archive that ends the file (`docs/beyond-the-reference.md`, "A RAR archive ending a ZIP, tar or similar object is scanned"). Another format found there is not opened, and nothing names it, so an otherwise complete scan with nothing detected reports nothing found.
+- **Why**: Not built yet. Programs that read the ZIP do not read what is behind it.
+- **Status**: Not yet.
+
 ## A volume holding only the middle of a member of a split ZIP archive
 
 - **What**: A file that is one volume of a split ZIP archive and holds only a stretch from inside one member's data: no header starts in it and no directory ends it.
