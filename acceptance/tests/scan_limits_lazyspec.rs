@@ -2106,8 +2106,8 @@ mod object_cost {
     use base64ct::{Base64, Encoding as _};
     use sha2::{Digest as _, Sha256};
 
+    use super::costliest_inputs::rar_archive::{self, Format, rar_archive};
     use super::cpio_archive::{self, Variant, cpio_archive};
-    use super::rar_archive::{self, Format, rar_archive};
     use super::work_units_to_scan;
 
     const REQUIREMENT: &str =
