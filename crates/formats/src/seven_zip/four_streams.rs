@@ -185,7 +185,9 @@ impl<'o> FourStreamBytes<'o> {
     pub fn packed_read(&self) -> PackedRead {
         PackedRead {
             windows: self.packed_read.clone(),
-            ended: if self.converted_from == Some(ConvertedFrom::EveryByteOfItsStreams) {
+            ended: if self.converted_from == Some(ConvertedFrom::EveryByteOfItsStreams)
+                && !self.ended_short
+            {
                 DecodingEnd::WhereTheFormatEndsIt
             } else {
                 DecodingEnd::BeforeIt

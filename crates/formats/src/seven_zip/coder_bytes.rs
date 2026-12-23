@@ -19,7 +19,7 @@ use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 
 pub const PIECE_BYTES: usize = 64 * 1024;
-const MOST_END_MARKER_BYTES: u64 = 32;
+const MOST_END_MARKER_BYTES: u64 = 21;
 const SMALLEST_HISTORY: u64 = 4096;
 const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
 const LZMA_LITERAL_POSITION_VALUES: u8 = 5;

@@ -205,7 +205,11 @@ impl<'o> FolderBytes<'o> {
         match self {
             Self::OneCoder(bytes) => PackedRead {
                 windows: vec![bytes.packed_read()],
-                ended: DecodingEnd::WhereTheFormatEndsIt,
+                ended: if bytes.ended_short() {
+                    DecodingEnd::BeforeIt
+                } else {
+                    DecodingEnd::WhereTheFormatEndsIt
+                },
             },
             Self::FourStreams(bytes) => bytes.packed_read(),
         }
