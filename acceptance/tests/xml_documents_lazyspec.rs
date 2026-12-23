@@ -325,7 +325,7 @@ fn the_pdfs_in_an_xdp_package_are_scanned_as_objects_of_their_own() {
             case(
                 "a blank chunk",
                 Language::Package,
-                format!("<chunk> \n </chunk>{}", document(PDF)),
+                format!("<document><chunk> \n </chunk></document>{}", document(PDF)),
                 &[],
                 &[PDF],
             ),
