@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::lha::followed_before::FollowedBefore;
+use crate::lha::damaged_headers::holds_a_damaged_header;
+use crate::lha::digests::Digests;
 use crate::lha::headers::{Header, METHOD_AT, METHOD_BYTES, Read, header_that_measures_itself_at};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -16,14 +17,14 @@ pub struct AfterTheWalk {
 
 pub struct SearchedArchive {
     search: Search,
-    followed_before: FollowedBefore,
+    digests: Digests,
 }
 
 impl SearchedArchive {
-    pub fn of(length: u64) -> Self {
+    pub const fn new() -> Self {
         Self {
             search: Search::from(0),
-            followed_before: FollowedBefore::in_an_archive_of(length),
+            digests: Digests::none(),
         }
     }
 }
@@ -33,10 +34,7 @@ pub fn after_the_walk(
     from: u64,
     searched: &mut SearchedArchive,
 ) -> Result<AfterTheWalk, InputError> {
-    let SearchedArchive {
-        search,
-        followed_before,
-    } = searched;
+    let SearchedArchive { search, digests } = searched;
     let mut a_mark_was_seen = false;
     search.go_on_from(from.max(METHOD_AT));
     let next = loop {
@@ -44,7 +42,7 @@ pub fn after_the_walk(
             break None;
         };
         let at = mark_at.saturating_sub(METHOD_AT);
-        match header_that_measures_itself_at(archive, at, followed_before)? {
+        match header_that_measures_itself_at(archive, at, digests)? {
             Read::Header(header) => break Some((at, header)),
             Read::EndOfTheArchive | Read::Broken => a_mark_was_seen = true,
         }
@@ -55,36 +53,11 @@ pub fn after_the_walk(
         length: ends_at.saturating_sub(from),
     };
     let was_damaged = passed_over.length > 0
-        && (a_mark_was_seen || begins_like_a_header(archive, from, next.is_some())?);
+        && (a_mark_was_seen || holds_a_damaged_header(archive, passed_over, next.is_some())?);
     Ok(AfterTheWalk {
         unread: was_damaged.then_some(passed_over),
         next: next.map(|(_, header)| header),
     })
-}
-
-fn begins_like_a_header(
-    archive: &Object<'_>,
-    at: u64,
-    another_follows: bool,
-) -> Result<bool, InputError> {
-    const WITH_THE_MARK: usize = 7;
-    let mut start = [0u8; WITH_THE_MARK];
-    let present = usize::try_from(archive.length().saturating_sub(at))
-        .unwrap_or(usize::MAX)
-        .min(WITH_THE_MARK);
-    if let Some(present) = start.get_mut(..present) {
-        archive.read_at(at, present)?;
-    }
-    let [size, _, dash, family, _, _, last_dash] = start;
-    let alike = [
-        dash == b'-',
-        matches!(family, b'l' | b'p'),
-        last_dash == b'-',
-    ]
-    .into_iter()
-    .filter(|alike| *alike)
-    .count();
-    Ok(alike >= 2 || (another_follows && size != 0))
 }
 
 struct Search {
@@ -175,7 +148,6 @@ mod tests {
 
     use super::*;
     use crate::lha::crc16::Crc16;
-    use crate::lha::headers::header_that_measures_itself_with_nothing_followed_before_at;
 
     const COMMENT: u8 = 0x3f;
     const FOLDER: u8 = 0x02;
@@ -265,7 +237,7 @@ mod tests {
     fn work_spent_finding_nothing(bytes: Vec<u8>) -> u64 {
         let work = WorkMeter::unlimited();
         let archive = Object::held(bytes, work.clone());
-        let mut searched = SearchedArchive::of(archive.length());
+        let mut searched = SearchedArchive::new();
         let after = after_the_walk(&archive, 0, &mut searched).unwrap();
         assert!(after.next.is_none(), "{:?}", after.next);
         assert!(after.unread.is_some());
@@ -291,19 +263,31 @@ mod tests {
             .unwrap()
     }
 
-    fn marks_that_share_one_chain(level: u8, marks: usize, is_whole: bool) -> Vec<u8> {
+    fn marks_that_share_one_chain(level: u8, marks: usize, one_leads_to_the_next: bool) -> Vec<u8> {
         let mut shape = Marks::of(level);
-        for _ in 0..marks {
-            shape.mark_inside_an_extension(shape.header_bytes() + 1);
+        for behind in (0..marks).rev() {
+            if one_leads_to_the_next {
+                shape.mark_inside_an_extension(shape.header_bytes() + 1);
+            } else {
+                shape.header_before_an_extension_of(behind * shape.header_bytes() + 9);
+            }
         }
-        let last = shape.bytes.len() - shape.size_bytes();
-        shape.bytes.truncate(last);
+        if one_leads_to_the_next {
+            let last = shape.bytes.len() - shape.size_bytes();
+            shape.bytes.truncate(last);
+            shape.size(9);
+        }
         let folder = [b'f'; 200];
-        shape.size(shape.extension_of(folder.len()));
+        let contents = 9 - 1 - shape.size_bytes();
+        shape.extension(
+            COMMENT,
+            &[b'c'; 9][..contents],
+            shape.extension_of(folder.len()),
+        );
         shape.extension(FOLDER, &folder, shape.extension_of(2));
         let check_at = shape.bytes.len() + 1;
         shape.bytes.extend_from_slice(&[COMMON, 0, 0]);
-        shape.size(usize::from(!is_whole));
+        shape.size(0);
         let ends_at = shape.bytes.len();
         for mark in shape.at_each.clone() {
             shape.state(mark, ends_at);
@@ -316,22 +300,37 @@ mod tests {
 
     #[test]
     fn false_marks_that_share_one_chain_cost_no_more_than_in_step_with_the_file() {
+        const UNITS_FOR_A_BYTE: u64 = 40;
         for level in 1..=3 {
-            for is_whole in [true, false] {
-                let few = marks_that_share_one_chain(level, 2_000, is_whole);
-                let many = marks_that_share_one_chain(level, 16_000, is_whole);
-                let bytes = few.len();
+            for one_leads_to_the_next in [true, false] {
+                let few = marks_that_share_one_chain(level, 2_000, one_leads_to_the_next);
+                let many = few.repeat(8);
+                let bytes = u64::try_from(few.len()).unwrap();
                 let for_few = work_spent_finding_nothing(few);
                 let for_many = work_spent_finding_nothing(many);
                 assert!(
-                    for_many < for_few * 9,
-                    "level {level}, whole {is_whole}: {for_few} units, eight times the marks {for_many}"
-                );
-                assert!(
-                    for_few < u64::try_from(bytes).unwrap() * 80,
-                    "level {level}, whole {is_whole}: {for_few} units for {bytes} bytes"
+                    for_many < for_few * 9 && for_few < bytes * UNITS_FOR_A_BYTE,
+                    "level {level}, one leads to the next {one_leads_to_the_next}: \
+                     {for_few} units for {bytes} bytes, eight times as many {for_many}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_header_is_found_wherever_it_stands_among_the_bytes_searched() {
+        let mut header = Marks::of(2);
+        header.bytes.clear();
+        header.header_before_an_extension_of(0);
+        header.state(0, header.header_bytes());
+        for before in (1..1_100).chain(3_900..4_300).chain(8_000..8_300) {
+            let bytes = [vec![0; before], header.bytes.clone()].concat();
+            let archive = Object::held(bytes, WorkMeter::unlimited());
+            let after = after_the_walk(&archive, 0, &mut SearchedArchive::new()).unwrap();
+            let found = after.next.map(|header| header.data_at);
+            let ends_at = u64::try_from(before + header.header_bytes()).unwrap();
+            assert_eq!(found, Some(ends_at), "behind {before} bytes");
+            assert_eq!(after.unread, None, "behind {before} bytes");
         }
     }
 
@@ -340,7 +339,7 @@ mod tests {
         let first = shape.header_bytes() + 1;
         shape.size(first);
         let mut size = first;
-        for _ in 0..700 {
+        for _ in 0..40 {
             let next = match random(12) {
                 0..3 => first,
                 3 if shape.checked_at.is_none() && random(20) == 0 => shape.extension_of(2),
@@ -354,7 +353,7 @@ mod tests {
                 if is_the_check {
                     shape.checked_at = Some(shape.bytes.len() + 1);
                 }
-                let kind = if is_the_check || random(2_000) == 0 {
+                let kind = if is_the_check || random(200) == 0 {
                     COMMON
                 } else {
                     COMMENT
@@ -390,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn each_mark_is_judged_as_if_no_chain_had_been_followed_before() {
+    fn each_mark_is_judged_as_if_nothing_had_been_digested_before() {
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut random = |below: usize| {
             state ^= state << 13;
@@ -400,17 +399,16 @@ mod tests {
         };
         let mut headers = 0;
         let mut broken = 0;
-        for round in 0..300 {
+        for round in 0..3_000 {
             let level = [1, 2, 3][round % 3];
             let shape = some_marks_over_chains(level, &mut random);
             let archive = Object::held(shape.bytes, WorkMeter::unlimited());
-            let mut before = FollowedBefore::in_an_archive_of(archive.length());
+            let mut digests = Digests::none();
             for mark in shape.at_each {
                 let at = u64::try_from(mark).unwrap();
-                let read = header_that_measures_itself_at(&archive, at, &mut before).unwrap();
+                let read = header_that_measures_itself_at(&archive, at, &mut digests).unwrap();
                 let alone =
-                    header_that_measures_itself_with_nothing_followed_before_at(&archive, at)
-                        .unwrap();
+                    header_that_measures_itself_at(&archive, at, &mut Digests::none()).unwrap();
                 assert_eq!(
                     format!("{read:?}"),
                     format!("{alone:?}"),

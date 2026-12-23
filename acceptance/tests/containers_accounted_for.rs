@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
-use lha_archive::{Entry as LhaEntry, lha_archive};
+use lha_archive::Entry as LhaEntry;
 
 const MARKERS: [&[u8]; 5] = [
     b"FIRSTMARK",
@@ -38,6 +38,7 @@ struct Planted {
     name: String,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
+    where_bytes_come_and_go: Vec<Range<usize>>,
     resealed: fn(&mut [u8]),
 }
 
@@ -86,11 +87,12 @@ fn planted_ole2_document() -> Planted {
         name: "ole2".to_owned(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
     }
 }
 
-fn planted_lha_archive(level: u8) -> Planted {
+fn planted_lha_archives(level: u8, joined: &[usize]) -> Planted {
     const COMMENT: u8 = 0x3f;
     let [first, second, third, fourth, fifth] = MARKERS;
     let stored = LhaEntry::stored("one", &text_starting_with(second, 300)).at_level(level);
@@ -105,25 +107,35 @@ fn planted_lha_archive(level: u8) -> Planted {
         LhaEntry::compressed("four", "-lhx-", &text_starting_with(fifth, 700)).at_level(level),
     ]
     .map(LhaEntry::with_a_checked_header);
-    let file = lha_archive(&entries);
+    let mut file = Vec::new();
     let mut structure = Vec::new();
-    let mut at = 0;
-    for entry in &entries {
-        structure.push(at..at + entry.header_length());
-        at += entry.bytes().len();
+    let mut left = &entries[..];
+    for files in joined {
+        let (these, more) = left.split_at(*files);
+        for entry in these {
+            structure.push(file.len()..file.len() + entry.header_length());
+            file.extend_from_slice(&entry.bytes());
+        }
+        structure.push(file.len()..file.len() + 1);
+        file.push(0);
+        left = more;
     }
+    assert!(left.is_empty());
     let comment_at = file
         .windows(first.len())
         .position(|window| window == first)
         .unwrap();
-    structure[0].start = comment_at + first.len();
-    structure.push(LHA_MARK.end..comment_at);
+    let behind_the_comment = comment_at + first.len()..structure[0].end;
+    structure[0] = LHA_MARK.end..comment_at;
+    structure.push(behind_the_comment);
+    let where_bytes_come_and_go = structure.clone();
     structure.push(0..LHA_MARK.start);
-    structure.push(at..file.len());
+    let archives = joined.len();
     Planted {
-        name: format!("lha-level-{level}"),
+        name: format!("lha-level-{level}-in-{archives}"),
         file,
         structure,
+        where_bytes_come_and_go,
         resealed: lha_headers_resealed,
     }
 }
@@ -184,7 +196,7 @@ fn seen(scanner: &Scanner, file: &[u8]) -> Seen {
     }
 }
 
-fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
+fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(&'static str, usize, u8)> {
     assert_eq!(
         seen(scanner, &planted.file),
         Seen::EveryMarker,
@@ -192,6 +204,11 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
         planted.name
     );
     let mut silent = Vec::new();
+    let mut judge = |how: &'static str, at: usize, byte: u8, damaged: &[u8]| {
+        if seen(scanner, damaged) == Seen::Silent {
+            silent.push((how, at, byte));
+        }
+    };
     let mut file = planted.file.clone();
     for at in planted.structure.iter().cloned().flatten() {
         let whole = file[at];
@@ -200,15 +217,27 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
                 continue;
             }
             file[at] = changed;
+            judge("changed", at, changed, &file);
             let mut resealed = file.clone();
             (planted.resealed)(&mut resealed);
-            for damaged in [&file, &resealed] {
-                if seen(scanner, damaged) == Seen::Silent {
-                    silent.push((at, changed));
-                }
-            }
+            judge("changed and resealed", at, changed, &resealed);
         }
         file[at] = whole;
+    }
+    for at in planted.where_bytes_come_and_go.iter().cloned().flatten() {
+        let (before, from_here) = planted.file.split_at(at);
+        for more in [b'x', 0xff] {
+            judge("inserted", at, more, &[before, &[more], from_here].concat());
+        }
+        judge("deleted", at, 0, &[before, &from_here[1..]].concat());
+        if let [one, two, behind @ ..] = from_here {
+            judge(
+                "changed with the next",
+                at,
+                0,
+                &[before, &[one ^ 0x50, two ^ 0x50], behind].concat(),
+            );
+        }
     }
     silent
 }
@@ -218,7 +247,10 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
     let mut every = vec![planted_ole2_document()];
-    every.extend([0, 1, 2, 3].map(planted_lha_archive));
+    for level in [0, 1, 2, 3] {
+        every.push(planted_lha_archives(level, &[4]));
+        every.push(planted_lha_archives(level, &[1, 3]));
+    }
     for planted in every {
         let silent = silent_losses(&scanner, &planted);
         write_file(&directory.join(&planted.name), &planted.file).unwrap();

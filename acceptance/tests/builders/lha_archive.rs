@@ -4,7 +4,7 @@ pub const STORED: &str = "-lh0-";
 pub const FILE_NAME: u8 = 0x01;
 pub const FOLDER: u8 = 0x02;
 pub const LARGE_SIZES: u8 = 0x42;
-const COMMON: u8 = 0x00;
+pub const COMMON: u8 = 0x00;
 const LEVEL_AT: usize = 20;
 
 #[derive(Clone)]

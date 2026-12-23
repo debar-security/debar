@@ -1,92 +1,11 @@
-use std::collections::BTreeMap;
-
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::lha::crc16::Crc16;
 use crate::object::Object;
 
-const ENTRIES_REMEMBERED: u64 = 65_536;
-const STEPS_BETWEEN_ENTRIES: u64 = 64;
-const FEWEST_BYTES_OF_AN_EXTENSION: u64 = 3;
 const BYTES_BETWEEN_DIGESTS: u64 = 1024;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 4;
 const UNITS_TO_JOIN_DIGESTS: u64 = 160;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Link {
-    pub at: u64,
-    pub size: u32,
-    pub size_is_as_written: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Checks {
-    #[default]
-    None,
-    One {
-        at: u64,
-    },
-    More,
-}
-
-impl Checks {
-    pub const fn and(self, later: Self) -> Self {
-        match (self, later) {
-            (first, Self::None) => first,
-            (Self::None, later) => later,
-            _ => Self::More,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Followed {
-    pub to: Link,
-    pub checks: Checks,
-}
-
-pub struct ChainsFollowed {
-    steps_between_entries: u64,
-    of_small_sizes: BTreeMap<u64, Followed>,
-    of_large_sizes: BTreeMap<u64, Followed>,
-}
-
-impl ChainsFollowed {
-    fn in_an_archive_of(length: u64) -> Self {
-        let most_steps = (length / FEWEST_BYTES_OF_AN_EXTENSION).saturating_mul(2);
-        Self {
-            steps_between_entries: (most_steps / ENTRIES_REMEMBERED).max(STEPS_BETWEEN_ENTRIES),
-            of_small_sizes: BTreeMap::new(),
-            of_large_sizes: BTreeMap::new(),
-        }
-    }
-
-    pub const fn steps_between_entries(&self) -> u64 {
-        self.steps_between_entries
-    }
-
-    pub fn from(&self, sizes_are_large: bool, at: u64) -> Option<Followed> {
-        let chains = if sizes_are_large {
-            &self.of_large_sizes
-        } else {
-            &self.of_small_sizes
-        };
-        chains.get(&at).copied()
-    }
-
-    pub fn remember(&mut self, sizes_are_large: bool, passed: &[(u64, Checks)], to: Link) {
-        let chains = if sizes_are_large {
-            &mut self.of_large_sizes
-        } else {
-            &mut self.of_small_sizes
-        };
-        let mut checks = Checks::None;
-        for (at, checks_to_the_next) in passed.iter().rev() {
-            checks = checks_to_the_next.and(checks);
-            chains.insert(*at, Followed { to, checks });
-        }
-    }
-}
 
 pub struct Digests {
     from: u64,
@@ -95,7 +14,7 @@ pub struct Digests {
 }
 
 impl Digests {
-    const fn none() -> Self {
+    pub const fn none() -> Self {
         Self {
             from: 0,
             up_to_each: Vec::new(),
@@ -168,18 +87,4 @@ pub fn digested_from(
         at = at.saturating_add(length);
     }
     Ok(crc)
-}
-
-pub struct FollowedBefore {
-    pub chains: ChainsFollowed,
-    pub digests: Digests,
-}
-
-impl FollowedBefore {
-    pub fn in_an_archive_of(length: u64) -> Self {
-        Self {
-            chains: ChainsFollowed::in_an_archive_of(length),
-            digests: Digests::none(),
-        }
-    }
 }

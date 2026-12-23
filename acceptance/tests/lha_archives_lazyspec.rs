@@ -15,7 +15,7 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
-use lha_archive::{Entry, FILE_NAME, FOLDER, LARGE_SIZES, lha_archive};
+use lha_archive::{COMMON, Entry, FILE_NAME, FOLDER, LARGE_SIZES, lha_archive};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -73,6 +73,24 @@ impl Fixture {
 
     fn seen(&self, contents: &[u8]) -> Seen {
         self.seen_with(contents, &[], &[])
+    }
+
+    fn seen_natively(&self, contents: &[u8]) -> (Vec<String>, Vec<String>) {
+        let input = self.directory.join("input");
+        write_file(&input, contents).unwrap();
+        let result = native_scan(
+            &self.compiled.image,
+            &["--matching.every-match=true"],
+            &input,
+        )
+        .unwrap();
+        let every = |list: &str, field: &str| {
+            let found = result[list].as_array().into_iter().flatten();
+            found
+                .filter_map(|one| one[field].as_str().map(str::to_owned))
+                .collect()
+        };
+        (every("detections", "name"), every("findings", "limit"))
     }
 
     fn seen_with(&self, contents: &[u8], reported: &[&str], native: &[&str]) -> Seen {
@@ -215,6 +233,9 @@ fn an_lhas_files_are_scanned_as_objects_of_their_own() {
         }
         let without = lha_archive(&[Entry::compressed("a", method, &unremarkable(LONG))]);
         assert_eq!(fixture.seen(&without).verdict(), "clean", "{REQUIREMENT}");
+        let empty = lha_archive(&[Entry::packed_as("empty", method, b"", Vec::new())]);
+        let seen = fixture.seen(&empty);
+        assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}: {method}, empty");
     }
     for level in LEVELS {
         let archive = lha_archive(&[
@@ -406,27 +427,56 @@ fn a_damaged_lha_is_never_clean() {
     for byte in &mut packed_damaged[middle.header_length()..][..60] {
         *byte = 0xff;
     }
-    let directory = Entry::packed_as("folder/", "-lhd-", b"", contents.clone()).bytes();
+    let long = unremarkable(LONG);
+    let half = Entry::compressed("half", "-lh5-", &long[..LONG / 2]);
+    let half_and_no_more = [&half.bytes()[half.header_length()..], &[0xff; 60]].concat();
+    let half_damaged = Entry::packed_as("half", "-lh5-", &long, half_and_no_more).bytes();
+    let third = text_holding(b"FIRSTBODY", "a directory's data", 300);
+    let directory = Entry::packed_as("folder/", "-lhd-", b"", third.clone()).bytes();
     for (damaged, how) in [
         (sum_fails, "a header's sum fails"),
         (check_fails, "a header's CRC-16 fails"),
         (level_unknown, "a header of level 9"),
         (packed_damaged, "data that does not decode"),
+        (half_damaged, "data that does not decode from its middle on"),
         (directory, "a directory with data"),
     ] {
         let seen = fixture.seen(&holding(damaged));
         assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}: {how}");
         assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}: {how}");
         assert_eq!(seen.limits(), [DAMAGED], "{REQUIREMENT}: {how}");
+        let mut expected = hashes(&[&first, &second]);
+        if how == "a directory with data" {
+            expected.push(sha256(&third));
+        }
+        assert_eq!(seen.members(), expected, "{REQUIREMENT}: {how}");
     }
 
-    let whole = holding(middle.bytes());
-    for (cut_at, how) in [
-        (before.len() + 20, "cut in a header"),
-        (before.len() + middle.header_length() + 200, "cut in a file"),
+    for level in LEVELS {
+        let middle = middle.clone().at_level(level);
+        let whole = [before.clone(), middle.bytes()].concat();
+        let in_a_header = before.len() + 1..before.len() + middle.header_length();
+        for cut_at in in_a_header.chain([whole.len() - 200]) {
+            let seen = fixture.seen_natively(&whole[..cut_at]);
+            assert_eq!(
+                seen,
+                (vec![FIRST.to_owned()], vec![DAMAGED.to_owned()]),
+                "{REQUIREMENT}: level {level} cut at {cut_at}"
+            );
+        }
+    }
+
+    for (short, how) in [
+        (0, "a header check of no bytes"),
+        (1, "a header check of one byte"),
     ] {
-        let seen = fixture.seen(&whole[..cut_at]);
-        assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}: {how}");
+        let entry = Entry::stored("name", &second)
+            .at_level(1)
+            .extended_by(COMMON, &vec![0; short]);
+        let mut archive = lha_archive(std::slice::from_ref(&entry));
+        lha_archive::reseal(&mut archive);
+        let seen = fixture.seen(&archive);
+        assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}: {how}");
         assert_eq!(seen.limits(), [DAMAGED], "{REQUIREMENT}: {how}");
     }
 
@@ -457,11 +507,38 @@ fn what_an_lha_holds_beside_its_files_own_bytes_is_scanned() {
             commented.push(entry.clone().at_level(level).extended_by(kind, beside));
         }
     }
+    let longer_than_its_fields = [&beside[..], &[b'.'; 10]].concat();
+    for kind in [0x40, 0x41, 0x50, 0x51, 0x52, 0x53, 0x54] {
+        commented.push(
+            entry
+                .clone()
+                .at_level(2)
+                .extended_by(kind, &longer_than_its_fields),
+        );
+    }
+    commented.push(
+        entry
+            .clone()
+            .at_level(1)
+            .extended_by(LARGE_SIZES, &beside[..16]),
+    );
+    commented.push(entry.clone().with_bytes_beside_the_name(&beside[..11]));
     for (place, commented) in commented.into_iter().enumerate() {
         let seen = fixture.seen(&lha_archive(&[commented]));
-        assert_eq!(seen.found_on(beside), [BESIDE], "{REQUIREMENT}: {place}");
+        let on_any: Vec<String> = seen.objects.iter().flat_map(detections).collect();
+        assert_eq!(on_any, [BESIDE], "{REQUIREMENT}: {place}");
         assert!(seen.limits().is_empty(), "{REQUIREMENT}: {place}");
     }
+
+    let behind_a_header_check = [&[0, 0], &beside[..]].concat();
+    let mut archive = lha_archive(&[entry
+        .clone()
+        .at_level(1)
+        .extended_by(COMMON, &behind_a_header_check)]);
+    lha_archive::reseal(&mut archive);
+    let seen = fixture.seen(&archive);
+    assert_eq!(seen.found_on(beside), [BESIDE], "{REQUIREMENT}");
+    assert!(seen.limits().is_empty(), "{REQUIREMENT}");
 
     let padded = [
         lha_archive(std::slice::from_ref(&entry)),
@@ -499,6 +576,25 @@ fn an_lha_file_a_limit_refuses_is_named() {
     assert_eq!(seen.members(), [sha256(&second)], "{REQUIREMENT}");
     assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}");
     assert_eq!(seen.limits(), ["file-size"], "{REQUIREMENT}");
+
+    let beyond = lha_archive(&[
+        Entry::compressed("large", "-lhx-", &large),
+        Entry::stored("second.txt", &second),
+    ]);
+    let seen = fixture.seen_with(&beyond, &["--max-file-size", "40000"], &[]);
+    assert_eq!(seen.members(), [sha256(&second)], "{REQUIREMENT}");
+    assert_eq!(seen.limits(), ["file-size"], "{REQUIREMENT}");
+
+    for (method, is_the_references) in [("-lh7-", true), ("-lhx-", false)] {
+        let archive = lha_archive(&[Entry::compressed("first.txt", method, &first())]);
+        let seen = fixture.seen_with(&archive, &[], &["--limits.extra-files=0"]);
+        let verdict = if is_the_references {
+            "detected"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(seen.verdict(), verdict, "{REQUIREMENT}: {method}");
+    }
 
     let room = (archive.len() + 1_000).to_string();
     let ended = fixture.seen_with(&archive, &["--max-scan-size", &room], &[]);

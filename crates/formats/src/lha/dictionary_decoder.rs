@@ -33,7 +33,7 @@ pub fn decode_lzs(input: &mut BitInput<'_>, output: &mut SlidingOutput<'_>) -> R
 
 pub fn decode_lz5(input: &mut BitInput<'_>, output: &mut SlidingOutput<'_>) -> Result<(), Stopped> {
     output.window_before_the_first_byte(&LZ5_WINDOW, LZ5_STARTS_AT);
-    loop {
+    while !output.is_whole() {
         let mut literals = input.byte()?;
         for _ in 0..u8::BITS {
             output.one_more_command()?;
@@ -47,10 +47,11 @@ pub fn decode_lz5(input: &mut BitInput<'_>, output: &mut SlidingOutput<'_>) -> R
             }
             literals >>= 1;
             if output.is_whole() {
-                return Ok(());
+                break;
             }
         }
     }
+    Ok(())
 }
 
 static LZ5_WINDOW: LazyLock<Vec<u8>> = LazyLock::new(|| {

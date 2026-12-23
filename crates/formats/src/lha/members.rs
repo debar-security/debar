@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
 
 use crate::accounts::{ContentOwed, DecodingEnd};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
@@ -46,7 +45,7 @@ struct Tested {
 impl<'o> Members<'o> {
     pub fn of(archive: Object<'o>) -> Self {
         Self {
-            searched: SearchedArchive::of(archive.length()),
+            searched: SearchedArchive::new(),
             archive,
             next: Next::OfTheReference { at: 0 },
             position: 0,

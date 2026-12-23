@@ -33,14 +33,14 @@ What a scan finds inside an LHA or LZH archive, and how each file in it is teste
 
 ## A Damaged LHA Is Never Clean
 
-- An archive cut short, one with a header that cannot be read, a file whose data does not decode or does not give the CRC-16 its header lists, and a directory with data name `damaged-structure` among the limits reached.
+- An archive cut short at any byte of a header or of a file, one with a header that cannot be read, one whose header check is of fewer than two bytes, a file whose data does not decode or does not give the CRC-16 its header lists, and a directory with data name `damaged-structure` among the limits reached.
 - The files before and after the damage are scanned, as is a file with a wrong CRC-16.
-- With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
+- With one byte of any header changed, inserted or deleted, or two bytes side by side changed, a detection in a file is still made or the archive is not `clean`; also in an archive that stands behind another's end mark.
 
 ## What An LHA Holds Beside Its Files' Own Bytes Is Scanned
 
 - A comment, and every other header extension or field whose contents Debar does not read, is scanned.
-- Bytes that are in no file and in no header are not named behind the last file, and name `bytes-in-use` with the cause `not-accounted-for` when a file's packed size holds them.
+- Bytes that are in no file and in no header are not named when they stand behind the end mark, no file follows them and nothing in them is like a damaged header; they name `bytes-in-use` with the cause `not-accounted-for` when a file's packed size holds them.
 
 ## An LHA File A Limit Refuses Is Named
 

@@ -1,4 +1,4 @@
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::accounts::{AfterTheWindow, BytesInUse};
 use crate::lha::after_the_walk::{SearchedArchive, after_the_walk};
@@ -17,7 +17,7 @@ pub fn bytes_in_use(archive: &Object<'_>, each: Each<'_>) -> Result<BytesInUse, 
         }
         at = header.ends_at();
     }
-    let mut searched = SearchedArchive::of(archive.length());
+    let mut searched = SearchedArchive::new();
     loop {
         let after = after_the_walk(archive, at, &mut searched)?;
         if let Some(unread) = after.unread

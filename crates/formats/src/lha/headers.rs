@@ -1,9 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::lha::crc16::Crc16;
-use crate::lha::followed_before::{
-    ChainsFollowed, Checks, Followed, FollowedBefore, Link, digested_from,
-};
+use crate::lha::digests::{Digests, digested_from};
 use crate::lha::names::NameParts;
 use crate::little_endian::Fields;
 use crate::module::ObjectWindow;
@@ -17,14 +15,16 @@ const FIXED_FIELDS: usize = 21;
 const SIZE_FIELD_OF_A_SMALL_HEADER: usize = 2;
 const LEVEL_0_BESIDE_THE_NAME: usize = 22;
 const LEVEL_1_BESIDE_THE_NAME: usize = 25;
-const LEVEL_3_WORD: [u8; 2] = [4, 0];
+pub const LEVEL_3_WORD: [u8; 2] = [4, 0];
 const LARGEST_NAME: usize = 65_535;
 const BYTES_READ_AHEAD: u64 = 512;
 const BYTES_READ_AHEAD_FOR_ONE_EXTENSION: u64 = 32;
 const UNITS_FOR_A_HEADER: u64 = 64;
 const UNITS_FOR_AN_EXTENSION: u64 = 12;
+const MOST_EXTENSIONS_BEHIND_A_MARK: u32 = 32;
 const BYTES_NAMED_FOR_A_UNIT: u64 = 2;
 pub const COMMON: u8 = 0x00;
+pub const CHECK_BYTES: u64 = 2;
 pub const FILE_NAME: u8 = 0x01;
 pub const FOLDER: u8 = 0x02;
 pub const LARGE_SIZES: u8 = 0x42;
@@ -80,7 +80,6 @@ pub struct Extensions {
     next_at: u64,
     next_size: u64,
     size_bytes: u64,
-    next_size_is_as_written: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -96,7 +95,6 @@ impl Extensions {
             next_at: 0,
             next_size: 0,
             size_bytes: 2,
-            next_size_is_as_written: true,
         }
     }
 
@@ -137,11 +135,10 @@ impl Extensions {
             return Ok(Err(Broken));
         };
         self.next_at = ends_at;
-        self.next_size_is_as_written = kind != COMMON || contents > 0;
-        self.next_size = if self.next_size_is_as_written {
-            next_size
-        } else {
-            next_size & !u64::from(u16::MAX)
+        self.next_size = match contents {
+            0 if kind == COMMON => next_size & !u64::from(u16::MAX),
+            1 if kind == COMMON => next_size & !u64::from(u8::MAX),
+            _ => next_size,
         };
         Ok(Ok(Some(Extension {
             kind,
@@ -231,24 +228,16 @@ pub fn header_the_reference_reads_at(archive: &Object<'_>, at: u64) -> Result<Re
 pub fn header_that_measures_itself_at(
     archive: &Object<'_>,
     at: u64,
-    before: &mut FollowedBefore,
+    digests: &mut Digests,
 ) -> Result<Read, InputError> {
-    header_at(archive, at, ReadAs::TheHeaderMeasuresItself, Some(before))
-}
-
-#[cfg(test)]
-pub fn header_that_measures_itself_with_nothing_followed_before_at(
-    archive: &Object<'_>,
-    at: u64,
-) -> Result<Read, InputError> {
-    header_at(archive, at, ReadAs::TheHeaderMeasuresItself, None)
+    header_at(archive, at, ReadAs::TheHeaderMeasuresItself, Some(digests))
 }
 
 fn header_at(
     archive: &Object<'_>,
     at: u64,
     read_as: ReadAs,
-    before: Option<&mut FollowedBefore>,
+    digests: Option<&mut Digests>,
 ) -> Result<Read, InputError> {
     archive
         .work()
@@ -264,8 +253,8 @@ fn header_at(
         return Ok(Read::Broken);
     };
     let read = match fixed.last() {
-        Some(0 | 1) if first != 0 => small_header(&mut bytes, at, &fixed, before)?,
-        Some(2 | 3) => large_header(&mut bytes, at, &fixed, read_as, before)?,
+        Some(0 | 1) if first != 0 => small_header(&mut bytes, at, &fixed, digests)?,
+        Some(2 | 3) => large_header(&mut bytes, at, &fixed, read_as, digests)?,
         _ => None,
     };
     Ok(read.map_or(Read::Broken, Read::Header))
@@ -301,7 +290,7 @@ fn small_header(
     bytes: &mut BytesAhead<'_, '_>,
     at: u64,
     fixed: &[u8; FIXED_FIELDS],
-    before: Option<&mut FollowedBefore>,
+    digests: Option<&mut Digests>,
 ) -> Result<Option<Header>, InputError> {
     let [size, sum, ..] = *fixed;
     let mut header = fixed_part(fixed, at);
@@ -356,9 +345,8 @@ fn small_header(
         next_at: header.data_at,
         next_size: u64::from(first_size),
         size_bytes: 2,
-        next_size_is_as_written: true,
     };
-    with_its_extensions(bytes, at, header, None, before)
+    with_its_extensions(bytes, at, header, None, digests)
 }
 
 fn large_header(
@@ -366,7 +354,7 @@ fn large_header(
     at: u64,
     fixed: &[u8; FIXED_FIELDS],
     read_as: ReadAs,
-    before: Option<&mut FollowedBefore>,
+    digests: Option<&mut Digests>,
 ) -> Result<Option<Header>, InputError> {
     const LEVEL_2: usize = 26;
     const LEVEL_3: usize = 32;
@@ -411,9 +399,14 @@ fn large_header(
         next_at: header.data_at,
         next_size: first_size,
         size_bytes,
-        next_size_is_as_written: true,
     };
-    with_its_extensions(bytes, at, header, Some(Measured { whole, read_as }), before)
+    with_its_extensions(
+        bytes,
+        at,
+        header,
+        Some(Measured { whole, read_as }),
+        digests,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -427,20 +420,18 @@ fn with_its_extensions(
     at: u64,
     mut header: Header,
     measured: Option<Measured>,
-    before: Option<&mut FollowedBefore>,
+    digests: Option<&mut Digests>,
 ) -> Result<Option<Header>, InputError> {
     let chain_at = header.extensions.next_at;
     let room_ends_at = measured.map_or_else(
         || chain_at.saturating_add(header.packed_size),
         |measured| at.saturating_add(measured.whole).saturating_add(2),
     );
-    let (chains, digests) = before
-        .map(|before| (&mut before.chains, &mut before.digests))
-        .unzip();
-    let Some(chain) = followed(header.extensions, room_ends_at, bytes, chains)? else {
+    let most_extensions = digests.as_ref().map(|_| MOST_EXTENSIONS_BEHIND_A_MARK);
+    let Some(chain) = followed(header.extensions, room_ends_at, most_extensions, bytes)? else {
         return Ok(None);
     };
-    header.data_at = chain.to.at;
+    header.data_at = chain.ends_at;
     if measured.is_none() {
         let extensions = header.data_at.saturating_sub(chain_at);
         header.packed_size = header.packed_size.saturating_sub(extensions);
@@ -450,13 +441,15 @@ fn with_its_extensions(
     {
         return Ok(None);
     }
-    if let Checks::One { at: check_at } = chain.checks {
+    if let Some(check_at) = chain.check_at {
         let check: [u8; 2] = bytes.array_at(check_at)?.unwrap_or_default();
         let whole = match digests {
             Some(digests) => digests.between(bytes.archive, at, header.data_at)?,
             None => digested_from(Crc16::default(), bytes.archive, at, header.data_at)?,
         };
-        let behind_it = header.data_at.saturating_sub(check_at.saturating_add(2));
+        let behind_it = header
+            .data_at
+            .saturating_sub(check_at.saturating_add(CHECK_BYTES));
         let with_it_blank = whole.without(Crc16::of(&check).followed_by_blanks(behind_it));
         if with_it_blank.value() != u16::from_le_bytes(check) {
             return Ok(None);
@@ -465,75 +458,60 @@ fn with_its_extensions(
     named_and_sized_by_its_extensions(bytes, header, measured.is_some()).map(Some)
 }
 
-fn followed(
-    from: Extensions,
-    room_ends_at: u64,
-    bytes: &mut BytesAhead<'_, '_>,
-    mut before: Option<&mut ChainsFollowed>,
-) -> Result<Option<Followed>, InputError> {
-    let sizes_are_large = from.size_bytes > 2;
-    let mut chain = from;
-    let mut checks = Checks::None;
-    let mut passed: Vec<(u64, Checks)> = Vec::new();
-    let mut steps = 0u64;
-    let mut is_whole = false;
-    loop {
-        if chain.next_size == 0 {
-            is_whole = chain.next_at <= room_ends_at;
-            break;
-        }
-        if chain.next_at.saturating_add(chain.next_size) > room_ends_at || checks == Checks::More {
-            break;
-        }
-        if let Some(before) = before.as_deref_mut()
-            && chain.next_size_is_as_written
-        {
-            let followed = before.from(sizes_are_large, chain.next_at);
-            if followed.is_some() || steps >= before.steps_between_entries() {
-                passed.push((chain.next_at, Checks::None));
-                steps = 0;
-            }
-            if let Some(followed) = followed
-                && followed.to.at > chain.next_at
-            {
-                bytes
-                    .archive
-                    .work()
-                    .charge_within_the_budget(UNITS_FOR_AN_EXTENSION)?;
-                found_on_the_way(&mut checks, &mut passed, followed.checks);
-                chain.next_at = followed.to.at;
-                chain.next_size = u64::from(followed.to.size);
-                chain.next_size_is_as_written = followed.to.size_is_as_written;
-                continue;
-            }
-        }
-        let Ok(Some(extension)) = chain.next_from(bytes)? else {
-            break;
-        };
-        steps = steps.saturating_add(1);
-        if extension.kind == COMMON {
-            let check = Checks::One {
-                at: extension.contents.offset,
-            };
-            found_on_the_way(&mut checks, &mut passed, check);
-        }
-    }
-    let to = Link {
-        at: chain.next_at,
-        size: u32::try_from(chain.next_size).unwrap_or(u32::MAX),
-        size_is_as_written: chain.next_size_is_as_written,
-    };
-    if let Some(before) = before {
-        before.remember(sizes_are_large, &passed, to);
-    }
-    Ok((is_whole && checks != Checks::More).then_some(Followed { to, checks }))
+struct Followed {
+    ends_at: u64,
+    check_at: Option<u64>,
 }
 
-fn found_on_the_way(checks: &mut Checks, passed: &mut [(u64, Checks)], more: Checks) {
-    *checks = checks.and(more);
-    if let Some((_, to_the_next)) = passed.last_mut() {
-        *to_the_next = to_the_next.and(more);
+fn followed(
+    mut chain: Extensions,
+    room_ends_at: u64,
+    most_extensions: Option<u32>,
+    bytes: &mut BytesAhead<'_, '_>,
+) -> Result<Option<Followed>, InputError> {
+    let mut check_at = None;
+    let mut extensions = 0u32;
+    while chain.next_size > 0 {
+        if chain.next_at.saturating_add(chain.next_size) > room_ends_at
+            || most_extensions.is_some_and(|most| extensions >= most)
+        {
+            return Ok(None);
+        }
+        let Ok(Some(extension)) = chain.next_from(bytes)? else {
+            return Ok(None);
+        };
+        extensions = extensions.saturating_add(1);
+        if extension.kind == COMMON && check_at.replace(extension.contents.offset).is_some() {
+            return Ok(None);
+        }
     }
+    Ok((chain.next_at <= room_ends_at).then_some(Followed {
+        ends_at: chain.next_at,
+        check_at,
+    }))
+}
+
+pub fn extensions_end_at(
+    archive: &Object<'_>,
+    chain_at: u64,
+    size_bytes: u64,
+) -> Result<Option<u64>, InputError> {
+    archive
+        .work()
+        .charge_within_the_budget(UNITS_FOR_A_HEADER)?;
+    let mut chain = Extensions {
+        next_at: chain_at,
+        next_size: 0,
+        size_bytes,
+    };
+    let mut bytes = BytesAhead::of(archive, BYTES_READ_AHEAD);
+    let Some(first_size) = chain.size_field_before(chain_at, &mut bytes)? else {
+        return Ok(None);
+    };
+    chain.next_size = first_size;
+    let most = Some(MOST_EXTENSIONS_BEHIND_A_MARK);
+    let chain = followed(chain, archive.length(), most, &mut bytes)?;
+    Ok(chain.map(|chain| chain.ends_at))
 }
 
 fn named_and_sized_by_its_extensions(
@@ -546,7 +524,7 @@ fn named_and_sized_by_its_extensions(
     let mut chain = header.extensions;
     while let Ok(Some(extension)) = chain.next_from(bytes)? {
         match extension.kind {
-            COMMON => header.reads_one_way &= extension.contents.length > 0,
+            COMMON => header.reads_one_way &= extension.contents.length >= CHECK_BYTES,
             FILE_NAME => {
                 charge_a_name(bytes, extension.contents)?;
                 header.reads_one_way &= fits(extension.contents, LARGEST_NAME);
@@ -626,4 +604,248 @@ fn two_large_sizes(sizes: &[u8; 16]) -> [u64; 2] {
         u64::from(fields.u32_at(at)) | u64::from(fields.u32_at(at.saturating_add(4))) << 32
     };
     [large(0), large(8)]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::unwrap_used
+    )]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const COMMENT: u8 = 0x3f;
+    const PACKED_SIZE: u32 = 70_000;
+    const SIZE: u32 = 90_000;
+
+    struct Written {
+        bytes: Vec<u8>,
+        ends_at: u64,
+    }
+
+    const fn width(level: u8) -> usize {
+        if level == 3 { 4 } else { 2 }
+    }
+
+    fn sized(level: u8, size: usize) -> Vec<u8> {
+        u32::try_from(size).unwrap().to_le_bytes()[..width(level)].to_vec()
+    }
+
+    fn written(level: u8, extensions: &[(u8, Vec<u8>)], stated: i64) -> Written {
+        let size_of = |place: usize| {
+            let next = extensions.get(place);
+            next.map_or(0, |(_, contents)| 1 + contents.len() + width(level))
+        };
+        let mut chain = sized(level, size_of(0));
+        for (place, (kind, contents)) in extensions.iter().enumerate() {
+            chain.push(*kind);
+            chain.extend_from_slice(contents);
+            chain.extend_from_slice(&sized(level, size_of(place + 1)));
+        }
+        let fixed = [0, 0, 26, 32][usize::from(level)];
+        let whole = i64::try_from(fixed + chain.len() - width(level)).unwrap();
+        let stated = u32::try_from(whole + stated).unwrap();
+        let mut bytes = b"\0\0-lh5-".to_vec();
+        let more = u32::try_from(chain.len() - width(level)).unwrap();
+        let packed_size = PACKED_SIZE + if level == 1 { more } else { 0 };
+        bytes.extend_from_slice(&packed_size.to_le_bytes());
+        bytes.extend_from_slice(&SIZE.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0x20, level]);
+        match level {
+            1 => {
+                bytes.extend_from_slice(&[0, 0, 0, b'M']);
+                bytes.extend_from_slice(&chain[..2]);
+                bytes[0] = u8::try_from(bytes.len() - 2).unwrap();
+                bytes[1] = bytes[2..].iter().fold(0, |sum, b| sum.wrapping_add(*b));
+                bytes.extend_from_slice(&chain[2..]);
+            }
+            2 => {
+                bytes[..2].copy_from_slice(&stated.to_le_bytes()[..2]);
+                bytes.extend_from_slice(&[0, 0, b'M']);
+                bytes.extend_from_slice(&chain);
+            }
+            _ => {
+                bytes[..2].copy_from_slice(&LEVEL_3_WORD);
+                bytes.extend_from_slice(&[0, 0, b'M']);
+                bytes.extend_from_slice(&stated.to_le_bytes());
+                bytes.extend_from_slice(&chain);
+            }
+        }
+        let ends_at = u64::try_from(bytes.len()).unwrap();
+        bytes.extend_from_slice(&[0; 400]);
+        Written { bytes, ends_at }
+    }
+
+    fn both_readings(bytes: &[u8]) -> [Option<Header>; 2] {
+        let archive = Object::held(bytes.to_vec(), WorkMeter::unlimited());
+        [
+            header_the_reference_reads_at(&archive, 0).unwrap(),
+            header_that_measures_itself_at(&archive, 0, &mut Digests::none()).unwrap(),
+        ]
+        .map(|read| match read {
+            Read::Header(header) => Some(header),
+            Read::EndOfTheArchive | Read::Broken => None,
+        })
+    }
+
+    fn ends_and_ways(bytes: &[u8]) -> [Option<(u64, bool)>; 2] {
+        both_readings(bytes)
+            .map(|header| header.map(|header| (header.data_at, header.reads_one_way)))
+    }
+
+    #[test]
+    fn a_header_check_counts_as_zeros_also_where_it_covers_the_next_size() {
+        for level in 1..=3 {
+            for contents in 0..=3 {
+                let next_as_read = [0, 0x100, 0x123, 0x123][contents];
+                let name = vec![0; 0x123 - 1 - width(level)];
+                let mut header =
+                    written(level, &[(COMMON, vec![0; contents]), (FILE_NAME, name)], 0);
+                let whole = header.ends_at;
+                let ends_at = whole - 0x123 + next_as_read;
+                let check_at = usize::try_from(whole).unwrap() - 0x123 - width(level) - contents;
+                let ends_with = usize::try_from(ends_at).unwrap();
+                if level == 2 {
+                    header.bytes[..2].copy_from_slice(&ends_at.to_le_bytes()[..2]);
+                }
+                if level == 3 {
+                    header.bytes[24..28].copy_from_slice(&ends_at.to_le_bytes()[..4]);
+                }
+                header.bytes[check_at..check_at + 2].fill(0);
+                let check = Crc16::of(&header.bytes[..ends_with]).value();
+                header.bytes[check_at..check_at + 2].copy_from_slice(&check.to_le_bytes());
+
+                assert_eq!(
+                    ends_and_ways(&header.bytes),
+                    [Some((ends_at, contents >= 2)); 2],
+                    "level {level}, a check in {contents} bytes"
+                );
+
+                header.bytes[check_at] ^= 1;
+                assert_eq!(
+                    ends_and_ways(&header.bytes),
+                    [None; 2],
+                    "level {level}, a wrong check in {contents} bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_may_state_two_bytes_less_or_one_more_than_it_takes() {
+        let one = vec![(COMMENT, b"a comment".to_vec())];
+        let two = vec![(COMMENT, b"one".to_vec()), (FILE_NAME, b"name".to_vec())];
+        for (level, extensions, stated, by_the_reference, by_itself) in [
+            (2, &two, 0, Some((0, true)), Some((0, true))),
+            (2, &two, 1, Some((1, true)), Some((1, true))),
+            (2, &two, 2, None, Some((2, false))),
+            (2, &two, 9, None, Some((9, false))),
+            (2, &two, -1, None, Some((-1, false))),
+            (2, &two, -2, Some((0, true)), Some((0, true))),
+            (2, &two, -3, None, None),
+            (2, &one, -1, None, None),
+            (2, &one, -2, None, None),
+            (3, &two, 0, Some((0, true)), Some((0, true))),
+            (3, &two, 1, Some((0, false)), Some((1, false))),
+            (3, &two, 9, Some((0, false)), Some((9, false))),
+            (3, &two, -1, Some((0, false)), Some((0, false))),
+            (3, &two, -2, Some((0, false)), Some((0, false))),
+            (3, &two, -3, None, None),
+            (3, &one, -1, None, None),
+        ] {
+            let header = written(level, extensions, stated);
+            let from_its_end = |read: Option<(i64, bool)>| {
+                read.map(|(more, way)| (header.ends_at.checked_add_signed(more).unwrap(), way))
+            };
+            assert_eq!(
+                ends_and_ways(&header.bytes),
+                [from_its_end(by_the_reference), from_its_end(by_itself)],
+                "level {level}, {} extensions, {stated:+} bytes",
+                extensions.len()
+            );
+        }
+    }
+
+    #[test]
+    fn large_sizes_are_read_from_sixteen_bytes_or_more_behind_the_kind_above_level_1() {
+        let large = [[1u8, 0, 0, 0, 2, 0, 0, 0], [3, 0, 0, 0, 0, 0, 0, 0]].concat();
+        let as_written = [u64::from(PACKED_SIZE), u64::from(SIZE)];
+        for level in 1..=3 {
+            for length in 10..=18 {
+                let mut contents = large.clone();
+                contents.resize(length, 0);
+                let header = written(level, &[(LARGE_SIZES, contents)], 0);
+                let is_read = level > 1 && length + width(level) >= 16;
+                let sizes = if is_read {
+                    [2 << 32 | 1, 3]
+                } else {
+                    as_written
+                };
+                for read in both_readings(&header.bytes) {
+                    let read = read.unwrap();
+                    assert_eq!(
+                        [read.packed_size, read.size],
+                        sizes,
+                        "level {level}, {length} bytes"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_of_level_3_starts_with_the_size_of_its_sizes() {
+        for word in [[4, 0], [4, 1], [5, 0], [0, 0], [2, 0]] {
+            let mut header = written(3, &[], 0);
+            header.bytes[..2].copy_from_slice(&word);
+            let read = (word == LEVEL_3_WORD).then_some((header.ends_at, true));
+            assert_eq!(ends_and_ways(&header.bytes), [read; 2], "{word:?}");
+        }
+    }
+
+    #[test]
+    fn a_header_of_256_bytes_ends_the_references_walk_and_is_read_behind_it() {
+        let header = written(2, &[(COMMENT, vec![b'c'; 256 - 26 - 3])], 0);
+        assert_eq!(header.ends_at, 256);
+        assert_eq!(ends_and_ways(&header.bytes), [None, Some((256, true))]);
+    }
+
+    #[test]
+    fn names_of_more_bytes_than_are_read_are_noted() {
+        for (extensions, reads_one_way) in [
+            (vec![(FILE_NAME, LARGEST_NAME)], true),
+            (vec![(FILE_NAME, LARGEST_NAME + 1)], false),
+            (
+                vec![(FOLDER, 40_000), (FOLDER, LARGEST_NAME - 40_000)],
+                true,
+            ),
+            (
+                vec![(FOLDER, 40_000), (FOLDER, LARGEST_NAME - 39_999)],
+                false,
+            ),
+        ] {
+            let extensions: Vec<(u8, Vec<u8>)> = extensions
+                .into_iter()
+                .map(|(kind, length)| (kind, vec![b'n'; length]))
+                .collect();
+            for read in both_readings(&written(3, &extensions, 0).bytes) {
+                assert_eq!(read.unwrap().reads_one_way, reads_one_way);
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_found_by_its_mark_is_followed_through_so_many_extensions_only() {
+        let most = usize::try_from(MOST_EXTENSIONS_BEHIND_A_MARK).unwrap();
+        for (extensions, is_read) in [(most, true), (most + 1, false)] {
+            let header = written(2, &vec![(COMMENT, Vec::new()); extensions], 0);
+            let read = both_readings(&header.bytes).map(|read| read.is_some());
+            assert_eq!(read, [true, is_read], "{extensions} extensions");
+        }
+    }
 }

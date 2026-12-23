@@ -1,13 +1,13 @@
 use debar_platform::input::InputError;
 
 use crate::lha::headers::{
-    COMMON, Extension, FILE_NAME, FOLDER, Header, LARGE_SIZES, MADE_ON_AN_AMIGA, as_named_on,
+    CHECK_BYTES, COMMON, Extension, FILE_NAME, FOLDER, Header, LARGE_SIZES, MADE_ON_AN_AMIGA,
+    as_named_on,
 };
 use crate::little_endian::read_within;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const COMMON_CHECK_BYTES: u64 = 2;
 const DOS_ATTRIBUTES: u8 = 0x40;
 const WINDOWS_TIMES: u8 = 0x41;
 const UNIX_MODE: u8 = 0x50;
@@ -38,7 +38,7 @@ pub fn unread_in(
 ) -> Result<Option<ObjectWindow>, InputError> {
     let contents = extension.contents;
     let known = match extension.kind {
-        COMMON => return Ok(Some(after(contents, COMMON_CHECK_BYTES)).filter(holds_a_byte)),
+        COMMON => return Ok(Some(after(contents, CHECK_BYTES)).filter(holds_a_byte)),
         FILE_NAME => return comment_behind(archive, header, contents),
         FOLDER => return Ok(None),
         DOS_ATTRIBUTES | UNIX_MODE => 2,
