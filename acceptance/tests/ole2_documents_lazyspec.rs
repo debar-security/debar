@@ -2035,7 +2035,7 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
             &failing_only_its_check,
             "detected",
             &["Test.Member.UNOFFICIAL"],
-            &[],
+            std::slice::from_ref(&damage),
         ),
         (
             cut_part_way,
