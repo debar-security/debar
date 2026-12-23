@@ -56,6 +56,7 @@ pub struct HelpFile {
     pub each_interval_begins_anew: bool,
     pub chunk_bytes: usize,
     pub declared_length: Option<u64>,
+    pub table: Option<Vec<u8>>,
     pub after_the_compressed_data: Vec<u8>,
     pub after_the_file: Vec<u8>,
 }
@@ -83,6 +84,7 @@ impl Default for HelpFile {
             each_interval_begins_anew: true,
             chunk_bytes: 4096,
             declared_length: None,
+            table: None,
             after_the_compressed_data: Vec::new(),
             after_the_file: Vec::new(),
         }
@@ -159,7 +161,13 @@ impl HelpFile {
         for (name, bytes) in [
             (CONTROL_DATA, self.control_data()?),
             (SECTION_LENGTH, self.length().to_le_bytes().to_vec()),
-            (RESET_TABLE, self.reset_table(&frames)?),
+            (
+                RESET_TABLE,
+                match &self.table {
+                    Some(table) => table.clone(),
+                    None => self.reset_table(&frames)?,
+                },
+            ),
             (TRANSFORM_LIST, wide(HALF_OF_THE_TRANSFORM_GUID)),
             (SECTION_NAMES, section_names()?),
             (CONTENT, frames.concat()),

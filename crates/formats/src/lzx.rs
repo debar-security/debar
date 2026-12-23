@@ -5,7 +5,7 @@ mod window;
 
 use std::num::NonZeroU64;
 
-use debar_matching::SetupWork;
+use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::InputError;
 
 use crate::compressed_input::{CompressedBytes, DecoderInput, InputHalt};
@@ -19,6 +19,7 @@ pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
+const CONVERSIONS_AS_DEAR_AS_DECODING_A_BYTE: u64 = 2;
 const LITERALS: usize = 256;
 const LENGTH_HEADERS: usize = 8;
 const LENGTH_SYMBOLS: usize = 249;
@@ -98,9 +99,16 @@ struct Codes {
     aligned: Option<LzxCode>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ARunCosts {
+    LittleBesideItsScan,
+    AUnitForEachByte,
+}
+
 pub struct LzxFrames<'o, B> {
     input: DecoderInput<'o, B>,
     starts_afresh_every: Option<NonZeroU64>,
+    a_run_costs: ARunCosts,
     depends_on_where_it_started: bool,
     bit_buffer: u64,
     bits_left: u32,
@@ -137,6 +145,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         Self {
             input: DecoderInput::new(object, compressed),
             starts_afresh_every: None,
+            a_run_costs: ARunCosts::LittleBesideItsScan,
             depends_on_where_it_started: false,
             bit_buffer: 0,
             bits_left: 0,
@@ -160,6 +169,25 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             frame: Vec::new(),
             position_bases: position_bases(),
         }
+    }
+
+    pub const fn paid_for_whether_or_not_it_is_scanned(mut self) -> Self {
+        self.a_run_costs = ARunCosts::AUnitForEachByte;
+        self
+    }
+
+    fn charge_a_run(&self, run: usize) -> Result<(), InputError> {
+        let object = self.input.object();
+        object.charge_decoded(run)?;
+        if self.a_run_costs == ARunCosts::AUnitForEachByte {
+            object.work().charge_bytes_within_the_budget(
+                ByteWork::ConvertedAgain,
+                u64::try_from(run)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(CONVERSIONS_AS_DEAR_AS_DECODING_A_BYTE),
+            )?;
+        }
+        Ok(())
     }
 
     pub const fn starting_afresh_every(mut self, frames: NonZeroU64) -> Self {
@@ -258,6 +286,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             };
             let run = block.remaining.min(wanted);
             let kind = block.kind;
+            self.charge_a_run(run).map_err(Halt::Input)?;
             let produced = match kind {
                 BlockKind::Uncompressed => self.copied_bytes(run)?,
                 BlockKind::Verbatim | BlockKind::Aligned => self.coded_bytes(run, kind)?,
@@ -583,7 +612,6 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        self.input.object().charge_decoded(1).map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
         let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;

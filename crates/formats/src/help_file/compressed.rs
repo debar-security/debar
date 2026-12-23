@@ -80,7 +80,8 @@ impl StartsAnLzxFolder for SectionFrom {
         };
         Some(
             LzxFrames::new(file.clone(), compressed, self.window, whole_window)
-                .starting_afresh_every(self.frames_between_starts),
+                .starting_afresh_every(self.frames_between_starts)
+                .paid_for_whether_or_not_it_is_scanned(),
         )
     }
 }
