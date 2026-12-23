@@ -1,20 +1,39 @@
 use std::rc::Rc;
 
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::folder_bytes::{DecodedFolder, Wanted};
-use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames};
-use crate::cabinet::lzx_window::LzxWindow;
+use crate::cabinet::folder_bytes::{DecodedFolder, FolderFrames, Frame, Wanted};
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
+use crate::lzx::{LZX_STARTING_WORK, LzxFrames, LzxWindow};
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
 
-type Decoding<'o> = Box<DecodedFolder<LzxFrames<'o>>>;
+type Decoding<'o> = Box<DecodedFolder<LzxFrames<'o, DataBlocks>>>;
+
+impl FolderFrames for LzxFrames<'_, DataBlocks> {
+    fn next_frame(&mut self) -> Result<Frame, InputError> {
+        Ok(self
+            .next_frame()?
+            .map_or(Frame::NoMore, |length| Frame::Decoded { length }))
+    }
+
+    fn decoded(&self, length: usize) -> Option<&[u8]> {
+        self.decoded(length)
+    }
+
+    fn read_up_to(&self) -> u64 {
+        self.read_up_to()
+    }
+
+    fn repaired(&self) -> bool {
+        self.repaired()
+    }
+}
 
 pub struct LzxFolder<'o> {
     cabinet: Object<'o>,

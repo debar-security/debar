@@ -118,9 +118,9 @@ impl FolderFrames for MszipFrames<'_> {
             }
         };
         if let Frame::Decoded { length } = frame {
-            self.input.cabinet().charge_decoded(length)?;
+            self.input.object().charge_decoded(length)?;
         } else {
-            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
+            self.input.object().charge_decoded(FRAME_BYTES)?;
         }
         Ok(frame)
     }

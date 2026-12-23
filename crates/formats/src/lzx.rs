@@ -1,14 +1,21 @@
+mod calls;
+mod codes;
+mod window;
+
+use std::num::NonZeroU64;
+
 use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
-use crate::cabinet::data_blocks::DataBlocks;
-use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
-use crate::cabinet::lzx_calls::{CALL_BYTE, calls_translated_back};
-use crate::cabinet::lzx_codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
-use crate::cabinet::lzx_window::LzxWindow;
+use crate::compressed_input::{CompressedBytes, DecoderInput, InputHalt};
 use crate::decoder_history::DecoderHistory;
+use crate::lzx::calls::{CALL_BYTE, calls_translated_back};
+use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
 use crate::object::Object;
+
+pub use crate::lzx::window::LzxWindow;
+
+pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
 const LITERALS: usize = 256;
 const LENGTH_HEADERS: usize = 8;
@@ -89,8 +96,10 @@ struct Codes {
     aligned: Option<LzxCode>,
 }
 
-pub struct LzxFrames<'o> {
-    input: DecoderInput<'o>,
+pub struct LzxFrames<'o, B> {
+    input: DecoderInput<'o, B>,
+    starts_afresh_every: Option<NonZeroU64>,
+    copied_from_before_its_start: bool,
     bit_buffer: u64,
     bits_left: u32,
     bits_after_the_input: u32,
@@ -114,46 +123,19 @@ pub struct LzxFrames<'o> {
     position_bases: Vec<usize>,
 }
 
-impl FolderFrames for LzxFrames<'_> {
-    fn next_frame(&mut self) -> Result<Frame, InputError> {
-        if self.ending != Ending::Going {
-            return Ok(Frame::NoMore);
-        }
-        match self.decoded_frame() {
-            Ok(0) => Ok(Frame::NoMore),
-            Ok(length) => Ok(Frame::Decoded { length }),
-            Err(Halt::Input(error)) => Err(error),
-            Err(Halt::InputFailed | Halt::Malformed) => {
-                self.ending = Ending::Failed;
-                Ok(Frame::NoMore)
-            }
-        }
-    }
-
-    fn decoded(&self, length: usize) -> Option<&[u8]> {
-        self.frame.get(..length)
-    }
-
-    fn read_up_to(&self) -> u64 {
-        self.input.read_up_to()
-    }
-
-    fn repaired(&self) -> bool {
-        self.input.data_taken_past_its_end()
-    }
-}
-
-impl<'o> LzxFrames<'o> {
+impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
     pub fn new(
-        cabinet: Object<'o>,
-        blocks: DataBlocks,
+        object: Object<'o>,
+        compressed: B,
         window: LzxWindow,
         whole_window: DecoderHistory,
     ) -> Self {
         let main_symbols =
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
         Self {
-            input: DecoderInput::new(cabinet, blocks),
+            input: DecoderInput::new(object, compressed),
+            starts_afresh_every: None,
+            copied_from_before_its_start: false,
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -178,11 +160,79 @@ impl<'o> LzxFrames<'o> {
         }
     }
 
+    pub const fn starting_afresh_every(mut self, frames: NonZeroU64) -> Self {
+        self.starts_afresh_every = Some(frames);
+        self
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<usize>, InputError> {
+        if self.ending != Ending::Going {
+            return Ok(None);
+        }
+        match self.decoded_frame() {
+            Ok(0) => Ok(None),
+            Ok(length) => Ok(Some(length)),
+            Err(Halt::Input(error)) => Err(error),
+            Err(Halt::InputFailed | Halt::Malformed) => {
+                self.ending = Ending::Failed;
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn decoded(&self, length: usize) -> Option<&[u8]> {
+        self.frame.get(..length)
+    }
+
+    pub fn read_up_to(&self) -> u64 {
+        self.input.read_up_to()
+    }
+
+    pub fn repaired(&self) -> bool {
+        self.input.data_taken_past_its_end()
+    }
+
+    pub fn compressed_bytes_used(&self) -> u64 {
+        self.input
+            .bytes_handed_out()
+            .saturating_sub(u64::from(self.bits_left / u8::BITS))
+    }
+
+    pub const fn went_past_the_input(&self) -> bool {
+        self.input.handing_out_bytes_after_its_end()
+    }
+
+    pub const fn copied_from_before_its_start(&self) -> bool {
+        self.copied_from_before_its_start
+    }
+
+    pub const fn translates_calls(&self) -> bool {
+        self.translation_size != 0
+    }
+
     pub const fn history_mut(&mut self) -> &mut DecoderHistory {
         &mut self.window
     }
 
+    fn start_afresh(&mut self) {
+        self.repeated = [1; REPEATED_OFFSETS];
+        self.header_read = false;
+        self.block = None;
+        self.main_lengths.fill(0);
+        self.length_lengths.fill(0);
+    }
+
     fn decoded_frame(&mut self) -> Step<usize> {
+        if self.frames_decoded > 0
+            && let Some(every) = self.starts_afresh_every
+            && self.frames_decoded.is_multiple_of(every.get())
+        {
+            self.input
+                .object()
+                .charge_decoded(LZX_STARTING_WORK)
+                .map_err(Halt::Input)?;
+            self.start_afresh();
+        }
         if !self.header_read {
             if self.bits(1)? == 1 {
                 let high = self.bits(TRANSLATION_SIZE_HALF_BITS)?;
@@ -258,10 +308,10 @@ impl<'o> LzxFrames<'o> {
             .declared_decoded_length()
             .filter(|length| *length > 0)
         else {
-            return Ok(FRAME_BYTES);
+            return Ok(LZX_FRAME_BYTES);
         };
         let left = length.checked_sub(self.produced).ok_or(Halt::Malformed)?;
-        Ok(usize::try_from(left).map_or(FRAME_BYTES, |left| left.min(FRAME_BYTES)))
+        Ok(usize::try_from(left).map_or(LZX_FRAME_BYTES, |left| left.min(LZX_FRAME_BYTES)))
     }
 
     fn next_block(&mut self) -> Step<()> {
@@ -282,7 +332,7 @@ impl<'o> LzxFrames<'o> {
         let declared =
             usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).map_err(|_| Halt::Malformed)?;
         self.input
-            .cabinet()
+            .object()
             .work()
             .charge_setup_within_the_budget(SetupWork::LzxBlock)
             .map_err(Halt::Input)?;
@@ -485,10 +535,17 @@ impl<'o> LzxFrames<'o> {
         if self.window_position.saturating_add(length) > self.window_size {
             return Err(Halt::Malformed);
         }
+        if offset == 0 {
+            self.copied_from_before_its_start = true;
+        }
         let frame_start_total = usize::try_from(self.produced).unwrap_or(usize::MAX);
         let from = if offset > self.window_position {
             let behind_the_start = offset.saturating_sub(self.window_position);
-            if offset > frame_start_total || behind_the_start > self.window_size {
+            if offset > frame_start_total {
+                self.copied_from_before_its_start = true;
+                return Err(Halt::Malformed);
+            }
+            if behind_the_start > self.window_size {
                 return Err(Halt::Malformed);
             }
             self.window_size
@@ -518,16 +575,13 @@ impl<'o> LzxFrames<'o> {
 
     fn charge_a_tree(&self, symbols: usize) -> Step<()> {
         self.input
-            .cabinet()
+            .object()
             .charge_decoded(symbols.saturating_add(TABLE_ENTRIES))
             .map_err(Halt::Input)
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        self.input
-            .cabinet()
-            .charge_decoded(1)
-            .map_err(Halt::Input)?;
+        self.input.object().charge_decoded(1).map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
         let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;

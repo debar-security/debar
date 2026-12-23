@@ -6,11 +6,11 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
+use crate::lzx::LZX_STARTING_WORK;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
