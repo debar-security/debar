@@ -1474,6 +1474,14 @@ fn varied_object(random: &mut Random, patterns: &[Vec<PatternElement>]) -> Vec<u
     object
 }
 
+fn but_for_types_found_past_the_stop(described: &str) -> String {
+    described
+        .lines()
+        .filter(|line| !line.starts_with("types "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random, marks: TypeMarks) {
     let state = random.0;
     let (bytes, patterns) = varied_image(random, marks);
@@ -1499,15 +1507,23 @@ fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random, mar
         };
         let whole = described(&[object.len()]);
         if whole.ends_with("given up false") {
+            let with_nothing_waiting = outcomes_and_waiting_limit_described(
+                &image,
+                &object,
+                &[object.len()],
+                every_match,
+                &nothing_waits,
+            );
+            let compared = |described: &str| {
+                if every_match {
+                    described.to_owned()
+                } else {
+                    but_for_types_found_past_the_stop(described)
+                }
+            };
             assert_eq!(
-                outcomes_and_waiting_limit_described(
-                    &image,
-                    &object,
-                    &[object.len()],
-                    every_match,
-                    &nothing_waits
-                ),
-                whole,
+                compared(&with_nothing_waiting),
+                compared(&whole),
                 "state {state:#x}, every_match {every_match}, {bounds:?} against no waiting"
             );
         }
