@@ -2,6 +2,7 @@ mod archive_walk;
 mod entries;
 mod keystream;
 mod members;
+mod onward;
 mod script;
 mod unpacking;
 mod words;

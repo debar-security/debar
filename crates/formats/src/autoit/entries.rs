@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::FoundBy;
@@ -7,6 +8,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::autoit::archive_walk::{ArchiveWalk, Step, marks_in, passed_over_as_too_small};
 use crate::autoit::members::{Archive, Member, MemberKind, Storage, Version};
+use crate::autoit::onward::{Onward, SearchedOnward, a_member_starts_within};
 use crate::autoit::script::{
     Characters, LEAST_SCRIPT_BYTES, Rendered, ScriptEnd, Strings, rendered,
 };
@@ -21,7 +23,9 @@ use crate::object::Object;
 
 pub struct Entries<'o> {
     object: Object<'o>,
-    marks_not_yet_walked: Option<std::vec::IntoIter<u64>>,
+    marks_not_yet_walked: Option<VecDeque<u64>>,
+    last_mark_known: u64,
+    searched_onward: SearchedOnward,
     walk: Option<ArchiveWalk>,
     script_with_lost_characters: Option<ScriptToRenderAgain>,
 }
@@ -51,6 +55,8 @@ impl<'o> Entries<'o> {
         Self {
             object,
             marks_not_yet_walked: None,
+            last_mark_known: 0,
+            searched_onward: SearchedOnward::none_yet(),
             walk: None,
             script_with_lost_characters: None,
         }
@@ -63,18 +69,63 @@ impl<'o> Entries<'o> {
             } else {
                 Vec::new()
             };
-            self.marks_not_yet_walked = Some(marks.into_iter());
+            self.last_mark_known = marks.last().copied().unwrap_or(0);
+            self.marks_not_yet_walked = Some(marks.into_iter().filter(|mark| *mark > 0).collect());
             if let Some(archive) = Archive::at(&self.object, 0)? {
                 return Ok(Some(ArchiveWalk::new(archive, FoundBy::TheReference)));
             }
             return self.next_walk(context);
         };
-        for mark in marks.by_ref().filter(|mark| *mark > 0) {
+        while let Some(mark) = marks.pop_front() {
             if let Some(archive) = Archive::at(&self.object, mark)? {
                 return Ok(Some(ArchiveWalk::new(archive, FoundBy::DebarAlone)));
             }
         }
         Ok(None)
+    }
+
+    fn name_a_member_within(
+        &self,
+        header: ObjectWindow,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(());
+        }
+        let found_by = FoundBy::DebarAlone;
+        let object = self.read_where_found(found_by, context);
+        let starts = a_member_starts_within(&object, header).map_err(ModuleError::Input);
+        if contained_where_found(found_by, starts, context)? == Some(true) {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        Ok(())
+    }
+
+    fn look_past(&mut self, end: u64, context: &mut ModuleContext) -> Result<(), ModuleError> {
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(());
+        }
+        let found_by = FoundBy::DebarAlone;
+        let object = self.read_where_found(found_by, context);
+        let found = self
+            .searched_onward
+            .first_from(&object, end)
+            .map_err(ModuleError::Input);
+        match contained_where_found(found_by, found, context)?.flatten() {
+            Some(Onward::MemberAt(_)) => {
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+            }
+            Some(Onward::MarkAt(mark))
+                if mark > self.last_mark_known && !context.found_inside_another() =>
+            {
+                self.last_mark_known = mark;
+                if let Some(marks) = &mut self.marks_not_yet_walked {
+                    marks.push_back(mark);
+                }
+            }
+            Some(Onward::MarkAt(_)) | None => {}
+        }
+        Ok(())
     }
 
     fn read_where_found(&self, found_by: FoundBy, context: &ModuleContext) -> Object<'o> {
@@ -94,6 +145,9 @@ impl<'o> Entries<'o> {
         context: &mut ModuleContext,
     ) -> Result<Taken<'o>, ModuleError> {
         if member.data.length == 0 {
+            if !member.says_it_is_empty {
+                context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+            }
             return Ok(Taken::LeftOut);
         }
         let owed = context.content_owed();
@@ -233,6 +287,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
                         continue;
                     }
                     self.walk = Some(walk);
+                    self.name_a_member_within(member.after_its_magic, context)?;
                     if let Taken::HandedOn(output) =
                         self.member(&archive, &member, found_by, context)?
                     {
@@ -241,8 +296,10 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 }
                 Some(Step::Damaged) => {
                     context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+                    self.look_past(walk.at(), context)?;
                 }
-                Some(Step::Ended) | None => {}
+                Some(Step::Ended) => self.look_past(walk.at(), context)?,
+                None => {}
             }
         }
     }
@@ -337,12 +394,10 @@ fn decoded(
     };
     let checksum = data.checksum_of_what_was_read();
     let bytes = production.finished();
-    let as_it_says = checksum == member.checksum
+    let as_it_says = (checksum == member.checksum || member.kind == MemberKind::BeforeAnother)
         && member.says_how_it_is_stored
         && (member.storage == Storage::Packed || !looks_packed(&bytes, archive.version)?);
-    let ended = if (as_it_says || member.kind == MemberKind::BeforeAnother)
-        && unpacked == UnpackingEnd::WhereItDeclares
-    {
+    let ended = if as_it_says && unpacked == UnpackingEnd::WhereItDeclares {
         DecodingEnd::WhereTheFormatEndsIt
     } else {
         DecodingEnd::BeforeIt

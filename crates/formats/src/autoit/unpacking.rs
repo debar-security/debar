@@ -312,3 +312,44 @@ fn one_symbol(
     unpacked.copied(&found, &work)?;
     Ok(ControlFlow::Continue(()))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+    use crate::decoder_history::DecoderMemory;
+
+    const LITERALS: u64 = 16_000;
+
+    #[test]
+    fn every_symbol_is_charged() {
+        let mut packed = vec![0; usize::try_from(LITERALS * 9 / 8).unwrap()];
+        let unlimited = WorkMeter::unlimited();
+        Keystream::lagged(1, &unlimited)
+            .unwrap()
+            .apply(&mut packed, &unlimited)
+            .unwrap();
+        let window = ObjectWindow {
+            offset: 0,
+            length: packed.as_slice().length(),
+        };
+        let work = WorkMeter::unlimited();
+        let object = Object::held(packed, work.clone());
+        let mut data = StoredData::new(object, window, Keystream::lagged(1, &work).unwrap());
+        let history = DecoderMemory::of_its_own(1 << 20)
+            .history(HISTORY_BYTES)
+            .unwrap();
+        let mut production = ProducedInMemory::default();
+        let ended = unpacked(&mut data, Version::Ea05, LITERALS, history, &mut production).unwrap();
+        assert_eq!(ended, UnpackingEnd::WhereItDeclares);
+        assert_eq!(production.length(), LITERALS);
+        assert!(
+            work.spent()
+                >= LITERALS * INSTRUCTIONS_FOR_A_SYMBOL / INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS
+        );
+    }
+}

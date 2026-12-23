@@ -239,9 +239,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## What a compiled AutoIt script holds that Debar cannot read
 
-- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; whatever follows an `EA05` or `EA06` mark when no member can be read right after it; the marker member's own checksum.
-- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). An older script, and a mark no member follows, are matched as the bytes of the file that holds them, and nothing says a script was not opened. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
-- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, and the marker member's checksum has not been checked against files AutoIt itself wrote.
+- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; what follows an `EA05` or `EA06` mark or an archive's last member and does not start as a member does, a last member with its first four bytes damaged and another part of its header too among it; an archive that starts past the first 1,024 bytes of a file that is neither a program nor a script itself; the marker member's own checksum.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts anywhere past the last one read names `damaged-structure` too. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, bytes after the last member may be anything a program ends with, and the marker member's checksum has not been checked against files AutoIt itself wrote.
 - **Status**: Not yet for older scripts. The rest waits for real files.
 
 ## Web pages in the text of a compiled AutoIt script

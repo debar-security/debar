@@ -91,6 +91,20 @@ impl Version {
         }
     }
 
+    pub const fn member_magic(self) -> [u8; 4] {
+        self.keys().magic.to_le_bytes()
+    }
+
+    pub fn a_member_starts_with(self, bytes: &[u8], nothing_follows: bool) -> bool {
+        match bytes.get(..MAGIC_AND_KIND_LENGTH) {
+            Some(start) => {
+                Fields::of(start).u32_at(LENGTH_FIELD) ^ self.keys().kind.length
+                    <= LONGEST_KIND_READ
+            }
+            None => nothing_follows,
+        }
+    }
+
     const fn keys(self) -> &'static Keys {
         match self {
             Self::Ea05 => &EA05,
@@ -132,9 +146,11 @@ pub struct Member {
     pub kind: MemberKind,
     pub has_a_kind: bool,
     pub storage: Storage,
+    pub after_its_magic: ObjectWindow,
     pub data: ObjectWindow,
     pub checksum: u32,
     pub says_how_it_is_stored: bool,
+    pub says_it_is_empty: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,13 +269,19 @@ impl Archive {
             } else {
                 Storage::Stored
             },
+            after_its_magic: ObjectWindow {
+                offset: kind_at,
+                length: data_at.saturating_sub(kind_at),
+            },
             data: ObjectWindow {
                 offset: data_at,
                 length: u64::from(length),
             },
             checksum: sizes.u32_at(8) ^ keys.checksum,
             says_how_it_is_stored: flag == PACKED_FLAG
-                || (flag == STORED_FLAG && sizes.u32_at(0) == sizes.u32_at(4)),
+                || (flag == STORED_FLAG
+                    && (kind == MemberKind::BeforeAnother || sizes.u32_at(0) == sizes.u32_at(4))),
+            says_it_is_empty: sizes.u32_at(4) ^ keys.size == 0,
         }))
     }
 

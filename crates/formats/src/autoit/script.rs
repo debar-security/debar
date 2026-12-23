@@ -521,3 +521,40 @@ fn without_trailing_zeros(number: &str) -> &str {
         number
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    struct Held(Vec<u8>);
+
+    impl ObjectBytes for Held {
+        fn length(&self) -> u64 {
+            self.0.as_slice().length()
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.as_slice().read_at(offset, into)
+        }
+    }
+
+    #[test]
+    fn a_token_is_charged_before_it_is_written() {
+        let tokens = [&[1, 0, 0, 0], vec![FIRST_OPERATOR; 10_000].as_slice()].concat();
+        let script: Rc<dyn ObjectBytes> = Rc::new(Held(tokens));
+        let work = WorkMeter::allowing(1_000);
+        let mut production = ProducedInMemory::default();
+        assert!(
+            rendered(
+                &script,
+                &work,
+                Strings::ByteForACharacter,
+                u64::MAX,
+                &mut production
+            )
+            .is_err()
+        );
+        assert!(work.spent() <= 1_000);
+    }
+}

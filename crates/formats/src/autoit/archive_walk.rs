@@ -60,6 +60,10 @@ impl ArchiveWalk {
         &self.archive
     }
 
+    pub const fn at(&self) -> u64 {
+        self.at
+    }
+
     pub const fn found_by(&self) -> FoundBy {
         self.found_by
     }
@@ -130,4 +134,49 @@ pub fn each_member_data(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const KIND_KEY: u32 = 0x29BC;
+    const NAME_KEY: u32 = 0x29AC;
+    const SIZE_KEY: u32 = 0x45AA;
+
+    fn archive_of(sizes: &[u32]) -> (Vec<u8>, Vec<(u64, u64)>) {
+        let mut bytes = [MARK, b"5", &[0; 16]].concat();
+        let mut windows = Vec::new();
+        for size in sizes {
+            bytes.extend(Version::Ea05.member_magic());
+            for text_length in [KIND_KEY, NAME_KEY] {
+                bytes.extend(text_length.to_le_bytes());
+            }
+            bytes.push(0);
+            for stated in [*size ^ SIZE_KEY, *size ^ SIZE_KEY, 0] {
+                bytes.extend(stated.to_le_bytes());
+            }
+            bytes.extend([0; 16]);
+            windows.push((bytes.as_slice().length(), u64::from(*size)));
+            bytes.extend(vec![0; usize::try_from(*size).unwrap()]);
+        }
+        (bytes, windows)
+    }
+
+    #[test]
+    fn the_bytes_in_use_are_the_data_of_every_member() {
+        let (bytes, windows) = archive_of(&[7, 300, 1]);
+        let object = Object::held(bytes, WorkMeter::unlimited());
+        let mut stated = Vec::new();
+        each_member_data(&object, &mut |window| {
+            stated.push((window.offset, window.length));
+            AfterTheWindow::GoOn
+        })
+        .unwrap();
+        assert_eq!(stated, windows);
+    }
 }

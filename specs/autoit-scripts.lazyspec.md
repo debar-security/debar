@@ -33,12 +33,14 @@ What a scan finds inside a compiled AutoIt script (`EA05` and `EA06`), alone or 
 
 ## Members The Reference Scanner Misses Are Scanned In Native Mode
 
-- These are the members after a packed one of fewer than four bytes, those from an EA06 member with no kind on, and those of an archive whose mark is not the file's first bytes but lies within its first 1,024.
+- These are the members after a packed one of fewer than four bytes, those from an EA06 member with no kind on, those of an archive whose mark is not the file's first bytes but lies within its first 1,024, and those of each archive that follows the last member of another. In a program each archive is opened once, as an object of its own.
 - They are extra content. The reference's report (`debar comparison-report`) leaves them out unless it is given `--unproved-extra-content`.
 
 ## A Compiled AutoIt Script Not Read Whole Is Incomplete, Naming What Was Left
 
 - An archive with nothing detected is `incomplete`, never `clean`, and names `damaged-structure`, when a member is cut short, fails its checksum, does not unpack to its declared size, or does not say truly how it is stored; when a script's tokens cannot be read to their end; and when no script is among its members.
+- So does an archive in which a member starts where the members before it do not lead: after bytes that belong to no member, inside another member's header, or behind a mark of the other version. A member is known by its first four bytes and a kind of at most 299 characters.
+- The checksum of a `>>>AUTOIT NO CMDEXECUTE<<<` member is not judged, and neither is a difference between its two sizes.
 - What a damaged member unpacks to before the damage is still scanned.
 - A member packed in a way Debar does not know names `undecoded-compression`.
 - An archive whose members were all scanned is `clean`, and so is a file that only holds the mark's text without a version.

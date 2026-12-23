@@ -40,6 +40,7 @@ struct Planted {
     name: &'static str,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
+    fields_at_every_value: Vec<Range<usize>>,
 }
 
 fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
@@ -87,6 +88,7 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        fields_at_every_value: Vec::new(),
     }
 }
 
@@ -122,6 +124,22 @@ fn planted_autoit_script(version: Version) -> Planted {
         .iter()
         .zip(&written.data)
         .map(|(member, data)| member.start..data.start);
+    let bytes_of_file = match version {
+        Version::Ea05 => 4,
+        Version::Ea06 => 8,
+    };
+    let fields = [0, 4]
+        .into_iter()
+        .flat_map(|index| {
+            let (starts_at, data_at) = (written.members[index].start, written.data[index].start);
+            let name_length_at = starts_at + 8 + bytes_of_file;
+            [
+                starts_at..starts_at + 8,
+                name_length_at..name_length_at + 4,
+                data_at - 29..data_at - 20,
+            ]
+        })
+        .collect();
     Planted {
         name: match version {
             Version::Ea05 => "autoit-ea05",
@@ -131,6 +149,7 @@ fn planted_autoit_script(version: Version) -> Planted {
             .chain(headers)
             .chain(written.data.clone())
             .collect(),
+        fields_at_every_value: fields,
         file: written.bytes,
     }
 }
@@ -192,9 +211,22 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     );
     let mut silent = Vec::new();
     let mut file = planted.file.clone();
-    for at in planted.structure.iter().cloned().flatten() {
+    let a_few_values = planted
+        .structure
+        .iter()
+        .cloned()
+        .flatten()
+        .map(|at| (at, vec![file[at] ^ 0x01, file[at] ^ 0x80, 0x00, 0xff]));
+    let every_value = planted
+        .fields_at_every_value
+        .iter()
+        .cloned()
+        .flatten()
+        .map(|at| (at, (0..=0xff).collect()));
+    let changes: Vec<(usize, Vec<u8>)> = a_few_values.chain(every_value).collect();
+    for (at, values) in changes {
         let whole = file[at];
-        for changed in [whole ^ 0x01, whole ^ 0x80, 0x00, 0xff] {
+        for changed in values {
             if changed == whole {
                 continue;
             }

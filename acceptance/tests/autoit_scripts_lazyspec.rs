@@ -353,6 +353,9 @@ fn members_the_reference_scanner_misses_are_scanned_in_native_mode() {
     for version in Version::ALL {
         let whole = autoit_archive(version, &[plain_script(version), member()]).bytes;
         missed.push([b"text before the mark ".as_slice(), &whole].concat());
+        let without_the_word = Member::stored("FILE", &text_holding("", 40));
+        let before = autoit_archive(version, &[plain_script(version), without_the_word]).bytes;
+        missed.push([before.as_slice(), &before, &whole].concat());
         missed.push(
             autoit_archive(
                 version,
@@ -487,6 +490,39 @@ fn archives_not_read_whole(
     ]
 }
 
+fn archives_with_a_member_out_of_reach(
+    version: Version,
+    words: &[u8],
+) -> [(&'static str, Vec<u8>); 3] {
+    let written = autoit_archive(
+        version,
+        &[plain_script(version), Member::stored("FILE", words)],
+    );
+    let (before, last) = written.bytes.split_at(written.members[1].start);
+    let of_the_other_version = Version::ALL
+        .into_iter()
+        .filter(|other| *other != version)
+        .map(|other| autoit_archive(other, &[]).bytes)
+        .next()
+        .unwrap();
+    let swallowing = Member::holding(&"k".repeat(20), 0, Vec::new(), 0);
+    let mut swallowed = autoit_archive(version, &[plain_script(version), swallowing]).bytes;
+    let in_its_name = swallowed.len() - 60;
+    swallowed.splice(in_its_name..in_its_name + 8, last[..8].iter().copied());
+    [
+        ("after bytes of no member", [before, b"\0", last].concat()),
+        (
+            "behind another version's mark",
+            [
+                &of_the_other_version,
+                &written.bytes[of_the_other_version.len()..],
+            ]
+            .concat(),
+        ),
+        ("inside another member's header", swallowed),
+    ]
+}
+
 #[test]
 fn a_compiled_autoit_script_not_read_whole_is_incomplete_naming_what_was_left() {
     const REQUIREMENT: &str =
@@ -500,6 +536,21 @@ fn a_compiled_autoit_script_not_read_whole_is_incomplete_naming_what_was_left() 
         for (case, file, what) in archives_not_read_whole(version, &words) {
             bench.native(&file, &[]).assert_left(what, &of(case));
         }
+        for (case, file) in archives_with_a_member_out_of_reach(version, &words) {
+            bench.native(&file, &[]).assert_left(DAMAGED, &of(case));
+        }
+        let unjudged = autoit_archive(
+            version,
+            &[
+                Member::holding(BEFORE_THE_SCRIPT, 0, words.clone(), 3).with_checksum(7),
+                plain_script(version),
+            ],
+        );
+        assert_eq!(
+            bench.native(&unjudged.bytes, &[]).verdict,
+            "clean",
+            "{REQUIREMENT}"
+        );
 
         let whole = archive_of(Member::packed(version, "FILE", &words));
         assert_eq!(bench.native(&whole, &[]).verdict, "clean", "{REQUIREMENT}");
