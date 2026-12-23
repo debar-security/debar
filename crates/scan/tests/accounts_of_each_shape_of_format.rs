@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
-    Fact, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadFrom, Stage, StatesBytesInUse,
+    Fact, FeatureSwitch, FormatModule, Holds, Limit, ModuleContext, ModuleError, ModuleOutput,
+    Object, ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadFrom, Stage, StatesBytesInUse,
     StoreFault, TrustJudged, TrustJudgement, Unsupported, WhereItLies, nothing_left_unopened,
 };
 use debar_image::{
@@ -32,6 +32,7 @@ use test_container::{
 
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
+const NOT_READ_WHOLE: &str = "Content(\"part-not-read-whole\")";
 const NOT_CHECKED: &str = "Content(\"account-of-what-was-scanned\")";
 const PROGRAM_NAME: &str = "Test.Program.NotRun";
 const PROGRAM_FILE: &str = "reading-PROG.cbc";
@@ -67,6 +68,9 @@ enum Shape {
     OwedAndForgotten,
     OwedAndHeldToTheEnd,
     AFactOfAnotherKindAndAForgottenMember,
+    DamagedAndAForgottenMember,
+    FirstMemberReadShort,
+    FirstMemberWithoutAPlace,
 }
 
 const PIECES: u64 = 3;
@@ -347,6 +351,28 @@ impl<'o> Outputs<'o> {
                 )));
                 outputs
             }
+            Shape::DamagedAndAForgottenMember => {
+                let mut outputs = self.members(Some(1));
+                outputs.push(ModuleOutput::Fact(Fact::BrokenStructure { at: 0 }));
+                outputs
+            }
+            Shape::FirstMemberReadShort => (0..PIECES)
+                .map(|piece| {
+                    let mut lies = WhereItLies::noted_in(context.accounts());
+                    lies.read_on_from(piece_of(&self.object, piece));
+                    if piece == 0 {
+                        lies.now_holds(Holds::LessThanItDeclares);
+                    }
+                    ModuleOutput::Part(decoded(ReadFrom::TheObject(Box::new(lies))))
+                })
+                .collect(),
+            Shape::FirstMemberWithoutAPlace => {
+                let mut outputs = vec![ModuleOutput::Part(child(PartBytes::Kept(Rc::new(
+                    &b"a member that says nothing of its end"[..],
+                ))))];
+                outputs.extend(self.members(None));
+                outputs
+            }
             Shape::OwedAndHeldToTheEnd
             | Shape::OwedAndHandedOn
             | Shape::OwedInAPartRefused
@@ -608,6 +634,12 @@ fn each_shape_of_format_accounts_for_all_of_itself_or_is_named() {
         ),
         (Shape::SolidRunRefusedPart, under(Limit::LargestFile)),
         (Shape::SolidRunCutShort, naming(NOT_HANDED_ON)),
+        (Shape::FirstMemberReadShort, naming(NOT_READ_WHOLE)),
+        (Shape::FirstMemberWithoutAPlace, naming(NOT_HANDED_ON)),
+        (
+            Shape::DamagedAndAForgottenMember,
+            under(Limit::DamagedStructure),
+        ),
         (Shape::MemberCutShort, naming(NOT_HANDED_ON)),
         (Shape::RunWithoutAPart, naming(NOT_HANDED_ON)),
         (Shape::RunHeldByAPartThatWaits, naming(NOT_HANDED_ON)),
