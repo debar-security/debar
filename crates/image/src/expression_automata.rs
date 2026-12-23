@@ -1,8 +1,9 @@
 use regex_automata::dfa::{StartKind, dense};
+use regex_automata::nfa::thompson::pikevm::PikeVM;
 use regex_automata::nfa::thompson::{self, NFA, WhichCaptures};
 use regex_automata::util::syntax;
 use regex_automata::{MatchKind, hybrid, meta};
-use regex_syntax::hir::Hir;
+use regex_syntax::hir::{Hir, HirKind, Repetition};
 
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
@@ -139,4 +140,70 @@ pub fn build_search(hir: &Hir) -> Result<BuiltSearch, ExpressionNotCompiled> {
         text: hir.to_string(),
         automaton: dense_automaton(&nfa, false),
     })
+}
+
+pub struct BuiltNameSearch {
+    pub text: String,
+    pub states: usize,
+    pub automaton: BuiltNameAutomaton,
+}
+
+pub enum BuiltNameAutomaton {
+    MatchesTheSame(Vec<u8>),
+    MatchesMore(Vec<u8>),
+    TooLarge,
+}
+
+pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotCompiled> {
+    let nfa = nfa_of(hir, false)?;
+    let automaton = match dense_automaton(&nfa, false) {
+        Some(same) => BuiltNameAutomaton::MatchesTheSame(same),
+        None => dense_automaton(&nfa_of(&with_repeats_unbounded(hir), false)?, false).map_or(
+            BuiltNameAutomaton::TooLarge,
+            BuiltNameAutomaton::MatchesMore,
+        ),
+    };
+    Ok(BuiltNameSearch {
+        text: hir.to_string(),
+        states: nfa.states().len(),
+        automaton,
+    })
+}
+
+fn with_repeats_unbounded(hir: &Hir) -> Hir {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => hir.clone(),
+        HirKind::Capture(capture) => with_repeats_unbounded(&capture.sub),
+        HirKind::Concat(parts) => Hir::concat(parts.iter().map(with_repeats_unbounded).collect()),
+        HirKind::Alternation(choices) => {
+            Hir::alternation(choices.iter().map(with_repeats_unbounded).collect())
+        }
+        HirKind::Repetition(repetition) => {
+            let is_counted = repetition.min > 1 || repetition.max.is_some_and(|most| most > 1);
+            let (min, max) = if is_counted {
+                (repetition.min.min(1), None)
+            } else {
+                (repetition.min, repetition.max)
+            };
+            Hir::repetition(Repetition {
+                min,
+                max,
+                greedy: repetition.greedy,
+                sub: Box::new(with_repeats_unbounded(&repetition.sub)),
+            })
+        }
+    }
+}
+
+pub fn compile_text_for_one_search(text: &str) -> Result<PikeVM, AutomatonMalformed> {
+    PikeVM::builder()
+        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .thompson(
+            thompson::Config::new()
+                .utf8(false)
+                .which_captures(WhichCaptures::None)
+                .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION)),
+        )
+        .build(text)
+        .map_err(|_| AutomatonMalformed)
 }

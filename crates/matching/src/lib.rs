@@ -37,7 +37,9 @@ pub use certificate_rules::{
     BlockedCertificates, BlockingRules, CertificateDetection, CertificateUses, EmbeddedCertificate,
     TrustingRule, TrustingRules,
 };
-pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
+pub use container_entries::{
+    ContainerEntry, ContainerEntryError, ContainerSignatureTests, EntryTested,
+};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};

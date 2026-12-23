@@ -874,13 +874,21 @@ fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, Ima
 }
 
 const AUTOMATA_PER_EXPRESSION: u64 = 2;
+const AUTOMATA_PER_ENTRY_NAME: u64 = 1;
 
 fn most_automata(sections: &[SectionExtent]) -> usize {
     sections
         .iter()
-        .filter(|section| section.kind == SectionKind::PlugInSubsignatures)
-        .map(|section| {
-            let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
+        .filter_map(|section| {
+            let automata_per_item = match section.kind {
+                SectionKind::PlugInSubsignatures => AUTOMATA_PER_EXPRESSION,
+                SectionKind::ContainerSignatures => AUTOMATA_PER_ENTRY_NAME,
+                _ => return None,
+            };
+            Some((section, automata_per_item))
+        })
+        .map(|(section, automata_per_item)| {
+            let by_count = section.item_count.saturating_mul(automata_per_item);
             let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);
             usize::try_from(by_count).unwrap_or(usize::MAX).min(by_room)
         })

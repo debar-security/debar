@@ -9,19 +9,20 @@
 
 use debar_image::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
-    ContentSubsignature, CountComparison, CountTest, ExecutableAnchor, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, Image,
-    ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription, LogicalConditions,
-    LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind, OwnBytes, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureProgramId,
-    SizeCondition, Subsignature, TreeRepetition, ValueComparison,
+    ContentSubsignature, CountComparison, CountTest, EntryNameAutomaton, ExecutableAnchor,
+    Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed,
+    Image, ImageBuilder, InclusiveRange, Indicator, KindCondition, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, RegularExpressionSubsignature, ReportWindows, SignatureGroup,
+    SignatureProgramId, SizeCondition, Subsignature, TreeRepetition, ValueComparison, compile_text,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
-    ExecutableLayout, GroupSelection, MatchedGroups, MatchingBounds, ObjectBytes, ObjectContext,
-    PatternOutcomes, PatternRequest, PatternScan, PatternSettings, ScanEnd, UnwantedCategories,
-    WholeObjectEnd, WorkMeter, container_entry_detections, scan_object, scan_object_within,
+    ContainerEntryError, ContainerSignatureTests, ExecutableLayout, GroupSelection, MatchedGroups,
+    MatchingBounds, ObjectBytes, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
+    PatternSettings, ScanEnd, UnwantedCategories, WholeObjectEnd, WorkMeter,
+    largest_matching_state_bytes, scan_object, scan_object_within,
 };
 use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
@@ -636,8 +637,15 @@ fn container_detections(
     entry: &ContainerEntry<'_>,
     every_match: bool,
 ) -> Vec<String> {
-    container_entry_detections(&Image::open(image).unwrap(), entry, every_match)
-        .unwrap()
+    let tested = ContainerSignatureTests::default().of_entry(
+        &Image::open(image).unwrap(),
+        entry,
+        every_match,
+        &WorkMeter::unlimited(),
+    );
+    tested.ended.unwrap();
+    tested
+        .detections
         .into_iter()
         .map(|detection| detection.name)
         .collect()
@@ -665,6 +673,117 @@ fn a_container_signature_searches_the_whole_entry_name() {
         container_detections(&image, &nameless, true),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn an_entry_name_expression_too_large_for_the_image_matches_the_names_it_describes_and_no_others() {
+    let expression = "(?i-u:parcel).{0,50}\\.(exe|scr)$";
+    let image = container_image(&[ContainerSignature {
+        entry_name: Some(hir(expression)),
+        ..rule("Test.Counted")
+    }]);
+    let compiled = compile_text(expression).unwrap();
+    let opened = Image::open(&image).unwrap();
+    let signature = opened
+        .container_signatures()
+        .unwrap()
+        .unwrap()
+        .in_test_order()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        signature.entry_name.unwrap().automaton,
+        EntryNameAutomaton::MatchesMore(_)
+    ));
+    let mut tests = ContainerSignatureTests::default();
+    for name in [
+        "parcel.exe".to_owned(),
+        "PARCEL.scr".to_owned(),
+        "a parcel, then parcel.exe".to_owned(),
+        format!("parcel{}.exe", "x".repeat(50)),
+        format!("parcel{}.exe", "x".repeat(51)),
+        format!("parcel{}parcel{}.exe", "x".repeat(51), "y".repeat(9)),
+        "parcel.exe.txt".to_owned(),
+        "letter.exe".to_owned(),
+        String::new(),
+    ] {
+        let tested = tests.of_entry(
+            &opened,
+            &entry(name.as_bytes()),
+            true,
+            &WorkMeter::unlimited(),
+        );
+        tested.ended.unwrap();
+        assert_eq!(
+            !tested.detections.is_empty(),
+            compiled.is_match(name.as_bytes()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_entrys_test_stopped_by_the_limit_keeps_what_it_had_found() {
+    let image = container_image(&[
+        ContainerSignature {
+            entry_name: Some(hir("never")),
+            ..rule("Test.Name")
+        },
+        rule("Test.Found"),
+    ]);
+    let opened = Image::open(&image).unwrap();
+    let long_name = vec![b'a'; 1 << 20];
+
+    let tested = ContainerSignatureTests::default().of_entry(
+        &opened,
+        &entry(&long_name),
+        true,
+        &WorkMeter::allowing(100),
+    );
+
+    assert_eq!(tested.detections.len(), 1);
+    assert!(matches!(
+        tested.ended,
+        Err(ContainerEntryError::Input(InputError::WorkSpent))
+    ));
+}
+
+#[test]
+fn a_scan_reads_the_container_signatures_and_opens_their_automata_once() {
+    let image = container_image(&[ContainerSignature {
+        entry_name: Some(hir("never")),
+        ..rule("Test.Name")
+    }]);
+    let opened = Image::open(&image).unwrap();
+    let mut tests = ContainerSignatureTests::default();
+    let mut charged_for_the_next = || {
+        let work = WorkMeter::unlimited();
+        tests
+            .of_entry(&opened, &entry(b"a"), true, &work)
+            .ended
+            .unwrap();
+        work.spent()
+    };
+
+    let first = charged_for_the_next();
+    let second = charged_for_the_next();
+
+    assert!(second * 10 < first, "{second} after {first}");
+    assert_eq!(second, charged_for_the_next());
+}
+
+#[test]
+fn the_container_signatures_a_scan_keeps_open_count_in_its_matching_state() {
+    let held = |signatures: usize| {
+        let rules: Vec<_> = (0..signatures).map(|_| rule("Test.Name")).collect();
+        largest_matching_state_bytes(&Image::open(&container_image(&rules)).unwrap()).unwrap()
+    };
+
+    let of_one = held(1);
+
+    assert!(of_one >= 512, "{of_one}");
+    assert_eq!(held(100), 100 * of_one);
 }
 
 #[test]
