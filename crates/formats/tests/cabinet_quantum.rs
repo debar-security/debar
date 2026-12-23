@@ -1117,9 +1117,12 @@ fn bytes_decoded_past_the_length_their_data_block_declares_are_named() {
                 [false, false, false, false, true],
             ),
         ] {
-            let cabinet = cabinet_declaring(window_bits, &[frames.clone()], &files, |block| {
-                declared[block]
-            });
+            let cabinet = cabinet_declaring(
+                window_bits,
+                std::slice::from_ref(&frames),
+                &files,
+                |block| declared[block],
+            );
             for history in [HISTORY_FOR_EVERY_WINDOW, NO_HISTORY] {
                 let decoded = files_of(&cabinet, history);
                 assert_eq!(
