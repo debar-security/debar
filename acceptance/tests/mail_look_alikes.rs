@@ -178,7 +178,7 @@ fn long_texts_of_fields() -> BTreeMap<String, String> {
                 ),
             ]
         })
-        .map(|(name, fields)| (name, format!("some words\n{fields}")))
+        .map(|(name, fields)| (name, format!("X-Id: 1\nFROM: a\nTO: b\n\nsome words\n{fields}")))
         .collect()
 }
 
