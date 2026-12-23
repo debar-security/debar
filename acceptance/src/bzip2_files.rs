@@ -48,6 +48,12 @@ impl HighBitsFirst {
 
 #[must_use]
 pub fn bzip2_file(contents: &[u8]) -> Vec<u8> {
+    bzip2_file_in_blocks_of(contents, LARGEST_RUN_LENGTH_CODED_BLOCK)
+}
+
+#[must_use]
+pub fn bzip2_file_in_blocks_of(contents: &[u8], largest_coded_block: usize) -> Vec<u8> {
+    let largest_coded_block = largest_coded_block.clamp(1, LARGEST_RUN_LENGTH_CODED_BLOCK);
     let mut out = HighBitsFirst::default();
     for byte in STREAM_MAGIC {
         out.bits(u64::from(*byte), 8);
@@ -55,7 +61,7 @@ pub fn bzip2_file(contents: &[u8]) -> Vec<u8> {
     let mut combined_crc = 0u32;
     let mut rest = contents;
     while !rest.is_empty() {
-        let (taken, run_length_coded) = run_length_coded_block(rest);
+        let (taken, run_length_coded) = run_length_coded_block(rest, largest_coded_block);
         let (block, after) = rest.split_at(taken.min(rest.len()));
         let crc = block_crc(block);
         combined_crc = combined_crc.rotate_left(1) ^ crc;
@@ -67,11 +73,11 @@ pub fn bzip2_file(contents: &[u8]) -> Vec<u8> {
     out.finish()
 }
 
-fn run_length_coded_block(contents: &[u8]) -> (usize, Vec<u8>) {
+fn run_length_coded_block(contents: &[u8], largest_coded_block: usize) -> (usize, Vec<u8>) {
     let mut coded = Vec::new();
     let mut taken = 0usize;
     while let Some(byte) = contents.get(taken).copied() {
-        if coded.len() >= LARGEST_RUN_LENGTH_CODED_BLOCK {
+        if coded.len() >= largest_coded_block {
             break;
         }
         let run = contents
