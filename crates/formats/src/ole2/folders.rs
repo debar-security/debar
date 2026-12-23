@@ -123,11 +123,37 @@ impl Folders {
     }
 
     pub fn scan_order(self, steps: FolderSteps) -> FolderScan {
+        let in_name_order = steps
+            .projects_are_read
+            .then(|| self.streams_in_name_order())
+            .flatten();
         FolderScan {
             folders: self,
             steps,
             tasks: vec![Task::Process(TOP_FOLDER)],
+            in_name_order,
         }
+    }
+
+    fn streams_in_name_order(&self) -> Option<ChargedList<(FolderId, usize)>> {
+        let mut streams = ChargedList::within(&self.memory);
+        for folder in (0..self.items.len()).map(FolderId) {
+            for (item, held) in self.items_of(folder).iter().enumerate() {
+                if matches!(held, Item::Stream(_)) && !streams.pushed((folder, item)) {
+                    return None;
+                }
+            }
+        }
+        streams.sort_by_key(|stream| self.place_of(*stream));
+        Some(streams)
+    }
+
+    fn place_of(&self, (folder, item): (FolderId, usize)) -> (usize, Option<&str>) {
+        let name = match self.items_of(folder).get(item) {
+            Some(Item::Stream(stream)) => stream.name.as_deref(),
+            Some(Item::Folder(_)) | None => None,
+        };
+        (folder.0, name)
     }
 
     fn items_of(&self, folder: FolderId) -> &[Item] {
@@ -183,13 +209,30 @@ pub struct FolderScan {
     folders: Folders,
     steps: FolderSteps,
     tasks: Vec<Task>,
+    in_name_order: Option<ChargedList<(FolderId, usize)>>,
 }
 
 impl FolderScan {
     pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
-        self.folders
-            .items_of(folder)
+        let items = self.folders.items_of(folder);
+        let Some(in_name_order) = &self.in_name_order else {
+            return Self::named_among(items, name);
+        };
+        let wanted = (folder.0, Some(name));
+        let streams = in_name_order.as_slice();
+        let first = streams.partition_point(|stream| self.folders.place_of(*stream) < wanted);
+        let named = streams
+            .get(first..)
+            .unwrap_or_default()
             .iter()
+            .take_while(|stream| self.folders.place_of(**stream) == wanted)
+            .filter_map(|(_, item)| items.get(*item));
+        Self::named_among(named, name)
+    }
+
+    fn named_among<'i>(items: impl IntoIterator<Item = &'i Item>, name: &str) -> Vec<StreamChain> {
+        items
+            .into_iter()
             .filter_map(|item| match item {
                 Item::Stream(stream) if stream.name.as_deref() == Some(name) => Some(stream.chain),
                 Item::Stream(_) | Item::Folder(_) => None,

@@ -47,6 +47,7 @@ const DIRECTORY_CHILD_FIELD: usize = 76;
 const DIRECTORY_SIZE_FIELD: usize = 120;
 const SECTOR_SHIFT_FIELD: usize = 0x1e;
 const FIRST_FAT_SECTOR_OFFSET: usize = 512;
+const FIRST_FLAG_BYTE: usize = 3;
 
 fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, &[])
@@ -2924,8 +2925,37 @@ fn directories_that_multiply_work() -> [Hostile; 5] {
 
 type DocumentOf = fn(usize) -> Vec<u8>;
 
-fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 4] {
+fn directory_streams_and_modules(directories: &[Vec<u8>], modules: usize) -> Vec<u8> {
+    let module = |number: usize| {
+        let source = format!("Attribute VB_Name = \"Module1\"\r\nx = {number}\r\n");
+        Node::stream("Module1", &compressed(source.as_bytes()))
+    };
+    let held = directories
+        .iter()
+        .map(|directory| Node::stream("dir", &compressed(directory)))
+        .chain((0..modules).map(module))
+        .collect();
+    ole2_document(&[Node::storage("VBA", held)])
+}
+
+fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 7] {
     [
+        ("modules beside as many streams of their name", |streams| {
+            let directory = dir_stream_naming_one_stream_at("Module1", &vec![0; streams]);
+            directory_streams_and_modules(&[directory], streams)
+        }),
+        (
+            "modules at as many offsets as there are streams",
+            |streams| {
+                let offsets: Vec<u32> = (0..u32::try_from(streams).unwrap()).collect();
+                let directory = dir_stream_naming_one_stream_at("Module1", &offsets);
+                directory_streams_and_modules(&[directory], streams)
+            },
+        ),
+        ("projects beside as many streams of one name", |streams| {
+            let directory = dir_stream_naming_one_stream_at("Module1", &[0]);
+            directory_streams_and_modules(&vec![directory; streams], streams)
+        }),
         ("compressed streams beside pictures", |streams| {
             let compressed = |number: usize| {
                 let contents = Sha256::digest(number.to_le_bytes());
@@ -3399,6 +3429,20 @@ fn assert_a_project_is_read_whatever_else_links_to_its_streams(requirement: &str
         );
     }
 
+    let mut without_its_source = whole.clone();
+    let source = compressed(MODULE_SOURCE);
+    let stored_at = without_its_source
+        .windows(source.len())
+        .position(|bytes| bytes == source)
+        .unwrap();
+    without_its_source[stored_at + FIRST_FLAG_BYTE] = 0xff;
+    let result = scanned(&without_its_source);
+    assert_eq!(result["verdict"], "incomplete", "{requirement}: {result}");
+    assert!(
+        limits_named(&result["findings"]).contains(&"damaged-structure"),
+        "{requirement}: a module that does not decompress: {result}"
+    );
+
     let mut without_its_module = whole.clone();
     let renamed = directory_entry_offset(layout, entry("Module1"));
     without_its_module[renamed] = b'N';
@@ -3453,6 +3497,42 @@ fn assert_each_project_is_read_with_its_own_modules_and_every_one_of_a_name(requ
         assert!(
             two_modules.contains(&name.to_owned()),
             "{requirement}: two streams of one name: {two_modules:?}"
+        );
+    }
+
+    for (first, second) in [(OTHER_SOURCE, MODULE_SOURCE), (MODULE_SOURCE, OTHER_SOURCE)] {
+        let named_alike = detected(&ole2_document(&[with_another_stream(
+            project_storage(first),
+            another(second),
+        )]));
+        for name in ["Test.Opens.UNOFFICIAL", "Test.Closes.UNOFFICIAL"] {
+            assert!(
+                named_alike.contains(&name.to_owned()),
+                "{requirement}: two streams of one name beside a project the reference reads: {named_alike:?}"
+            );
+        }
+    }
+
+    let directory = |modules| {
+        Node::stream(
+            "dir",
+            &compressed(&dir_stream_naming_one_stream_at("Module1", modules)),
+        )
+    };
+    let many_modules = detected(&ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            directory(&[0; 300]),
+            directory(&[0]),
+            another(OTHER_SOURCE),
+            another(MODULE_SOURCE),
+        ],
+    )]));
+    for name in ["Test.Opens.UNOFFICIAL", "Test.Closes.UNOFFICIAL"] {
+        assert_eq!(
+            many_modules.iter().filter(|found| *found == name).count(),
+            1,
+            "{requirement}: a stream many modules and projects name gives its text once"
         );
     }
 
