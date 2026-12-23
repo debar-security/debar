@@ -396,6 +396,8 @@ fn content_the_directory_only_claims_as_its_own_is_scanned() {
     an_index_that_miscounts[4094] = 1;
     let mut of_no_kind = an_index_nothing_leads_to.clone();
     of_no_kind[..4].copy_from_slice(b"PMGX");
+    let its_end = text("the end of a chunk of no kind", 60);
+    of_no_kind[4096 - 60..].copy_from_slice(&its_end);
     let help = an_ordinary_help_file();
     for (case, chunks_more, after, names) in [
         ("after it", 0, &hidden, false),
@@ -407,6 +409,7 @@ fn content_the_directory_only_claims_as_its_own_is_scanned() {
         let file = with_a_directory_after_the_file(&help, chunks_more, after);
         let (report, parts) = scanned(Vec::new(), &file);
         assert!(parts.hold(&hidden), "{case}");
+        assert_eq!(parts.hold(&its_end), case == "a chunk of no kind", "{case}");
         let expected = if names {
             vec!["DamagedStructure".to_owned()]
         } else {

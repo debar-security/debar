@@ -66,14 +66,14 @@ pub struct Listing {
 enum UnusedSpace {
     NotAskedFor,
     ToldUpTo,
-    StartsAt(usize),
+    Lies { from: usize, to: usize },
 }
 
 impl UnusedSpace {
-    const fn starts_at(self, at: usize) -> Self {
+    const fn lies(self, from: usize, to: usize) -> Self {
         match self {
             Self::NotAskedFor => Self::NotAskedFor,
-            Self::ToldUpTo | Self::StartsAt(_) => Self::StartsAt(at),
+            Self::ToldUpTo | Self::Lies { .. } => Self::Lies { from, to },
         }
     }
 }
@@ -110,7 +110,7 @@ impl Listing {
     pub fn next(&mut self, file: &Object<'_>, header: &Header) -> Result<Listed<'_>, InputError> {
         while self.entries_left == 0 {
             if std::mem::take(&mut self.last_entry_read) {
-                self.unused_space = self.unused_space.starts_at(self.at);
+                self.unused_space = self.unused_space.lies(self.at, self.entries_end());
                 if !self.ends_where_the_free_space_starts() {
                     return Ok(Listed::ChunkNotAsItSays);
                 }
@@ -141,7 +141,7 @@ impl Listing {
                 self.entries_left = Fields::of(&self.bytes).u16_at(self.entries_end());
                 self.last_entry_read = self.entries_left == 0;
             } else if !self.bytes.starts_with(INDEX_CHUNK) {
-                self.unused_space = self.unused_space.starts_at(0);
+                self.unused_space = self.unused_space.lies(0, self.bytes.len());
                 return Ok(Listed::ChunkNotAsItSays);
             } else if self.unused_space != UnusedSpace::NotAskedFor
                 && !self.passed_over_an_index_as_it_says(file)?
@@ -157,7 +157,7 @@ impl Listing {
         let mut cursor = Cursor::starting(self.bytes.get(..end).unwrap_or_default(), self.at);
         let Some((name, place)) = entry(&mut cursor, &mut self.a_number_was_unreadable) else {
             self.entries_left = 0;
-            self.unused_space = self.unused_space.starts_at(self.at);
+            self.unused_space = self.unused_space.lies(self.at, self.entries_end());
             return Ok(Listed::RestOfTheChunkUnreadable);
         };
         self.at = cursor.at();
@@ -184,25 +184,23 @@ impl Listing {
         }
         self.at = read_up_to;
         let as_it_says = self.ends_where_the_free_space_starts();
-        self.unused_space = self.unused_space.starts_at(if as_it_says {
+        let unused_from = if as_it_says {
             read_up_to
         } else {
             INDEX_ENTRIES_AT
-        });
+        };
+        self.unused_space = self.unused_space.lies(unused_from, end);
         Ok(as_it_says)
     }
 
     fn unused_space_to_tell(&mut self) -> Option<ObjectWindow> {
-        let UnusedSpace::StartsAt(at) = self.unused_space else {
+        let UnusedSpace::Lies { from, to } = self.unused_space else {
             return None;
         };
         self.unused_space = UnusedSpace::ToldUpTo;
-        let length = self
-            .entries_end()
-            .checked_sub(at)
-            .filter(|length| *length > 0)?;
+        let length = to.checked_sub(from).filter(|length| *length > 0)?;
         Some(ObjectWindow {
-            offset: self.chunk_at.saturating_add(u64::try_from(at).ok()?),
+            offset: self.chunk_at.saturating_add(u64::try_from(from).ok()?),
             length: u64::try_from(length).ok()?,
         })
     }
