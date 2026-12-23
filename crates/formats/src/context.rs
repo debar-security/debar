@@ -524,6 +524,10 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
+    pub fn cut_short_by(&mut self, limit: Limit) {
+        self.record(Reached::CuttingShort(limit));
+    }
+
     pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
         self.record(Reached::BeyondTheReference(limit));
     }

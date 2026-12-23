@@ -410,6 +410,18 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_operator_that_fits_is_the_one_read() {
+        for operator in OPERATORS {
+            let operator = String::from_utf8_lossy(operator);
+            assert_eq!(
+                texts(&[format!("a{operator}b ").as_bytes()]),
+                ["name a", &operator, "name b"]
+            );
+        }
+        assert_eq!(texts(&[b"a>>>==b "]), ["name a", ">>>=", "=", "name b"]);
+    }
+
+    #[test]
     fn a_line_comment_ends_at_a_space_and_a_block_comment_runs_to_its_close() {
         assert_eq!(
             texts(&[b"a;//one two;// x;/* x */b;/*/c*/d "]),

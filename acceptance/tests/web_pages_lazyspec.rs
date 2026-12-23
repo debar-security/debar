@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
@@ -1126,15 +1127,27 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
 }
 
 #[test]
-fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
-    const REQUIREMENT: &str =
-        "A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There";
+fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
+    const REQUIREMENT: &str = "Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else";
     const PAGE_BYTES: usize = 1024 * 1024;
     let (directory, compiled) = pattern_databases(
         "web-pages-stopped",
         TYPED_FROM_FIRST_BYTES,
-        &[signature("Test.Absent", 0, "*", b"debar measurement")],
+        &[
+            signature("Test.InThePage", 3, "*", b"debar page<b>"),
+            signature("Test.InAScript", 3, "*", b"debar_script"),
+            signature("Test.AfterThePage", 0, "*", b"what follows the page"),
+        ],
     );
+    let detected_in = |contents: &[u8]| {
+        native_result(
+            &directory,
+            &compiled.image,
+            &["--limits.scan-time=1s"],
+            contents,
+        )
+        .detections
+    };
     for hostile in HOSTILE_PAGES
         .iter()
         .filter(|hostile| PAGES_NEEDING_MANY_TIMES_THE_LIMIT.contains(&hostile.name))
@@ -1143,7 +1156,7 @@ fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
         let result = native_result(
             &directory,
             &compiled.image,
-            &["--limits.scan-time=100ms"],
+            &["--limits.scan-time=1s"],
             hostile.page_of(PAGE_BYTES).as_bytes(),
         );
         assert_eq!(result.verdict, "incomplete", "{REQUIREMENT}: {name}");
@@ -1151,6 +1164,38 @@ fn a_page_whose_scripts_take_longer_than_the_scan_time_limit_stops_there() {
             result.not_scanned,
             [json!({"kind": "not-scanned", "limit": "scan-time", "setting": "limits.scan-time"})],
             "{REQUIREMENT}: {name}"
+        );
+
+        let scripts = hostile.page_of(PAGE_BYTES);
+        let scripts = scripts.strip_prefix("<html>").unwrap();
+        for (page, expected) in [
+            (
+                format!("<html>DEBAR PAGE<b> {scripts}"),
+                "Test.InThePage.UNOFFICIAL",
+            ),
+            (
+                format!("<html>{scripts}DEBAR PAGE<b> "),
+                "Test.InThePage.UNOFFICIAL",
+            ),
+            (
+                format!("<html><script>debar_script()</script>{scripts}"),
+                "Test.InAScript.UNOFFICIAL",
+            ),
+        ] {
+            assert_eq!(
+                detected_in(page.as_bytes()),
+                [expected],
+                "{REQUIREMENT}: {name}"
+            );
+        }
+        let archive = zip_archive(&[
+            Member::stored("page.html", format!("<html>{scripts}").as_bytes()),
+            Member::stored("after.txt", b"what follows the page"),
+        ]);
+        assert_eq!(
+            detected_in(&archive),
+            ["Test.AfterThePage.UNOFFICIAL"],
+            "{REQUIREMENT}: {name} in an archive"
         );
     }
 }

@@ -1939,10 +1939,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 (
                     Flow::Abort,
-                    Reached::Alerting(_) | Reached::Silently(_) | Reached::BeyondTheReference(_),
+                    Reached::Alerting(_)
+                    | Reached::Silently(_)
+                    | Reached::CuttingShort(_)
+                    | Reached::BeyondTheReference(_),
                 ) => Flow::Abort,
                 (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
                 (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
+                (Flow::Continue, Reached::CuttingShort(limit)) => {
+                    self.record_the_limit(self.as_reached(limit));
+                    Flow::Continue
+                }
                 (Flow::Continue, Reached::BeyondTheReference(limit)) => {
                     self.limit_reached_beyond_the_reference(limit)
                 }

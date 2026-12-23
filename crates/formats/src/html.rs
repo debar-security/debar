@@ -33,10 +33,13 @@ use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::Ready;
-use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
+use crate::html::page_chunks::{
+    OnceTheShareIsSpent, PageInChunks, Reread, ScriptsMade, ScriptsOfThePage,
+};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
+use crate::html::view_work::ShareOfTheWork;
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -152,8 +155,20 @@ impl DataUrisFound {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LengthOfAView {
+    Measured(u64),
+    NotYetMade,
+}
+
+impl LengthOfAView {
+    fn may_be_more_than_nothing(self) -> bool {
+        self != Self::Measured(0)
+    }
+}
+
 struct LaterView {
-    length: u64,
+    length: LengthOfAView,
     held: Option<HeldPieces>,
 }
 
@@ -222,17 +237,22 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
-                let content_left = scripts.length > 0 || data_uris == DataUrisFound::Some;
+                let content_left =
+                    scripts.length.may_be_more_than_nothing() || data_uris == DataUrisFound::Some;
                 if let Some(ended) = ended_by_the_last_view(context, content_left) {
                     return Ok(ended.record());
                 }
-                if scripts.length == 0 {
+                if !scripts.length.may_be_more_than_nothing() {
                     *self = data_uris_next(page, data_uris);
                     return self.next(context);
                 }
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
                     return Ok(None);
                 };
+                if kept.length() == 0 {
+                    *self = data_uris_next(page, data_uris);
+                    return self.next(context);
+                }
                 *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
@@ -262,8 +282,8 @@ impl LaterViews {
     fn hold_content(&self) -> bool {
         self.without_tags
             .as_ref()
-            .is_some_and(|without_tags| without_tags.length > 0)
-            || self.scripts.length > 0
+            .is_some_and(|without_tags| without_tags.length.may_be_more_than_nothing())
+            || self.scripts.length.may_be_more_than_nothing()
             || self.data_uris == DataUrisFound::Some
     }
 }
@@ -339,25 +359,31 @@ fn kept_first_view(
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        context.script_bounds(),
+        ScriptsOfThePage::Normalised {
+            bounds: context.script_bounds(),
+            share: beside_the_first_views(page),
+            once_it_is_spent: OnceTheShareIsSpent::LeaveTheScriptsForLater,
+        },
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
     )?;
-    if produced.a_script_was_cut_by_the_decoding_allowance {
-        context.reached_silently(Limit::MostDecodedScriptBytes);
-    }
-    if produced.a_script_was_left_out_for_its_memory {
-        context.reached_silently(Limit::ScriptMemory);
-    }
+    name_what_the_scripts_left_out(&produced, context);
     let kept = admitted(production.finished(), produced.length, context);
     let [without_tags, scripts] = produced.later.map(|later| LaterView {
-        length: later.length,
+        length: LengthOfAView::Measured(later.length),
         held: later
             .held
             .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
     });
     let style = produced.style;
+    let scripts = match produced.scripts_made {
+        ScriptsMade::Whole | ScriptsMade::CutShort => scripts,
+        ScriptsMade::LeftForLater => LaterView {
+            length: LengthOfAView::NotYetMade,
+            held: None,
+        },
+    };
     Ok(FirstView {
         kept,
         later: LaterViews {
@@ -369,6 +395,51 @@ fn kept_first_view(
     })
 }
 
+const INSTRUCTIONS_IN_A_UNIT: u64 = 35;
+const SCRIPTS_BESIDE_THE_FIRST_VIEWS_SPEND_ONE_PART_IN: u64 = 4;
+const INSTRUCTIONS_FOR_A_PAGES_SCRIPTS_BESIDE_ITS_FIRST_VIEWS: u64 = 1_000_000_000;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_PAGE_WITH_THEM: u64 = 1_000;
+const SCRIPTS_IN_A_PASS_OF_THEIR_OWN_SPEND_ONE_PART_IN: u64 = 2;
+
+fn part_of_the_work_left(page: &Object<'_>, one_part_in: u64) -> ShareOfTheWork {
+    page.work().left().map_or(ShareOfTheWork::All, |units| {
+        ShareOfTheWork::Instructions(
+            units
+                .checked_div(one_part_in)
+                .unwrap_or(units)
+                .saturating_mul(INSTRUCTIONS_IN_A_UNIT),
+        )
+    })
+}
+
+fn beside_the_first_views(page: &Object<'_>) -> ShareOfTheWork {
+    let enough_for_ordinary_scripts = page
+        .length()
+        .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_PAGE_WITH_THEM)
+        .max(INSTRUCTIONS_FOR_A_PAGES_SCRIPTS_BESIDE_ITS_FIRST_VIEWS);
+    match part_of_the_work_left(page, SCRIPTS_BESIDE_THE_FIRST_VIEWS_SPEND_ONE_PART_IN) {
+        ShareOfTheWork::All => ShareOfTheWork::All,
+        ShareOfTheWork::Instructions(part) => {
+            ShareOfTheWork::Instructions(part.min(enough_for_ordinary_scripts))
+        }
+    }
+}
+
+fn name_what_the_scripts_left_out(produced: &ProducedView, context: &mut ModuleContext) {
+    if produced.scripts_made == ScriptsMade::LeftForLater {
+        return;
+    }
+    if produced.a_script_was_cut_by_the_decoding_allowance {
+        context.reached_silently(Limit::MostDecodedScriptBytes);
+    }
+    if produced.a_script_was_left_out_for_its_memory {
+        context.reached_silently(Limit::ScriptMemory);
+    }
+    if produced.scripts_made == ScriptsMade::CutShort {
+        context.cut_short_by(Limit::ScanTime);
+    }
+}
+
 fn kept_later_view(
     page: &Object<'_>,
     view: View,
@@ -377,31 +448,48 @@ fn kept_later_view(
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
-    match later.held {
-        Some(held) => held.moved_into(production.as_mut(), most_written)?,
-        None if later.length == 0 => {}
-        None => {
+    let length = match (later.held, later.length) {
+        (Some(held), LengthOfAView::Measured(length)) => {
+            held.moved_into(production.as_mut(), most_written)?;
+            length
+        }
+        (None, LengthOfAView::Measured(0)) => 0,
+        (_, expected) => {
+            let scripts = if view == View::Scripts {
+                let one_part_in = SCRIPTS_IN_A_PASS_OF_THEIR_OWN_SPEND_ONE_PART_IN;
+                ScriptsOfThePage::Normalised {
+                    bounds: context.script_bounds(),
+                    share: part_of_the_work_left(page, one_part_in),
+                    once_it_is_spent: OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+                }
+            } else {
+                ScriptsOfThePage::PassedOver
+            };
             let produced_again = produce_a_view(
                 page,
                 view,
                 Normalising::Again,
-                context.script_bounds(),
+                scripts,
                 production.as_mut(),
                 most_written,
                 &|_| None,
-            )?
-            .length;
-            if produced_again != later.length {
+            )?;
+            name_what_the_scripts_left_out(&produced_again, context);
+            if let LengthOfAView::Measured(measured) = expected
+                && produced_again.scripts_made == ScriptsMade::Whole
+                && produced_again.length != measured
+            {
                 return Err(ModuleError::Input(InputError::ChangedWhileScanned(
                     FileChange::ProducedAgainAtAnotherLength {
-                        measured: later.length,
-                        produced_again,
+                        measured,
+                        produced_again: produced_again.length,
                     },
                 )));
             }
+            produced_again.length
         }
-    }
-    Ok(admitted(production.finished(), later.length, context))
+    };
+    Ok(admitted(production.finished(), length, context))
 }
 
 fn admitted(
@@ -427,6 +515,7 @@ struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
+    scripts_made: ScriptsMade,
     data_uris: u64,
     style: StyleDataUris,
     later: [MeasuredView; 2],
@@ -492,7 +581,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    script_bounds: ScriptBounds,
+    scripts_of_the_page: ScriptsOfThePage,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -500,14 +589,6 @@ fn produce_a_view(
     let reread = match normalising {
         Normalising::First { .. } => Reread::No,
         Normalising::Again => Reread::Yes,
-    };
-    let scripts_of_the_page = match (normalising, view) {
-        (Normalising::Again, View::WithoutComments | View::WithoutTags) => {
-            ScriptsOfThePage::PassedOver
-        }
-        (Normalising::First { .. }, _) | (Normalising::Again, View::Scripts) => {
-            ScriptsOfThePage::Normalised(script_bounds)
-        }
     };
     let mut chunks = PageInChunks::new(page.clone(), scripts_of_the_page);
     let mut style = StyleDataWatch::default();
@@ -523,6 +604,10 @@ fn produce_a_view(
         } else {
             Ready::Settled
         };
+        if chunks.scripts_made() == ScriptsMade::LeftForLater {
+            let [_, scripts] = &mut held;
+            *scripts = None;
+        }
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
         style.watch(chunks.style_text());
@@ -537,6 +622,7 @@ fn produce_a_view(
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
         a_script_was_left_out_for_its_memory: chunks.a_script_was_left_out_for_its_memory(),
+        scripts_made: chunks.scripts_made(),
         data_uris: chunks.data_uri_files().opened(),
         style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
             (true, _) => StyleDataUris::CutShortAtAStyleEnd,
@@ -582,6 +668,9 @@ fn hold_within(
 }
 
 #[cfg(test)]
+mod recorded_work;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
@@ -602,9 +691,26 @@ mod tests {
         page
     }
 
+    fn every_script() -> ScriptsOfThePage {
+        scripts_spending(
+            ShareOfTheWork::All,
+            OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+        )
+    }
+
+    fn scripts_spending(
+        share: ShareOfTheWork,
+        once_it_is_spent: OnceTheShareIsSpent,
+    ) -> ScriptsOfThePage {
+        ScriptsOfThePage::Normalised {
+            bounds: ScriptBounds::default(),
+            share,
+            once_it_is_spent,
+        }
+    }
+
     fn in_chunks(page: Object<'_>) -> PageInChunks<'_> {
-        let scripts = ScriptsOfThePage::Normalised(ScriptBounds::default());
-        PageInChunks::new(page, scripts)
+        PageInChunks::new(page, every_script())
     }
 
     fn every_view_in_one_pass(page: &Object<'_>) -> [Vec<u8>; 3] {
@@ -624,12 +730,18 @@ mod tests {
         most_written: u64,
         charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
     ) -> (Vec<u8>, ProducedView) {
+        let scripts = match (normalising, view) {
+            (Normalising::Again, View::WithoutComments | View::WithoutTags) => {
+                ScriptsOfThePage::PassedOver
+            }
+            (Normalising::First { .. }, _) | (Normalising::Again, View::Scripts) => every_script(),
+        };
         let mut production = ProducedInMemory::default();
         let produced = produce_a_view(
             page,
             view,
             normalising,
-            ScriptBounds::default(),
+            scripts,
             &mut production,
             most_written,
             charge,
@@ -878,10 +990,14 @@ Content-transfer-encoding: base64\n\nQUJD"
             let page = format!("<html>{}", script.repeat(scripts)).into_bytes();
             let mut chunks = PageInChunks::new(
                 Object::held(page, WorkMeter::unlimited()),
-                ScriptsOfThePage::Normalised(ScriptBounds {
-                    decoding_allowance: None,
-                    most_held: Some(MOST_HELD),
-                }),
+                ScriptsOfThePage::Normalised {
+                    bounds: ScriptBounds {
+                        decoding_allowance: None,
+                        most_held: Some(MOST_HELD),
+                    },
+                    share: ShareOfTheWork::All,
+                    once_it_is_spent: OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+                },
             );
             while chunks.normalise_a_chunk(Reread::No).unwrap() {
                 chunks.output(View::Scripts).let_go_of(Ready::Every);
@@ -891,6 +1007,65 @@ Content-transfer-encoding: base64\n\nQUJD"
 
         assert!(!left_out_of(1));
         assert!(!left_out_of(3));
+    }
+
+    fn views_in_one_pass_spending(
+        page: &Object<'_>,
+        share: u64,
+        once_it_is_spent: OnceTheShareIsSpent,
+    ) -> (ScriptsMade, [Vec<u8>; 3]) {
+        let scripts = scripts_spending(ShareOfTheWork::Instructions(share), once_it_is_spent);
+        let mut chunks = PageInChunks::new(page.clone(), scripts);
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {}
+        let views = View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec());
+        (chunks.scripts_made(), views)
+    }
+
+    #[test]
+    fn scripts_past_their_share_are_left_for_later_and_the_other_views_are_whole() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [without_comments, without_tags, scripts] = every_view_in_one_pass(&page);
+        let later = OnceTheShareIsSpent::LeaveTheScriptsForLater;
+
+        let (left, views) = views_in_one_pass_spending(&page, 1_000_000, later);
+        let (whole, whole_views) = views_in_one_pass_spending(&page, u64::MAX, later);
+
+        assert_eq!(left, ScriptsMade::LeftForLater);
+        assert_eq!(views[..2], [without_comments.clone(), without_tags.clone()]);
+        assert_eq!(whole, ScriptsMade::Whole);
+        assert_eq!(whole_views, [without_comments, without_tags, scripts]);
+    }
+
+    #[test]
+    fn scripts_past_their_share_in_their_own_pass_are_written_as_far_as_they_were_made() {
+        const CHUNK: usize = 8_191;
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [.., scripts] = every_view_in_one_pass(&page);
+
+        let (made, [.., written]) = views_in_one_pass_spending(
+            &page,
+            50_000_000,
+            OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+        );
+
+        assert_eq!(made, ScriptsMade::CutShort);
+        assert!(
+            written.len() > scripts.len() / 100,
+            "{} of {}",
+            written.len(),
+            scripts.len()
+        );
+        assert!(written.len() < scripts.len());
+        let common = written
+            .iter()
+            .zip(&scripts)
+            .take_while(|(written, whole)| written == whole)
+            .count();
+        assert!(
+            common + CHUNK > written.len(),
+            "{common} of {}",
+            written.len()
+        );
     }
 
     #[test]
@@ -959,7 +1134,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            ScriptBounds::default(),
+            ScriptsOfThePage::PassedOver,
             &mut production,
             u64::MAX,
             &no_room,

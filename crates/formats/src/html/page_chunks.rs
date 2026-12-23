@@ -8,10 +8,11 @@ use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
 use crate::html::script_writer::Written;
-use crate::html::view_work::ViewWork;
+use crate::html::view_work::{ShareOfTheWork, ViewWork};
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
+const FEWEST_BYTES_READ_TO_FILL_A_CHUNK: usize = 512;
 const SCRIPTS_WRITTEN_IN_ONE_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
@@ -22,8 +23,18 @@ pub enum Reread {
 
 #[derive(Clone, Copy)]
 pub enum ScriptsOfThePage {
-    Normalised(ScriptBounds),
+    Normalised {
+        bounds: ScriptBounds,
+        share: ShareOfTheWork,
+        once_it_is_spent: OnceTheShareIsSpent,
+    },
     PassedOver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnceTheShareIsSpent {
+    LeaveTheScriptsForLater,
+    WriteWhatIsMadeAndStop,
 }
 
 pub struct PageInChunks<'o> {
@@ -39,8 +50,18 @@ pub struct PageInChunks<'o> {
     scripts_of_the_page: ScriptsOfThePage,
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
+    scripts_made: ScriptsMade,
+    waiting_scripts_hold: u64,
     read_to_the_end: bool,
     work: ViewWork,
+    script_work: ViewWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptsMade {
+    Whole,
+    LeftForLater,
+    CutShort,
 }
 
 struct OpenScript {
@@ -51,6 +72,10 @@ struct OpenScript {
 impl<'o> PageInChunks<'o> {
     pub fn new(page: Object<'o>, scripts_of_the_page: ScriptsOfThePage) -> Self {
         let work = ViewWork::charged_to(page.work());
+        let script_work = match scripts_of_the_page {
+            ScriptsOfThePage::Normalised { share, .. } => work.spending_at_most(share),
+            ScriptsOfThePage::PassedOver => work.clone(),
+        };
         Self {
             page,
             next_chunk_at: 0,
@@ -64,8 +89,11 @@ impl<'o> PageInChunks<'o> {
             scripts_of_the_page,
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
+            scripts_made: ScriptsMade::Whole,
+            waiting_scripts_hold: 0,
             read_to_the_end: false,
             work,
+            script_work,
         }
     }
 
@@ -96,6 +124,10 @@ impl<'o> PageInChunks<'o> {
         self.a_script_was_left_out_for_its_memory
     }
 
+    pub const fn scripts_made(&self) -> ScriptsMade {
+        self.scripts_made
+    }
+
     pub fn left_to_read(&self) -> u64 {
         self.page.length().saturating_sub(self.next_chunk_at)
     }
@@ -106,6 +138,7 @@ impl<'o> PageInChunks<'o> {
 
     pub fn normalise_a_chunk(&mut self, reread: Reread) -> Result<bool, InputError> {
         let normalised = self.normalise_the_next(reread)?;
+        self.stop_the_scripts_once_their_share_is_spent();
         self.work.paid()?;
         Ok(normalised)
     }
@@ -116,8 +149,10 @@ impl<'o> PageInChunks<'o> {
         }
         self.style_text.clear();
         if let Some(script) = self.being_written.front_mut() {
-            if script.writer.write_a_piece(&mut self.scripts) == Written::Whole {
-                self.being_written.pop_front();
+            if script.writer.write_a_piece(&mut self.scripts) == Written::Whole
+                && let Some(written) = self.being_written.pop_front()
+            {
+                self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_sub(written.held);
             }
             return Ok(true);
         }
@@ -180,6 +215,33 @@ impl<'o> PageInChunks<'o> {
         Ok(true)
     }
 
+    fn stop_the_scripts_once_their_share_is_spent(&mut self) {
+        let ScriptsOfThePage::Normalised {
+            once_it_is_spent, ..
+        } = self.scripts_of_the_page
+        else {
+            return;
+        };
+        if !self.script_work.share_was_spent() {
+            return;
+        }
+        self.scripts_of_the_page = ScriptsOfThePage::PassedOver;
+        match once_it_is_spent {
+            OnceTheShareIsSpent::LeaveTheScriptsForLater => {
+                self.scripts_made = ScriptsMade::LeftForLater;
+                self.open_script = None;
+                self.being_written.clear();
+                self.waiting_scripts_hold = 0;
+            }
+            OnceTheShareIsSpent::WriteWhatIsMadeAndStop => {
+                self.scripts_made = ScriptsMade::CutShort;
+                self.script_work.spend_past_the_share();
+                self.finish_the_open_script();
+                self.read_to_the_end = true;
+            }
+        }
+    }
+
     fn keep_the_style_text(&mut self, leading_whitespace: usize) {
         for span in self.normaliser.style_spans() {
             for (at, &byte) in self
@@ -205,14 +267,14 @@ impl<'o> PageInChunks<'o> {
         at: usize,
         script_text_from: &mut Option<usize>,
     ) {
-        if let ScriptsOfThePage::Normalised(script_bounds) = self.scripts_of_the_page
+        if let ScriptsOfThePage::Normalised { bounds, .. } = self.scripts_of_the_page
             && edges.opened
             && self.open_script.is_none()
         {
             self.work.take(PageStep::ScriptStarted, 1);
-            let bounds = self.within_what_the_waiting_scripts_leave(script_bounds);
+            let bounds = self.within_what_the_waiting_scripts_leave(bounds);
             self.open_script = Some(OpenScript {
-                script: Script::new(bounds, self.work.clone()),
+                script: Script::new(bounds, self.script_work.clone()),
                 text_started: false,
             });
         }
@@ -246,25 +308,23 @@ impl<'o> PageInChunks<'o> {
         let must_wait = !self.being_written.is_empty()
             || self.scripts.ready(Ready::Every).len() >= SCRIPTS_WRITTEN_IN_ONE_CHUNK;
         if must_wait || finished.writer.write_a_piece(&mut self.scripts) == Written::InPart {
+            self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_add(finished.held);
             self.being_written.push_back(finished);
         }
     }
 
-    fn within_what_the_waiting_scripts_leave(&self, bounds: ScriptBounds) -> ScriptBounds {
-        let held_by_the_waiting = self
-            .being_written
-            .iter()
-            .fold(0u64, |held, script| held.saturating_add(script.held));
+    const fn within_what_the_waiting_scripts_leave(&self, bounds: ScriptBounds) -> ScriptBounds {
         ScriptBounds {
-            most_held: bounds
-                .most_held
-                .map(|most| most.saturating_sub(held_by_the_waiting)),
+            most_held: match bounds.most_held {
+                Some(most) => Some(most.saturating_sub(self.waiting_scripts_hold)),
+                None => None,
+            },
             ..bounds
         }
     }
 
     fn let_the_open_script_hold_what_the_written_ones_held(&mut self) {
-        if let (ScriptsOfThePage::Normalised(bounds), Some(open)) =
+        if let (ScriptsOfThePage::Normalised { bounds, .. }, Some(open)) =
             (self.scripts_of_the_page, self.open_script.as_mut())
         {
             open.script.most_held = bounds.most_held;
@@ -279,23 +339,28 @@ impl<'o> PageInChunks<'o> {
         }
         self.chunk.clear();
         let mut read_to = at;
+        let mut read_at_once = 0usize;
         while self.chunk.len() < LONGEST_CHUNK && read_to < self.page.length() {
             let wanted = LONGEST_CHUNK.saturating_sub(self.chunk.len());
+            read_at_once = read_at_once.saturating_mul(2).clamp(wanted, LONGEST_CHUNK);
+            if read_to > at {
+                read_at_once = read_at_once.max(FEWEST_BYTES_READ_TO_FILL_A_CHUNK);
+            }
             let take = usize::try_from(self.page.length().saturating_sub(read_to))
                 .unwrap_or(usize::MAX)
-                .min(wanted);
+                .min(read_at_once);
             self.raw.resize(take, 0);
             match reread {
                 Reread::No => self.page.read_at(read_to, &mut self.raw)?,
                 Reread::Yes => self.page.read_again_at(read_to, &mut self.raw)?,
             }
+            self.work.take(PageStep::PageRead, 1);
             self.work.take(PageStep::PageByteRead, take);
-            read_to = read_to.saturating_add(as_offset(take));
-            self.chunk
-                .extend(self.raw.iter().copied().filter(|&byte| byte != 0));
+            read_to = read_to.saturating_add(as_offset(self.fill_the_chunk()));
         }
         let cut_off = if read_to < self.page.length() {
             let mut next = [0u8; 1];
+            self.work.take(PageStep::PageRead, 1);
             self.page.read_again_at(read_to, &mut next)?;
             if next.iter().any(|&byte| is_whitespace(byte)) {
                 0
@@ -307,6 +372,18 @@ impl<'o> PageInChunks<'o> {
         };
         self.next_chunk_at = read_to.saturating_sub(as_offset(cut_off));
         Ok(true)
+    }
+
+    fn fill_the_chunk(&mut self) -> usize {
+        for (index, &byte) in self.raw.iter().enumerate() {
+            if self.chunk.len() >= LONGEST_CHUNK {
+                return index;
+            }
+            if byte != 0 {
+                self.chunk.push(byte);
+            }
+        }
+        self.raw.len()
     }
 
     fn cut_back_to_the_last_whitespace(&mut self) -> usize {

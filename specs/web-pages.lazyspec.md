@@ -85,9 +85,12 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - An ordinary page is charged at most twice the instructions its scan takes.
 - Four hundred packed functions, each called at the end of 2 MiB of ordinary code, at most double what the page is charged without them.
 
-## A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There
+## Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else
 
-- A page whose scripts need many times the work `limits.scan-time` allows stops at that limit; `scan-time` is named and, with nothing detected, the page is `incomplete`.
+- A page's scripts take at most a quarter of what is left of `limits.scan-time` before the page without comments and the page without tags are matched.
+- Scripts that need more are normalised after that, in at most half of what is then left, and what they gave by then is matched.
+- Where that half is not enough, `scan-time` is named and, with nothing detected, the page is `incomplete`.
+- What follows the page in an archive is then scanned within what is left of `limits.scan-time`.
 
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 

@@ -95,6 +95,7 @@ impl Script {
     }
 
     pub fn finish(mut self) -> ScriptEnd {
+        self.work.spend_past_the_share();
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
@@ -102,6 +103,7 @@ impl Script {
         self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
         self.decode();
+        self.work.spend_past_the_share();
         let held = self.most_held_with(&self.tokens);
         self.leave_out_if_past_its_memory(held);
         if self.left_out_for_its_memory {

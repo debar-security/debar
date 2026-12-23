@@ -11,6 +11,25 @@ pub struct ViewWork {
     meter: WorkMeter,
     owed: Rc<Cell<u64>>,
     ran_out: Rc<Cell<bool>>,
+    share: Option<Rc<Share>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareOfTheWork {
+    All,
+    Instructions(u64),
+}
+
+struct Share {
+    left: Cell<u64>,
+    state: Cell<ShareState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareState {
+    BeingSpent,
+    Spent,
+    SpentAndPassed,
 }
 
 impl ViewWork {
@@ -19,12 +38,44 @@ impl ViewWork {
             meter,
             owed: Rc::default(),
             ran_out: Rc::default(),
+            share: None,
+        }
+    }
+
+    pub fn spending_at_most(&self, share: ShareOfTheWork) -> Self {
+        Self {
+            share: match share {
+                ShareOfTheWork::All => None,
+                ShareOfTheWork::Instructions(left) => Some(Rc::new(Share {
+                    left: Cell::new(left),
+                    state: Cell::new(ShareState::BeingSpent),
+                })),
+            },
+            ..self.clone()
+        }
+    }
+
+    pub fn share_was_spent(&self) -> bool {
+        self.share
+            .as_ref()
+            .is_some_and(|share| share.state.get() != ShareState::BeingSpent)
+    }
+
+    pub fn spend_past_the_share(&self) {
+        if let Some(share) = &self.share
+            && share.state.get() == ShareState::Spent
+        {
+            share.state.set(ShareState::SpentAndPassed);
         }
     }
 
     #[inline]
     pub fn take(&self, step: PageStep, count: usize) {
-        let owed = self.owed.get().saturating_add(step.instructions(count));
+        let taken = step.instructions(count);
+        if let Some(share) = &self.share {
+            share.take(taken);
+        }
+        let owed = self.owed.get().saturating_add(taken);
         self.owed.set(owed);
         if owed >= INSTRUCTIONS_PAID_AT_ONCE {
             self.pay();
@@ -34,11 +85,15 @@ impl ViewWork {
     #[inline]
     pub fn ran_out(&self) -> bool {
         self.ran_out.get()
+            || self
+                .share
+                .as_ref()
+                .is_some_and(|share| share.state.get() == ShareState::Spent)
     }
 
     pub fn paid(&self) -> Result<(), InputError> {
         self.pay();
-        if self.ran_out() {
+        if self.ran_out.get() {
             return Err(InputError::WorkSpent);
         }
         Ok(())
@@ -52,6 +107,16 @@ impl ViewWork {
             });
         if paid.is_err() {
             self.ran_out.set(true);
+        }
+    }
+}
+
+impl Share {
+    fn take(&self, instructions: u64) {
+        let left = self.left.get().saturating_sub(instructions);
+        self.left.set(left);
+        if left == 0 && self.state.get() == ShareState::BeingSpent {
+            self.state.set(ShareState::Spent);
         }
     }
 }

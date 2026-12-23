@@ -8,6 +8,7 @@ use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
 use crate::html::script_tokens::{NameId, ScriptText, Token};
+use crate::html::view_work::ViewWork;
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -49,6 +50,7 @@ impl Script {
                 tokens: &tokens,
                 text: &self.text,
                 most_decoded,
+                work: &self.work,
             };
             let replacement = match tokens.get(at) {
                 Some(Token::Function(_) | Token::FunctionEnd)
@@ -160,6 +162,7 @@ struct Reading<'s> {
     tokens: &'s TokenList,
     text: &'s ScriptText,
     most_decoded: usize,
+    work: &'s ViewWork,
 }
 
 impl<'s> Reading<'s> {
@@ -327,7 +330,7 @@ impl<'s> Reading<'s> {
             Some(Token::Integer(value)) => value,
             _ => -1,
         };
-        let words = PackedWords::of(words);
+        let words = PackedWords::of(words, self.work);
         let [first, second, third, fourth, ..] = radix.to_le_bytes();
         let radix = u32::from_le_bytes([first, second, third, fourth]);
         let mut at = 0usize;
@@ -342,6 +345,7 @@ impl<'s> Reading<'s> {
                     .take_while(|byte| byte.is_ascii_alphanumeric())
                     .count();
                 let word = packed.get(at..at.saturating_add(run)).unwrap_or_default();
+                self.work.take(PageStep::PackedWordLookedUp, 1);
                 let value = word.iter().fold(0u32, |value, &digit| {
                     value.wrapping_mul(radix).wrapping_add(digit_value(digit))
                 });
@@ -396,10 +400,12 @@ struct Unpacked {
 struct PackedWords<'t> {
     text: &'t [u8],
     separators_before_each_block: Vec<u32>,
+    work: &'t ViewWork,
 }
 
 impl<'t> PackedWords<'t> {
-    fn of(text: &'t [u8]) -> Self {
+    fn of(text: &'t [u8], work: &'t ViewWork) -> Self {
+        work.take(PageStep::PackedWordByteSearched, text.len());
         let blocks = text.chunks(PACKED_WORDS_BLOCK_BYTES);
         let mut separators_before_each_block = Vec::with_capacity(blocks.len());
         let mut separators = 0u32;
@@ -411,6 +417,7 @@ impl<'t> PackedWords<'t> {
         Self {
             text,
             separators_before_each_block,
+            work,
         }
     }
 
@@ -432,6 +439,10 @@ impl<'t> PackedWords<'t> {
             .checked_sub(1)?;
         let before = *self.separators_before_each_block.get(block)?;
         let within = usize::try_from(index.saturating_sub(before)).ok()?;
+        self.work.take(
+            PageStep::PackedWordPassed,
+            within.min(PACKED_WORDS_BLOCK_BYTES),
+        );
         let start = block.saturating_mul(PACKED_WORDS_BLOCK_BYTES);
         let from_the_block = self.text.get(start..)?;
         let mut separators = memchr::memchr_iter(PACKED_WORD_SEPARATOR, from_the_block);
@@ -459,6 +470,8 @@ fn digit_value(digit: u8) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     #[test]
@@ -466,12 +479,13 @@ mod tests {
         let long = "word|".repeat(500);
         let separators = "|".repeat(1_000);
         let uneven = format!("{}|b||{}|", "a".repeat(700), "c".repeat(256));
+        let work = ViewWork::charged_to(WorkMeter::unlimited());
         for text in ["", "|", "a", "a|b||c", &long, &separators, &uneven] {
             let split: Vec<&[u8]> = text
                 .as_bytes()
                 .split(|&byte| byte == PACKED_WORD_SEPARATOR)
                 .collect();
-            let words = PackedWords::of(text.as_bytes());
+            let words = PackedWords::of(text.as_bytes(), &work);
             for (index, word) in split.iter().enumerate() {
                 assert_eq!(words.get(index), Some(*word), "word {index} of {text:?}");
             }
