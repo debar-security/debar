@@ -3,6 +3,12 @@ set -eu
 
 repository="$(cd "$(dirname "$0")" && pwd)"
 cd "$repository"
+for inherited in $(git rev-parse --local-env-vars); do
+    case "$inherited" in
+        GIT_CONFIG*) ;;
+        *) unset "$inherited" ;;
+    esac
+done
 
 refuse() {
     echo "check-as-ci: $1" >&2
@@ -13,11 +19,49 @@ step() {
     name="$1"
     shift
     began="$(date +%s)"
-    if "$@" </dev/null >"$logs/$name.log" 2>&1; then
+    "$@" </dev/null >"$logs/$name.log" 2>&1 &
+    started="$!"
+    if wait "$started"; then
         echo "passed $name in $(($(date +%s) - began)) s: $*"
     else
         echo "FAILED $name in $(($(date +%s) - began)) s: $*"
+        started=
         return 1
+    fi
+    started=
+}
+
+in_checkout() {
+    git -c core.hooksPath=/dev/null -c core.autocrlf=false \
+        --git-dir="$checkout/.git" --work-tree="$checkout" "$@"
+}
+
+bring_checkout_to_the_commit() {
+    git init --quiet --template= "$checkout" &&
+        in_checkout fetch --quiet --no-tags --update-shallow "$repository" HEAD &&
+        in_checkout fetch --quiet --force --prune "$origin" "+refs/tags/*:refs/tags/*" &&
+        in_checkout checkout --quiet --force --detach "$commit" &&
+        in_checkout clean -ffdxq --exclude=/target --exclude=/fuzz/target --exclude=/fuzz/artifacts
+}
+
+stop_containers() {
+    for _ in 1 2 3 4 5; do
+        containers="$(docker ps --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null || true)"
+        [ -n "$containers" ] || return 0
+        docker rm --force $containers >/dev/null 2>&1 || sleep 1
+    done
+    return 1
+}
+
+finish() {
+    trap '' HUP INT TERM
+    kill $started 2>/dev/null || true
+    stop_containers || true
+    wait
+    if stop_containers; then
+        rmdir "$running"
+    else
+        echo "check-as-ci: containers still use $checkout; stop them, then remove the empty folder $running" >&2
     fi
 }
 
@@ -32,27 +76,28 @@ git merge-base --is-ancestor FETCH_HEAD HEAD ||
     refuse "CI checks the branch merged into main, and origin's main has commits the branch lacks: git merge origin/main"
 
 commit="$(git rev-parse HEAD)"
-shared="$(git rev-parse --path-format=absolute --git-common-dir)"
+origin="$(git remote get-url origin)"
+shared="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)"
 checkout="$shared/check-as-ci/checkout"
 logs="$shared/check-as-ci/logs"
 running="$shared/check-as-ci/running"
 mkdir -p "$logs"
 mkdir "$running" 2>/dev/null ||
     refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
-trap 'wait; rmdir "$running"' EXIT
+started=
+trap finish EXIT
 trap 'exit 130' HUP INT TERM
 
-[ -d "$checkout/.git" ] || git clone --quiet --no-checkout "$repository" "$checkout"
-git -C "$checkout" fetch --quiet --force --tags "$repository" HEAD
-git -C "$checkout" checkout --quiet --force --detach "$commit"
-git -C "$checkout" clean -ffdxq --exclude=/target --exclude=/fuzz/target
+stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
+bring_checkout_to_the_commit ||
+    refuse "cannot bring $checkout to $commit; when git's message above does not say how, keep what its fuzz/artifacts holds, remove the folder and start again"
 cd "$checkout"
 echo "check-as-ci: $commit in $checkout, logs in $logs"
 began_all="$(date +%s)"
 
 export DEBAR_PINNED_DATABASES="${DEBAR_PINNED_DATABASES:-$shared/pinned-databases}"
 export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
-left_to_ci="the other architecture, the same image on both, ClusterFuzzLite, CodeQL"
+left_to_ci="the other architecture, the same image on both, CodeQL"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
     unset GH_TOKEN
     left_to_ci="$left_to_ci, what the workflow audit asks GitHub (no GH_TOKEN it accepts)"
@@ -76,13 +121,18 @@ step fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
 fuzz_1="$!"
 step fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
 fuzz_2="$!"
+started="$miri $fuzz_1 $fuzz_2"
 wait "$miri" || failed="$failed miri"
 wait "$fuzz_1" || failed="$failed fuzz-1"
 wait "$fuzz_2" || failed="$failed fuzz-2"
+started=
 
 for name in $failed; do
     echo "==> the end of $logs/$name.log"
     tail -n 40 "$logs/$name.log" || true
+    case "$name" in
+        fuzz-*) echo "==> an input that failed a target is kept in $checkout/fuzz/artifacts" ;;
+    esac
 done
 
 minutes=$((($(date +%s) - began_all + 59) / 60))

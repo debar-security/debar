@@ -22,6 +22,14 @@ case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
 const FAILS_UNLESS_ONLY_THE_COMMIT_IS_THERE: &str =
     "#!/bin/sh\n[ \"$(cat needed)\" = committed ] && [ ! -e forgotten.rs ]\n";
 
+const DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS: &str = r#"#!/bin/sh
+echo "docker $*" >> "$COMMANDS_RUN"
+case "$1" in
+    ps) [ ! -e "$CONTAINER" ] || echo container-1 ;;
+    rm) [ -e "$CONTAINER.stays" ] || rm -f "$CONTAINER" ;;
+esac
+"#;
+
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -125,6 +133,10 @@ impl Checkout {
             RECORDS_AND_FAILS_ON_REQUEST,
         );
         checkout.stand_in("../stand-ins/python3", RECORDS_AND_FAILS_ON_REQUEST);
+        checkout.stand_in(
+            "../stand-ins/docker",
+            DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS,
+        );
         checkout.git(&["init", "--quiet", "--initial-branch=main"]);
         checkout.commit("the base");
         let origin = root.join("origin.git");
@@ -140,23 +152,35 @@ impl Checkout {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn container(&self) -> PathBuf {
+        self.stand_ins.join("container")
+    }
+
+    fn used(&self) -> PathBuf {
+        self.directory.join(".git/check-as-ci/checkout")
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.directory.join(".git/check-as-ci/running")
+    }
+
     fn git(&self, arguments: &[&str]) {
+        Self::git_in(&self.directory, arguments);
+    }
+
+    fn git_in(directory: &Path, arguments: &[&str]) -> String {
         let output = Command::new("git")
-            .current_dir(&self.directory)
+            .current_dir(directory)
             .args(["-c", "user.name=A", "-c", "user.email=a@example.org"])
             .args(arguments)
             .output()
             .unwrap();
         assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     fn head(&self) -> String {
-        let output = Command::new("git")
-            .current_dir(&self.directory)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        Self::git_in(&self.directory, &["rev-parse", "HEAD"])
     }
 
     fn commit(&self, message: &str) {
@@ -174,6 +198,7 @@ impl Checkout {
         command
             .env("PATH", format!("{}:{path}", self.stand_ins.display()))
             .env("COMMANDS_RUN", &self.commands_run)
+            .env("CONTAINER", self.container())
             .env("FAILING", failing)
             .env("GH_TOKEN", "a-token")
             .env("NEXTEST_PROFILE", "without-ipv6")
@@ -186,7 +211,11 @@ impl Checkout {
     }
 
     fn commands_run(&self) -> String {
-        fs::read_to_string(&self.commands_run).unwrap_or_default()
+        fs::read_to_string(&self.commands_run)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.starts_with("docker "))
+            .fold(String::new(), |lines, line| lines + line + "\n")
     }
 }
 
@@ -215,7 +244,7 @@ fn it_passes_when_every_command_passes() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(result_line(&output).starts_with("PASSED after "));
     assert!(result_line(&output).ends_with(&format!(
-        " min on {}; left to CI: the other architecture, the same image on both, ClusterFuzzLite, CodeQL",
+        " min on {}; left to CI: the other architecture, the same image on both, CodeQL",
         checkout.head()
     )));
     for command in commands_the_script_runs() {
@@ -331,15 +360,215 @@ fn nothing_an_earlier_run_left_but_its_build_output_reaches_the_next() {
 }
 
 #[test]
-fn an_interrupted_run_does_not_pass_and_leaves_the_next_free_to_start() {
-    let checkout = Checkout::new("interrupted");
-    checkout.stand_in("../stand-ins/python3", "#!/bin/sh\nkill -TERM \"$PPID\"\n");
+fn an_interrupted_run_stops_its_containers_and_leaves_the_next_free_to_start() {
+    for (name, interrupting) in [
+        ("interrupted-early", "check --without-tests"),
+        ("interrupted-late", "cargo xtask miri"),
+    ] {
+        for signal in ["HUP", "INT", "TERM"] {
+            let checkout = Checkout::new(&format!("{name}-{signal}"));
+            checkout.stand_in(
+                "in-toolchain",
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n*'{interrupting}'*)\n: > \"$CONTAINER\"\nkill -{signal} \"$(cat \"$CONTAINER.script\")\"\nfor _ in $(seq 50); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n"
+                ),
+            );
+            checkout.stand_in(
+                "../stand-ins/python3",
+                "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
+            );
+            checkout.commit("a run that is interrupted");
+
+            let output = checkout.check("nothing fails");
+
+            assert_eq!(
+                output.status.code(),
+                Some(130),
+                "{name} {signal}: {output:?}"
+            );
+            assert!(!result_line(&output).starts_with("PASSED"));
+            assert!(!checkout.container().exists(), "{name} {signal}");
+            assert!(!checkout.lock().exists(), "{name} {signal}");
+        }
+    }
+}
+
+#[test]
+fn containers_a_killed_run_left_are_stopped_before_the_checkout_changes() {
+    let checkout = Checkout::new("left-containers");
+    fs::write(checkout.container(), "").unwrap();
 
     let output = checkout.check("nothing fails");
 
-    assert_eq!(output.status.code(), Some(130), "{output:?}");
-    assert!(!result_line(&output).starts_with("PASSED"));
-    assert!(!checkout.directory.join(".git/check-as-ci/running").exists());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!checkout.container().exists());
+    let asked = fs::read_to_string(&checkout.commands_run).unwrap();
+    let used = checkout.used().canonicalize().unwrap();
+    assert!(asked.contains(&format!(
+        "docker ps --quiet --filter label=debar.worktree={}\n",
+        used.display()
+    )));
+}
+
+#[test]
+fn it_refuses_while_containers_that_cannot_be_stopped_use_the_checkout() {
+    let checkout = Checkout::new("containers-that-stay");
+    fs::write(checkout.container(), "").unwrap();
+    fs::write(checkout.stand_ins.join("container.stays"), "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(checkout.commands_run(), "");
+    assert!(!checkout.used().exists());
+    assert!(checkout.lock().exists());
+}
+
+#[test]
+fn the_next_run_keeps_the_input_a_failed_fuzz_target_left() {
+    let checkout = Checkout::new("crash-input");
+    let failed = checkout.check("cargo xtask fuzz 30 --shard 1/2");
+    let found = checkout.used().join("fuzz/artifacts/a_target");
+    fs::create_dir_all(&found).unwrap();
+    fs::write(found.join("crash-1"), "").unwrap();
+
+    checkout.check("nothing fails");
+
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("check-as-ci/checkout/fuzz/artifacts")
+    );
+    assert!(found.join("crash-1").exists());
+}
+
+#[test]
+fn a_run_started_by_a_git_hook_or_alias_leaves_the_callers_worktree_alone() {
+    let checkout = Checkout::new("from-a-hook");
+    assert_eq!(checkout.check("nothing fails").status.code(), Some(0));
+    checkout.stand_in("in-toolchain", "#!/bin/sh\nexit 1\n");
+    checkout.commit("a commit that fails");
+    let linked = checkout.stand_ins.with_file_name("linked");
+    checkout.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "linked",
+        linked.to_str().unwrap(),
+    ]);
+    fs::write(checkout.directory.join(".git/info/exclude"), "/study/\n").unwrap();
+    fs::create_dir(linked.join("study")).unwrap();
+    let git_directory = Checkout::git_in(&linked, &["rev-parse", "--absolute-git-dir"]);
+
+    for with_the_folder in [false, true] {
+        let mut command = checkout.command("nothing fails");
+        command.env("GIT_DIR", &git_directory);
+        if with_the_folder {
+            command.env("GIT_WORK_TREE", &linked);
+        }
+        let output = command.output().unwrap();
+
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(linked.join("study").exists());
+        assert_eq!(
+            Checkout::git_in(&linked, &["branch", "--show-current"]),
+            "linked"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_clone_never_turns_git_on_the_callers_folder() {
+    let checkout = Checkout::new("damaged-clone");
+    assert_eq!(checkout.check("nothing fails").status.code(), Some(0));
+    checkout.stand_in("in-toolchain", "#!/bin/sh\nexit 1\n");
+    checkout.commit("a commit that fails");
+    checkout.git(&[
+        "config",
+        "core.worktree",
+        checkout.directory.to_str().unwrap(),
+    ]);
+    fs::write(checkout.directory.join(".git/info/exclude"), "/study/\n").unwrap();
+    fs::create_dir(checkout.directory.join("study")).unwrap();
+    fs::write(checkout.used().join(".git/HEAD"), "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert!(matches!(output.status.code(), Some(1 | 2)), "{output:?}");
+    assert!(checkout.directory.join("study").exists());
+    assert_eq!(
+        Checkout::git_in(&checkout.directory, &["branch", "--show-current"]),
+        "the-work"
+    );
+}
+
+#[test]
+fn an_empty_git_folder_where_the_clone_belongs_becomes_the_clone() {
+    let checkout = Checkout::new("half-made-clone");
+    fs::create_dir_all(checkout.used().join(".git")).unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn a_clone_it_cannot_use_is_named_and_nothing_runs() {
+    let checkout = Checkout::new("unusable-clone");
+    assert_eq!(checkout.check("nothing fails").status.code(), Some(0));
+    fs::write(checkout.used().join(".git/index.lock"), "").unwrap();
+    fs::write(&checkout.commands_run, "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("check-as-ci/checkout"));
+    assert_eq!(checkout.commands_run(), "");
+    assert!(!checkout.lock().exists());
+}
+
+#[test]
+fn it_sees_the_tags_origin_has_and_no_other() {
+    let checkout = Checkout::new("tags");
+    checkout.git(&["tag", "v1"]);
+    checkout.git(&["push", "--quiet", "origin", "v1"]);
+    checkout.git(&["tag", "--delete", "v1"]);
+    checkout.git(&["tag", "v2"]);
+    let tags = || Checkout::git_in(&checkout.used(), &["tag"]);
+
+    checkout.check("nothing fails");
+    assert_eq!(tags(), "v1");
+
+    checkout.git(&["push", "--quiet", "origin", ":v1"]);
+    checkout.check("nothing fails");
+    assert_eq!(tags(), "");
+}
+
+#[test]
+fn a_hook_or_line_ending_setting_changes_nothing_in_what_is_checked() {
+    let checkout = Checkout::new("hooks-and-line-endings");
+    checkout.stand_in("needed", "committed\n");
+    checkout.stand_in(
+        "../stand-ins/python3",
+        "#!/bin/sh\n[ \"$(od -An -c needed | tr -d ' ')\" = 'committed\\n' ]\n",
+    );
+    checkout.commit("a file with one content");
+    checkout.check("nothing fails");
+    let hook = checkout.used().join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho hooked > needed\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    checkout.stand_in("another", "");
+    checkout.commit("another commit");
+
+    let output = checkout
+        .command("nothing fails")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.autocrlf")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[test]
