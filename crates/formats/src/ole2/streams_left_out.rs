@@ -193,9 +193,8 @@ struct Given {
 #[derive(Debug, Clone, Copy)]
 struct LeftToHandOver {
     as_stored: bool,
-    inflated: bool,
+    inflated: Option<NotWhole>,
     decoded: bool,
-    is_read_as_raw: bool,
 }
 
 impl Drop for StreamsLeftOut<'_> {
@@ -593,13 +592,12 @@ impl<'o> StreamsLeftOut<'o> {
             self.left_to_hand_over(entry, read_alike, named_alike, handed_over.is_compressed);
         LeftToHandOver {
             as_stored: left.as_stored && !handed_over.given.as_stored,
-            inflated: left.inflated && !handed_over.given.inflated,
+            inflated: left.inflated.filter(|_| !handed_over.given.inflated),
             decoded: left.decoded
                 && name.is_some_and(|name| {
                     (name == PACKAGE_STREAM || Findings::are_read_from_a_stream_named(name))
                         && !self.decoded.contains(&(entry.chain, name.to_owned()))
                 }),
-            is_read_as_raw: left.is_read_as_raw,
         }
     }
 
@@ -613,7 +611,7 @@ impl<'o> StreamsLeftOut<'o> {
         let handed_over = HandedOver {
             given: Given {
                 as_stored: before.given.as_stored || now.as_stored,
-                inflated: before.given.inflated || now.inflated,
+                inflated: before.given.inflated || now.inflated.is_some(),
                 ..before.given
             },
             ..before
@@ -692,9 +690,12 @@ impl<'o> StreamsLeftOut<'o> {
         };
         LeftToHandOver {
             as_stored: !as_stored,
-            inflated: is_compressed && !inflated,
+            inflated: (is_compressed && !inflated).then_some(if read_as_raw {
+                NotWhole::NeverCompressed
+            } else {
+                NotWhole::Damaged
+            }),
             decoded: !(read_alike && named_alike),
-            is_read_as_raw: read_as_raw,
         }
     }
 
@@ -721,7 +722,9 @@ impl<'o> StreamsLeftOut<'o> {
             None => Findings::default(),
         };
         self.findings = self.findings.and(findings);
-        let compressed = left.inflated.then(|| stream.read_apart()).flatten();
+        let compressed = left
+            .inflated
+            .and_then(|where_not_whole| Some((where_not_whole, stream.read_apart()?)));
         let workbook = decoded_as
             .filter(|name| *name == LISTED_WORKBOOK_NAME && findings.lists_a_workbook())
             .and_then(|_| stream.read_apart());
@@ -753,13 +756,8 @@ impl<'o> StreamsLeftOut<'o> {
             file_of_the_package(package, context, pending)?;
         }
         match compressed {
-            Some(stream) => {
-                let not_as_the_reference = if left.is_read_as_raw {
-                    NotWhole::NeverCompressed
-                } else {
-                    NotWhole::Damaged
-                };
-                let mut not_whole = |_: &mut ModuleContext| Ok(not_as_the_reference);
+            Some((where_not_whole, stream)) => {
+                let mut not_whole = |_: &mut ModuleContext| Ok(where_not_whole);
                 let compressed = Compressed::from_its_start(
                     CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::HandedOut),
                     &mut not_whole,
@@ -773,7 +771,7 @@ impl<'o> StreamsLeftOut<'o> {
 
 impl LeftToHandOver {
     const fn is_nothing(self) -> bool {
-        !(self.as_stored || self.inflated || self.decoded)
+        !(self.as_stored || self.inflated.is_some() || self.decoded)
     }
 }
 
