@@ -18,7 +18,9 @@ use crate::xml::pushes::{
 const DEEPEST_ELEMENTS: usize = 256;
 const LONGEST_PIECE_OF_TEXT: u64 = 10_000_000;
 const LONGEST_REFERENCE: u64 = 64;
-const UNITS_FOR_A_CONSTRUCT: u64 = 8;
+const UNITS_FOR_A_CONSTRUCT: u64 = 12;
+const UNITS_FOR_A_STOP: u64 = 3;
+const UNITS_FOR_A_REFERENCE: u64 = 6;
 const COMMENT_OPENS: &[u8] = b"<!--";
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 const CHARACTER_DATA_ENDS: &[u8] = b"]]>";
@@ -243,10 +245,16 @@ impl<'o> StrictReader<'o> {
                     {
                         return Err(Broken::Malformed);
                     }
-                    self.bytes.pass(1);
+                    self.pass_a_stop()?;
                 }
             }
         }
+    }
+
+    fn pass_a_stop(&mut self) -> Result<(), InputError> {
+        self.bytes.charge(UNITS_FOR_A_STOP)?;
+        self.bytes.pass(1);
+        Ok(())
     }
 
     fn window_from(&self, from: u64) -> Result<ObjectWindow, Broken> {
@@ -288,7 +296,7 @@ impl<'o> StrictReader<'o> {
                 if self.bytes.pass_if_next(b"--")? {
                     return Err(Broken::Malformed);
                 }
-                self.bytes.pass(1);
+                self.pass_a_stop()?;
             }
         }
         if self.place != Place::Inside {
@@ -307,7 +315,7 @@ impl<'o> StrictReader<'o> {
                 self.window_from(from)?;
                 return Ok(Event::TextBesideMarkup);
             }
-            self.bytes.pass(1);
+            self.pass_a_stop()?;
         }
     }
 
@@ -330,11 +338,12 @@ impl<'o> StrictReader<'o> {
                 self.window_from(from)?;
                 return Ok(Event::TextBesideMarkup);
             }
-            self.bytes.pass(1);
+            self.pass_a_stop()?;
         }
     }
 
     fn pass_a_reference(&mut self) -> Result<(), Broken> {
+        self.bytes.charge(UNITS_FOR_A_REFERENCE)?;
         let ahead = self
             .bytes
             .at_least(usize::try_from(LONGEST_REFERENCE).unwrap_or(0))?;

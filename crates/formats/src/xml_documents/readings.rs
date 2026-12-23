@@ -13,10 +13,10 @@ use crate::xml_documents::base64_text::{
 use crate::xml_documents::inflating::{Inflating, InflatingEnd};
 
 const WRITTEN_AT_ONCE: usize = 4 * 1024;
-const BYTES_SURVEYED_FOR_A_UNIT: u64 = 2;
-const BYTES_DECODED_FOR_A_UNIT: u64 = 2;
+const BYTES_SURVEYED_FOR_A_UNIT: u64 = 1;
+const BYTES_DECODED_FOR_A_UNIT: u64 = 1;
 const UNITS_FOR_A_PIECE: u64 = 4;
-const UNITS_FOR_A_READING: u64 = 16;
+const UNITS_FOR_A_READING: u64 = 32;
 
 pub struct Source<'a, 'o> {
     pub object: &'a Object<'o>,

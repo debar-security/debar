@@ -125,37 +125,44 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
 #[test]
 fn a_file_in_an_xml_document_that_a_module_forgets_is_named_whichever_it_is() {
     let lengths = [70, 6_000, 513];
-    for (by, opens, before, after, closes) in [
+    let forms: [(&'static dyn FormatModule, [&str; 4]); 3] = [
         (
-            &WORD_XML_DOCUMENTS as &'static dyn FormatModule,
-            "<?xml version='1.0'?><w:wordDocument xmlns:w='u'>",
-            "<w:binData>",
-            "</w:binData>",
-            "</w:wordDocument>",
+            &WORD_XML_DOCUMENTS,
+            [
+                "<?xml version='1.0'?><w:wordDocument xmlns:w='u'>",
+                "<w:binData>",
+                "</w:binData>",
+                "</w:wordDocument>",
+            ],
         ),
         (
             &HANGUL_XML_DOCUMENTS,
-            "<?xml version='1.0'?><HWPML>",
-            "<BINDATA Encoding='Base64'>",
-            "</BINDATA>",
-            "</HWPML>",
+            [
+                "<?xml version='1.0'?><HWPML>",
+                "<BINDATA Encoding='Base64'>",
+                "</BINDATA>",
+                "</HWPML>",
+            ],
         ),
         (
             &XML_DATA_PACKAGES,
-            "<?xml version='1.0'?><xdp:xdp xmlns:xdp='u'>",
-            "<document><chunk>",
-            "</chunk></document>",
-            "</xdp:xdp>",
+            [
+                "<?xml version='1.0'?><xdp:xdp xmlns:xdp='u'>",
+                "<document><chunk>",
+                "</chunk></document>",
+                "</xdp:xdp>",
+            ],
         ),
-    ] {
-        let contents: String = (0u32..)
-            .zip(lengths)
-            .map(|(name, length)| {
-                let file = [b"%PDF-1.4 ".as_slice(), &text(name, length)].concat();
-                format!("{before}{}{after}", base64_lines(&file))
-            })
-            .collect();
-        let document = format!("{opens}{contents}{closes}");
+    ];
+    for (by, [opens, before, after, closes]) in forms {
+        let mut document = opens.to_owned();
+        for (name, length) in (0u32..).zip(lengths) {
+            let file = [b"%PDF-1.4 ".as_slice(), &text(name, length)].concat();
+            document.push_str(before);
+            document.push_str(&base64_lines(&file));
+            document.push_str(after);
+        }
+        document.push_str(closes);
         each_part_forgotten_is_named(by, document.as_bytes(), lengths.len());
     }
 }

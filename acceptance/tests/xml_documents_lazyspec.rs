@@ -315,6 +315,20 @@ fn the_pdfs_in_an_xdp_package_are_scanned_as_objects_of_their_own() {
                 &[PDF],
                 &[&behind(1_028), PDF],
             ),
+            case(
+                "an empty chunk",
+                Language::Package,
+                format!("{}<chunk/>{}", document(PDF), document(&behind(3))),
+                &[PDF],
+                &[&behind(3)],
+            ),
+            case(
+                "a blank chunk",
+                Language::Package,
+                format!("<chunk> \n </chunk>{}", document(PDF)),
+                &[],
+                &[PDF],
+            ),
         ],
     );
     let holding = [PDF, HOLDING].concat();
@@ -338,23 +352,7 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
             format!("</w:{name}>").repeat(times)
         )
     };
-    let zlib = [
-        b"\x78\x01".as_slice(),
-        &stored_deflate(SECOND),
-        &adler32(SECOND).to_be_bytes(),
-    ]
-    .concat();
-    let active_mime = [
-        PROLOGUE_OF_AN_ACTIVE_MIME_FILE,
-        &4u32.to_le_bytes(),
-        &[0; 4],
-        &4u32.to_le_bytes(),
-        &[0; 4],
-        &u32::try_from(SECOND.len()).unwrap().to_le_bytes(),
-        &zlib,
-    ]
-    .concat();
-    let halves = PDF.split_at(18);
+    let active_mime = active_mime_file(SECOND);
     let of_word = |named, body: String| case(named, Language::Word, body, &[], &[FIRST]);
     check(
         REQUIREMENT,
@@ -391,54 +389,85 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
                 &[&active_mime],
                 &[SECOND],
             ),
-            case(
-                "below BODY",
-                Language::Hangul,
-                format!(
-                    "<BODY>{}</BODY>",
-                    hangul("Encoding=\"Base64\"", &base64_lines(FIRST))
-                ),
-                &[],
-                &[FIRST],
-            ),
-            case(
-                "deflated and not said to be",
-                Language::Hangul,
-                hangul(
-                    "Encoding=\"Base64\"",
-                    &base64_lines(&stored_deflate(SECOND)),
-                ),
-                &[&stored_deflate(SECOND)],
-                &[SECOND],
-            ),
-            case(
-                "a PDF in two chunks",
-                Language::Package,
-                format!(
-                    "<document>{}{}</document>",
-                    chunk(halves.0),
-                    chunk(halves.1)
-                ),
-                &[halves.0],
-                &[halves.1, PDF],
-            ),
-            case(
-                "a picture and a file said to be base64",
-                Language::Package,
-                format!(
-                    "<image contentType=\"image/png\">{}</image>\
-                     <file transferEncoding=\"base64\">{}</file>",
-                    base64(SECOND),
-                    base64(FIRST)
-                ),
-                &[],
-                &[SECOND, FIRST],
-            ),
         ],
+    );
+    check(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &left_out_of_hangul_documents_and_packages(),
     );
     let hidden = Language::Word.document(&below("styles", 1, &office(HOLDING)));
     let seen = scanned(&directory, &compiled.image, &hidden);
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
+}
+
+fn left_out_of_hangul_documents_and_packages() -> Vec<Case> {
+    let halves = PDF.split_at(18);
+    vec![
+        case(
+            "below BODY",
+            Language::Hangul,
+            format!(
+                "<BODY>{}</BODY>",
+                hangul("Encoding=\"Base64\"", &base64_lines(FIRST))
+            ),
+            &[],
+            &[FIRST],
+        ),
+        case(
+            "deflated and not said to be",
+            Language::Hangul,
+            hangul(
+                "Encoding=\"Base64\"",
+                &base64_lines(&stored_deflate(SECOND)),
+            ),
+            &[&stored_deflate(SECOND)],
+            &[SECOND],
+        ),
+        case(
+            "a PDF in two chunks",
+            Language::Package,
+            format!(
+                "<document>{}{}</document>",
+                chunk(halves.0),
+                chunk(halves.1)
+            ),
+            &[halves.0],
+            &[halves.1, PDF],
+        ),
+        case(
+            "a picture and a file said to be base64",
+            Language::Package,
+            format!(
+                "<image contentType=\"image/png\">{}</image>\
+                     <file transferEncoding=\"base64\">{}</file>",
+                base64(SECOND),
+                base64(FIRST)
+            ),
+            &[],
+            &[SECOND, FIRST],
+        ),
+    ]
+}
+
+fn active_mime_file(unpacked: &[u8]) -> Vec<u8> {
+    let zlib = [
+        b"\x78\x01".as_slice(),
+        &stored_deflate(unpacked),
+        &adler32(unpacked).to_be_bytes(),
+    ]
+    .concat();
+    [
+        PROLOGUE_OF_AN_ACTIVE_MIME_FILE,
+        &4u32.to_le_bytes(),
+        &[0; 4],
+        &4u32.to_le_bytes(),
+        &[0; 4],
+        &u32::try_from(unpacked.len()).unwrap().to_le_bytes(),
+        &zlib,
+    ]
+    .concat()
 }
 
 fn adler32(bytes: &[u8]) -> u32 {
@@ -498,7 +527,10 @@ fn an_xml_document_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_
         assert!(seen.limits_named.is_empty(), "{REQUIREMENT}: {language:?}");
     }
     for (named, text) in [
-        ("breaks off", base64(FIRST)[..29].to_owned() + "\n"),
+        (
+            "breaks off",
+            base64(FIRST).chars().take(29).chain(['\n']).collect(),
+        ),
         ("other characters", format!("*{}", base64_lines(FIRST))),
     ] {
         let document = Language::Word.document(&format!("<w:binData>{text}</w:binData>"));

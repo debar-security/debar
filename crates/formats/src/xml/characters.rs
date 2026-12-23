@@ -11,6 +11,11 @@ pub const IN_AN_INSTRUCTION: u8 = 1 << 7;
 const CONTROL: u8 = 1;
 const PAST_ASCII: u8 = 1 << 1;
 const MOST_BYTES_IN_A_CHARACTER: usize = 4;
+const NO_CHARACTER: &[u8] = "\u{fffe}".as_bytes();
+const NO_CHARACTER_EITHER: &[u8] = "\u{ffff}".as_bytes();
+const BYTES_CHECKED_FOR_A_UNIT: u64 = 6;
+const UNITS_FOR_ONE_CHARACTER: u64 = 10;
+const UNITS_FOR_A_RUN: u64 = 3;
 const CLASSES: [u8; 256] = classes();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,44 +78,86 @@ pub fn pass_characters(
     stopping_at: u8,
 ) -> Result<Option<u8>, Broken> {
     let mask = match encoding {
-        Encoding::Utf8 | Encoding::Ascii => stopping_at | CONTROL | PAST_ASCII,
-        Encoding::HoldsAscii => stopping_at | CONTROL,
+        Encoding::Ascii => stopping_at | CONTROL | PAST_ASCII,
+        Encoding::Utf8 | Encoding::HoldsAscii => stopping_at | CONTROL,
     };
     loop {
         let rest = bytes.rest()?;
         if rest.is_empty() {
             return Ok(None);
         }
-        let Some(at) = rest.iter().position(|byte| class(*byte) & mask != 0) else {
-            let passed = rest.len();
+        let stopped = rest.iter().position(|byte| class(*byte) & mask != 0);
+        let run = rest
+            .get(..stopped.unwrap_or(rest.len()))
+            .unwrap_or_default();
+        let found = stopped.and_then(|at| rest.get(at)).copied();
+        if encoding == Encoding::Utf8 && !run.is_ascii() {
+            let checked = checked_characters(run);
+            if checked.whole < run.len() {
+                bytes.charge(units_for(checked.whole))?;
+                bytes.pass(checked.whole);
+                if checked.malformed {
+                    return Err(Broken::Malformed);
+                }
+                pass_a_character_past_ascii(bytes)?;
+                continue;
+            }
+            let passed = run.len();
+            bytes.charge(units_for(passed))?;
             bytes.pass(passed);
-            continue;
-        };
-        let found = rest.get(at).copied().unwrap_or(0);
-        bytes.pass(at);
-        if class(found) & stopping_at != 0 {
-            return Ok(Some(found));
+        } else {
+            let passed = run.len();
+            bytes.pass(passed);
         }
-        if class(found) & CONTROL != 0 || encoding != Encoding::Utf8 {
-            return Err(Broken::Malformed);
+        match found {
+            None => {}
+            Some(found) if class(found) & stopping_at != 0 => return Ok(Some(found)),
+            Some(_) => return Err(Broken::Malformed),
         }
-        pass_a_character_past_ascii(bytes, found)?;
     }
 }
 
-pub fn pass_a_character_past_ascii(bytes: &mut XmlBytes<'_>, first: u8) -> Result<(), Broken> {
-    let length = match first {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        0xf0..=0xf4 => MOST_BYTES_IN_A_CHARACTER,
-        _ => return Err(Broken::Malformed),
+struct CheckedCharacters {
+    whole: usize,
+    malformed: bool,
+}
+
+fn checked_characters(run: &[u8]) -> CheckedCharacters {
+    let (whole, malformed) = match std::str::from_utf8(run) {
+        Ok(_) => (run.len(), false),
+        Err(error) => (error.valid_up_to(), error.error_len().is_some()),
     };
-    let ahead = bytes.at_least(length)?;
-    let character = ahead
-        .get(..length)
-        .and_then(|encoded| std::str::from_utf8(encoded).ok())
-        .and_then(|character| character.chars().next());
-    if matches!(character, None | Some('\u{fffe}' | '\u{ffff}')) {
+    let not_a_character = memchr::memmem::find(run.get(..whole).unwrap_or_default(), NO_CHARACTER)
+        .into_iter()
+        .chain(memchr::memmem::find(
+            run.get(..whole).unwrap_or_default(),
+            NO_CHARACTER_EITHER,
+        ))
+        .min();
+    CheckedCharacters {
+        whole: not_a_character.unwrap_or(whole),
+        malformed: malformed || not_a_character.is_some(),
+    }
+}
+
+fn units_for(checked: usize) -> u64 {
+    u64::try_from(checked)
+        .unwrap_or(u64::MAX)
+        .div_ceil(BYTES_CHECKED_FOR_A_UNIT)
+        .saturating_add(UNITS_FOR_A_RUN)
+}
+
+pub fn pass_a_character_past_ascii(bytes: &mut XmlBytes<'_>) -> Result<(), Broken> {
+    bytes.charge(UNITS_FOR_ONE_CHARACTER)?;
+    let ahead = bytes.at_least(MOST_BYTES_IN_A_CHARACTER)?;
+    let length = match ahead.first() {
+        Some(0xc2..=0xdf) => 2,
+        Some(0xe0..=0xef) => 3,
+        Some(0xf0..=0xf4) => MOST_BYTES_IN_A_CHARACTER,
+        Some(_) | None => return Err(Broken::Malformed),
+    };
+    let checked = ahead.get(..length).map(checked_characters);
+    if checked.is_none_or(|checked| checked.whole < length) {
         return Err(Broken::Malformed);
     }
     bytes.pass(length);

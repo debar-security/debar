@@ -40,8 +40,6 @@ fn noise(bytes: usize) -> Vec<u8> {
 }
 
 fn markup(bytes: usize) -> Vec<(&'static str, String)> {
-    let deep = 200;
-    let nested = format!("{}{}", "<a>".repeat(deep), "</a>".repeat(deep));
     vec![
         (
             "plain text",
@@ -61,9 +59,6 @@ fn markup(bytes: usize) -> Vec<(&'static str, String)> {
             "closing brackets",
             format!("<t>{}</t>", repeated("]] ", bytes)),
         ),
-        ("empty elements", repeated("<a/>", bytes)),
-        ("elements", repeated("<a></a>", bytes)),
-        ("nested elements", repeated(&nested, bytes)),
         ("comments", repeated("<!---->", bytes)),
         (
             "a long comment",
@@ -82,6 +77,27 @@ fn markup(bytes: usize) -> Vec<(&'static str, String)> {
             "a long character data section",
             format!("<t><![CDATA[{}]]></t>", repeated("] ", bytes)),
         ),
+        (
+            "references with many zeros",
+            format!(
+                "<t>{}</t>",
+                repeated(&format!("&#{}65;", "0".repeat(50)), bytes)
+            ),
+        ),
+        (
+            "character data of brackets",
+            format!("<t><![CDATA[{}</t>", repeated("]]", bytes)),
+        ),
+    ]
+}
+
+fn tags(bytes: usize) -> Vec<(&'static str, String)> {
+    let deep = 200;
+    let nested = format!("{}{}", "<a>".repeat(deep), "</a>".repeat(deep));
+    vec![
+        ("empty elements", repeated("<a/>", bytes)),
+        ("elements", repeated("<a></a>", bytes)),
+        ("nested elements", repeated(&nested, bytes)),
         ("attributes", repeated("<a b='' c='' d=''/>", bytes)),
         (
             "many attributes in a tag",
@@ -121,6 +137,19 @@ fn markup(bytes: usize) -> Vec<(&'static str, String)> {
             repeated("<a xmlns:b='u' xmlns:c='u'/>", bytes),
         ),
         (
+            "wide names",
+            repeated(&format!("<{}/>", "\u{ac00}".repeat(5_000)), bytes),
+        ),
+        (
+            "references inside an attribute",
+            format!("<a b='{}'/>", repeated("&#65;", bytes)),
+        ),
+    ]
+}
+
+fn after_a_fault(bytes: usize) -> Vec<(&'static str, String)> {
+    vec![
+        (
             "after a fault, text",
             format!("<a b></c>{}", repeated("words ", bytes)),
         ),
@@ -135,6 +164,18 @@ fn markup(bytes: usize) -> Vec<(&'static str, String)> {
         (
             "after a fault, open comments",
             format!("<a b></c>{}", repeated("<!--", bytes)),
+        ),
+        (
+            "after a fault, a long value",
+            format!("<a b></c><a b='{}'/>", repeated("value ", bytes)),
+        ),
+        (
+            "after a fault, tags that close only inside quotes",
+            format!("<a b></c>{}", repeated("<a b='>' ", bytes)),
+        ),
+        (
+            "after a fault, spaces in a tag",
+            format!("<a b></c><a{}/>", repeated(" ", bytes)),
         ),
         (
             "after a fault, quotes",
@@ -206,9 +247,10 @@ fn hangul(bytes: usize) -> Vec<(&'static str, String)> {
 fn package(bytes: usize) -> Vec<(&'static str, String)> {
     let pdf = [b"%PDF-1.4\n".as_slice(), &noise(bytes / 2)].concat();
     let chunks = |of: usize| -> String {
-        pdf.chunks(of)
-            .map(|part| format!("<chunk>{}</chunk>", base64_lines(part)))
-            .collect()
+        pdf.chunks(of).fold(String::new(), |mut all, part| {
+            let _ = write!(all, "<chunk>{}</chunk>", base64_lines(part));
+            all
+        })
     };
     vec![
         ("a chunk", chunks(pdf.len())),
@@ -236,6 +278,8 @@ fn package(bytes: usize) -> Vec<(&'static str, String)> {
 pub fn hostile_documents(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
     [
         (Language::Word, markup(bytes)),
+        (Language::Word, tags(bytes)),
+        (Language::Word, after_a_fault(bytes)),
         (Language::Word, office(bytes)),
         (Language::Hangul, hangul(bytes)),
         (Language::Package, package(bytes)),

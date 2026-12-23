@@ -7,7 +7,7 @@ use crate::xml::names::{LONGEST_NAME, Name, pass_a_name, starts_a_name};
 use crate::xml::strict::{Attribute, Event, ShortValue, Tag};
 use crate::xml::text::{Asides, pass_an_aside};
 
-const UNITS_FOR_A_CONSTRUCT: u64 = 8;
+const UNITS_FOR_A_CONSTRUCT: u64 = 12;
 const UNITS_FOR_AN_ATTRIBUTE: u64 = 8;
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 
@@ -148,20 +148,37 @@ impl<'o> TolerantReader<'o> {
         }
         let from = self.bytes.position();
         let mut short_value = ShortValue::EMPTY;
-        while let Some(byte) = self.bytes.peek()? {
-            let ends = byte == b'<'
+        let ends = |byte: u8| {
+            byte == b'<'
                 || match quote {
                     Some(quote) => byte == quote,
                     None => byte == b'>' || is_space(byte),
-                };
-            if ends {
+                }
+        };
+        loop {
+            let at = self.bytes.position();
+            let rest = self.bytes.rest()?;
+            if rest.is_empty() {
                 break;
             }
-            self.bytes.pass(1);
-            if byte == b'>' && first_close.is_none() {
-                *first_close = Some(self.bytes.position());
+            let ended = rest.iter().position(|byte| ends(*byte));
+            let value = rest.get(..ended.unwrap_or(rest.len())).unwrap_or_default();
+            for byte in value.iter().take(ShortValue::LONGEST.saturating_add(1)) {
+                short_value.push(*byte);
             }
-            short_value.push(byte);
+            if first_close.is_none()
+                && let Some(close) = memchr::memchr(b'>', value)
+            {
+                *first_close = Some(
+                    at.saturating_add(u64::try_from(close).unwrap_or(u64::MAX))
+                        .saturating_add(1),
+                );
+            }
+            let passed = value.len();
+            self.bytes.pass(passed);
+            if ended.is_some() {
+                break;
+            }
         }
         each_attribute(&Attribute {
             name,

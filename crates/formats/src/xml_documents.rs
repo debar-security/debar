@@ -209,6 +209,7 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
 impl<'o> EmbeddedContent<'o> {
     fn walk_on(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         match self.walk.next_found()? {
+            Some(Found::Run(run)) if run.window.length == 0 && !self.the_reference_reads(&run) => {}
             Some(Found::Run(run)) => {
                 self.step = if self.the_reference_reads(&run) {
                     self.first_reading(run, context)?
@@ -311,6 +312,7 @@ impl<'o> EmbeddedContent<'o> {
         };
         let surveyed = source.surveyed()?;
         if surveyed.blank {
+            self.the_reference_stopped |= run.content == Content::PdfChunk;
             return Ok(HandedOn::AllOfIt);
         }
         let (coding, length, packing) = match run.content {

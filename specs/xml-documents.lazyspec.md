@@ -24,7 +24,7 @@ What a scan finds inside a Word 2003 or Excel 2003 XML document, an HWP document
 ## The PDFs In An XDP Package Are Scanned As Objects Of Their Own
 
 - Each `chunk` element's base64 text is one object, decoded, where a PDF's `%PDF-` starts within its first 1,028 bytes.
-- The first chunk that holds no PDF ends that; what follows is extra content.
+- The first chunk that holds no PDF, an empty one included, ends that; what follows is extra content.
 
 ## What Else An XML Document Holds Encoded Is Scanned In Native Mode As Extra Content
 

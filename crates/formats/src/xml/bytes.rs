@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::object::Object;
 
 const HELD_AT_ONCE: usize = 16 * 1024;
-const BYTES_PARSED_FOR_A_UNIT: u64 = 4;
+const BYTES_PARSED_FOR_A_UNIT: u64 = 3;
 
 pub struct XmlBytes<'o> {
     object: Object<'o>,
@@ -42,7 +42,19 @@ impl<'o> XmlBytes<'o> {
         self.position() >= self.ends_at
     }
 
+    pub fn charge(&self, units: u64) -> Result<(), InputError> {
+        self.object.work().charge_within_the_budget(units)
+    }
+
     pub fn go_to(&mut self, position: u64) {
+        let held_at = position
+            .checked_sub(self.held_from)
+            .and_then(|at| usize::try_from(at).ok())
+            .filter(|at| *at <= self.held.len());
+        if let Some(at) = held_at {
+            self.at = at;
+            return;
+        }
         self.held_from = position.min(self.ends_at);
         self.held.clear();
         self.at = 0;

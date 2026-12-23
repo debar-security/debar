@@ -96,6 +96,8 @@ const fn goes_on_in_a_name(byte: u8) -> bool {
     starts_a_name(byte) || matches!(byte, b'0'..=b'9' | b'-' | b'.')
 }
 
+const BYTES_NAMED_FOR_A_UNIT: u64 = 2;
+
 pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name, Broken> {
     if !bytes.peek()?.is_some_and(starts_a_name) {
         return Err(Broken::Malformed);
@@ -106,21 +108,26 @@ pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name,
         let rest = bytes.rest()?;
         let held = rest.len();
         let mut passed = 0usize;
-        let mut past_ascii = None;
+        let mut past_ascii = false;
         for byte in rest {
             if !goes_on_in_a_name(*byte) {
                 break;
             }
             if *byte >= 0x80 && encoding != Encoding::HoldsAscii {
-                past_ascii = Some(*byte);
+                past_ascii = true;
                 break;
             }
             add_to(&mut name, *byte);
             passed = passed.saturating_add(1);
         }
         let went_on = passed > 0 && passed == held;
+        bytes.charge(
+            u64::try_from(passed)
+                .unwrap_or(u64::MAX)
+                .div_ceil(BYTES_NAMED_FOR_A_UNIT),
+        )?;
         bytes.pass(passed);
-        if let Some(first) = past_ascii {
+        if past_ascii {
             if encoding == Encoding::Ascii {
                 return Err(Broken::Malformed);
             }
@@ -130,7 +137,7 @@ pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name,
             for (into, byte) in character.iter_mut().zip(ahead) {
                 *into = *byte;
             }
-            pass_a_character_past_ascii(bytes, first)?;
+            pass_a_character_past_ascii(bytes)?;
             let length = bytes.position().saturating_sub(before);
             for byte in character.iter().take(usize::try_from(length).unwrap_or(0)) {
                 add_to(&mut name, *byte);

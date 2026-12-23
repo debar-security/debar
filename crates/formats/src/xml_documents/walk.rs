@@ -209,6 +209,12 @@ impl<'o> Walk<'o> {
                 let level = self.level_of(&tag, declared)?;
                 self.levels.push(level);
                 if empty {
+                    self.start_a_run_at(tag.ends_at, level.kept);
+                    self.end_the_run(&Tag {
+                        at: tag.ends_at,
+                        ..tag
+                    });
+                    self.the_last_waits_for_what_follows(&tag);
                     self.levels.pop();
                 }
                 self.start_a_run_at(tag.ends_at, self.levels.last().and_then(|level| level.kept));
@@ -403,11 +409,12 @@ impl<'o> Walk<'o> {
     }
 
     fn queue(&mut self, open: OpenRun, ends_at: u64, tag_ends_at: u64) {
-        if ends_at <= open.from {
+        let run = self.run_from(open, ends_at, tag_ends_at);
+        let holds_nothing = run.window.length == 0;
+        if holds_nothing && !(run.content == Content::PdfChunk && run.read_by_the_reference) {
             return;
         }
-        let run = self.run_from(open, ends_at, tag_ends_at);
-        if run.content == Content::PdfChunk && !self.chunks.pushed(run.window) {
+        if run.content == Content::PdfChunk && !holds_nothing && !self.chunks.pushed(run.window) {
             self.chunks_were_left_out = true;
         }
         if matches!(self.reader, Reader::Strict(_)) {
