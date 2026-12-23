@@ -1,11 +1,11 @@
 use std::rc::{Rc, Weak};
 
-use debar_image::ObjectKind;
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
+use crate::places_handed_on::{PlaceOfAPart, PlacesHandedOn};
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
@@ -85,15 +85,15 @@ pub struct Object<'o> {
     read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
-    recognition: Option<Rc<Recognition>>,
+    told_to_its_runs: Option<Rc<ToldToTheRuns>>,
     work: WorkMeter,
     read_again_charging_instead_of: Option<WorkMeter>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct Recognition {
-    mark_at: Option<u64>,
-    opened_as: Vec<ObjectKind>,
+#[derive(Clone, Default)]
+struct ToldToTheRuns {
+    recognised_at: Option<u64>,
+    handed_on_by_earlier_runs: Vec<Rc<PlacesHandedOn>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +155,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: false,
             start: 0,
             length,
-            recognition: None,
+            told_to_its_runs: None,
             work,
             read_again_charging_instead_of: None,
         }
@@ -244,34 +244,37 @@ impl<'o> Object<'o> {
         }
     }
 
-    #[must_use]
-    pub fn recognised_by_a_mark_at(mut self, offset: Option<u64>) -> Self {
-        self.recognition_noted_in().mark_at = offset;
-        self
+    pub fn note_the_mark_it_was_recognised_by(&mut self, at: Option<u64>) {
+        if at != self.recognised_at() {
+            self.told_to_later_runs().recognised_at = at;
+        }
     }
 
     #[must_use]
     pub fn recognised_at(&self) -> Option<u64> {
-        self.recognition.as_ref()?.mark_at
+        self.told_to_its_runs.as_ref()?.recognised_at
     }
 
-    #[must_use]
-    pub fn opened_as_well_as(mut self, kind: ObjectKind) -> Self {
-        if !self.was_opened_as(kind) {
-            self.recognition_noted_in().opened_as.push(kind);
+    pub fn note_a_run_that_handed_on(&mut self, places: PlacesHandedOn) {
+        self.told_to_later_runs()
+            .handed_on_by_earlier_runs
+            .push(places.of_a_run_that_ended());
+    }
+
+    pub fn was_handed_on(&self, place: &PlaceOfAPart) -> Result<bool, InputError> {
+        let Some(told) = &self.told_to_its_runs else {
+            return Ok(false);
+        };
+        for run in &told.handed_on_by_earlier_runs {
+            if run.hold(place, &self.work)? {
+                return Ok(true);
+            }
         }
-        self
+        Ok(false)
     }
 
-    #[must_use]
-    pub fn was_opened_as(&self, kind: ObjectKind) -> bool {
-        self.recognition
-            .as_ref()
-            .is_some_and(|noted| noted.opened_as.contains(&kind))
-    }
-
-    fn recognition_noted_in(&mut self) -> &mut Recognition {
-        Rc::make_mut(self.recognition.get_or_insert_default())
+    fn told_to_later_runs(&mut self) -> &mut ToldToTheRuns {
+        Rc::make_mut(self.told_to_its_runs.get_or_insert_default())
     }
 
     #[must_use]
@@ -287,7 +290,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
-            recognition: None,
+            told_to_its_runs: None,
             work: self.work.clone(),
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         })
@@ -303,7 +306,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
-            recognition: self.recognition.clone(),
+            told_to_its_runs: self.told_to_its_runs.clone(),
             work,
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         }

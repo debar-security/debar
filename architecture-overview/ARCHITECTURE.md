@@ -236,7 +236,7 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 **Where an object was recognised.** Some formats, such as a disk image, are recognised by a mark that may lie anywhere in the object, and place everything relative to it. The scan core runs such a module once for each mark it acts on, and `Object::recognised_at` tells both `open` and `bytes_in_use` which mark that run is for. It is `None` for an object typed in any other way, and for every part.
 
-**What an object was opened as.** One image can hold two formats that list the same files, and the scan runs a module for each. `Object::was_opened_as` tells a module whether one for another kind has already run on this same object, so that it passes over what that one handed on. It says no when the image was typed so but its module is switched off, and for every part.
+**What an earlier run handed on.** One image can hold two formats that list the same files, and the scan runs a module for each, on the same object. A module that says where a part lies as it hands it on (`ContentOwed::lying_at`) lets later runs on that object pass over it: `Object::was_handed_on` tells both `open` and `bytes_in_use` of one place at a time. It says yes only for a part the scan took, never for one a limit refused, one only named, or one there was no room to note, and never for the current run's own. So a module passes over exactly what was scanned, and reads everything else itself, whatever the other module found. Saying nothing costs nothing, and the other module then hands the part on again.
 
 **Why "in use" and not "every byte".** Ordinary documents hold old text in free sectors and behind the ends of streams. Asking for every byte calls many of them incomplete.
 

@@ -3,11 +3,11 @@ use debar_formats::{
     ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
     ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
     ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
+    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
 };
@@ -378,6 +378,7 @@ struct ModuleRun {
     last_part: Option<PartOutcome>,
     blocked: BlockedCertificates,
     trust: Option<Rc<SignatureTrust>>,
+    handed_on: Option<PlacesHandedOn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1201,10 +1202,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.run_module(module, run_for)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
-            if run_for == ModuleRunFor::Scanning {
-                let current = self.current_mut();
-                current.bytes = current.bytes.clone().opened_as_well_as(kind);
-            }
             if self.current().trusted_by_its_signature {
                 break;
             }
@@ -1257,6 +1254,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             last_part: None,
             blocked: BlockedCertificates::default(),
             trust,
+            handed_on: None,
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
@@ -1265,6 +1263,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 drop(parts);
                 if flow == Flow::Continue {
                     self.close_the_account_with(module)?;
+                }
+                if let Some(places) = run.handed_on {
+                    self.current_mut().bytes.note_a_run_that_handed_on(places);
                 }
                 return Ok(flow);
             }
@@ -1355,8 +1356,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
                 Settlement::Part(part) => {
                     let child = self.part_of_a_module_scanned(part, run)?;
-                    if child.is_scanned_or_waits_to_be() {
-                        owed.settled_by_the_scan();
+                    if child.is_scanned_or_waits_to_be()
+                        && let Some(place) = owed.settled_by_a_part_the_scan_took()
+                    {
+                        run.handed_on
+                            .get_or_insert_with(|| {
+                                PlacesHandedOn::within(&self.regenerated_reading)
+                            })
+                            .note(place, self.ledger.work());
                     }
                     flow_after_a_part(child)
                 }
@@ -3568,15 +3575,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
         self.note_a_kind_left_unopened(kind)?;
-        self.note_the_current_was_recognised_at(recognised_at);
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(recognised_at);
         let flow = self.run_modules(kind, Stage::BeforeOwnBytes);
-        self.note_the_current_was_recognised_at(None);
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(None);
         flow
-    }
-
-    fn note_the_current_was_recognised_at(&mut self, offset: Option<u64>) {
-        let current = self.current_mut();
-        current.bytes = current.bytes.clone().recognised_by_a_mark_at(offset);
     }
 
     fn extra_pass(

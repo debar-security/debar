@@ -235,7 +235,7 @@ impl PartBytes<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,

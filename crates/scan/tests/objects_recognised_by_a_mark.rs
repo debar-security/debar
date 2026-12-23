@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use debar_formats::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, FeatureSwitch, FormatModule,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartRole,
-    PartSource, Stage, StatesBytesInUse, nothing_left_unopened,
+    Accounts, AccountsForItself, AfterTheWindow, BoundedMemory, BytesInUse, DecodingEnd, Fact,
+    FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow,
+    Part, PartBytes, PartRole, PartSource, PlaceOfAPart, PlacesHandedOn, ReadFrom, Stage,
+    StatesBytesInUse, nothing_left_unopened,
 };
 use debar_image::{
     ByteSet, Category, EngineFeature, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
@@ -36,28 +38,101 @@ struct DiskImages {
     asked: Mutex<Vec<Asked>>,
     hands_on_a_disk_image: bool,
     is_switched_off: bool,
+    hands_on: Vec<HandsOn>,
+    learned_from_its_own_run: Mutex<Vec<bool>>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandsOn {
+    Window,
+    ScatteredPart,
+    PartTooLarge,
+    OnlyAName,
+    WindowWithoutItsPlace,
+}
+
+const LARGEST_FILE: usize = 500;
+static CONTENT: [u8; LARGEST_FILE + 1] = [0; LARGEST_FILE + 1];
+const WINDOW: ObjectWindow = ObjectWindow {
+    offset: 4,
+    length: 8,
+};
+const SCATTERED: PlaceOfAPart = PlaceOfAPart::Scattered {
+    told_apart_by: [7; 32],
+};
+
 struct OtherImages {
-    a_disk_image_was_opened: Mutex<Vec<bool>>,
+    asks_after: PlaceOfAPart,
+    was_handed_on: Mutex<Vec<bool>>,
+}
+
+impl HandsOn {
+    const fn place(self) -> PlaceOfAPart {
+        match self {
+            Self::ScatteredPart => SCATTERED,
+            Self::Window | Self::PartTooLarge | Self::OnlyAName | Self::WindowWithoutItsPlace => {
+                PlaceOfAPart::Window(WINDOW)
+            }
+        }
+    }
+
+    fn output<'o>(self, context: &ModuleContext) -> ModuleOutput<'o> {
+        let window = child(PartBytes::Window {
+            offset: WINDOW.offset,
+            length: WINDOW.length,
+        });
+        let owed = context.content_owed().lying_at(self.place());
+        match self {
+            Self::Window => owed.handed_on_as(window),
+            Self::ScatteredPart => owed.handed_on_as(decoded(20)),
+            Self::PartTooLarge => owed.handed_on_as(decoded(LARGEST_FILE + 1)),
+            Self::OnlyAName => owed.named_by(Fact::BrokenStructure { at: 4 }),
+            Self::WindowWithoutItsPlace => {
+                owed.was_never_of_this_format("the part goes on without saying where it lies");
+                ModuleOutput::Part(window)
+            }
+        }
+    }
+}
+
+fn child(bytes: PartBytes<'_>) -> Part<'_> {
+    Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
+    }
+}
+
+fn decoded<'o>(length: usize) -> Part<'o> {
+    child(PartBytes::Decoded {
+        kept: Rc::new(CONTENT.get(..length).unwrap()),
+        from: ReadFrom::BytesOtherPartsHold,
+        ended: DecodingEnd::WhereTheFormatEndsIt,
+    })
 }
 
 struct DiskImageHandedOn {
     at: Option<u64>,
+    then: std::vec::IntoIter<HandsOn>,
 }
 
 impl<'o> PartSource<'o> for DiskImageHandedOn {
-    fn next(&mut self, _: &mut ModuleContext) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        Ok(self.at.take().map(|offset| {
-            ModuleOutput::Part(Part {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(offset) = self.at.take() {
+            return Ok(Some(ModuleOutput::Part(Part {
                 bytes: PartBytes::Window { offset, length: 8 },
                 role: PartRole::Child {
                     kind: Some(ObjectKind::AppleDiskImage),
                     found_by: FoundBy::TheReference,
                 },
-            })
-        }))
+            })));
+        }
+        Ok(self.then.next().map(|part| part.output(context)))
     }
 }
 
@@ -93,6 +168,7 @@ impl FormatModule for DiskImages {
             .push(Asked::ToOpen { recognised_at });
         Ok(Box::new(DiskImageHandedOn {
             at: recognised_at.filter(|_| self.hands_on_a_disk_image),
+            then: self.hands_on.clone().into_iter(),
         }))
     }
 }
@@ -107,16 +183,19 @@ impl StatesBytesInUse for DiskImages {
         self.asked.lock().unwrap().push(Asked::ForBytesInUse {
             recognised_at: object.recognised_at(),
         });
+        let mut learned = self.learned_from_its_own_run.lock().unwrap();
+        for part in &self.hands_on {
+            learned.push(object.was_handed_on(&part.place())?);
+        }
         Ok(BytesInUse::Stated)
     }
 }
 
 impl OtherImages {
-    fn learn_from(&self, object: &Object<'_>) {
-        self.a_disk_image_was_opened
-            .lock()
-            .unwrap()
-            .push(object.was_opened_as(ObjectKind::AppleDiskImage));
+    fn learn_from(&self, object: &Object<'_>) -> Result<(), InputError> {
+        let was_handed_on = object.was_handed_on(&self.asks_after)?;
+        self.was_handed_on.lock().unwrap().push(was_handed_on);
+        Ok(())
     }
 }
 
@@ -138,8 +217,11 @@ impl FormatModule for OtherImages {
         object: Object<'o>,
         _: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        self.learn_from(&object);
-        Ok(Box::new(DiskImageHandedOn { at: None }))
+        self.learn_from(&object)?;
+        Ok(Box::new(DiskImageHandedOn {
+            at: None,
+            then: Vec::new().into_iter(),
+        }))
     }
 }
 
@@ -150,7 +232,7 @@ impl StatesBytesInUse for OtherImages {
         _: &Accounts,
         _: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        self.learn_from(object);
+        self.learn_from(object)?;
         Ok(BytesInUse::Stated)
     }
 }
@@ -233,23 +315,42 @@ fn image() -> Vec<u8> {
 }
 
 fn asked_of(module: DiskImages, object: &[u8]) -> Vec<Asked> {
-    scan(&[&module], object);
+    scan(&[&module], object, NotScannedRecords::Kept);
     module.asked.into_inner().unwrap()
 }
 
-fn whether_a_disk_image_was_opened_before(disk_images: &DiskImages, object: &[u8]) -> Vec<bool> {
-    let others = OtherImages::default();
-    scan(&[disk_images, &others], object);
-    others.a_disk_image_was_opened.into_inner().unwrap()
+fn disk_images_that_hand_on(hands_on: &[HandsOn]) -> DiskImages {
+    DiskImages {
+        hands_on: hands_on.to_vec(),
+        ..DiskImages::default()
+    }
 }
 
-fn scan(modules: &[&dyn FormatModule], object: &[u8]) {
+fn a_disk_image_and_then_another() -> Vec<u8> {
+    [&[0; 40][..], MARK, &[0; 47], OTHER_MARK].concat()
+}
+
+fn whether_the_other_learns_of(
+    place: PlaceOfAPart,
+    disk_images: &DiskImages,
+    object: &[u8],
+) -> Vec<bool> {
+    let others = OtherImages {
+        asks_after: place,
+        was_handed_on: Mutex::default(),
+    };
+    scan(&[disk_images, &others], object, NotScannedRecords::Kept);
+    others.was_handed_on.into_inner().unwrap()
+}
+
+fn scan(modules: &[&dyn FormatModule], object: &[u8], not_scanned: NotScannedRecords) {
     let image = image();
     let image = Image::open(&image).unwrap();
-    let settings = ScanSettings {
-        not_scanned: NotScannedRecords::Kept,
+    let mut settings = ScanSettings {
+        not_scanned,
         ..ScanSettings::default()
     };
+    settings.limits.largest_file = Some(u64::try_from(LARGEST_FILE).unwrap());
     scan_with_modules(
         &image,
         &object,
@@ -319,37 +420,168 @@ fn a_part_of_an_object_recognised_by_a_mark_was_recognised_by_none() {
 }
 
 #[test]
-fn a_module_learns_whether_one_of_another_kind_has_opened_the_same_object() {
-    let after_the_disk_image = [&[0; 40][..], MARK, &[0; 47], OTHER_MARK].concat();
-    let before_it = [&[0; 40][..], OTHER_MARK, &[0; 47], MARK].concat();
-    let whether_before =
-        |object| whether_a_disk_image_was_opened_before(&DiskImages::default(), object);
+fn a_module_learns_which_parts_an_earlier_run_on_its_object_handed_on() {
+    let object = a_disk_image_and_then_another();
+    let disk_images =
+        || disk_images_that_hand_on(&[HandsOn::ScatteredPart, HandsOn::Window, HandsOn::Window]);
+    let another_window = |offset, length| {
+        PlaceOfAPart::Window(ObjectWindow {
+            offset: WINDOW.offset + offset,
+            length: WINDOW.length + length,
+        })
+    };
 
-    assert_eq!(whether_before(&after_the_disk_image), [true, true]);
-    assert_eq!(whether_before(&before_it), [false, false]);
+    for place in [PlaceOfAPart::Window(WINDOW), SCATTERED] {
+        assert_eq!(
+            whether_the_other_learns_of(place, &disk_images(), &object),
+            [true, true],
+            "{place:?}"
+        );
+    }
+    for place in [
+        another_window(1, 0),
+        another_window(0, 1),
+        PlaceOfAPart::Scattered {
+            told_apart_by: [8; 32],
+        },
+    ] {
+        assert_eq!(
+            whether_the_other_learns_of(place, &disk_images(), &object),
+            [false, false],
+            "{place:?}"
+        );
+    }
+}
+
+#[test]
+fn a_module_learns_the_same_of_earlier_runs_where_no_account_is_kept() {
+    let others = OtherImages {
+        asks_after: SCATTERED,
+        was_handed_on: Mutex::default(),
+    };
+
+    scan(
+        &[
+            &disk_images_that_hand_on(&[HandsOn::ScatteredPart]),
+            &others,
+        ],
+        &a_disk_image_and_then_another(),
+        NotScannedRecords::Dropped,
+    );
+
+    assert_eq!(others.was_handed_on.into_inner().unwrap(), [true]);
+}
+
+#[test]
+fn a_part_the_scan_did_not_take_was_not_handed_on() {
+    let object = a_disk_image_and_then_another();
+
+    for left_out in [
+        HandsOn::PartTooLarge,
+        HandsOn::OnlyAName,
+        HandsOn::WindowWithoutItsPlace,
+    ] {
+        let learned = whether_the_other_learns_of(
+            left_out.place(),
+            &disk_images_that_hand_on(&[left_out]),
+            &object,
+        );
+
+        assert_eq!(learned.first(), Some(&false), "{left_out:?}");
+        assert!(!learned.contains(&true), "{left_out:?}");
+    }
+}
+
+#[test]
+fn a_run_that_found_nothing_did_not_run_or_comes_later_handed_nothing_on() {
+    let place = PlaceOfAPart::Window(WINDOW);
+    let hands_a_window_on = || disk_images_that_hand_on(&[HandsOn::Window]);
+    let before_it = [&[0; 40][..], OTHER_MARK, &[0; 47], MARK].concat();
+    let switched_off = DiskImages {
+        is_switched_off: true,
+        ..hands_a_window_on()
+    };
+
+    for (disk_images, object) in [
+        (DiskImages::default(), a_disk_image_and_then_another()),
+        (switched_off, a_disk_image_and_then_another()),
+        (hands_a_window_on(), before_it),
+    ] {
+        assert_eq!(
+            whether_the_other_learns_of(place, &disk_images, &object),
+            [false, false]
+        );
+    }
+}
+
+#[test]
+fn a_module_learns_of_every_earlier_run_and_never_of_its_own() {
+    let two_marks = [&[0; 40][..], MARK, &[0; 47], MARK, &[0; 47], OTHER_MARK].concat();
+    let disk_images = disk_images_that_hand_on(&[HandsOn::Window]);
+
     assert_eq!(
-        whether_a_disk_image_was_opened_before(
-            &DiskImages {
-                is_switched_off: true,
-                ..DiskImages::default()
-            },
-            &after_the_disk_image
-        ),
-        [false, false]
+        whether_the_other_learns_of(PlaceOfAPart::Window(WINDOW), &disk_images, &two_marks),
+        [true, true]
+    );
+    assert_eq!(
+        disk_images.learned_from_its_own_run.into_inner().unwrap(),
+        [false, true]
     );
 }
 
 #[test]
-fn a_part_of_an_object_opened_before_was_not_opened_itself() {
-    let object = Object::borrowed(&OTHER_MARK, WorkMeter::unlimited())
-        .opened_as_well_as(ObjectKind::AppleDiskImage);
+fn a_part_of_an_object_with_earlier_runs_has_none_of_its_own() {
+    let mut places = PlacesHandedOn::within(&BoundedMemory::bounded_by(None));
+    places.note(SCATTERED, &WorkMeter::unlimited());
+    let mut object = Object::borrowed(&OTHER_MARK, WorkMeter::unlimited());
+    object.note_a_run_that_handed_on(places);
 
-    assert!(object.was_opened_as(ObjectKind::AppleDiskImage));
-    assert!(!object.was_opened_as(ObjectKind::Iso9660));
+    assert!(object.was_handed_on(&SCATTERED).unwrap());
+    assert!(
+        object
+            .read_again_on(WorkMeter::unlimited())
+            .was_handed_on(&SCATTERED)
+            .unwrap()
+    );
     assert!(
         !object
             .window(0, 4)
             .unwrap()
-            .was_opened_as(ObjectKind::AppleDiskImage)
+            .was_handed_on(&SCATTERED)
+            .unwrap()
     );
+}
+
+#[test]
+fn a_place_without_room_or_work_to_note_it_was_not_handed_on() {
+    let noted_within = |most_bytes, units| {
+        let mut places = PlacesHandedOn::within(&BoundedMemory::bounded_by(most_bytes));
+        places.note(SCATTERED, &WorkMeter::allowing(units));
+        let mut object = Object::borrowed(&OTHER_MARK, WorkMeter::unlimited());
+        object.note_a_run_that_handed_on(places);
+        object.was_handed_on(&SCATTERED).unwrap()
+    };
+
+    assert!(noted_within(Some(4096), 1000));
+    assert!(!noted_within(Some(1), 1000));
+    assert!(!noted_within(Some(4096), 1));
+}
+
+#[test]
+fn asking_for_a_place_is_charged_for_each_earlier_run() {
+    let spent_after = |runs: usize| {
+        let work = WorkMeter::unlimited();
+        let mut object = Object::borrowed(&OTHER_MARK, work.clone());
+        for _ in 0..runs {
+            object.note_a_run_that_handed_on(PlacesHandedOn::within(&BoundedMemory::bounded_by(
+                None,
+            )));
+        }
+        assert!(!object.was_handed_on(&SCATTERED).unwrap());
+        work.spent()
+    };
+
+    assert_eq!(spent_after(0), 0);
+    assert!(spent_after(1) > 0);
+    assert_eq!(spent_after(3), 3 * spent_after(1));
 }
