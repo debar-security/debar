@@ -1,3 +1,5 @@
+mod document_type;
+
 use debar_platform::input::InputError;
 
 use crate::apple_disk_image::encoding_names::LONGEST_ENCODING_NAME;
@@ -27,6 +29,14 @@ impl ShortName {
             *slot = byte;
         }
         self.length = self.length.saturating_add(1);
+    }
+
+    fn is_in_any_case(&self, name: &[u8]) -> bool {
+        self.length == name.len()
+            && self
+                .bytes
+                .get(..self.length)
+                .is_some_and(|held| held.eq_ignore_ascii_case(name))
     }
 
     pub fn is(&self, name: &[u8]) -> bool {
@@ -97,6 +107,9 @@ pub struct PropertyList<'o> {
     prefixes: Vec<Prefix>,
     entities_may_be_declared: bool,
     a_root_was_read: bool,
+    a_document_type_was_read: bool,
+    is_described_elsewhere_too: bool,
+    a_part_was_declared: bool,
     first_token_at: u64,
     fault_in_this_token: bool,
     ill_formed: Option<IllFormed>,
@@ -118,6 +131,9 @@ impl<'o> PropertyList<'o> {
             prefixes: Vec::new(),
             entities_may_be_declared: false,
             a_root_was_read: false,
+            a_document_type_was_read: false,
+            is_described_elsewhere_too: false,
+            a_part_was_declared: false,
             fault_in_this_token: false,
             ill_formed: None,
         })
@@ -146,13 +162,16 @@ impl<'o> PropertyList<'o> {
             }
             return Ok(None);
         };
+        let is_behind_the_root = self.open.is_empty() && self.a_root_was_read;
         let token = if first.ascii == b'<' {
             let token = self.markup(starts_at)?;
             if self.fault_in_this_token && self.ill_formed.is_none() {
-                let shown = piece_the_markup_ends_in(
-                    self.characters.read_again_from(starts_at),
-                    self.characters.at(),
-                )?;
+                let markup = self.characters.read_again_from(starts_at);
+                let shown = if is_behind_the_root {
+                    piece_the_markup_starts_in(markup, self.characters.at())?
+                } else {
+                    piece_the_markup_ends_in(markup, self.characters.at())?
+                };
                 self.is_ill_formed(starts_at, shown);
             }
             token
@@ -333,21 +352,26 @@ impl<'o> PropertyList<'o> {
             }
         };
         self.characters.next()?;
-        let mut in_a_reference = false;
+        let mut reference = None;
         while let Some(next) = self.characters.next()? {
             self.fault_in_this_token |= !next.is_allowed;
             if next.ascii == quote {
-                self.fault_in_this_token |= in_a_reference;
+                self.fault_in_this_token |= reference.is_some();
                 return Ok(());
             }
             self.fault_in_this_token |= next.ascii == b'<';
-            if in_a_reference {
-                in_a_reference = next.ascii != b';';
-                self.fault_in_this_token |=
-                    in_a_reference && next.ascii != b'#' && !goes_on_a_name(next.ascii);
-            } else {
-                in_a_reference = next.ascii == b'&';
-            }
+            reference = match (reference, next.ascii) {
+                (None, b'&') => Some(ReferredTo::EMPTY),
+                (None, _) => None,
+                (Some(name), b';') => {
+                    self.fault_in_this_token |= !self.may_be_referred_to(&name);
+                    None
+                }
+                (Some(mut name), ascii) => {
+                    name.push(ascii);
+                    Some(name)
+                }
+            };
         }
         self.ended_early(starts_at);
         Ok(())
@@ -385,8 +409,8 @@ impl<'o> PropertyList<'o> {
             .is_some_and(|next| is_space(next.ascii))
             || self.closes_the_declaration()?;
         self.fault_in_this_token |= target.name.length == 0 || !goes_on_well;
-        if target.name.is(b"xml") && target.prefix.is_none() {
-            if is_first {
+        if target.name.is_in_any_case(b"xml") && target.prefix.is_none() {
+            if is_first && target.name.is(b"xml") {
                 self.list_declaration()?;
             } else {
                 self.fault_in_this_token = true;
@@ -516,71 +540,54 @@ impl<'o> PropertyList<'o> {
             Some(b'-') => {
                 self.characters.next()?;
                 self.fault_in_this_token |= !self.next_is(b'-')?;
-                self.comment(starts_at)?;
+                let looks_ended_before_it_is = self.open.is_empty();
+                self.comment(starts_at, looks_ended_before_it_is)?;
             }
             Some(b'[') => {
                 self.characters.next()?;
                 self.fault_in_this_token |= self.open.is_empty();
                 self.skip_past(b"]]>", starts_at)?;
             }
-            _ => {
-                let starts_well =
-                    self.passes_word(b"DOCTYPE")? && self.names_what_it_describes()?;
-                self.fault_in_this_token |= !starts_well || self.a_root_was_read;
-                self.rest_of_the_document_type(starts_at)?;
-            }
+            _ => self.document_type(starts_at)?,
         }
         Ok(Token::Other)
     }
 
-    fn comment(&mut self, starts_at: u64) -> Result<(), InputError> {
+    fn comment(
+        &mut self,
+        starts_at: u64,
+        looks_ended_before_it_is: bool,
+    ) -> Result<(), InputError> {
+        let mut looks_ended_at = None;
+        let mut passed = 0u32;
         let mut dashes = 0u32;
         while let Some(next) = self.characters.next()? {
             self.fault_in_this_token |= !next.is_allowed;
+            if looks_ended_before_it_is && next.ascii == b'>' && passed == dashes && passed < 2 {
+                looks_ended_at = Some(self.characters.at());
+            }
             match next.ascii {
                 b'-' => {
                     self.fault_in_this_token |= dashes >= 2;
                     dashes = dashes.saturating_add(1);
                 }
-                b'>' if dashes >= 2 => return Ok(()),
+                b'>' if dashes >= 2 => {
+                    if let Some(end) = looks_ended_at
+                        && piece_of(end) < piece_of(self.characters.at())
+                    {
+                        self.is_ill_formed(starts_at, piece_of(end));
+                    }
+                    return Ok(());
+                }
                 _ => {
                     self.fault_in_this_token |= dashes >= 2;
                     dashes = 0;
                 }
             }
+            passed = passed.saturating_add(1);
         }
-        self.ended_early(starts_at);
+        self.is_ill_formed(starts_at, looks_ended_at.map_or(u64::MAX, piece_of));
         Ok(())
-    }
-
-    fn names_what_it_describes(&mut self) -> Result<bool, InputError> {
-        self.skip_spaces()?;
-        let starts_well = self
-            .characters
-            .peeked()?
-            .is_some_and(|next| starts_a_name(next.ascii));
-        self.name()?;
-        self.skip_spaces()?;
-        let is_public = self.next_starts_a_word_with(b'P')?;
-        let is_listed_elsewhere = is_public || self.next_starts_a_word_with(b'S')?;
-        if is_listed_elsewhere {
-            self.entities_may_be_declared = true;
-            let word: &[u8] = if is_public { b"PUBLIC" } else { b"SYSTEM" };
-            if !self.passes_word(word)? || !self.skip_spaces()? {
-                return Ok(false);
-            }
-            let is_whole =
-                !is_public || (self.passes_quoted(is_in_a_public_name)? && self.skip_spaces()?);
-            if !is_whole || !self.passes_quoted(|_| true)? {
-                return Ok(false);
-            }
-            self.skip_spaces()?;
-        }
-        let ends_or_goes_on = self
-            .characters
-            .peeked()?
-            .is_some_and(|next| matches!(next.ascii, b'[' | b'>'));
-        Ok(starts_well && ends_or_goes_on)
     }
 
     fn passes_quoted(&mut self, may_hold: impl Fn(u8) -> bool) -> Result<bool, InputError> {
@@ -600,43 +607,16 @@ impl<'o> PropertyList<'o> {
         Ok(true)
     }
 
-    fn rest_of_the_document_type(&mut self, starts_at: u64) -> Result<(), InputError> {
-        let mut quote = None;
-        let mut in_brackets = false;
-        while let Some(next) = self.characters.next()? {
-            self.fault_in_this_token |= !next.is_allowed;
-            match (quote, next.ascii) {
-                (Some(open), ascii) => {
-                    if ascii == open {
-                        quote = None;
-                    }
-                }
-                (None, b'"' | b'\'') => {
-                    self.entities_may_be_declared = true;
-                    quote = Some(next.ascii);
-                }
-                (None, b'[') => {
-                    self.entities_may_be_declared = true;
-                    in_brackets = true;
-                }
-                (None, b']') => in_brackets = false,
-                (None, b'>') if !in_brackets => return Ok(()),
-                (None, _) => {}
-            }
-        }
-        self.ended_early(starts_at);
-        Ok(())
-    }
-
     fn text(&mut self, starts_at: u64) -> Result<Token, InputError> {
         let mut value = ShortName::EMPTY;
         let mut unread_from = starts_at;
-        let starts_with_a_reference = self
-            .characters
-            .peeked()?
-            .is_some_and(|first| first.ascii == b'&');
+        let starts_with_a_reference = !self.open.is_empty()
+            && self
+                .characters
+                .peeked()?
+                .is_some_and(|first| first.ascii == b'&');
         if starts_with_a_reference {
-            let Some(referred) = self.character_referred_to()? else {
+            let Some(referred) = self.character_referred_to(starts_at)? else {
                 return self.reference_to_an_entity();
             };
             value.push(referred);
@@ -662,12 +642,12 @@ impl<'o> PropertyList<'o> {
                     }
                     break;
                 }
-                b'&' => {
+                b'&' if !self.open.is_empty() => {
                     if !next.is_allowed {
                         fault_at.get_or_insert(next.at);
                     }
                     self.settle_a_fault_in_text(fault_at.take(), unread_from, Some(next.at));
-                    let Some(referred) = self.character_referred_to()? else {
+                    let Some(referred) = self.character_referred_to(unread_from)? else {
                         return Ok(Token::Text { value });
                     };
                     value.push(referred);
@@ -734,7 +714,7 @@ impl<'o> PropertyList<'o> {
         Ok(Token::Other)
     }
 
-    fn character_referred_to(&mut self) -> Result<Option<u8>, InputError> {
+    fn character_referred_to(&mut self, unread_from: u64) -> Result<Option<u8>, InputError> {
         let starts_at = self.characters.at();
         let mut ahead = self.characters.clone();
         ahead.next()?;
@@ -754,14 +734,33 @@ impl<'o> PropertyList<'o> {
             while self.characters.at() < end && self.characters.next()?.is_some() {}
             return Ok(Some(referred));
         }
-        let is_a_name = ended && name.is_a_name();
-        if !(is_a_name && self.entities_may_be_declared) && self.ill_formed.is_none() {
+        if !(ended && self.may_be_referred_to(&name)) && self.ill_formed.is_none() {
             let shown_in_piece = self
                 .where_a_semicolon_follows()?
                 .map_or(u64::MAX, |at| piece_of(at.saturating_add(1)));
-            self.is_ill_formed(starts_at, shown_in_piece);
+            let text_shown_in_piece = if unread_from < starts_at {
+                self.piece_showing_the_text_from(unread_from)?
+            } else {
+                0
+            };
+            self.is_ill_formed(starts_at, shown_in_piece.max(text_shown_in_piece));
         }
         Ok(None)
+    }
+
+    fn may_be_referred_to(&self, name: &ReferredTo) -> bool {
+        name.character().is_some() || (name.is_a_name() && self.entities_may_be_declared)
+    }
+
+    fn piece_showing_the_text_from(&self, unread_from: u64) -> Result<u64, InputError> {
+        let shown_unended = unread_from.saturating_add(TEXT_READ_WITHOUT_ITS_END);
+        let mut ahead = self.characters.clone();
+        while let Some(next) = ahead.next()? {
+            if next.ascii == b'<' || next.at >= shown_unended {
+                return Ok(piece_of(next.at.saturating_add(1).min(shown_unended)));
+            }
+        }
+        Ok(u64::MAX)
     }
 
     fn where_a_semicolon_follows(&self) -> Result<Option<u64>, InputError> {
@@ -822,6 +821,17 @@ impl<'o> PropertyList<'o> {
     }
 }
 
+fn piece_the_markup_starts_in(
+    mut markup: ListCharacters<'_>,
+    read_to: u64,
+) -> Result<u64, InputError> {
+    markup.next()?;
+    let is_waited_for = markup
+        .next()?
+        .is_some_and(|next| matches!(next.ascii, b'!' | b'?'));
+    Ok(piece_of(if is_waited_for { read_to } else { markup.at() }))
+}
+
 fn piece_the_markup_ends_in(
     mut markup: ListCharacters<'_>,
     read_to: u64,
@@ -855,6 +865,37 @@ fn piece_the_markup_ends_in(
     })
 }
 
+pub fn piece_showing_the_next_start(mut following: ListCharacters<'_>) -> Result<u64, InputError> {
+    loop {
+        let markup = following.clone();
+        let Some(next) = following.next()? else {
+            return Ok(u64::MAX);
+        };
+        if next.ascii != b'<' {
+            continue;
+        }
+        let passed_over: &[u8] = match following.peeked()?.map(|next| next.ascii) {
+            Some(b'!') => b"-->",
+            Some(b'?') => b"?>",
+            Some(first) if starts_a_name(first) => {
+                return piece_the_markup_ends_in(markup, following.at());
+            }
+            _ => continue,
+        };
+        let mut matched = 0usize;
+        while matched < passed_over.len() {
+            let Some(next) = following.next()? else {
+                return Ok(u64::MAX);
+            };
+            matched = match passed_over.get(matched) {
+                Some(wanted) if *wanted == next.ascii => matched.saturating_add(1),
+                _ if passed_over.first() == Some(&next.ascii) => 1,
+                _ => 0,
+            };
+        }
+    }
+}
+
 pub fn piece_showing_the_next_node(mut following: ListCharacters<'_>) -> Result<u64, InputError> {
     let starts_at = following.at();
     let shown_unended = piece_of(starts_at.saturating_add(TEXT_READ_WITHOUT_ITS_END));
@@ -869,7 +910,7 @@ pub fn piece_showing_the_next_node(mut following: ListCharacters<'_>) -> Result<
     }
     while let Some(next) = following.peeked()? {
         let shown = piece_of(next.at.saturating_add(1));
-        if matches!(next.ascii, b'<' | b'&') || shown >= shown_unended {
+        if next.ascii == b'<' || shown >= shown_unended {
             return Ok(shown.min(shown_unended));
         }
         following.next()?;
@@ -906,7 +947,18 @@ impl ReferredTo {
     }
 
     fn is_a_name(&self) -> bool {
-        self.name.length > 0 && self.name.bytes.first() != Some(&b'#')
+        self.name.length > 0
+            && self
+                .name
+                .bytes
+                .first()
+                .is_some_and(|first| starts_a_name(*first))
+            && self
+                .name
+                .bytes
+                .iter()
+                .take(self.name.length)
+                .all(|byte| goes_on_a_name(*byte))
     }
 
     pub fn character(&self) -> Option<u8> {

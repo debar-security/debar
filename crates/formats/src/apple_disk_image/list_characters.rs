@@ -10,6 +10,7 @@ const BYTES_READ_AT_ONCE: usize = 2048;
 const UNITS_FOR_A_BYTE: u64 = 4;
 const BYTES_SHOWING_THE_ENCODING: usize = 4;
 pub const NOT_ASCII: u8 = 0x80;
+const LAST_BYTE_OF_THE_LAST_CHARACTER: u8 = 0xbd;
 const FIRST_OF_A_LIST_IN_EBCDIC: [u8; 4] = [0x4c, 0x6f, 0xa7, 0x94];
 const NAMES_OF_EBCDIC: [&[u8]; 8] = [
     b"CP037",
@@ -117,6 +118,7 @@ struct FollowingBytes {
     wanted: u8,
     lowest: u8,
     highest: u8,
+    may_be_no_character: bool,
 }
 
 impl FollowingBytes {
@@ -124,6 +126,7 @@ impl FollowingBytes {
         wanted: 0,
         lowest: 0x80,
         highest: 0xbf,
+        may_be_no_character: false,
     };
 
     const fn after(wanted: u8, lowest: u8, highest: u8) -> Self {
@@ -131,6 +134,7 @@ impl FollowingBytes {
             wanted,
             lowest,
             highest,
+            may_be_no_character: false,
         }
     }
 }
@@ -206,6 +210,9 @@ impl<'o> ListCharacters<'o> {
             | (Encoding::Utf16LittleEndian, [byte, 0])
             | (Encoding::Utf16BigEndian, [0, byte])
             | (Encoding::FourBytesBigEndian, [0, 0, 0, byte]) => (*byte, true),
+            (Encoding::Utf16LittleEndian, [0xfe | 0xff, 0xff])
+            | (Encoding::Utf16BigEndian, [0xff, 0xfe | 0xff])
+            | (Encoding::FourBytesBigEndian, [0, 0, 0xff, 0xfe | 0xff]) => (NOT_ASCII, false),
             _ => (NOT_ASCII, true),
         };
         Ok(Some(Character {
@@ -318,13 +325,22 @@ fn ascii_of_ebcdic(byte: u8) -> u8 {
 
 const fn following_bytes(byte: u8, before: FollowingBytes) -> FollowingBytes {
     if before.wanted > 0 && matches!(byte, 0x80..=0xbf) {
-        return FollowingBytes::after(before.wanted.saturating_sub(1), 0x80, 0xbf);
+        let highest = if before.may_be_no_character && byte == 0xbf {
+            LAST_BYTE_OF_THE_LAST_CHARACTER
+        } else {
+            0xbf
+        };
+        return FollowingBytes::after(before.wanted.saturating_sub(1), 0x80, highest);
     }
     match byte {
         0xc2..=0xdf => FollowingBytes::after(1, 0x80, 0xbf),
         0xe0 => FollowingBytes::after(2, 0xa0, 0xbf),
         0xed => FollowingBytes::after(2, 0x80, 0x9f),
-        0xe1..=0xef => FollowingBytes::after(2, 0x80, 0xbf),
+        0xef => FollowingBytes {
+            may_be_no_character: true,
+            ..FollowingBytes::after(2, 0x80, 0xbf)
+        },
+        0xe1..=0xee => FollowingBytes::after(2, 0x80, 0xbf),
         0xf0 => FollowingBytes::after(3, 0x90, 0xbf),
         0xf4 => FollowingBytes::after(3, 0x80, 0x8f),
         0xf1..=0xf3 => FollowingBytes::after(3, 0x80, 0xbf),

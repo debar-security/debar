@@ -31,7 +31,8 @@ impl<'o> ZlibRun<'o> {
 
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let mut written = 0usize;
-        while written < into.len() && self.ended.is_none() {
+        let mut looks_on = true;
+        while looks_on && self.ended.is_none() {
             let nothing_waits = self.taken >= self.input.len();
             let input_ended = nothing_waits && !self.more_input()?;
             let room = into.get_mut(written..).unwrap_or_default();
@@ -45,6 +46,7 @@ impl<'o> ZlibRun<'o> {
                 *slot = *byte;
             }
             written = written.saturating_add(self.fresh.len());
+            looks_on = written < into.len() || decoded.stop == DeflateStop::InputShort;
             self.ended = match decoded.stop {
                 DeflateStop::InputShort if input_ended => Some(Decoding::CutShort),
                 DeflateStop::OutputFull | DeflateStop::InputShort => None,

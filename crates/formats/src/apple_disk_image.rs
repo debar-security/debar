@@ -403,6 +403,9 @@ impl<'o> DiskImage<'o> {
                 checksum,
                 is_the_whole_partition,
             } => {
+                self.the_walk_of_the_reference_ended = context
+                    .largest_file()
+                    .is_some_and(|largest| kept.length() > largest);
                 let part = Part {
                     role: PartRole::Child {
                         kind: Some(partition_kind(kept.as_ref(), context)?),

@@ -24,6 +24,7 @@ const RUNS_KEPT: usize = 2;
 const BYTES_OF_RUNS_KEPT: u64 = 2 * LARGEST_RUN_KEPT;
 const LARGEST_BZIP2_BLOCK: u64 = 900_000;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
+const BYTES_PASSED_OVER_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Placed {
@@ -286,6 +287,12 @@ impl<'o> ImageOfRuns<'o> {
                 .unwrap_or(usize::MAX)
                 .min(PIECE_BYTES);
             passed_over.resize(left, 0);
+            self.image.work().charge_within_the_budget(
+                passed_over
+                    .as_slice()
+                    .length()
+                    .div_ceil(BYTES_PASSED_OVER_FOR_A_UNIT),
+            )?;
             if !reading.goes_on_into(&mut passed_over)? {
                 break;
             }
