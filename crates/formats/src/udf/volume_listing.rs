@@ -1,0 +1,443 @@
+use std::collections::{BTreeSet, VecDeque};
+
+use debar_platform::input::InputError;
+
+use crate::charged_list::ChargedList;
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::iso_9660::files_listed::{FilesListed, Listed};
+use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
+use crate::iso_9660::volume::Volume;
+use crate::iso_9660::volume_listing::LeftUnread;
+use crate::object::Object;
+use crate::udf::descriptor_tags::{
+    FILE_SET, INDIRECT_ENTRY, Standing, Tag, is_unrecorded, units_to_check,
+};
+use crate::udf::directory_listing::DirectoryListing;
+use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
+use crate::udf::extents::{Extents, ReadHere, RunsOfExtents};
+use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Place};
+use crate::udf::partition_maps::{MapsRead, TableWanted, VolumeDigest};
+use crate::udf::partitions::Partitions;
+use crate::udf::volume_descriptors::{
+    AnchorStanding, Sequence, SequenceStanding, SequencesFound, StoredSequence, VolumeDescribed,
+};
+
+const ROOT_AT: usize = 400;
+const NEXT_FILE_SETS_AT: usize = 448;
+const SYSTEM_STREAMS_AT: usize = 464;
+const NEXT_ENTRY_AT: usize = 36;
+const HELD_FOR_A_VOLUME_BYTES: u64 = 64;
+const UNITS_FOR_A_BLOCK: u64 = 24;
+
+pub struct UdfListing {
+    volume: Volume,
+    sequences_left: ChargedList<StoredSequence>,
+    sequence: Option<Sequence>,
+    volumes_left: ChargedList<VolumeToRead>,
+    volumes_read: BTreeSet<VolumeDigest>,
+    room_for_volumes_read: GrowingRoom,
+    volume_read: Option<VolumeBeingRead>,
+    files: FilesListed,
+    directories_listed: FilesListed,
+    found: VecDeque<Extents>,
+    memory: BoundedMemory,
+    left: LeftUnread,
+    has_no_anchor: bool,
+}
+
+#[derive(Clone, Copy)]
+struct VolumeToRead {
+    described: VolumeDescribed,
+    table: TableWanted,
+}
+
+struct VolumeBeingRead {
+    partitions: Partitions,
+    blocks_read: StretchesRead,
+    file_sets: ChargedList<EntryToRead>,
+    entries: ChargedList<EntryToRead>,
+    directory: Option<DirectoryListing>,
+    earlier: Option<VolumeToRead>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EntryToRead {
+    at: AllocationDescriptor,
+    missing: Missing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Damage,
+    Expected,
+    TheEnd,
+}
+
+impl UdfListing {
+    pub fn of(
+        volume: Volume,
+        session_starts_at_sector: u64,
+        files: FilesListed,
+        memory: &BoundedMemory,
+        object: &Object<'_>,
+    ) -> Result<Self, InputError> {
+        let found = SequencesFound::of(&volume, session_starts_at_sector, memory, object)?;
+        Ok(Self {
+            volume,
+            sequences_left: found.sequences,
+            sequence: None,
+            volumes_left: ChargedList::within(memory),
+            volumes_read: BTreeSet::new(),
+            room_for_volumes_read: memory.growing_room(),
+            volume_read: None,
+            files,
+            directories_listed: FilesListed::within(memory),
+            found: VecDeque::new(),
+            memory: memory.clone(),
+            left: LeftUnread {
+                something_was_damaged: found.standing != AnchorStanding::Sound,
+                something_is_not_built: false,
+                for_want_of_room: !found.had_room,
+            },
+            has_no_anchor: found.standing == AnchorStanding::None,
+        })
+    }
+
+    pub const fn left_unread(&self) -> LeftUnread {
+        self.left
+    }
+
+    pub fn next_file(&mut self, object: &Object<'_>) -> Result<Option<Extents>, InputError> {
+        loop {
+            if let Some(found) = self.found.pop_front() {
+                return Ok(Some(found));
+            }
+            if self.left.for_want_of_room {
+                return Ok(None);
+            }
+            if let Some(mut read) = self.volume_read.take() {
+                if self.read_on_in(&mut read, object)? {
+                    self.volume_read = Some(read);
+                } else {
+                    self.left.for_want_of_room |= read
+                        .earlier
+                        .is_some_and(|earlier| !self.volumes_left.pushed(earlier));
+                }
+                continue;
+            }
+            if let Some(next) = self.volumes_left.pop() {
+                self.volume_read = self.volume_opened(next, object)?;
+                continue;
+            }
+            let Some(stored) = self.sequences_left.pop() else {
+                return Ok(None);
+            };
+            self.open_a_sequence(stored, object)?;
+        }
+    }
+
+    fn open_a_sequence(
+        &mut self,
+        stored: StoredSequence,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let sequence = Sequence::read(stored, &self.volume, &self.memory, object)?;
+        match sequence.standing {
+            SequenceStanding::Read => {}
+            SequenceStanding::SomethingWasDamaged => self.left.something_was_damaged = true,
+            SequenceStanding::NoRoom => self.left.for_want_of_room = true,
+        }
+        self.left.something_was_damaged |= sequence.volumes.as_slice().is_empty();
+        for described in sequence.volumes.as_slice() {
+            self.left.for_want_of_room |= !self.volumes_left.pushed(VolumeToRead {
+                described: *described,
+                table: TableWanted::TheLastOne,
+            });
+        }
+        self.sequence = Some(sequence);
+        Ok(())
+    }
+
+    fn volume_opened(
+        &mut self,
+        next: VolumeToRead,
+        object: &Object<'_>,
+    ) -> Result<Option<VolumeBeingRead>, InputError> {
+        let Some(sequence) = &self.sequence else {
+            return Ok(None);
+        };
+        let mapped = MapsRead {
+            sequence,
+            described: &next.described,
+            volume: &self.volume,
+            object,
+            memory: &self.memory,
+            left: &mut self.left,
+        }
+        .mapped(next.table)?;
+        let Some(mapped) = mapped else {
+            return Ok(None);
+        };
+        if self.volumes_read.contains(&mapped.told_apart) {
+            return Ok(None);
+        }
+        if !self.room_for_volumes_read.grown_by(HELD_FOR_A_VOLUME_BYTES) {
+            self.left.for_want_of_room = true;
+            return Ok(None);
+        }
+        self.volumes_read.insert(mapped.told_apart);
+        let mut read = VolumeBeingRead {
+            partitions: mapped.partitions,
+            blocks_read: StretchesRead::within(&self.memory),
+            file_sets: ChargedList::within(&self.memory),
+            entries: ChargedList::within(&self.memory),
+            directory: None,
+            earlier: mapped.table_before.map(|table| VolumeToRead {
+                described: next.described,
+                table: TableWanted::At(table),
+            }),
+        };
+        self.left.for_want_of_room |= !read.file_sets.pushed(EntryToRead {
+            at: next.described.file_sets,
+            missing: Missing::Damage,
+        });
+        Ok(Some(read))
+    }
+
+    fn read_on_in(
+        &mut self,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        if let Some(mut directory) = read.directory.take() {
+            if let Some(identifier) = directory.next(&self.volume, object, &mut self.left)? {
+                if !identifier.is_the_parent {
+                    self.add(
+                        read,
+                        identifier.entry,
+                        if identifier.was_deleted {
+                            Missing::Expected
+                        } else {
+                            Missing::Damage
+                        },
+                    );
+                }
+                read.directory = Some(directory);
+            }
+            return Ok(true);
+        }
+        if let Some(entry) = read.entries.pop() {
+            self.read_an_entry(entry, read, object)?;
+            return Ok(true);
+        }
+        if let Some(file_set) = read.file_sets.pop() {
+            self.read_a_file_set(file_set, read, object)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn add(&mut self, read: &mut VolumeBeingRead, at: AllocationDescriptor, missing: Missing) {
+        if at.length > 0 {
+            self.left.for_want_of_room |= !read.entries.pushed(EntryToRead { at, missing });
+        } else if missing == Missing::Damage {
+            self.left.something_was_damaged = true;
+        }
+    }
+
+    fn add_if_named(&mut self, read: &mut VolumeBeingRead, at: Option<AllocationDescriptor>) {
+        if let Some(at) = at.filter(|at| at.length > 0) {
+            self.add(read, at, Missing::Damage);
+        }
+    }
+
+    fn block_of(
+        &mut self,
+        wanted: EntryToRead,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        let key = wanted.at.place.key();
+        match read.blocks_read.next_in(key, key.saturating_add(1)) {
+            NextToRead::Stretch { .. } => {}
+            NextToRead::Nothing => return Ok(None),
+            NextToRead::NoRoomToNoteIt => {
+                self.left.for_want_of_room = true;
+                return Ok(None);
+            }
+        }
+        let length = usize::try_from(read.partitions.block_bytes()).unwrap_or(0);
+        object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_BLOCK.saturating_add(units_to_check(length)))?;
+        let mut stored = vec![0u8; length];
+        let there =
+            read.partitions
+                .read_a_block(wanted.at.place, &mut stored, &self.volume, object)?;
+        if there == ReadHere::Whole {
+            return Ok(Some(stored));
+        }
+        self.left.something_was_damaged |= wanted.missing == Missing::Damage;
+        Ok(None)
+    }
+
+    fn note_what_stands_instead(&mut self, wanted: EntryToRead, stored: &[u8], tag: Tag) {
+        self.left.something_was_damaged |= match wanted.missing {
+            Missing::Damage => true,
+            Missing::Expected => false,
+            Missing::TheEnd => tag.standing == Standing::NoTag && !is_unrecorded(stored),
+        };
+    }
+
+    fn read_a_file_set(
+        &mut self,
+        wanted: EntryToRead,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let Some(stored) = self.block_of(wanted, read, object)? else {
+            return Ok(());
+        };
+        let tag = Tag::of(&stored);
+        if tag.identifier != FILE_SET {
+            self.note_what_stands_instead(wanted, &stored, tag);
+            return Ok(());
+        }
+        self.left.something_was_damaged |=
+            !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+        self.add(
+            read,
+            AllocationDescriptor::long_at(&stored, ROOT_AT),
+            Missing::Damage,
+        );
+        self.add_if_named(
+            read,
+            Some(AllocationDescriptor::long_at(&stored, SYSTEM_STREAMS_AT)),
+        );
+        let more = AllocationDescriptor::long_at(&stored, NEXT_FILE_SETS_AT);
+        for next in [
+            (more.length > 0).then_some(EntryToRead {
+                at: more,
+                missing: Missing::TheEnd,
+            }),
+            wanted.after_a_block(read.partitions.block_bytes()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.left.for_want_of_room |= !read.file_sets.pushed(next);
+        }
+        Ok(())
+    }
+
+    fn read_an_entry(
+        &mut self,
+        wanted: EntryToRead,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let Some(stored) = self.block_of(wanted, read, object)? else {
+            return Ok(());
+        };
+        let tag = Tag::of(&stored);
+        if let Some(entry) = FileEntry::of(tag.identifier, &stored) {
+            if tag.standing == Standing::NoTag && wanted.missing != Missing::Damage {
+                return Ok(());
+            }
+            self.left.something_was_damaged |=
+                !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+            self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
+        } else if tag.is(INDIRECT_ENTRY) {
+            self.left.something_was_damaged |=
+                !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+            self.add(
+                read,
+                AllocationDescriptor::long_at(&stored, NEXT_ENTRY_AT),
+                Missing::Damage,
+            );
+        } else {
+            self.note_what_stands_instead(wanted, &stored, tag);
+            return Ok(());
+        }
+        if let Some(next) = wanted.after_a_block(read.partitions.block_bytes()) {
+            self.left.for_want_of_room |= !read.entries.pushed(next);
+        }
+        Ok(())
+    }
+
+    fn read_what_an_entry_leads_to(
+        &mut self,
+        entry: &FileEntry,
+        stored: &[u8],
+        lies_in: Place,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        self.add_if_named(read, Some(entry.attributes));
+        self.add_if_named(read, entry.streams);
+        let contents = contents_of_an_entry(
+            &ContentOf {
+                entry,
+                stored,
+                lies_in,
+                every_partition_is: None,
+            },
+            &read.partitions,
+            &self.volume,
+            object,
+            &self.memory,
+            &mut self.left,
+        )?;
+        let Some(contents) = contents.map(Extents::without_a_missing_end) else {
+            return Ok(());
+        };
+        let runs = RunsOfExtents {
+            extents: &contents,
+            volume: &self.volume,
+        };
+        let listed_among = if entry.is_a_directory() {
+            &mut self.directories_listed
+        } else {
+            &mut self.files
+        };
+        match listed_among.list(&runs) {
+            Listed::Now if entry.is_a_directory() => {
+                read.directory = Some(DirectoryListing::of(contents));
+            }
+            Listed::Now => self.found.push_back(contents),
+            Listed::Before => {}
+            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+        }
+        Ok(())
+    }
+
+    pub fn files_listed(self) -> FilesListed {
+        self.files
+    }
+
+    pub const fn volume(&self) -> &Volume {
+        &self.volume
+    }
+
+    pub const fn leads_nowhere(&self) -> bool {
+        self.has_no_anchor
+    }
+}
+
+impl EntryToRead {
+    fn after_a_block(self, block_bytes: u64) -> Option<Self> {
+        let block_bytes = u32::try_from(block_bytes).ok()?;
+        let length = self.at.length.checked_sub(block_bytes)?;
+        (length > 0).then_some(Self {
+            at: AllocationDescriptor {
+                length,
+                place: Place {
+                    block: self.at.place.block.checked_add(1)?,
+                    ..self.at.place
+                },
+                ..self.at
+            },
+            missing: Missing::TheEnd,
+        })
+    }
+}

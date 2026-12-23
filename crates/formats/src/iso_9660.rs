@@ -1,15 +1,15 @@
 mod boot_catalog;
 mod directory_records;
-mod files_listed;
-mod files_of_an_image;
+pub mod files_listed;
+pub mod files_of_an_image;
 mod names;
 mod path_tables;
 mod placement;
 mod reference_reading;
 mod sector_records;
-mod stretches_read;
-mod volume;
-mod volume_listing;
+pub mod stretches_read;
+pub mod volume;
+pub mod volume_listing;
 mod zisofs;
 
 use debar_image::ObjectKind;
@@ -25,6 +25,7 @@ use crate::iso_9660::placement::{Placement, placement_of};
 use crate::iso_9660::volume_listing::VolumeListing;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::strided_bytes::{Run, RunsInOrder};
 
 pub struct Iso9660Images;
 
@@ -76,11 +77,7 @@ impl StatesBytesInUse for Iso9660Images {
         let memory = accounts.memory();
         let mut listing = VolumeListing::of(&placed, FilesListed::within(memory), memory, object)?;
         while let Some(file) = listing.next_file(object)? {
-            let goes_on = file
-                .runs()
-                .iter()
-                .all(|run| run.each_window(&mut |window| each(window) == AfterTheWindow::GoOn));
-            if !goes_on {
+            if stated_whole(&file, each) == AfterTheWindow::Stop {
                 return Ok(BytesInUse::Stated);
             }
         }
@@ -96,4 +93,22 @@ fn mark_this_run_is_for(object: &Object<'_>) -> u64 {
     object
         .recognised_at()
         .unwrap_or(FIRST_DESCRIPTOR_OF_AN_IMAGE_AT)
+}
+
+pub fn stated_whole(
+    file: &impl RunsInOrder,
+    each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+) -> AfterTheWindow {
+    let mut goes_on = true;
+    file.each_run(&mut |run| {
+        if let Run::Stored(run) = run {
+            goes_on =
+                goes_on && run.each_window(&mut |window| each(window) == AfterTheWindow::GoOn);
+        }
+    });
+    if goes_on {
+        AfterTheWindow::GoOn
+    } else {
+        AfterTheWindow::Stop
+    }
 }

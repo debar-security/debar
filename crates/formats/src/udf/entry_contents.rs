@@ -1,0 +1,212 @@
+use debar_platform::input::InputError;
+
+use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
+use crate::iso_9660::volume::Volume;
+use crate::iso_9660::volume_listing::LeftUnread;
+use crate::little_endian::Fields;
+use crate::object::Object;
+use crate::udf::descriptor_tags::{ALLOCATION_EXTENT, Tag, units_to_check};
+use crate::udf::extents::{Content, Extent, Extents, ReadHere};
+use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Form, Place, Recorded};
+use crate::udf::partitions::{Partitions, Placed, StretchOfBlocks};
+
+const LIST_LENGTH_AT: usize = 20;
+const LIST_AT: usize = 24;
+const UNITS_FOR_A_DESCRIPTOR: u64 = 8;
+
+pub struct ContentOf<'e> {
+    pub entry: &'e FileEntry,
+    pub stored: &'e [u8],
+    pub lies_in: Place,
+    pub every_partition_is: Option<u16>,
+}
+
+enum AfterAList {
+    Ended,
+    GoesOnAt(AllocationDescriptor),
+}
+
+struct Gathered<'g, 'o> {
+    of: &'g ContentOf<'g>,
+    partitions: &'g Partitions,
+    volume: &'g Volume,
+    object: &'g Object<'o>,
+    left: &'g mut LeftUnread,
+    contents: Extents,
+}
+
+pub fn contents_of_an_entry(
+    of: &ContentOf<'_>,
+    partitions: &Partitions,
+    volume: &Volume,
+    object: &Object<'_>,
+    memory: &BoundedMemory,
+    left: &mut LeftUnread,
+) -> Result<Option<Extents>, InputError> {
+    let Some(descriptors) = of.entry.descriptors_in(of.stored) else {
+        left.something_was_damaged = true;
+        return Ok(None);
+    };
+    let mut gathered = Gathered {
+        of,
+        partitions,
+        volume,
+        object,
+        left,
+        contents: Extents::within(memory),
+    };
+    match of.entry.form {
+        Form::ContentItself => gathered.add_what_the_entry_holds(memory)?,
+        Form::Short | Form::Long | Form::Extended => gathered.add_the_lists(descriptors, memory)?,
+        Form::Unknown => {
+            gathered.left.something_was_damaged = true;
+            return Ok(None);
+        }
+    }
+    let Gathered {
+        mut contents, left, ..
+    } = gathered;
+    left.something_was_damaged |= contents.length() < of.entry.content_length;
+    contents.cut_to(of.entry.content_length);
+    Ok(Some(contents))
+}
+
+impl Gathered<'_, '_> {
+    fn add(&mut self, place: Place, length: u64) -> Result<(), InputError> {
+        let partition = self.of.every_partition_is.unwrap_or(place.partition);
+        let placed = self.partitions.place(
+            partition,
+            StretchOfBlocks {
+                block: place.block,
+                length,
+            },
+            self.volume,
+            self.object,
+            &mut self.contents,
+        )?;
+        match placed {
+            Placed::Whole => {}
+            Placed::SomeIsMissing => self.left.something_was_damaged = true,
+            Placed::NoRoom => self.left.for_want_of_room = true,
+        }
+        Ok(())
+    }
+
+    fn add_what_the_entry_holds(&mut self, memory: &BoundedMemory) -> Result<(), InputError> {
+        let entry = self.of.entry;
+        let mut entry_itself = Extents::within(memory);
+        let end = entry
+            .descriptors_at
+            .saturating_add(entry.descriptors_length);
+        let _ = self.partitions.place(
+            self.of.lies_in.partition,
+            StretchOfBlocks {
+                block: self.of.lies_in.block,
+                length: u64::try_from(end).unwrap_or(u64::MAX),
+            },
+            self.volume,
+            self.object,
+            &mut entry_itself,
+        )?;
+        let mut position = u64::try_from(entry.descriptors_at).unwrap_or(u64::MAX);
+        while let Some(extent) = entry_itself.extent_at(position) {
+            self.left.for_want_of_room |= !self.contents.read_on_in(extent);
+            position = position.saturating_add(extent.length);
+        }
+        Ok(())
+    }
+
+    fn add_the_lists(
+        &mut self,
+        descriptors: &[u8],
+        memory: &BoundedMemory,
+    ) -> Result<(), InputError> {
+        let mut next = match self.add_a_list(descriptors)? {
+            AfterAList::Ended => return Ok(()),
+            AfterAList::GoesOnAt(next) => next,
+        };
+        let mut lists_read = StretchesRead::within(memory);
+        let mut block = vec![0u8; self.of.stored.len()];
+        loop {
+            let place = Place {
+                partition: self.of.every_partition_is.unwrap_or(next.place.partition),
+                ..next.place
+            };
+            let key = place.key();
+            match lists_read.next_in(key, key.saturating_add(1)) {
+                NextToRead::Stretch { .. } => {}
+                NextToRead::Nothing => {
+                    self.left.something_was_damaged = true;
+                    return Ok(());
+                }
+                NextToRead::NoRoomToNoteIt => {
+                    self.left.for_want_of_room = true;
+                    return Ok(());
+                }
+            }
+            self.object
+                .work()
+                .charge_within_the_budget(units_to_check(block.len()))?;
+            let is_there =
+                self.partitions
+                    .read_a_block(place, &mut block, self.volume, self.object)?
+                    == ReadHere::Whole;
+            let tag = Tag::of(&block);
+            if !is_there || tag.identifier != ALLOCATION_EXTENT {
+                self.left.something_was_damaged = true;
+                return Ok(());
+            }
+            let length =
+                usize::try_from(Fields::of(&block).u32_at(LIST_LENGTH_AT)).unwrap_or(usize::MAX);
+            let list = LIST_AT
+                .checked_add(length)
+                .and_then(|end| block.get(LIST_AT..end));
+            self.left.something_was_damaged |= !tag.is_sound()
+                || list.is_none()
+                || self.partitions.led_to_the_wrong_block(place, tag);
+            next = match self.add_a_list(list.unwrap_or_default())? {
+                AfterAList::Ended => return Ok(()),
+                AfterAList::GoesOnAt(next) => next,
+            };
+        }
+    }
+
+    fn add_a_list(&mut self, descriptors: &[u8]) -> Result<AfterAList, InputError> {
+        let form = self.of.entry.form;
+        let Some(bytes) = form.descriptor_bytes() else {
+            return Ok(AfterAList::Ended);
+        };
+        for stored in descriptors.chunks_exact(bytes) {
+            self.object
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_DESCRIPTOR)?;
+            let descriptor = form.descriptor_of(stored, self.of.lies_in.partition);
+            if descriptor.length == 0 {
+                return Ok(AfterAList::Ended);
+            }
+            let wanted = self
+                .of
+                .entry
+                .content_length
+                .saturating_sub(self.contents.length());
+            match descriptor.recorded {
+                Recorded::MoreDescriptors => return Ok(AfterAList::GoesOnAt(descriptor)),
+                Recorded::AsStored if wanted > 0 => {
+                    self.add(descriptor.place, u64::from(descriptor.length).min(wanted))?;
+                }
+                Recorded::NotWritten if wanted > 0 => {
+                    self.left.for_want_of_room |= !self.contents.read_on_in(Extent {
+                        content: Content::Unwritten,
+                        length: u64::from(descriptor.length).min(wanted),
+                    });
+                }
+                Recorded::AsStored | Recorded::NotWritten => return Ok(AfterAList::Ended),
+            }
+            if self.left.for_want_of_room {
+                return Ok(AfterAList::Ended);
+            }
+        }
+        Ok(AfterAList::Ended)
+    }
+}

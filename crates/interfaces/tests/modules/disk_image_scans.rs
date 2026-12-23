@@ -1,4 +1,7 @@
-use debar_formats::FormatModule;
+use debar_formats::{
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
+    Stage,
+};
 use debar_image::{
     ByteSet, Category, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder, KindDescription,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
@@ -10,9 +13,7 @@ use debar_scan::{
 };
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
-const MARK: &[u8] = b"\x01CD001";
-
-fn image_knowing_iso_9660_images() -> Vec<u8> {
+fn image_knowing(images: ObjectKind, mark: &[u8]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -24,7 +25,7 @@ fn image_knowing_iso_9660_images() -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     for kind in [
-        ObjectKind::Iso9660,
+        images,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,
@@ -39,7 +40,7 @@ fn image_knowing_iso_9660_images() -> Vec<u8> {
                 groups: vec![SignatureGroup(0)],
                 recognition: RecognitionRank {
                     priority: u32::from(kind.code()),
-                    always_replaces: kind == ObjectKind::Iso9660,
+                    always_replaces: kind == images,
                     ..RecognitionRank::default()
                 },
                 own_bytes: OwnBytes::Matched {
@@ -48,7 +49,7 @@ fn image_knowing_iso_9660_images() -> Vec<u8> {
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),
-                found_at_an_offset: (kind == ObjectKind::Iso9660)
+                found_at_an_offset: (kind == images)
                     .then_some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
                 executable: false,
             },
@@ -62,14 +63,14 @@ fn image_knowing_iso_9660_images() -> Vec<u8> {
             report_rank: 0,
             pattern: &Pattern {
                 before: None,
-                elements: MARK
+                elements: mark
                     .iter()
                     .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
                     .collect(),
                 after: None,
             },
             outcome: PatternOutcome::TypeFound(TypeFinding {
-                found: ObjectKind::Iso9660,
+                found: images,
                 required: None,
             }),
         })
@@ -129,7 +130,15 @@ impl Scanned {
 }
 
 pub fn scanned_by(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
-    let image = image_knowing_iso_9660_images();
+    let kind = module.kinds()[0];
+    let image = image_knowing(
+        kind,
+        if kind == ObjectKind::Udf {
+            b"\x00BEA01\x01"
+        } else {
+            b"\x01CD001"
+        },
+    );
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
@@ -151,5 +160,67 @@ pub fn scanned_by(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
     Scanned {
         report,
         handed_on: parts.0,
+    }
+}
+
+pub struct Forgetting {
+    pub module: &'static dyn FormatModule,
+    pub the_part: usize,
+}
+
+struct Forgotten<'o> {
+    parts: Box<dyn PartSource<'o> + 'o>,
+    left_until_the_part: Option<usize>,
+}
+
+impl FormatModule for Forgetting {
+    fn kinds(&self) -> &[ObjectKind] {
+        self.module.kinds()
+    }
+
+    fn stage(&self) -> Stage {
+        self.module.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        self.module.accounts_for_itself()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(Forgotten {
+            parts: self.module.open(object, context)?,
+            left_until_the_part: Some(self.the_part),
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for Forgotten<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            let output = self.parts.next(context)?;
+            match output {
+                Some(ModuleOutput::Settling { owed, .. })
+                    if self.left_until_the_part == Some(0) =>
+                {
+                    self.left_until_the_part = None;
+                    owed.settled_by_the_scan();
+                }
+                output => {
+                    if output.as_ref().is_some_and(ModuleOutput::hands_a_part_on) {
+                        self.left_until_the_part = self
+                            .left_until_the_part
+                            .map(|parts| parts.saturating_sub(1));
+                    }
+                    return Ok(output);
+                }
+            }
+        }
     }
 }

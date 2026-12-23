@@ -1,15 +1,22 @@
 use std::collections::BTreeSet;
 
-use crate::held_bytes::{BoundedMemory, GrowingRoom};
-use crate::strided_bytes::Strided;
+use sha2::{Digest as _, Sha256};
 
-const HELD_FOR_A_FILE_BYTES: u64 = 64;
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::strided_bytes::{Run, RunsInOrder};
+
+const HELD_FOR_A_FILE_BYTES: u64 = 96;
+
+type DigestOfBreaks = [u8; 32];
+
+const NO_BREAKS: DigestOfBreaks = [0; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PlaceOfAFile {
     starts_at: u64,
     length: u64,
     ends_at: u64,
+    breaks: DigestOfBreaks,
 }
 
 pub struct FilesListed {
@@ -31,13 +38,32 @@ pub enum Around {
 }
 
 impl PlaceOfAFile {
-    fn of(runs: &[Strided]) -> Option<Self> {
-        Some(Self {
-            starts_at: runs.first()?.starts_at(),
-            length: runs
-                .iter()
-                .fold(0, |length, run| run.length.saturating_add(length)),
-            ends_at: runs.last()?.end(),
+    fn of(runs: &(impl RunsInOrder + ?Sized)) -> Option<Self> {
+        let mut found: Option<Self> = None;
+        let mut length = 0u64;
+        let mut breaks: Option<Sha256> = None;
+        runs.each_run(&mut |run| {
+            if let Run::Stored(run) = run {
+                let starts_at = run.starts_at();
+                let goes_on = found.map_or(length == 0, |place| place.ends_at == starts_at);
+                if !goes_on {
+                    let digest = breaks.get_or_insert_with(Sha256::new);
+                    digest.update(length.to_le_bytes());
+                    digest.update(starts_at.to_le_bytes());
+                }
+                found = Some(Self {
+                    starts_at: found.map_or(starts_at, |place| place.starts_at),
+                    length: 0,
+                    ends_at: run.end(),
+                    breaks: NO_BREAKS,
+                });
+            }
+            length = length.saturating_add(run.length());
+        });
+        found.map(|place| Self {
+            length,
+            breaks: breaks.map_or(NO_BREAKS, |digest| digest.finalize().into()),
+            ..place
         })
     }
 }
@@ -50,11 +76,11 @@ impl FilesListed {
         }
     }
 
-    pub fn holds(&self, runs: &[Strided]) -> bool {
+    pub fn holds(&self, runs: &(impl RunsInOrder + ?Sized)) -> bool {
         PlaceOfAFile::of(runs).is_some_and(|place| self.places.contains(&place))
     }
 
-    pub fn list(&mut self, runs: &[Strided]) -> Listed {
+    pub fn list(&mut self, runs: &(impl RunsInOrder + ?Sized)) -> Listed {
         let Some(place) = PlaceOfAFile::of(runs) else {
             return Listed::Before;
         };
@@ -73,6 +99,7 @@ impl FilesListed {
             starts_at: at,
             length: 0,
             ends_at: 0,
+            breaks: NO_BREAKS,
         };
         match self.places.range(from_there..).next() {
             Some(place) if place.starts_at == at => Around::AFileStartsHere,

@@ -71,6 +71,7 @@ mod signature_program;
 mod solid_blocks;
 mod strided_bytes;
 mod tar;
+mod udf;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
@@ -126,6 +127,7 @@ pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
 pub use scan_room::ScanRoom;
+pub use udf::{UDF_IMAGES, UdfImages};
 
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
@@ -175,6 +177,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &ISO_9660_IMAGES,
+    &UDF_IMAGES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

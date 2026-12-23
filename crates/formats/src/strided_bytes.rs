@@ -23,6 +23,31 @@ pub enum BetweenThePieces {
     OtherContent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    Stored(Strided),
+    Zeros(u64),
+}
+
+pub trait RunsInOrder {
+    fn each_run(&self, each: &mut dyn FnMut(Run));
+}
+
+impl RunsInOrder for [Strided] {
+    fn each_run(&self, each: &mut dyn FnMut(Run)) {
+        self.iter().copied().map(Run::Stored).for_each(each);
+    }
+}
+
+impl Run {
+    pub const fn length(&self) -> u64 {
+        match self {
+            Self::Stored(run) => run.length,
+            Self::Zeros(length) => *length,
+        }
+    }
+}
+
 impl Strided {
     pub const fn contiguous(window: ObjectWindow) -> Self {
         Self {
@@ -122,28 +147,43 @@ pub struct ScatteredBytes<'o> {
 #[derive(Debug, Clone, Copy)]
 struct PlacedRun {
     position: u64,
-    run: Strided,
+    run: Run,
+}
+
+enum Piece {
+    Stored(ObjectWindow),
+    Zeros(u64),
+}
+
+impl Piece {
+    const fn length(&self) -> u64 {
+        match self {
+            Self::Stored(window) => window.length,
+            Self::Zeros(length) => *length,
+        }
+    }
 }
 
 impl<'o> ScatteredBytes<'o> {
     pub fn of(
         object: Object<'o>,
-        runs: &[Strided],
+        runs: &(impl RunsInOrder + ?Sized),
         memory: &BoundedMemory,
         accounts: Option<&Accounts>,
     ) -> Option<Self> {
         let mut placed = ChargedList::within(memory);
         let mut length = 0u64;
-        for run in runs.iter().filter(|run| run.length > 0) {
-            if !placed.pushed(PlacedRun {
-                position: length,
-                run: *run,
-            }) {
-                return None;
+        let mut has_room = true;
+        runs.each_run(&mut |run| {
+            if has_room && run.length() > 0 {
+                has_room = placed.pushed(PlacedRun {
+                    position: length,
+                    run,
+                });
+                length = length.saturating_add(run.length());
             }
-            length = length.saturating_add(run.length);
-        }
-        Some(Self {
+        });
+        has_room.then_some(Self {
             object,
             runs: placed,
             length,
@@ -151,13 +191,18 @@ impl<'o> ScatteredBytes<'o> {
         })
     }
 
-    fn piece_from(&self, position: u64) -> Option<ObjectWindow> {
+    fn piece_from(&self, position: u64) -> Option<Piece> {
         let runs = self.runs.as_slice();
         let after = runs.partition_point(|placed| placed.position <= position);
         let placed = runs.get(after.checked_sub(1)?)?;
-        placed
-            .run
-            .piece_from(position.checked_sub(placed.position)?)
+        let within = position.checked_sub(placed.position)?;
+        match placed.run {
+            Run::Stored(run) => run.piece_from(within).map(Piece::Stored),
+            Run::Zeros(length) => length
+                .checked_sub(within)
+                .filter(|left| *left > 0)
+                .map(Piece::Zeros),
+        }
     }
 
     fn read_by(&self, offset: u64, into: &mut [u8], reading: Reading) -> Result<(), InputError> {
@@ -170,13 +215,18 @@ impl<'o> ScatteredBytes<'o> {
                 wanted,
                 length: self.length,
             })?;
-            let now = usize::try_from(piece.length)
+            let now = usize::try_from(piece.length())
                 .unwrap_or(usize::MAX)
                 .min(left.len());
             let (fresh, rest) = left.split_at_mut(now);
-            match reading {
-                Reading::First => self.object.read_at(piece.offset, fresh)?,
-                Reading::Again => self.object.read_again_at(piece.offset, fresh)?,
+            match (piece, reading) {
+                (Piece::Zeros(_), Reading::First | Reading::Again) => fresh.fill(0),
+                (Piece::Stored(piece), Reading::First) => {
+                    self.object.read_at(piece.offset, fresh)?;
+                }
+                (Piece::Stored(piece), Reading::Again) => {
+                    self.object.read_again_at(piece.offset, fresh)?;
+                }
             }
             position = position.saturating_add(u64::try_from(now).unwrap_or(u64::MAX));
             left = rest;
@@ -214,10 +264,12 @@ impl Regenerable for ScatteredBytes<'_> {
         let accounts = self.accounts.as_ref()?;
         let mut lies = WhereItLies::noted_in(Some(accounts));
         for placed in self.runs.as_slice() {
-            placed.run.each_window(&mut |window| {
-                lies.read_on_from(window);
-                true
-            });
+            if let Run::Stored(run) = placed.run {
+                run.each_window(&mut |window| {
+                    lies.read_on_from(window);
+                    true
+                });
+            }
         }
         Some(Box::new(lies))
     }
@@ -225,11 +277,18 @@ impl Regenerable for ScatteredBytes<'_> {
 
 pub fn part_bytes_of<'o>(
     object: &Object<'o>,
-    runs: &[Strided],
+    runs: &(impl RunsInOrder + ?Sized),
     memory: &BoundedMemory,
     accounts: Option<&Accounts>,
 ) -> Option<PartBytes<'o>> {
-    if let [run] = runs
+    let mut only_run = None;
+    let mut count = 0usize;
+    runs.each_run(&mut |run| {
+        count = count.saturating_add(1);
+        only_run = Some(run);
+    });
+    if count == 1
+        && let Some(Run::Stored(run)) = only_run
         && let Some(ObjectWindow { offset, length }) = run.as_one_window()
     {
         return Some(PartBytes::Window { offset, length });

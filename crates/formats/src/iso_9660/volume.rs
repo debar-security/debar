@@ -49,6 +49,17 @@ impl Volume {
         (self.sector_bytes == SECTOR_DATA_BYTES).then(|| self.place_of(address))
     }
 
+    pub fn addresses_in_the_object(&self) -> u64 {
+        let length = self.object_length.saturating_sub(self.starts_at);
+        if self.sector_bytes == SECTOR_DATA_BYTES {
+            return length;
+        }
+        length
+            .checked_div(self.sector_bytes)
+            .unwrap_or(0)
+            .saturating_mul(SECTOR_DATA_BYTES)
+    }
+
     pub fn holds(&self, address: u64) -> bool {
         self.place_of(address) < self.object_length
     }
