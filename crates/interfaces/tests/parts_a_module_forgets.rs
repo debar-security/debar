@@ -6,12 +6,21 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/cabinet.rs"]
+#[allow(dead_code)]
+mod cabinet;
 #[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "../../../acceptance/src/lzx_compression.rs"]
+#[allow(dead_code)]
+mod lzx_compression;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -33,6 +42,9 @@ mod rar_archive;
 #[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
 #[allow(dead_code)]
 mod rar_of_each_version;
+#[path = "../../../acceptance/src/repeated_strings.rs"]
+#[allow(dead_code)]
+mod repeated_strings;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
@@ -45,11 +57,13 @@ mod tar_archive;
 
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    AccountsForItself, CPIO_ARCHIVES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage, TAR_ARCHIVES,
+    AccountsForItself, CABINET_ARCHIVES, CPIO_ARCHIVES, FormatModule, ModuleContext, ModuleError,
+    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage,
+    TAR_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
+use lzx_compression::LzxBlocks;
 use ole2_document::{Node, ole2_document};
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
@@ -277,5 +291,29 @@ fn an_entry_of_a_cpio_or_what_follows_its_end_a_module_forgets_is_named_whicheve
         archive.resize(archive.len() + 512, 0);
         archive.extend(text(9, 700));
         each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn a_file_of_a_cabinet_or_what_follows_it_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 40_000, 512, 9_001];
+    for compression in [
+        cabinet::Compression::Stored,
+        cabinet::Compression::Mszip,
+        cabinet::Compression::lzx(15, LzxBlocks::Verbatim),
+    ] {
+        let files: Vec<cabinet::File> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| cabinet::File::new(&format!("file{name}"), &text(name, length)))
+            .collect();
+        let folders = [
+            cabinet::Folder::of(compression, files.clone()),
+            cabinet::Folder::of(compression, files),
+        ];
+        let mut archive = cabinet::cabinet(&folders).unwrap();
+        let files = 2 * lengths.len();
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files + 1);
     }
 }

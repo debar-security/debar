@@ -1,8 +1,10 @@
+mod bytes_in_use;
 mod catalogue;
 mod data_blocks;
 mod decoder_input;
 mod files;
 mod folder_bytes;
+mod folders_accounted_for;
 mod lzx;
 mod lzx_calls;
 mod lzx_codes;
@@ -11,13 +13,15 @@ mod lzx_window;
 mod mszip;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
-use crate::accounts::AccountsForItself;
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::cabinet::catalogue::{Damage, catalogue};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
+    PartSource, Stage,
 };
 use crate::object::Object;
 
@@ -37,9 +41,7 @@ impl FormatModule for CabinetArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet {
-            listed_as: "cabinet",
-        }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -61,6 +63,17 @@ impl FormatModule for CabinetArchives {
             },
             None => HeaderCheck::Fails,
         })
+    }
+}
+
+impl StatesBytesInUse for CabinetArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
 

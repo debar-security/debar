@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::cabinet::data_blocks::BlockLayout;
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -55,6 +56,7 @@ pub struct Catalogue {
     pub folders: Vec<Folder>,
     pub files: Vec<CabinetFile>,
     pub files_passed_over: bool,
+    pub tables_end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,16 @@ pub struct Folder {
     pub blocks: u16,
     pub compression: Compression,
     pub continued_from_before: bool,
+}
+
+impl Folder {
+    pub const fn layout(&self, reserve: u8) -> BlockLayout {
+        BlockLayout {
+            data_at: self.data_at,
+            blocks: self.blocks,
+            reserve,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +203,7 @@ pub fn catalogue(cabinet: &Object<'_>, damage: Damage) -> Result<Option<Catalogu
         folders,
         files,
         files_passed_over,
+        tables_end: reader.position,
     }))
 }
 

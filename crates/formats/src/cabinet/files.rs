@@ -1,11 +1,16 @@
+use std::rc::Rc;
+
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
+use crate::after_an_archives_end::what_follows_the_end;
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
-    DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
+    DecodedFolder, FRAME_BYTES, FolderFrames, Progress, StoredFolder, Wanted, cut_to,
 };
+use crate::cabinet::folders_accounted_for::{ProgressOfEachFolder, each_folder_accounted_for};
 use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
@@ -36,6 +41,8 @@ struct Walking<'o> {
     tested: Option<CabinetFile>,
     active: Option<Active<'o>>,
     read_before_up_to: Vec<u64>,
+    progress: Option<ProgressOfEachFolder>,
+    every_file_walked: bool,
 }
 
 struct Active<'o> {
@@ -108,12 +115,17 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
                 return Err(ModuleError::Damaged { at: 0 });
             };
             let read_before_up_to = vec![0; catalogue.folders.len()];
+            let progress = context
+                .accounts()
+                .map(|accounts| ProgressOfEachFolder::within(accounts, catalogue.folders.len()));
             self.state = State::Walking(Box::new(Walking {
                 catalogue,
                 next: 0,
                 tested: None,
                 active: None,
                 read_before_up_to,
+                progress,
+                every_file_walked: false,
             }));
         }
         loop {
@@ -146,7 +158,7 @@ impl<'o> Walking<'o> {
         }
         let position = self.next;
         let Some(file) = self.catalogue.files.get(position).copied() else {
-            return Ok(Step::Ended);
+            return self.after_the_last_file(cabinet, context);
         };
         self.next = position.saturating_add(1);
         self.tested = Some(file);
@@ -173,23 +185,18 @@ impl<'o> Walking<'o> {
         if !admitted || scan_size_spent {
             return Ok(Step::Ended);
         }
+        let owed = context.content_owed();
         let room = context.room_to_decode().unwrap_or(u64::MAX);
         let extraction = self.extract(cabinet, file, room, context)?;
         if !matches!(extraction, Extraction::NoFile) && crosses_the_largest_file_end(file) {
             context.reached_silently(Limit::DamagedStructure);
         }
         Ok(match extraction {
-            Extraction::NoFile => {
-                context.reached_silently(Limit::DamagedStructure);
-                Step::NothingToHandOn
-            }
-            Extraction::Lost(limit) => {
-                context.reached_silently(limit);
-                Step::NothingToHandOn
-            }
-            Extraction::Empty => Step::NothingToHandOn,
-            Extraction::NotYetDecoded => {
-                context.reached_silently(Limit::UndecodedCompression);
+            Extraction::NoFile => left_out(owed, Limit::DamagedStructure, context),
+            Extraction::Lost(limit) => left_out(owed, limit, context),
+            Extraction::NotYetDecoded => left_out(owed, Limit::UndecodedCompression, context),
+            Extraction::Empty => {
+                owed.was_never_of_this_format("a file of no bytes");
                 Step::NothingToHandOn
             }
             Extraction::Bytes {
@@ -203,7 +210,7 @@ impl<'o> Walking<'o> {
                 if cut {
                     context.reached_silently(cut_by(context));
                 }
-                Step::Output(ModuleOutput::Part(Part {
+                Step::Output(owed.handed_on_as(Part {
                     bytes,
                     role: PartRole::Child {
                         kind: None,
@@ -219,7 +226,7 @@ impl<'o> Walking<'o> {
         cabinet: &Object<'o>,
         file: &CabinetFile,
         room: u64,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Extraction<'o>, ModuleError> {
         let offset = u64::from(file.offset);
         if offset > LARGEST_FILE_END {
@@ -238,22 +245,13 @@ impl<'o> Walking<'o> {
         if folder.continued_from_before {
             return Ok(Extraction::NoFile);
         }
-        let layout = BlockLayout {
-            data_at: folder.data_at,
-            blocks: folder.blocks,
-            reserve: self.catalogue.data_reserve,
-        };
+        let layout = folder.layout(self.catalogue.data_reserve);
         let starts_again = self
             .active
             .as_ref()
             .is_none_or(|active| active.folder != file.folder || active.decoder.at() > offset);
         if starts_again {
-            if let Some(ended) = self.active.take()
-                && let Some(read_before_up_to) =
-                    self.read_before_up_to.get_mut(usize::from(ended.folder))
-            {
-                *read_before_up_to = (*read_before_up_to).max(ended.decoder.read_up_to());
-            }
+            self.active_folder_ended();
             let read_before_up_to = self
                 .read_before_up_to
                 .get(usize::from(file.folder))
@@ -293,6 +291,45 @@ impl<'o> Walking<'o> {
         })
     }
 
+    fn after_the_last_file(
+        &mut self,
+        cabinet: &Object<'o>,
+        context: &ModuleContext,
+    ) -> Result<Step<'o>, ModuleError> {
+        if std::mem::replace(&mut self.every_file_walked, true) {
+            return Ok(Step::Ended);
+        }
+        self.active_folder_ended();
+        let (Some(accounts), Some(progress)) = (context.accounts(), self.progress.take()) else {
+            return Ok(Step::Ended);
+        };
+        each_folder_accounted_for(&mut self.catalogue, &progress, cabinet, context)?;
+        let end = u64::from(self.catalogue.declared_length).max(self.catalogue.tables_end);
+        Ok(match what_follows_the_end(cabinet, end, 1, accounts)? {
+            Some(ObjectWindow { offset, length }) => Step::Output(ModuleOutput::Part(Part {
+                bytes: PartBytes::Window { offset, length },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::DebarAlone,
+                },
+            })),
+            None => Step::Ended,
+        })
+    }
+
+    fn active_folder_ended(&mut self) {
+        let Some(Active { folder, decoder }) = self.active.take() else {
+            return;
+        };
+        let folder = usize::from(folder);
+        if let Some(read_before_up_to) = self.read_before_up_to.get_mut(folder) {
+            *read_before_up_to = (*read_before_up_to).max(decoder.read_up_to());
+        }
+        if let Some(progress) = &mut self.progress {
+            progress.came_to(folder, decoder.progress());
+        }
+    }
+
     fn content_left_unscanned(&self, file: &CabinetFile) -> bool {
         file.length > 0
             || self
@@ -306,6 +343,19 @@ impl<'o> Walking<'o> {
 fn crosses_the_largest_file_end(file: &CabinetFile) -> bool {
     let offset = u64::from(file.offset);
     offset <= LARGEST_FILE_END && u64::from(file.length) > LARGEST_FILE_END.saturating_sub(offset)
+}
+
+fn left_out<'o>(owed: ContentOwed, limit: Limit, context: &mut ModuleContext) -> Step<'o> {
+    context.left_out_under(limit).settles(owed);
+    Step::NothingToHandOn
+}
+
+fn decoded_part<'o>(kept: Rc<dyn ObjectBytes>) -> PartBytes<'o> {
+    PartBytes::Decoded {
+        kept,
+        from: ReadFrom::BytesOtherPartsHold,
+        ended: DecodingEnd::WhereTheFormatEndsIt,
+    }
 }
 
 const fn starting_work(compression: Compression) -> usize {
@@ -352,6 +402,14 @@ impl Decoder<'_> {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
             Self::Lzx(_) | Self::NotYetDecoded | Self::Refused(_) => 0,
+        }
+    }
+
+    fn progress(&self) -> Progress {
+        match self {
+            Self::Mszip(stream) => stream.progress(),
+            Self::Lzx(folder) => folder.progress(),
+            Self::Stored(_) | Self::NotYetDecoded | Self::Refused(_) => Progress::default(),
         }
     }
 
@@ -434,7 +492,7 @@ fn decoded_file<'o>(
     offset: u64,
     length: u64,
     room: u64,
-    context: &ModuleContext,
+    context: &mut ModuleContext,
 ) -> Result<Extraction<'o>, ModuleError> {
     if !stream.reached(offset)? {
         return Ok(Extraction::Lost(Limit::DamagedStructure));
@@ -465,6 +523,9 @@ fn decoded_file<'o>(
     if let Some(error) = not_kept {
         return Err(error.into());
     }
+    if stream.passed_over_bytes_between_frames() && context.records_wanted() {
+        context.reached_silently(Limit::DamagedStructure);
+    }
     let output = Output {
         length: emitted.min(room),
         whole: emitted >= wanted && !stream.repaired(),
@@ -474,7 +535,7 @@ fn decoded_file<'o>(
         return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     Ok(Extraction::Bytes {
-        bytes: PartBytes::Kept(production.finished()),
+        bytes: decoded_part(production.finished()),
         short_by: (!output.whole).then_some(Limit::DamagedStructure),
         cut: output.cut,
     })
@@ -483,7 +544,7 @@ fn decoded_file<'o>(
 fn kept_file<'o>(kept: FileKept) -> Extraction<'o> {
     match kept {
         FileKept::Kept { bytes, whole, cut } => Extraction::Bytes {
-            bytes: PartBytes::Kept(bytes),
+            bytes: decoded_part(bytes),
             short_by: (!whole).then_some(Limit::DamagedStructure),
             cut,
         },

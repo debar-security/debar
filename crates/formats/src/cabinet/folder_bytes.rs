@@ -94,6 +94,26 @@ pub trait FolderFrames {
     fn read_up_to(&self) -> u64;
 
     fn repaired(&self) -> bool;
+
+    fn packed_bytes_read(&self) -> u64;
+
+    fn passed_over_bytes_between_frames(&self) -> bool;
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub packed_bytes_read: u64,
+    pub decoded_up_to: u64,
+}
+
+impl Progress {
+    #[must_use]
+    pub fn or_further(self, other: Self) -> Self {
+        Self {
+            packed_bytes_read: self.packed_bytes_read.max(other.packed_bytes_read),
+            decoded_up_to: self.decoded_up_to.max(other.decoded_up_to),
+        }
+    }
 }
 
 pub struct DecodedFolder<F> {
@@ -131,6 +151,20 @@ impl<F: FolderFrames> DecodedFolder<F> {
 
     pub fn read_up_to(&self) -> u64 {
         self.frames.read_up_to()
+    }
+
+    pub fn progress(&self) -> Progress {
+        let not_handed_on = self.frame_end.saturating_sub(self.frame_from);
+        Progress {
+            packed_bytes_read: self.frames.packed_bytes_read(),
+            decoded_up_to: self
+                .at
+                .saturating_add(u64::try_from(not_handed_on).unwrap_or(u64::MAX)),
+        }
+    }
+
+    pub fn passed_over_bytes_between_frames(&self) -> bool {
+        self.frames.passed_over_bytes_between_frames()
     }
 
     pub const fn frames_mut(&mut self) -> &mut F {

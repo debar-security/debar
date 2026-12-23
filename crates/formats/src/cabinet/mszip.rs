@@ -37,6 +37,7 @@ const DISTANCE_EXTRA_BITS: [u32; DISTANCE_CODES] = [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
     13,
 ];
+const MARK_BYTES: u64 = 2;
 const STORED_BLOCK: u32 = 0;
 const FIXED_BLOCK: u32 = 1;
 const DYNAMIC_BLOCK: u32 = 2;
@@ -67,6 +68,7 @@ pub struct MszipFrames<'o> {
     input: DecoderInput<'o>,
     failed: bool,
     repaired: bool,
+    passed_over_bytes: bool,
     bit_buffer: u64,
     bits_left: u32,
     bits_after_the_input: u32,
@@ -84,6 +86,17 @@ impl FolderFrames for MszipFrames<'_> {
 
     fn repaired(&self) -> bool {
         self.repaired || self.input.data_taken_past_its_end()
+    }
+
+    fn packed_bytes_read(&self) -> u64 {
+        let buffered = self.bits_left.saturating_sub(self.bits_after_the_input) / u8::BITS;
+        self.input
+            .bytes_handed_out()
+            .saturating_sub(u64::from(buffered))
+    }
+
+    fn passed_over_bytes_between_frames(&self) -> bool {
+        self.passed_over_bytes
     }
 
     fn decoded(&self, length: usize) -> Option<&[u8]> {
@@ -134,6 +147,7 @@ impl<'o> MszipFrames<'o> {
             input: DecoderInput::new(cabinet, blocks),
             failed: false,
             repaired: false,
+            passed_over_bytes: false,
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -157,11 +171,14 @@ impl<'o> MszipFrames<'o> {
     fn frame_mark(&mut self) -> Step<()> {
         self.skip(self.bits_left & 7);
         let mut after_c = false;
+        let mut searched = 0u64;
         loop {
             let byte = self.bits(8)?;
+            searched = searched.saturating_add(1);
             if byte == u32::from(b'C') {
                 after_c = true;
             } else if after_c && byte == u32::from(b'K') {
+                self.passed_over_bytes |= searched > MARK_BYTES;
                 return Ok(());
             } else {
                 after_c = false;

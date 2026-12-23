@@ -14,6 +14,7 @@ use acceptance::cabinet::{
     cabinet_listing,
 };
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_copying_from_a_loaded_offset};
+use acceptance::native_scan::native_scan;
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -1843,4 +1844,151 @@ Test.Unknown:CL_TYPE_MSCAB:*:^u\\.bin$:0:3000:*:3:*:
         names(&["damaged-structure"]),
         "{REQUIREMENT}"
     );
+}
+
+fn each_compression() -> [Compression; 3] {
+    [
+        Compression::Stored,
+        Compression::Mszip,
+        Compression::lzx(15, LzxBlocks::Verbatim),
+    ]
+}
+
+#[test]
+fn what_follows_a_cab_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str = "What Follows A CAB Is Scanned As Extra Content";
+    let (directory, compiled) = databases("cab-after-its-end", "");
+    let of = |contents: &[u8]| {
+        let files = vec![File::new("file.txt", contents)];
+        cabinet(&[Folder::of(Compression::Mszip, files)]).unwrap()
+    };
+    let first = of(&text_of_length("a file", 900));
+    let second = of(&text_holding(b"MEMBERBODY", "a file", 20));
+    let text = text_holding(b"MEMBERBODY", "no cabinet", 20);
+    for (what, contents, found) in [
+        (
+            "a cabinet",
+            [first.as_slice(), &second].concat(),
+            &[MEMBER][..],
+        ),
+        (
+            "a cabinet further on",
+            [first.as_slice(), &[0; 700], &second].concat(),
+            &[MEMBER],
+        ),
+        ("text", [first.as_slice(), &text].concat(), &[MEMBER]),
+        ("zeros", [first.as_slice(), &[0; 4_096]].concat(), &[]),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
+        assert!(limits_of(&reported[0]).is_empty(), "{REQUIREMENT}: {what}");
+    }
+}
+
+#[test]
+fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str = "A CAB Holding Data No File Was Read From Is Incomplete, Naming It";
+    const NOT_HANDED_ON: &str = "content-found-and-not-handed-on";
+    const BYTES_IN_USE: &str = "bytes-in-use";
+    const CABINET_LENGTH_AT: usize = 8;
+    let (directory, compiled) = databases("cab-data-left-out", "");
+    let file = |name: &str, length: usize| File::new(name, &text_of_length(name, length));
+    let mut cases = Vec::new();
+    for compression in each_compression() {
+        let folders = [
+            Folder::of(compression, vec![file("one", 900), file("two", 40_000)]),
+            Folder::of(compression, vec![file("three", 700)]),
+        ];
+        let listed = |listing: &[(usize, usize)]| cabinet_listing(&folders, listing).unwrap();
+        let whole = listed(&[(0, 0), (0, 1), (1, 0)]);
+        let mut shorter = whole.bytes.clone();
+        shorter[whole.layout.file_entries_at[1] + 1] -= 1;
+        let mut in_no_folder = whole.bytes.clone();
+        in_no_folder.extend(text_of_length("in no folder", 300));
+        let length = u32::try_from(in_no_folder.len()).unwrap().to_le_bytes();
+        in_no_folder[CABINET_LENGTH_AT..CABINET_LENGTH_AT + 4].copy_from_slice(&length);
+        cases.extend([
+            (compression, "every file listed", whole.bytes, None),
+            (
+                compression,
+                "the first file of a folder not listed",
+                listed(&[(0, 1), (1, 0)]).bytes,
+                Some(NOT_HANDED_ON),
+            ),
+            (
+                compression,
+                "the last file of a folder not listed",
+                listed(&[(0, 0), (1, 0)]).bytes,
+                Some(NOT_HANDED_ON),
+            ),
+            (
+                compression,
+                "a folder no file lies in",
+                listed(&[(0, 0), (0, 1)]).bytes,
+                Some(BYTES_IN_USE),
+            ),
+            (
+                compression,
+                "a file listed shorter",
+                shorter,
+                Some(NOT_HANDED_ON),
+            ),
+            (
+                compression,
+                "bytes in no folder",
+                in_no_folder,
+                Some(BYTES_IN_USE),
+            ),
+        ]);
+    }
+    let contents = text_of_length("one", 900);
+    let packed = [
+        b"passed over CK".as_slice(),
+        &mszip_frame_of(&contents)[MSZIP_MARK_BYTES..],
+    ]
+    .concat();
+    cases.push((
+        Compression::Mszip,
+        "bytes before a block's mark",
+        cabinet(&[
+            Folder::of(Compression::Mszip, vec![File::new("one", &contents)])
+                .with_packed_frames(vec![packed]),
+        ])
+        .unwrap(),
+        Some("damaged-structure"),
+    ));
+    for (compression, what, archive, named) in cases {
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        let named: Vec<&str> = named.into_iter().collect();
+        assert_eq!(native.named, named, "{REQUIREMENT}: {compression:?} {what}");
+        let expected = if named.is_empty() {
+            "clean"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(
+            native.verdict, expected,
+            "{REQUIREMENT}: {compression:?} {what}"
+        );
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            limits_of(&reported[0]).is_empty(),
+            "{REQUIREMENT}: {compression:?} {what}"
+        );
+    }
+}
+
+fn mszip_frame_of(contents: &[u8]) -> Vec<u8> {
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::Mszip,
+            vec![File::new("one", contents)],
+        )],
+        &[(0, 0)],
+    )
+    .unwrap();
+    built.bytes[built.layout.blocks_at[0][0] + DATA_HEADER_BYTES..].to_vec()
 }

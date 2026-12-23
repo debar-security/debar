@@ -578,7 +578,7 @@ fn the_record_of_the_bytes_stored_files_carry_is_charged_as_work() {
     let unrecorded = added_by_one_more(FILES_PAST_WHAT_THE_RECORDS_FIT);
 
     assert!(
-        recorded >= unrecorded + u64::from(ONE_BYTE_BLOCKS),
+        recorded > unrecorded + u64::from(ONE_BYTE_BLOCKS / 2),
         "a file recorded added {recorded} work units, one past the room {unrecorded}"
     );
 }

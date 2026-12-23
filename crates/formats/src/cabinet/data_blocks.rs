@@ -86,6 +86,23 @@ impl DataBlocks {
         })
     }
 
+    pub fn each_piece(
+        &mut self,
+        cabinet: &Object<'_>,
+        mut visit: impl FnMut(Piece) -> Result<(), InputError>,
+    ) -> Result<(), InputError> {
+        self.taken(cabinet, u64::MAX, |_, _, piece| visit(piece))
+            .map(|_every_block_was_read| ())
+    }
+
+    pub const fn declared_decoded_so_far(&self) -> u64 {
+        self.declared_decoded
+    }
+
+    pub const fn position(&self) -> u64 {
+        self.position
+    }
+
     pub fn read_into(
         &mut self,
         cabinet: &Object<'_>,

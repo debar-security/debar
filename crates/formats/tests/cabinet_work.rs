@@ -1001,7 +1001,7 @@ fn kept_parts_and_work(cabinet: Vec<u8>) -> KeptPartsAndWork {
     let mut parts = Vec::new();
     while let Some(output) = files.next(&mut context(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(bytes) = part.bytes else {
+            let PartBytes::Decoded { kept: bytes, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(bytes.length())?];
@@ -1253,7 +1253,7 @@ fn a_file_decoded_whole_before_a_later_block_of_its_lzx_folder_fails_to_read_is_
     let ended = loop {
         match files.next(&mut context(&held)) {
             Ok(Some(ModuleOutput::Part(part))) => {
-                let PartBytes::Kept(kept) = part.bytes else {
+                let PartBytes::Decoded { kept, .. } = part.bytes else {
                     return Err("a decoded file is kept".into());
                 };
                 let mut read = vec![0; usize::try_from(kept.length())?];
@@ -1401,7 +1401,7 @@ fn a_store_fault_writing_a_later_file_of_an_lzx_folder_comes_after_the_earlier_f
     let mut first_file = None;
     while let Some(output) = files.next(&mut within(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(kept) = part.bytes else {
+            let PartBytes::Decoded { kept, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(kept.length())?];
@@ -1472,7 +1472,7 @@ fn files_read_holding_history(cabinet: Vec<u8>, largest_decoder_history: u64) ->
     let mut parts = Vec::new();
     while let Some(output) = files.next(&mut within(&held))? {
         if let ModuleOutput::Part(part) = output {
-            let PartBytes::Kept(bytes) = part.bytes else {
+            let PartBytes::Decoded { kept: bytes, .. } = part.bytes else {
                 return Err("a decoded file is kept".into());
             };
             let mut read = vec![0; usize::try_from(bytes.length())?];

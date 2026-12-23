@@ -141,6 +141,17 @@ impl FolderFrames for LzxFrames<'_> {
     fn repaired(&self) -> bool {
         self.input.data_taken_past_its_end()
     }
+
+    fn packed_bytes_read(&self) -> u64 {
+        let buffered = self.bits_left.saturating_sub(self.bits_after_the_input) / u8::BITS;
+        self.input
+            .bytes_handed_out()
+            .saturating_sub(u64::from(buffered))
+    }
+
+    fn passed_over_bytes_between_frames(&self) -> bool {
+        false
+    }
 }
 
 impl<'o> LzxFrames<'o> {

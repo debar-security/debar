@@ -35,6 +35,8 @@ use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use acceptance::cabinet::{Compression, File, Folder as CabinetFolder, cabinet_listing};
+use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
@@ -59,6 +61,7 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 0:0:c771:CPIO-OLD-LE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
 0:0:71c7:CPIO-OLD-BE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
@@ -269,6 +272,28 @@ fn planted_tar_archive() -> Planted {
     }
 }
 
+fn planted_cabinet(name: &str, compression: Compression) -> Planted {
+    const SIGNATURE: usize = 8;
+    const BLOCK_HEADER: usize = 8;
+    let files: Vec<File> = texts_starting_with_each_marker()
+        .iter()
+        .map(|contents| File::new("one", contents))
+        .collect();
+    let (first, second) = files.split_at(3);
+    let folders = [first, second].map(|files| CabinetFolder::of(compression, files.to_vec()));
+    let listing = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)];
+    let built = cabinet_listing(&folders, &listing).unwrap();
+    let blocks = built.layout.blocks_at.concat();
+    let mut structure = std::iter::once(SIGNATURE..blocks[0]).collect::<Vec<_>>();
+    structure.extend(blocks.iter().map(|block| *block..block + BLOCK_HEADER));
+    Planted {
+        name: name.to_owned(),
+        file: built.bytes,
+        structure,
+        resealed: |_| {},
+    }
+}
+
 fn planted_cpio_archive(variant: Variant) -> Planted {
     let magic = match variant {
         Variant::OldBinaryLittleEndian | Variant::OldBinaryBigEndian => 2,
@@ -452,6 +477,9 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_7z_archive(),
         planted_rar14_archive(),
         planted_tar_archive(),
+        planted_cabinet("cab-stored", Compression::Stored),
+        planted_cabinet("cab-mszip", Compression::Mszip),
+        planted_cabinet("cab-lzx", Compression::lzx(15, LzxBlocks::Verbatim)),
     ];
     every.extend(Variant::ALL.map(planted_cpio_archive));
     every.extend(PackedBy::ALL.map(planted_rar_archive));

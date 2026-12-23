@@ -7,9 +7,10 @@
 
 use std::path::Path;
 
+use acceptance::native_scan::native_scan;
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -55,43 +56,6 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     let mut all = vec!["--every-match"];
     all.extend_from_slice(options);
     comparison_report_objects(image, &all, &input, directory).unwrap()
-}
-
-fn native_scan(
-    directory: &Path,
-    image: &Path,
-    contents: &[u8],
-) -> (Vec<String>, Vec<String>, Value) {
-    let input = directory.join("scanned");
-    write_file(&input, contents).unwrap();
-    let output = std::process::Command::new(&release_binaries().unwrap().debar)
-        .env_clear()
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .arg("--matching.every-match=true")
-        .arg(&input)
-        .output()
-        .unwrap();
-    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let texts = |list: &str, keys: &[&str]| -> Vec<String> {
-        native[list]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                keys.iter()
-                    .find_map(|key| entry[*key].as_str())
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect()
-    };
-    let mut found = texts("detections", &["signature", "name"]);
-    found.sort();
-    found.dedup();
-    let named = texts("findings", &["limit", "what"]);
-    (found, named, native["verdict"].clone())
 }
 
 fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
@@ -376,9 +340,9 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
         ),
         ("zeros", [archive.as_slice(), &[0; 8 * BLOCK]].concat(), &[]),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents);
-        assert_eq!(native.0, found, "{REQUIREMENT}: {what}");
-        assert_eq!(native.1, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &contents, &[]);
         assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
         assert!(
@@ -438,10 +402,10 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         ));
     }
     for (what, archive, named) in cases {
-        let (found, every, verdict) = native_scan(&directory, &compiled.image, &archive);
-        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        assert_eq!(native.found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         assert_eq!(
-            every.first().map(String::as_str),
+            native.named.first().map(String::as_str),
             named,
             "{REQUIREMENT}: {what}"
         );
@@ -450,6 +414,6 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         } else {
             "clean"
         };
-        assert_eq!(verdict, expected, "{REQUIREMENT}: {what}");
+        assert_eq!(native.verdict, expected, "{REQUIREMENT}: {what}");
     }
 }

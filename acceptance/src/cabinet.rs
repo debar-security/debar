@@ -1,3 +1,4 @@
+#[path = "cabinet/mszip_frames.rs"]
 mod mszip_frames;
 
 use std::io;
