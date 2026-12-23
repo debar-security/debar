@@ -1,0 +1,746 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "modules/disk_image_scans.rs"]
+#[allow(dead_code)]
+mod disk_image_scans;
+#[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+#[path = "../../../acceptance/tests/builders/udf_image.rs"]
+#[allow(dead_code)]
+mod udf_image;
+
+use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
+use debar_image::FoundBy;
+use disk_image_scans::{Scanned, scanned_by};
+use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
+use udf_image::{
+    DELETED, Extent, FIRST_FILE_SECTOR, Form, PartitionKind, UdfFile, UdfNode, Volume,
+    sealed_again, tagged, udf_image, udf_volume_put_on,
+};
+
+const SECTOR: usize = 2048;
+const MARK_AT: usize = 32_768;
+const MARK: &[u8] = b"\0BEA01\x01";
+const PARTITION: usize = 257;
+const ANCHOR: usize = 256;
+const SEQUENCE: usize = 128;
+const WRITERS_USE: usize = 129;
+const LOGICAL_VOLUME: usize = 130;
+const PARTITION_DESCRIPTOR: usize = 131;
+const UNALLOCATED_SPACE: usize = 132;
+const INTEGRITY: usize = 160;
+const FREE_SECTOR: usize = 200;
+const FILE_SET: usize = 0;
+const AFTER_THE_FILE_SET: usize = 1;
+const ROOT: usize = 2;
+const ENTRY_OF_ONE: usize = 4;
+const ENTRY_OF_TWO: usize = 5;
+const FREE_BLOCK: usize = 100;
+const LOCATION_AT: usize = 12;
+const LEAST_UNITS_FOR_AN_ENTRY: u64 = 3_000;
+const LEAST_UNITS_FOR_AN_EXTENT: u64 = 28;
+const NAMED: &str = "DamagedStructure";
+
+struct Disc(Vec<u8>);
+
+impl Disc {
+    fn of(nodes: &[UdfNode]) -> Self {
+        Self::in_a_partition(PartitionKind::Physical, nodes)
+    }
+
+    fn in_a_partition(partition: PartitionKind, nodes: &[UdfNode]) -> Self {
+        let mut disc = Self(udf_image(
+            Volume {
+                partition,
+                reserve_sequence: false,
+                ..Volume::default()
+            },
+            nodes,
+        ));
+        disc.leave_nothing_for_the_reference_to_read();
+        disc
+    }
+
+    fn leave_nothing_for_the_reference_to_read(&mut self) {
+        self.put(INTEGRITY, &[]);
+        self.put(INTEGRITY + 1, &[]);
+    }
+
+    fn one_and_two() -> Self {
+        Self::of(&[file("one"), file("two")])
+    }
+
+    fn with_two_only_in_a_directory_no_name_leads_to() -> Self {
+        let mut disc = Self::of(&[file("one"), UdfNode::directory("inner", vec![file("two")])]);
+        disc.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
+        disc
+    }
+
+    fn sector(&mut self, sector: usize) -> &mut [u8] {
+        &mut self.0[sector * SECTOR..(sector + 1) * SECTOR]
+    }
+
+    fn block(&mut self, block: usize) -> &mut [u8] {
+        self.sector(PARTITION + block)
+    }
+
+    fn put(&mut self, sector: usize, bytes: &[u8]) {
+        let sector = self.sector(sector);
+        sector.fill(0);
+        sector[..bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn change(&mut self, sector: usize, change: impl FnOnce(&mut [u8])) {
+        let sector = self.sector(sector);
+        change(sector);
+        sealed_again(sector);
+    }
+
+    fn copy(&mut self, from: usize, to: usize, location: usize) {
+        let copied = self.sector(from).to_vec();
+        self.put(to, &copied);
+        self.change(to, |descriptor| {
+            descriptor[LOCATION_AT..LOCATION_AT + 4].copy_from_slice(&low_32(location));
+        });
+    }
+
+    fn name_of(&self, entry: usize) -> usize {
+        (PARTITION * SECTOR..self.0.len() - 38)
+            .step_by(4)
+            .find(|at| {
+                self.0[*at..at + 2] == [1, 1]
+                    && self.0[at + 24..at + 28] == low_32(entry)
+                    && self.0[at + 18] & 8 == 0
+            })
+            .unwrap()
+    }
+
+    fn name_leads(&mut self, entry: usize, to: usize, length: usize) {
+        let at = self.name_of(entry);
+        self.0[at + 20..at + 24].copy_from_slice(&low_32(length));
+        self.0[at + 24..at + 28].copy_from_slice(&low_32(to));
+        sealed_again(&mut self.0[at..]);
+    }
+
+    fn put_a_second_file_set(&mut self, block: usize, root: usize) {
+        self.copy(PARTITION + FILE_SET, PARTITION + block, block);
+        self.change(PARTITION + block, |set| {
+            set[404..408].copy_from_slice(&low_32(root));
+        });
+    }
+
+    fn sequence_goes_on(&mut self, from: usize, sectors: usize, to: usize) {
+        let body = [
+            low_32(9).to_vec(),
+            low_32(sectors * SECTOR).to_vec(),
+            low_32(to).to_vec(),
+            vec![0; 484],
+        ]
+        .concat();
+        self.put(from, &tagged(3, &body, from));
+    }
+
+    fn scanned(&self) -> Scanned {
+        scanned_by(&UDF_IMAGES, &self.0)
+    }
+}
+
+fn low_32(value: usize) -> [u8; 4] {
+    u32::try_from(value).unwrap().to_le_bytes()
+}
+
+fn long(length: usize, block: usize) -> Vec<u8> {
+    [&low_32(length)[..], &low_32(block), &[0; 8]].concat()
+}
+
+fn text(name: &str) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("line {line} of {name}\n").into_bytes())
+        .take(300)
+        .collect()
+}
+
+fn file(name: &str) -> UdfNode {
+    UdfNode::file(name, &text(name))
+}
+
+#[track_caller]
+fn holds_once(found: &Scanned, names: &[&str]) {
+    let mut handed_on: Vec<_> = found
+        .handed_on
+        .iter()
+        .map(|part| part.contents.clone())
+        .collect();
+    let mut expected: Vec<_> = names.iter().map(|name| text(name)).collect();
+    handed_on.sort();
+    expected.sort();
+    assert!(
+        handed_on == expected,
+        "expected {names:?}, found {:?}",
+        handed_on
+            .iter()
+            .map(|part| String::from_utf8_lossy(&part[..part.len().min(20)]).into_owned())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[track_caller]
+fn is_wholly_scanned(disc: &Disc, names: &[&str]) {
+    let found = disc.scanned();
+    holds_once(&found, names);
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[track_caller]
+fn is_named_as_damaged(disc: &Disc, names: &[&str]) {
+    let found = disc.scanned();
+    holds_once(&found, names);
+    assert!(found.left().iter().any(|left| left == NAMED), "{names:?}");
+}
+
+const DAMAGE_TO_AN_ENTRY: [fn(&mut [u8]); 3] = [
+    |entry| entry.fill(0),
+    |entry| entry[..6].fill(0xee),
+    |entry| entry.fill(0x41),
+];
+
+#[test]
+fn a_damaged_entry_is_named_whichever_of_its_names_is_read_first() {
+    for names in [[ENTRY_OF_ONE, ENTRY_OF_TWO], [ENTRY_OF_TWO, ENTRY_OF_ONE]] {
+        for damage in DAMAGE_TO_AN_ENTRY {
+            let deleted = |name: &str| {
+                UdfNode::File(UdfFile {
+                    characteristics: if names[0] == ENTRY_OF_ONE { 0 } else { DELETED },
+                    ..UdfFile::new(name, &text(name))
+                })
+            };
+            let live = |name: &str| {
+                UdfNode::File(UdfFile {
+                    characteristics: if names[0] == ENTRY_OF_ONE { DELETED } else { 0 },
+                    ..UdfFile::new(name, &text(name))
+                })
+            };
+            let mut disc = Disc::of(&[deleted("one"), live("two"), file("three")]);
+            disc.name_leads(ENTRY_OF_ONE, ENTRY_OF_TWO, SECTOR);
+            is_wholly_scanned(&disc, &["two", "three"]);
+
+            damage(disc.block(ENTRY_OF_TWO));
+
+            is_named_as_damaged(&disc, &["three"]);
+        }
+    }
+}
+
+#[test]
+fn a_damaged_entry_in_the_second_block_of_another_names_extent_is_named() {
+    for damage in DAMAGE_TO_AN_ENTRY {
+        for wide in [ENTRY_OF_ONE, ENTRY_OF_TWO] {
+            let mut disc = Disc::one_and_two();
+            disc.name_leads(wide, wide, 2 * SECTOR);
+            is_wholly_scanned(&disc, &["one", "two"]);
+
+            damage(disc.block(ENTRY_OF_TWO));
+
+            is_named_as_damaged(&disc, &["one"]);
+        }
+    }
+}
+
+#[test]
+fn an_entry_only_a_later_block_of_a_names_extent_holds_is_read() {
+    let mut disc = Disc::one_and_two();
+    disc.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
+    is_wholly_scanned(&disc, &["one"]);
+
+    disc.name_leads(ENTRY_OF_ONE, ENTRY_OF_ONE, 2 * SECTOR);
+
+    is_wholly_scanned(&disc, &["one", "two"]);
+}
+
+#[test]
+fn another_files_entry_in_the_place_of_a_files_own_is_named() {
+    for (partition, first_block) in [
+        (PartitionKind::Physical, PARTITION),
+        (PartitionKind::Spared, PARTITION + 96),
+        (PartitionKind::Metadata, PARTITION + 40),
+    ] {
+        let mut disc = Disc::in_a_partition(partition, &[file("one"), file("two")]);
+        is_wholly_scanned(&disc, &["one", "two"]);
+
+        let entry = disc.sector(first_block + ENTRY_OF_ONE).to_vec();
+        disc.put(first_block + ENTRY_OF_TWO, &entry);
+
+        is_named_as_damaged(&disc, &["one"]);
+    }
+}
+
+#[test]
+fn an_indirect_entry_leads_to_the_entry_it_names() {
+    let mut disc = Disc::one_and_two();
+    disc.name_leads(ENTRY_OF_TWO, FREE_BLOCK, SECTOR);
+    let body = [vec![0; 20], long(SECTOR, ENTRY_OF_TWO)].concat();
+    disc.put(PARTITION + FREE_BLOCK, &tagged(259, &body, FREE_BLOCK));
+
+    is_wholly_scanned(&disc, &["one", "two"]);
+
+    disc.block(ENTRY_OF_TWO).fill(0);
+    is_named_as_damaged(&disc, &["one"]);
+}
+
+#[test]
+fn a_file_only_another_files_attributes_or_the_systems_streams_name_is_read() {
+    let mut attributes = Disc::one_and_two();
+    attributes.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
+    attributes.change(PARTITION + ENTRY_OF_ONE, |entry| {
+        entry[112..128].copy_from_slice(&long(SECTOR, ENTRY_OF_TWO));
+    });
+    is_wholly_scanned(&attributes, &["one", "two"]);
+
+    let mut streams = Disc::with_two_only_in_a_directory_no_name_leads_to();
+    is_wholly_scanned(&streams, &["one"]);
+    streams.change(PARTITION + FILE_SET, |set| {
+        set[464..480].copy_from_slice(&long(SECTOR, ENTRY_OF_TWO));
+    });
+    is_wholly_scanned(&streams, &["one", "two"]);
+}
+
+#[test]
+fn a_further_file_set_is_read_or_named() {
+    let mut disc = Disc::with_two_only_in_a_directory_no_name_leads_to();
+    disc.put_a_second_file_set(AFTER_THE_FILE_SET, ENTRY_OF_TWO);
+    is_wholly_scanned(&disc, &["one", "two"]);
+
+    let mut disc = Disc::with_two_only_in_a_directory_no_name_leads_to();
+    disc.put_a_second_file_set(FREE_BLOCK, ENTRY_OF_TWO);
+    disc.change(PARTITION + FILE_SET, |set| {
+        set[448..464].copy_from_slice(&long(SECTOR, FREE_BLOCK));
+    });
+    is_wholly_scanned(&disc, &["one", "two"]);
+    for damage in DAMAGE_TO_AN_ENTRY {
+        let mut damaged = Disc(disc.0.clone());
+        damage(damaged.block(FREE_BLOCK));
+        is_named_as_damaged(&damaged, &["one"]);
+    }
+    let beyond_the_image = disc.0.len() / SECTOR;
+    disc.change(PARTITION + FILE_SET, |set| {
+        set[448..464].copy_from_slice(&long(SECTOR, beyond_the_image));
+    });
+    is_named_as_damaged(&disc, &["one"]);
+}
+
+#[test]
+fn names_after_a_damaged_one_are_still_read() {
+    let mut disc = Disc::of(&[file("one"), file("two"), file("three")]);
+    let at = disc.name_of(ENTRY_OF_TWO);
+    disc.0[at..at + 38].fill(0xff);
+
+    is_named_as_damaged(&disc, &["one", "three"]);
+}
+
+#[test]
+fn a_chain_of_extent_lists_that_leads_back_to_itself_is_named() {
+    let contents: Vec<u8> = (0..4_096usize)
+        .map(|at| b'a' + u8::try_from(at % 23).unwrap())
+        .collect();
+    let chained = UdfNode::File(UdfFile {
+        extents: vec![
+            Extent::Recorded(SECTOR),
+            Extent::GoesOnInAnotherBlock,
+            Extent::Recorded(SECTOR),
+        ],
+        form: Form::Short,
+        ..UdfFile::new("chained", &contents)
+    });
+    let mut disc = Disc::of(&[chained]);
+    assert_eq!(disc.scanned().left(), Vec::<String>::new());
+
+    disc.change(PARTITION + ENTRY_OF_TWO, |list| {
+        list[24..28].copy_from_slice(&low_32(SECTOR | 0xc000_0000));
+        list[28..32].copy_from_slice(&low_32(ENTRY_OF_TWO));
+    });
+
+    let found = disc.scanned();
+    assert_eq!(found.handed_on[0].contents, contents[..SECTOR]);
+    assert_eq!(found.left(), [NAMED]);
+}
+
+#[test]
+fn a_sequence_is_read_on_where_a_pointer_in_it_leads() {
+    let mut within_its_own_extent = Disc::one_and_two();
+    within_its_own_extent.sequence_goes_on(WRITERS_USE, 4, LOGICAL_VOLUME);
+    is_wholly_scanned(&within_its_own_extent, &["one", "two"]);
+
+    let mut elsewhere = Disc::one_and_two();
+    for nth in 0..4 {
+        let descriptor = elsewhere.sector(LOGICAL_VOLUME + nth).to_vec();
+        elsewhere.put(FREE_SECTOR + nth, &descriptor);
+        elsewhere.put(LOGICAL_VOLUME + nth, &[]);
+    }
+    elsewhere.sequence_goes_on(WRITERS_USE, 4, FREE_SECTOR);
+    is_wholly_scanned(&elsewhere, &["one", "two"]);
+
+    let mut back_to_itself = Disc::one_and_two();
+    back_to_itself.sequence_goes_on(SEQUENCE, 6, SEQUENCE);
+    is_named_as_damaged(&back_to_itself, &[]);
+}
+
+#[test]
+fn the_reserve_sequence_is_read_where_the_main_one_is_lost() {
+    let mut disc = Disc(udf_image(Volume::default(), &[file("one"), file("two")]));
+    disc.leave_nothing_for_the_reference_to_read();
+    for sector in SEQUENCE..SEQUENCE + 6 {
+        disc.put(sector, &[]);
+    }
+
+    is_named_as_damaged(&disc, &["one", "two"]);
+}
+
+#[test]
+fn a_volume_that_states_no_reserve_sequence_is_not_named_as_damaged() {
+    let mut disc = Disc::one_and_two();
+    disc.change(ANCHOR, |anchor| anchor[24..32].fill(0));
+    is_wholly_scanned(&disc, &["one", "two"]);
+
+    disc.change(ANCHOR, |anchor| anchor[16..24].fill(0));
+    is_named_as_damaged(&disc, &[]);
+}
+
+#[test]
+fn the_descriptor_written_last_is_the_one_that_holds() {
+    for (descriptor, spoilt) in [(PARTITION_DESCRIPTOR, 188..192), (LOGICAL_VOLUME, 252..256)] {
+        for the_newer_comes_first in [true, false] {
+            let mut disc = Disc::one_and_two();
+            disc.copy(descriptor, UNALLOCATED_SPACE, UNALLOCATED_SPACE);
+            let (newer, older) = if the_newer_comes_first {
+                (descriptor, UNALLOCATED_SPACE)
+            } else {
+                (UNALLOCATED_SPACE, descriptor)
+            };
+            disc.change(newer, |stored| stored[16..20].copy_from_slice(&low_32(9)));
+            disc.change(older, |stored| {
+                stored[16..20].copy_from_slice(&low_32(8));
+                stored[spoilt.clone()].copy_from_slice(&low_32(ROOT));
+            });
+
+            is_wholly_scanned(&disc, &["one", "two"]);
+        }
+    }
+}
+
+#[test]
+fn every_volume_a_sequence_describes_is_read() {
+    let mut disc = Disc::with_two_only_in_a_directory_no_name_leads_to();
+    disc.put_a_second_file_set(FREE_BLOCK, ENTRY_OF_TWO);
+    disc.copy(LOGICAL_VOLUME, UNALLOCATED_SPACE, UNALLOCATED_SPACE);
+    disc.change(UNALLOCATED_SPACE, |volume| {
+        volume[84..92].copy_from_slice(b"\x08ANOTHER");
+        volume[252..256].copy_from_slice(&low_32(FREE_BLOCK));
+    });
+
+    is_wholly_scanned(&disc, &["one", "two"]);
+}
+
+#[test]
+fn an_anchor_at_the_end_of_an_image_is_enough() {
+    for from_the_end in [0, 256] {
+        let mut disc = Disc::one_and_two();
+        disc.0.resize((FREE_SECTOR + 256 + 1) * SECTOR, 0);
+        let last = disc.0.len() / SECTOR - 1;
+        let place = last - from_the_end;
+        disc.copy(ANCHOR, place, place);
+        disc.put(ANCHOR, &[]);
+
+        is_wholly_scanned(&disc, &["one", "two"]);
+    }
+}
+
+#[test]
+fn a_damaged_anchor_is_followed_and_named() {
+    let mut disc = Disc::one_and_two();
+    disc.sector(ANCHOR)[100] ^= 1;
+
+    is_named_as_damaged(&disc, &["one", "two"]);
+}
+
+#[test]
+fn an_anchor_that_states_another_place_is_not_one() {
+    let mut disc = Disc::one_and_two();
+    disc.change(ANCHOR, |anchor| anchor[LOCATION_AT] ^= 1);
+
+    is_named_as_damaged(&disc, &["one", "two"]);
+}
+
+#[test]
+fn the_second_copy_of_a_partitions_table_is_read_where_the_first_is_lost() {
+    let nodes = [file("one"), file("two")];
+    let mut mirrored = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
+    mirrored.put(PARTITION, &[]);
+    is_named_as_damaged(&mirrored, &["one", "two"]);
+    mirrored.put(PARTITION + 1, &[]);
+    is_named_as_damaged(&mirrored, &[]);
+
+    let table = PARTITION + 128;
+    let mut spared = Disc::in_a_partition(PartitionKind::Spared, &nodes);
+    spared.copy(table, FREE_SECTOR, FREE_SECTOR);
+    spared.put(table, &[]);
+    spared.change(LOGICAL_VOLUME, |stored| {
+        stored[440 + 42] = 2;
+        stored[440 + 52..440 + 56].copy_from_slice(&low_32(FREE_SECTOR));
+    });
+    is_named_as_damaged(&spared, &["one", "two"]);
+}
+
+struct Rewritten {
+    disc: Disc,
+    entry_of_the_earlier_table: usize,
+}
+
+fn rewritten_once(partition: PartitionKind) -> Rewritten {
+    let embedded = |name: &str| {
+        UdfNode::File(UdfFile {
+            form: Form::Embedded,
+            ..UdfFile::new(name, &text(name))
+        })
+    };
+    let mut disc = Disc::in_a_partition(partition, &[embedded("one"), embedded("two")]);
+    let first_new = disc.0.len() / SECTOR;
+    let earlier = first_new - 1;
+    let (new_entry, new_table, table_entry) = (first_new, first_new + 1, first_new + 2);
+    disc.0.resize((table_entry + 1) * SECTOR, 0);
+
+    let entry = disc.sector(PARTITION + 59 - ENTRY_OF_ONE).to_vec();
+    disc.put(new_entry, &entry);
+    disc.change(new_entry, |entry| {
+        let at = 176;
+        entry[at..at + 300].copy_from_slice(&text("three"));
+    });
+    let mut table = disc.sector(earlier - 1).to_vec();
+    let length = usize::try_from(u32::from_le_bytes(
+        disc.sector(earlier)[176..180].try_into().unwrap(),
+    ))
+    .unwrap();
+    let (entries_at, before_at) = if partition == PartitionKind::Virtual {
+        (152, 132)
+    } else {
+        (0, length - 4)
+    };
+    let place = entries_at + 4 * ENTRY_OF_ONE;
+    table[place..place + 4].copy_from_slice(&low_32(new_entry - PARTITION));
+    table[before_at..before_at + 4].copy_from_slice(&low_32(earlier - PARTITION));
+    disc.put(new_table, &table);
+    disc.copy(earlier, table_entry, table_entry - PARTITION);
+    disc.change(table_entry, |entry| {
+        entry[180..184].copy_from_slice(&low_32(new_table - PARTITION));
+    });
+    Rewritten {
+        disc,
+        entry_of_the_earlier_table: earlier,
+    }
+}
+
+#[test]
+fn what_an_earlier_virtual_table_leads_to_is_read_or_named() {
+    for partition in [
+        PartitionKind::Virtual,
+        PartitionKind::VirtualByTheFirstRevision,
+    ] {
+        let Rewritten {
+            mut disc,
+            entry_of_the_earlier_table,
+        } = rewritten_once(partition);
+        is_wholly_scanned(&disc, &["one", "two", "three"]);
+
+        for blank_sectors_after in [1, 2, 150, 151, 152] {
+            let mut longer = Disc(disc.0.clone());
+            longer
+                .0
+                .resize(disc.0.len() + blank_sectors_after * SECTOR, 0);
+            is_wholly_scanned(&longer, &["one", "two", "three"]);
+        }
+
+        for damage in DAMAGE_TO_AN_ENTRY {
+            damage(disc.sector(entry_of_the_earlier_table));
+            is_named_as_damaged(&disc, &["two", "three"]);
+        }
+    }
+}
+
+#[test]
+fn an_image_that_holds_several_marks_is_read_for_the_first_place_of_one_alone() {
+    let whole = Disc::one_and_two();
+    for marks in [
+        &[100][..],
+        &[0],
+        &[20_000],
+        &[30_720],
+        &[100, 20_000, 30_720],
+    ] {
+        let mut disc = Disc(whole.0.clone());
+        for at in marks {
+            disc.0[*at..at + MARK.len()].copy_from_slice(MARK);
+        }
+
+        let found = disc.scanned();
+
+        holds_once(&found, &["one", "two"]);
+        assert_eq!(found.left(), Vec::<String>::new(), "{marks:?}");
+    }
+}
+
+#[test]
+fn an_image_cut_anywhere_before_its_files_is_named() {
+    for sector_bytes in [512, 2048, 4096, 8192, 16_384, 32_768] {
+        let volume = Volume {
+            sector_bytes,
+            reserve_sequence: false,
+            ..Volume::default()
+        };
+        let disc = udf_image(volume, &[file("one"), file("two")]);
+        let sequence_ends_at = (SEQUENCE + 6) * sector_bytes;
+        for kept in [
+            MARK_AT + 7,
+            MARK_AT + 100,
+            MARK_AT + 2_048,
+            MARK_AT + 2_052,
+            MARK_AT + 3_000,
+            MARK_AT + 4_200,
+            MARK_AT + sector_bytes + 3,
+            MARK_AT + 2 * sector_bytes + 3,
+            sequence_ends_at,
+            ANCHOR * sector_bytes,
+        ]
+        .into_iter()
+        .filter(|kept| (MARK_AT + 7..=ANCHOR * sector_bytes).contains(kept))
+        {
+            let found = scanned_by(&UDF_IMAGES, &disc[..kept]);
+            assert_eq!(found.handed_on.len(), 0);
+            assert!(
+                found.left().iter().any(|left| left == NAMED),
+                "{sector_bytes} {kept}"
+            );
+        }
+    }
+}
+
+fn iso_9660_and_udf() -> Disc {
+    let iso = iso_9660_image(&Contents {
+        primary: vec![Node::file_with(
+            "ONE",
+            &[],
+            Fields {
+                placed: Some((u32::try_from(FIRST_FILE_SECTOR).unwrap(), 300)),
+                ..Fields::default()
+            },
+        )],
+        sectors_after_the_descriptors: 4,
+        ..Contents::default()
+    });
+    Disc(udf_volume_put_on(
+        &iso,
+        Volume::default(),
+        18 * SECTOR,
+        &[file("one"), file("two")],
+    ))
+}
+
+#[test]
+fn a_udf_volume_is_read_whatever_became_of_the_iso_9660_one_beside_it() {
+    let scanned = |disc: &Disc| scanned_by(&ISO_9660_IMAGES, &disc.0);
+    let whole = iso_9660_and_udf();
+    let found = scanned(&whole);
+    holds_once(&found, &["one", "two"]);
+    assert_eq!(found.found_by(FoundBy::TheReference), [text("one")]);
+    assert_eq!(found.left(), Vec::<String>::new());
+
+    let mut with_no_root = Disc(whole.0.clone());
+    with_no_root.sector(16)[156..190].fill(0);
+    let mut emptied = Disc(whole.0.clone());
+    emptied.sector(16)[7..].fill(0);
+    let mut without_its_version = Disc(emptied.0.clone());
+    without_its_version.sector(16)[6] = 0;
+    for disc in [with_no_root, emptied, without_its_version] {
+        let found = scanned(&disc);
+        holds_once(&found, &["one", "two"]);
+        assert!(found.left().iter().any(|left| left == NAMED));
+    }
+
+    let mut a_sector_further = Disc(whole.0.clone());
+    for sector in [20, 19, 18] {
+        let mark = a_sector_further.sector(sector).to_vec();
+        a_sector_further.put(sector + 1, &mark);
+    }
+    a_sector_further.put(18, &[]);
+    let found = scanned(&a_sector_further);
+    holds_once(&found, &["one", "two"]);
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_volume_that_follows_another_is_read_in_the_order_of_the_reference() {
+    let volume = |name| {
+        Disc(udf_image(
+            Volume {
+                reserve_sequence: false,
+                ..Volume::default()
+            },
+            &[file(name)],
+        ))
+    };
+    let mut both = volume("one");
+    let second_starts_at = both.0.len() / SECTOR;
+    both.0
+        .extend_from_slice(&volume("two").0[SEQUENCE * SECTOR..]);
+    let moved = |sector: usize| second_starts_at + sector - SEQUENCE;
+    both.change(moved(PARTITION_DESCRIPTOR), |stored| {
+        stored[188..192].copy_from_slice(&low_32(moved(PARTITION)));
+    });
+
+    let found = both.scanned();
+
+    assert_eq!(
+        found.found_by(FoundBy::TheReference),
+        [text("one"), text("two")]
+    );
+}
+
+fn work_spent_on(nodes: &[UdfNode]) -> u64 {
+    Disc::of(nodes).scanned().report.work_spent
+}
+
+#[test]
+fn every_block_and_every_extent_is_charged_for() {
+    let empty_files = |files: usize| {
+        let nodes: Vec<_> = (0..files)
+            .map(|nth| UdfNode::file(&format!("file {nth}"), &[]))
+            .collect();
+        work_spent_on(&nodes)
+    };
+    let for_an_entry = (empty_files(40) - empty_files(10)) / 30;
+    assert!(for_an_entry >= LEAST_UNITS_FOR_AN_ENTRY, "{for_an_entry}");
+
+    let extents_beyond_the_image = |extents: usize| {
+        let mut disc = Disc::of(&[UdfNode::File(UdfFile {
+            extents: vec![Extent::Recorded(4); extents],
+            ..UdfFile::new("scattered", &vec![b'a'; 4 * extents])
+        })]);
+        disc.change(PARTITION + ENTRY_OF_ONE, |entry| {
+            for nth in 0..extents {
+                let at = 180 + 8 * nth;
+                entry[at..at + 4].copy_from_slice(&low_32(1 << 24));
+            }
+        });
+        disc.0.truncate((PARTITION + 136) * SECTOR);
+        disc.scanned().report.work_spent
+    };
+    let for_an_extent = (extents_beyond_the_image(100) - extents_beyond_the_image(20)) / 80;
+    assert!(
+        for_an_extent >= LEAST_UNITS_FOR_AN_EXTENT,
+        "{for_an_extent}"
+    );
+}

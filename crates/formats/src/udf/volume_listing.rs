@@ -38,11 +38,10 @@ pub struct UdfListing {
     room_for_volumes_read: GrowingRoom,
     volume_read: Option<VolumeBeingRead>,
     files: FilesListed,
-    directories_listed: FilesListed,
     found: VecDeque<Extents>,
     memory: BoundedMemory,
     left: LeftUnread,
-    has_no_anchor: bool,
+    anchor: AnchorStanding,
 }
 
 #[derive(Clone, Copy)]
@@ -53,10 +52,12 @@ struct VolumeToRead {
 
 struct VolumeBeingRead {
     partitions: Partitions,
-    blocks_read: StretchesRead,
+    file_sets_read: StretchesRead,
+    entries_read: StretchesRead,
     file_sets: ChargedList<EntryToRead>,
     entries: ChargedList<EntryToRead>,
     directory: Option<DirectoryListing>,
+    directories_listed: FilesListed,
     earlier: Option<VolumeToRead>,
 }
 
@@ -82,6 +83,7 @@ impl UdfListing {
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
         let found = SequencesFound::of(&volume, session_starts_at_sector, memory, object)?;
+        let names_no_sequence = found.sequences.as_slice().is_empty();
         Ok(Self {
             volume,
             sequences_left: found.sequences,
@@ -91,15 +93,14 @@ impl UdfListing {
             room_for_volumes_read: memory.growing_room(),
             volume_read: None,
             files,
-            directories_listed: FilesListed::within(memory),
             found: VecDeque::new(),
             memory: memory.clone(),
             left: LeftUnread {
-                something_was_damaged: found.standing != AnchorStanding::Sound,
+                something_was_damaged: found.standing != AnchorStanding::Sound || names_no_sequence,
                 something_is_not_built: false,
                 for_want_of_room: !found.had_room,
             },
-            has_no_anchor: found.standing == AnchorStanding::None,
+            anchor: found.standing,
         })
     }
 
@@ -188,10 +189,12 @@ impl UdfListing {
         self.volumes_read.insert(mapped.told_apart);
         let mut read = VolumeBeingRead {
             partitions: mapped.partitions,
-            blocks_read: StretchesRead::within(&self.memory),
+            file_sets_read: StretchesRead::within(&self.memory),
+            entries_read: StretchesRead::within(&self.memory),
             file_sets: ChargedList::within(&self.memory),
             entries: ChargedList::within(&self.memory),
             directory: None,
+            directories_listed: FilesListed::within(&self.memory),
             earlier: mapped.table_before.map(|table| VolumeToRead {
                 described: next.described,
                 table: TableWanted::At(table),
@@ -254,18 +257,9 @@ impl UdfListing {
     fn block_of(
         &mut self,
         wanted: EntryToRead,
-        read: &mut VolumeBeingRead,
+        read: &VolumeBeingRead,
         object: &Object<'_>,
     ) -> Result<Option<Vec<u8>>, InputError> {
-        let key = wanted.at.place.key();
-        match read.blocks_read.next_in(key, key.saturating_add(1)) {
-            NextToRead::Stretch { .. } => {}
-            NextToRead::Nothing => return Ok(None),
-            NextToRead::NoRoomToNoteIt => {
-                self.left.for_want_of_room = true;
-                return Ok(None);
-            }
-        }
         let length = usize::try_from(read.partitions.block_bytes()).unwrap_or(0);
         object
             .work()
@@ -312,12 +306,28 @@ impl UdfListing {
         Ok(())
     }
 
+    fn note_the_one_that_stands_there(
+        &mut self,
+        wanted: EntryToRead,
+        tag: Tag,
+        already_read: &mut StretchesRead,
+    ) {
+        let key = wanted.at.place.key();
+        self.left.for_want_of_room |=
+            already_read.next_in(key, key.saturating_add(1)) == NextToRead::NoRoomToNoteIt;
+        self.left.something_was_damaged |= !tag.is_sound() || tag.location != wanted.at.place.block;
+    }
+
     fn read_a_file_set(
         &mut self,
         wanted: EntryToRead,
         read: &mut VolumeBeingRead,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
+        let block_bytes = read.partitions.block_bytes();
+        let Some(wanted) = wanted.past_those_read(&read.file_sets_read, block_bytes) else {
+            return Ok(());
+        };
         let Some(stored) = self.block_of(wanted, read, object)? else {
             return Ok(());
         };
@@ -325,8 +335,7 @@ impl UdfListing {
         if tag.identifier != FILE_SET {
             return self.note_what_stands_instead(wanted, &stored, read, object);
         }
-        self.left.something_was_damaged |=
-            !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+        self.note_the_one_that_stands_there(wanted, tag, &mut read.file_sets_read);
         self.add(
             read,
             AllocationDescriptor::long_at(&stored, ROOT_AT),
@@ -340,9 +349,9 @@ impl UdfListing {
         for next in [
             (more.length > 0).then_some(EntryToRead {
                 at: more,
-                missing: Missing::TheEnd,
+                missing: Missing::Damage,
             }),
-            wanted.after_a_block(read.partitions.block_bytes()),
+            wanted.after_blocks(1, block_bytes),
         ]
         .into_iter()
         .flatten()
@@ -358,17 +367,19 @@ impl UdfListing {
         read: &mut VolumeBeingRead,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
+        let block_bytes = read.partitions.block_bytes();
+        let Some(wanted) = wanted.past_those_read(&read.entries_read, block_bytes) else {
+            return Ok(());
+        };
         let Some(stored) = self.block_of(wanted, read, object)? else {
             return Ok(());
         };
         let tag = Tag::of(&stored);
         if let Some(entry) = FileEntry::of(tag.identifier, &stored) {
-            self.left.something_was_damaged |=
-                !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+            self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
         } else if tag.is(INDIRECT_ENTRY) {
-            self.left.something_was_damaged |=
-                !tag.is_sound() || read.partitions.led_to_the_wrong_block(wanted.at.place, tag);
+            self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.add(
                 read,
                 AllocationDescriptor::long_at(&stored, NEXT_ENTRY_AT),
@@ -377,7 +388,7 @@ impl UdfListing {
         } else {
             return self.note_what_stands_instead(wanted, &stored, read, object);
         }
-        if let Some(next) = wanted.after_a_block(read.partitions.block_bytes()) {
+        if let Some(next) = wanted.after_blocks(1, block_bytes) {
             self.left.for_want_of_room |= !read.entries.pushed(next);
         }
         Ok(())
@@ -414,7 +425,7 @@ impl UdfListing {
             volume: &self.volume,
         };
         let listed_among = if entry.is_a_directory() {
-            &mut self.directories_listed
+            &mut read.directories_listed
         } else {
             &mut self.files
         };
@@ -437,20 +448,32 @@ impl UdfListing {
         &self.volume
     }
 
-    pub const fn leads_nowhere(&self) -> bool {
-        self.has_no_anchor
+    pub const fn anchor(&self) -> AnchorStanding {
+        self.anchor
     }
 }
 
 impl EntryToRead {
-    fn after_a_block(self, block_bytes: u64) -> Option<Self> {
-        let block_bytes = u32::try_from(block_bytes).ok()?;
-        let length = self.at.length.checked_sub(block_bytes)?;
+    fn past_those_read(self, already_read: &StretchesRead, block_bytes: u64) -> Option<Self> {
+        let key = self.at.place.key();
+        let Some(end) = already_read.end_of_the_one_holding(key) else {
+            return Some(self);
+        };
+        self.after_blocks(end.saturating_sub(key), block_bytes)
+    }
+
+    fn after_blocks(self, blocks: u64, block_bytes: u64) -> Option<Self> {
+        let passed = u32::try_from(blocks.checked_mul(block_bytes)?).ok()?;
+        let length = self.at.length.checked_sub(passed)?;
         (length > 0).then_some(Self {
             at: AllocationDescriptor {
                 length,
                 place: Place {
-                    block: self.at.place.block.checked_add(1)?,
+                    block: self
+                        .at
+                        .place
+                        .block
+                        .checked_add(u32::try_from(blocks).ok()?)?,
                     ..self.at.place
                 },
                 ..self.at

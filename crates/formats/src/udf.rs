@@ -6,8 +6,9 @@ mod file_entries;
 mod files_of_an_image;
 mod partition_maps;
 mod partitions;
+pub mod recognition;
 mod reference_reading;
-mod volume_descriptors;
+pub mod volume_descriptors;
 pub mod volume_listing;
 
 use debar_image::ObjectKind;
@@ -25,6 +26,8 @@ use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::udf::extents::RunsOfExtents;
 use crate::udf::files_of_an_image::FilesOfAUdfImage;
+use crate::udf::recognition::{FIRST_MARK_AT, MarksOfTheStandard};
+use crate::udf::volume_descriptors::AnchorStanding;
 use crate::udf::volume_listing::UdfListing;
 
 pub struct UdfImages;
@@ -32,11 +35,6 @@ pub struct UdfImages;
 pub static UDF_IMAGES: UdfImages = UdfImages;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Udf];
-const FIRST_MARK_AT: u64 = 32_768;
-const RECOGNITION_BYTES: u64 = 2048;
-const STRUCTURES_AFTER_THE_FIRST_MARK: u64 = 8;
-const STANDARD_IDENTIFIER: std::ops::Range<usize> = 1..6;
-const NAMES_OF_THE_STANDARD: [&[u8]; 2] = [b"NSR02", b"NSR03"];
 
 impl FormatModule for UdfImages {
     fn kinds(&self) -> &[ObjectKind] {
@@ -71,7 +69,7 @@ impl StatesBytesInUse for UdfImages {
         let Some(mut listing) = listing_of(object, FilesListed::within(memory), memory)? else {
             return Ok(BytesInUse::Stated);
         };
-        if listing.leads_nowhere() {
+        if listing.anchor() == AnchorStanding::None {
             each(everything_in(object));
             return Ok(BytesInUse::Stated);
         }
@@ -94,9 +92,7 @@ impl StatesBytesInUse for UdfImages {
 }
 
 fn is_the_first_mark_of_an_image(object: &Object<'_>) -> bool {
-    object
-        .recognised_at()
-        .is_none_or(|mark_at| mark_at == FIRST_MARK_AT)
+    object.recognised_at() == Some(FIRST_MARK_AT)
 }
 
 fn listing_of(
@@ -114,21 +110,7 @@ fn listing_of(
         object_length: object.length(),
     };
     let listing = UdfListing::of(volume, SYSTEM_AREA_SECTORS, files, memory, object)?;
-    Ok((!listing.leads_nowhere() || names_the_standard(object)?).then_some(listing))
-}
-
-fn names_the_standard(object: &Object<'_>) -> Result<bool, InputError> {
-    for nth in 1..=STRUCTURES_AFTER_THE_FIRST_MARK {
-        let at = FIRST_MARK_AT.saturating_add(nth.saturating_mul(RECOGNITION_BYTES));
-        let mut structure = [0u8; 7];
-        if at.saturating_add(RECOGNITION_BYTES) > object.length() {
-            return Ok(false);
-        }
-        object.read_at(at, &mut structure)?;
-        let name = structure.get(STANDARD_IDENTIFIER).unwrap_or_default();
-        if NAMES_OF_THE_STANDARD.contains(&name) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let is_an_image = listing.anchor() != AnchorStanding::None
+        || MarksOfTheStandard::in_the_first_structures_of(object)? != MarksOfTheStandard::Lack;
+    Ok(is_an_image.then_some(listing))
 }

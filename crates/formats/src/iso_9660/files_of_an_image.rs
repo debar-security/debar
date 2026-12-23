@@ -1,5 +1,4 @@
 use debar_image::FoundBy;
-use debar_platform::input::InputError;
 
 use crate::accounts::ReadFrom;
 use crate::byte_store::{StoreError, released_unfinished};
@@ -8,13 +7,13 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::directory_records::StoredExtent;
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::names::NamesStoredAs;
-use crate::iso_9660::placement::{Placement, placement_of};
 use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
 };
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::{FileFound, LeftUnread, VolumeListing};
 use crate::iso_9660::zisofs::{Packed, PackedAs, Unpacked, packed_as};
+use crate::iso_9660::{FoundAtTheMark, listing_in};
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -24,7 +23,6 @@ use crate::strided_bytes::{RunsInOrder, ScatteredBytes, Strided, part_bytes_of};
 
 pub struct FilesOfAnImage<'o> {
     object: Object<'o>,
-    mark_at: u64,
     phase: Phase,
     joliet_root: Option<StoredExtent>,
     files: FilesListed,
@@ -48,10 +46,9 @@ enum Phase {
 }
 
 impl<'o> FilesOfAnImage<'o> {
-    pub fn new(object: Object<'o>, mark_at: u64, context: &ModuleContext) -> Self {
+    pub fn new(object: Object<'o>, context: &ModuleContext) -> Self {
         Self {
             object,
-            mark_at,
             phase: Phase::Opening,
             joliet_root: None,
             files: FilesListed::within(context.regenerated_reading()),
@@ -127,7 +124,10 @@ impl<'o> FilesOfAnImage<'o> {
     }
 
     fn opened(&mut self, context: &ModuleContext) -> Result<Phase, ModuleError> {
-        let Some(image) = ImageTheReferenceReads::at_the_mark(&self.object, self.mark_at)? else {
+        let Some(mark_at) = self.object.recognised_at() else {
+            return Ok(Phase::Finished);
+        };
+        let Some(image) = ImageTheReferenceReads::at_the_mark(&self.object, mark_at)? else {
             return Ok(Phase::WhatTheReferencePassedOver);
         };
         self.joliet_root = image.joliet_root;
@@ -307,11 +307,19 @@ impl<'o> FilesOfAnImage<'o> {
             &mut self.files,
             FilesListed::within(context.regenerated_reading()),
         );
-        let listing = listing_in(&object, self.mark_at, files, &mut beyond);
+        let found = listing_in(&object, files, beyond.regenerated_reading());
+        if matches!(found, Ok(FoundAtTheMark::OneWhoseRootIsNowhere(_))) {
+            beyond.reached_silently(Limit::DamagedStructure);
+        }
         context.name_what_was_left_out_of(beyond);
-        match listing {
-            Ok(Some(listing)) => Ok(Phase::Listing(Box::new(listing))),
-            Ok(None) => Ok(Phase::Finished),
+        match found {
+            Ok(
+                FoundAtTheMark::AVolume(listing)
+                | FoundAtTheMark::OneWhoseRootIsNowhere(Some(listing)),
+            ) => Ok(Phase::Listing(Box::new(listing))),
+            Ok(FoundAtTheMark::OneWhoseRootIsNowhere(None) | FoundAtTheMark::NothingToRead) => {
+                Ok(Phase::Finished)
+            }
             Err(error) => {
                 context.left_out_for_want_of_work(error.into())?;
                 Ok(Phase::Finished)
@@ -393,24 +401,6 @@ fn tree_from(
         names,
         context.regenerated_reading(),
     )))
-}
-
-fn listing_in(
-    object: &Object<'_>,
-    mark_at: u64,
-    files: FilesListed,
-    beyond: &mut ModuleContext,
-) -> Result<Option<VolumeListing>, InputError> {
-    match placement_of(object, mark_at)? {
-        Placement::At(placed) => {
-            VolumeListing::of(&placed, files, beyond.regenerated_reading(), object).map(Some)
-        }
-        Placement::NoPlaceHoldsItsRoot => {
-            beyond.reached_silently(Limit::DamagedStructure);
-            Ok(None)
-        }
-        Placement::ReadForAnEarlierMark | Placement::NoVolume => Ok(None),
-    }
 }
 
 pub fn name_what_was_left_unread(left: LeftUnread, beyond: &mut ModuleContext) {

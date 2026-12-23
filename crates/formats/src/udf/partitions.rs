@@ -4,7 +4,6 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::volume::Volume;
 use crate::object::Object;
-use crate::udf::descriptor_tags::Tag;
 use crate::udf::extents::{Content, Extent, Extents, ReadHere};
 use crate::udf::file_entries::Place;
 
@@ -113,15 +112,6 @@ impl Partitions {
 
     pub const fn block_bytes(&self) -> u64 {
         self.block_bytes
-    }
-
-    pub fn led_to_the_wrong_block(&self, place: Place, tag: Tag) -> bool {
-        tag.location != place.block
-            && self
-                .in_order
-                .as_slice()
-                .get(usize::from(place.partition))
-                .is_some_and(|partition| matches!(partition.mapping, Mapping::ByAVirtualTable(_)))
     }
 
     pub fn a_table_says_where_it_lies(

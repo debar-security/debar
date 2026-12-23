@@ -8,9 +8,10 @@ use crate::module::{ModuleError, ModuleOutput, Part, PartRole, PartSource};
 use crate::object::Object;
 use crate::strided_bytes::{RunsInOrder, Strided, part_bytes_of};
 use crate::udf::extents::RunsOfExtents;
+use crate::udf::recognition::FIRST_MARK_AT;
 use crate::udf::reference_reading::{FoundInOrder, VolumesTheReferenceReads};
 use crate::udf::volume_listing::UdfListing;
-use crate::udf::{FIRST_MARK_AT, is_the_first_mark_of_an_image, listing_of};
+use crate::udf::{is_the_first_mark_of_an_image, listing_of};
 
 pub struct FilesOfAUdfImage<'o> {
     object: Object<'o>,

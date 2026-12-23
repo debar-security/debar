@@ -175,7 +175,10 @@ impl MapsRead<'_, '_> {
                     });
                     Mapping::ByAVirtualTable(found.table)
                 }
-                (None, TableWanted::At(_)) => return Ok(None),
+                (None, TableWanted::At(_)) => {
+                    self.left.something_was_damaged = true;
+                    return Ok(None);
+                }
                 (None, TableWanted::TheLastOne) => {
                     self.left.something_was_damaged = true;
                     Mapping::Unreadable

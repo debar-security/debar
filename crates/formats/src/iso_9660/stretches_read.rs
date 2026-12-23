@@ -25,10 +25,15 @@ impl StretchesRead {
     }
 
     pub fn hold(&self, at: u64) -> bool {
+        self.end_of_the_one_holding(at).is_some()
+    }
+
+    pub fn end_of_the_one_holding(&self, at: u64) -> Option<u64> {
         self.ends_by_start
             .range(..=at)
             .next_back()
-            .is_some_and(|(_, end)| *end > at)
+            .map(|(_, end)| *end)
+            .filter(|end| *end > at)
     }
 
     pub fn next_in(&mut self, from: u64, end: u64) -> NextToRead {

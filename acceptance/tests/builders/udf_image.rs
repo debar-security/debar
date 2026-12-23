@@ -617,7 +617,7 @@ pub fn udf_volume_put_on(
         data_taken: FIRST_DATA_BLOCK,
     };
     for (nth, name) in [b"BEA01", b"NSR02", b"TEA01"].iter().enumerate() {
-        let at = first_mark_at + nth * RECOGNITION_BYTES;
+        let at = first_mark_at + nth * RECOGNITION_BYTES.max(volume.sector_bytes);
         disc.bytes
             .resize(disc.bytes.len().max(at + RECOGNITION_BYTES), 0);
         disc.bytes[at..at + 7].copy_from_slice(&[&[0], &name[..], &[1]].concat());

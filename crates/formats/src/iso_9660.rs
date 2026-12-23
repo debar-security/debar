@@ -19,6 +19,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
+use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::files_of_an_image::FilesOfAnImage;
 use crate::iso_9660::placement::{Placement, placement_of};
@@ -52,8 +53,7 @@ impl FormatModule for Iso9660Images {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let mark_at = mark_this_run_is_for(&object);
-        Ok(Box::new(FilesOfAnImage::new(object, mark_at, context)))
+        Ok(Box::new(FilesOfAnImage::new(object, context)))
     }
 }
 
@@ -64,18 +64,15 @@ impl StatesBytesInUse for Iso9660Images {
         accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        let placed = match placement_of(object, mark_this_run_is_for(object))? {
-            Placement::At(placed) => placed,
-            Placement::NoPlaceHoldsItsRoot => {
+        let memory = accounts.memory();
+        let mut listing = match listing_in(object, FilesListed::within(memory), memory)? {
+            FoundAtTheMark::AVolume(listing) => listing,
+            FoundAtTheMark::OneWhoseRootIsNowhere(_) => {
                 each(everything_in(object));
                 return Ok(BytesInUse::Stated);
             }
-            Placement::ReadForAnEarlierMark | Placement::NoVolume => {
-                return Ok(BytesInUse::Stated);
-            }
+            FoundAtTheMark::NothingToRead => return Ok(BytesInUse::Stated),
         };
-        let memory = accounts.memory();
-        let mut listing = VolumeListing::of(&placed, FilesListed::within(memory), memory, object)?;
         while let Some(file) = listing.next_file(object)? {
             if stated_whole(&file, each) == AfterTheWindow::Stop {
                 return Ok(BytesInUse::Stated);
@@ -89,10 +86,35 @@ impl StatesBytesInUse for Iso9660Images {
     }
 }
 
-fn mark_this_run_is_for(object: &Object<'_>) -> u64 {
-    object
-        .recognised_at()
-        .unwrap_or(FIRST_DESCRIPTOR_OF_AN_IMAGE_AT)
+pub enum FoundAtTheMark {
+    AVolume(VolumeListing),
+    OneWhoseRootIsNowhere(Option<VolumeListing>),
+    NothingToRead,
+}
+
+pub fn listing_in(
+    object: &Object<'_>,
+    files: FilesListed,
+    memory: &BoundedMemory,
+) -> Result<FoundAtTheMark, InputError> {
+    let Some(mark_at) = object.recognised_at() else {
+        return Ok(FoundAtTheMark::NothingToRead);
+    };
+    let is_the_first_mark = mark_at == FIRST_DESCRIPTOR_OF_AN_IMAGE_AT;
+    Ok(match placement_of(object, mark_at)? {
+        Placement::At(placed) => {
+            FoundAtTheMark::AVolume(VolumeListing::of(&placed, files, memory, object)?)
+        }
+        Placement::NoPlaceHoldsItsRoot => FoundAtTheMark::OneWhoseRootIsNowhere(
+            is_the_first_mark
+                .then(|| VolumeListing::of_what_stands_beside_a_lost_volume(files, memory, object))
+                .transpose()?,
+        ),
+        Placement::NoVolume if is_the_first_mark => FoundAtTheMark::AVolume(
+            VolumeListing::of_what_stands_beside_a_lost_volume(files, memory, object)?,
+        ),
+        Placement::ReadForAnEarlierMark | Placement::NoVolume => FoundAtTheMark::NothingToRead,
+    })
 }
 
 pub fn stated_whole(

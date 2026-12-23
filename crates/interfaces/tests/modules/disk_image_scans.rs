@@ -45,7 +45,7 @@ fn image_knowing(images: ObjectKind, mark: &[u8]) -> Vec<u8> {
                 },
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
-                    recognising_types: kind == ObjectKind::BinaryData,
+                    recognising_types: [images, ObjectKind::BinaryData].contains(&kind),
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),

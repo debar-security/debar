@@ -151,7 +151,7 @@ impl SequencesFound {
                 first_sector: fields.u32_at(at.saturating_add(4)),
                 length: fields.u32_at(at),
             };
-            if !self.sequences.as_slice().contains(&sequence) {
+            if sequence.length > 0 && !self.sequences.as_slice().contains(&sequence) {
                 self.had_room &= self.sequences.pushed(sequence);
             }
         }
@@ -171,32 +171,34 @@ impl Sequence {
             volumes: ChargedList::within(memory),
             standing: SequenceStanding::Read,
         };
-        let mut stretches = StretchesRead::within(memory);
+        let mut already_read = StretchesRead::within(memory);
         let mut next = Some((stored.first_sector, stored.length));
         while let Some((first_sector, length)) = next.take() {
             let start = u64::from(first_sector).saturating_mul(stored.sector_bytes);
             let end = start.saturating_add(u64::from(length));
-            match stretches.next_in(start, end) {
-                NextToRead::Stretch { start, end } => {
-                    next = sequence.read_descriptors(start, end, volume, object)?;
-                }
-                NextToRead::Nothing => {}
-                NextToRead::NoRoomToNoteIt => sequence.standing = SequenceStanding::NoRoom,
-            }
+            next = sequence.read_descriptors(start..end, &mut already_read, volume, object)?;
         }
         Ok(sequence)
     }
 
     fn read_descriptors(
         &mut self,
-        start: u64,
-        end: u64,
+        sectors: std::ops::Range<u64>,
+        already_read: &mut StretchesRead,
         volume: &Volume,
         object: &Object<'_>,
     ) -> Result<Option<(u32, u32)>, InputError> {
         let sector = &mut vec![0u8; usize::try_from(self.sector_bytes).unwrap_or(DESCRIPTOR_BYTES)];
-        let mut at = start;
-        while at < end {
+        let mut at = sectors.start;
+        while at < sectors.end {
+            match already_read.next_in(at, at.saturating_add(self.sector_bytes)) {
+                NextToRead::Stretch { .. } => {}
+                NextToRead::Nothing => return Ok(None),
+                NextToRead::NoRoomToNoteIt => {
+                    self.standing = SequenceStanding::NoRoom;
+                    return Ok(None);
+                }
+            }
             if !volume.read_at_the_address(at, sector, object)? {
                 self.something_was_damaged();
                 return Ok(None);

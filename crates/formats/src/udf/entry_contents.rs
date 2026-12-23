@@ -162,9 +162,8 @@ impl Gathered<'_, '_> {
             let list = LIST_AT
                 .checked_add(length)
                 .and_then(|end| block.get(LIST_AT..end));
-            self.left.something_was_damaged |= !tag.is_sound()
-                || list.is_none()
-                || self.partitions.led_to_the_wrong_block(place, tag);
+            self.left.something_was_damaged |=
+                !tag.is_sound() || list.is_none() || tag.location != place.block;
             next = match self.add_a_list(list.unwrap_or_default())? {
                 AfterAList::Ended => return Ok(()),
                 AfterAList::GoesOnAt(next) => next,
