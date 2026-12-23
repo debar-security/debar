@@ -37,4 +37,5 @@ pub mod test_only_code;
 pub mod unsafe_code;
 pub mod unsafe_reviews;
 pub mod work_classification;
+pub mod workflow_advisories;
 pub mod workspace;

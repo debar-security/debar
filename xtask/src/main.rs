@@ -41,6 +41,7 @@ use xtask::unsafe_reviews::{
     DependencyWithUnsafe, REVIEW_LIST, SOURCE_DIRECTORIES_NOT_BUILT_INTO_DEBAR, registry_packages,
     unsafe_review_findings,
 };
+use xtask::workflow_advisories::{self, Outcome};
 use xtask::workspace::Workspace;
 use xtask::{autofix, claiming};
 
@@ -79,11 +80,12 @@ enum Check {
     Requirements,
     UnsafeCode,
     Workflows,
+    WorkflowAdvisories,
     FuzzTargets,
     SemanticVersion,
 }
 
-const EVERY_CHANGE: [Check; 13] = [
+const EVERY_CHANGE: [Check; 14] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
@@ -95,11 +97,12 @@ const EVERY_CHANGE: [Check; 13] = [
     Check::Requirements,
     Check::UnsafeCode,
     Check::Workflows,
+    Check::WorkflowAdvisories,
     Check::FuzzTargets,
     Check::SemanticVersion,
 ];
 
-const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
+const EVERY_CHANGE_BUT_TESTS: [Check; 13] = [
     Check::Format,
     Check::Lints,
     Check::Dependencies,
@@ -110,11 +113,13 @@ const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
     Check::Requirements,
     Check::UnsafeCode,
     Check::Workflows,
+    Check::WorkflowAdvisories,
     Check::FuzzTargets,
     Check::SemanticVersion,
 ];
 
 const WITHOUT_TESTS: &str = "--without-tests";
+const MUST_AUDIT: &str = "--must-audit";
 const SHARD_OPTION: &str = "--shard";
 
 impl Check {
@@ -131,6 +136,7 @@ impl Check {
             Self::Requirements => "requirements",
             Self::UnsafeCode => "unsafe-code",
             Self::Workflows => "workflows",
+            Self::WorkflowAdvisories => "workflow-advisories",
             Self::FuzzTargets => "fuzz-targets",
             Self::SemanticVersion => "semantic-version",
         }
@@ -185,7 +191,8 @@ impl Check {
             Self::ReferenceMentions => check_reference_mentions(root),
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
-            Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
+            Self::Workflows => run_command(root, "zizmor", &["--offline", WORKFLOWS]),
+            Self::WorkflowAdvisories => check_workflow_advisories(root, false),
             Self::SemanticVersion => check_semantic_version(root),
             Self::FuzzTargets => {
                 let checked = check_lint_tables_of_the_fuzz_tree(root)?;
@@ -261,6 +268,9 @@ fn main() -> ExitCode {
         [task, option] if task == "check" && option == WITHOUT_TESTS => {
             run_every_change_check(&root, &EVERY_CHANGE_BUT_TESTS)
         }
+        [task, option] if task == "workflow-advisories" && option == MUST_AUDIT => {
+            check_workflow_advisories(&root, true)
+        }
         [task] if task == "miri" => run_miri(&root),
         [task, option, shard] if task == "tests" && option == SHARD_OPTION => {
             let shard = Shard::parse(shard)?;
@@ -319,7 +329,8 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given
+  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -959,6 +970,18 @@ fn library_version(manifest: &str) -> Result<LibraryVersion, Failure> {
 fn git_revision(root: &Path, revision: &str) -> Result<String, Failure> {
     command_output(root, "git", &["rev-parse", "--verify", revision])
         .map(|found| found.trim().to_owned())
+}
+
+fn check_workflow_advisories(root: &Path, must_audit: bool) -> Result<(), Failure> {
+    let has_token = std::env::var_os("GH_TOKEN").is_some_and(|token| !token.is_empty());
+    let workflows = root.join(WORKFLOWS);
+    match workflow_advisories::audit(Path::new("zizmor"), &workflows, has_token, must_audit)? {
+        Outcome::Audited => Ok(()),
+        Outcome::NotAudited(reason) => {
+            eprintln!("::warning title=Workflows not audited against advisories::{reason}");
+            Ok(())
+        }
+    }
 }
 
 fn run_command(root: &Path, program: &str, arguments: &[&str]) -> Result<(), Failure> {
