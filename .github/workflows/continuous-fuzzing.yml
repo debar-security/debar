@@ -49,14 +49,37 @@ jobs:
           checkout_path: cifuzz-sarif
           category: clusterfuzzlite
 
-  report:
-    name: open an issue for what the night run found
+  finds:
+    name: list what the night run found
     needs: batch
     if: always() && github.ref == 'refs/heads/main' && needs.batch.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read # lists the crash inputs the run kept
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - name: List each target that failed
+        id: list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          targets="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
+            --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u | paste -sd ' ')"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  report:
+    name: open an issue for what the night run found
+    needs: [batch, finds]
+    if: always() && needs.finds.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # reads when the run began
       issues: write # opens an issue for each target that failed, or adds to its open one
     steps:
       - name: Open an issue for each target that failed
@@ -68,11 +91,10 @@ jobs:
           RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
           BATCH: ${{ needs.batch.result }}
+          FOUND: ${{ needs.finds.outputs.targets }}
           ATTEMPT: ${{ github.run_attempt }}
           GOAL_LABEL: "goal: Scan time and memory bounded"
         run: |
-          found="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
-            --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u)"
           open_issues="$(gh api --paginate "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             | jq --slurp 'add // [] | map(select(.pull_request == null))')"
           reported="[]"
@@ -91,11 +113,10 @@ jobs:
             fi
             [ "$state" != closed ]
           }
-          reports_of_this_run="$(jq --arg report "<!-- night-fuzzing-run: $RUN " 'map(select(.body | contains($report))) | length' <<< "$reported")"
-          if [ -z "$found" ] && [ "$BATCH" != success ] && [ "$reports_of_this_run" = 0 ]; then
-            found=no-target
+          if [ -z "$FOUND" ] && [ "$BATCH" != success ]; then
+            FOUND=no-target
           fi
-          for target in $found; do
+          for target in $FOUND; do
             this_report="<!-- night-fuzzing-run: $RUN $target -->"
             if [ "$(jq --arg report "$this_report" 'any(.body | contains($report))' <<< "$reported")" = true ]; then
               continue

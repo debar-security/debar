@@ -11,14 +11,33 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "continuous-fuzzing.yml"
 GOAL = "goal: Scan time and memory bounded"
 LABELLED = [{"name": "bug"}, {"name": GOAL}]
-REPORT_JOB_BEFORE_ITS_SCRIPT = """\
-    name: open an issue for what the night run found
+FINDS_JOB_BEFORE_ITS_SCRIPT = """\
+    name: list what the night run found
     needs: batch
     if: always() && github.ref == 'refs/heads/main' && needs.batch.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read # lists the crash inputs the run kept
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - name: List each target that failed
+        id: list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+"""
+REPORT_JOB_BEFORE_ITS_SCRIPT = """\
+    name: open an issue for what the night run found
+    needs: [batch, finds]
+    if: always() && needs.finds.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # reads when the run began
       issues: write # opens an issue for each target that failed, or adds to its open one
     steps:
       - name: Open an issue for each target that failed
@@ -30,6 +49,7 @@ REPORT_JOB_BEFORE_ITS_SCRIPT = """\
           RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
           BATCH: ${{ needs.batch.result }}
+          FOUND: ${{ needs.finds.outputs.targets }}
           ATTEMPT: ${{ github.run_attempt }}
           GOAL_LABEL: "goal: Scan time and memory bounded"
 """
@@ -84,24 +104,29 @@ else:
 """
 
 
+def finds_job():
+    return WORKFLOW.read_text().split("\n  finds:\n", 1)[1].split("\n\n  report:\n", 1)[0]
+
+
 def report_job():
     return WORKFLOW.read_text().split("\n  report:\n", 1)[1].split("\n\n  prune:\n", 1)[0]
 
 
-def report_script():
-    block = report_job().split("        run: |\n", 1)[1]
+def script_of(job):
+    block = job.split("        run: |\n", 1)[1]
     return "\n".join(line.removeprefix(" " * 10) for line in block.splitlines()) + "\n"
 
 
 class NightFuzzingIssues(unittest.TestCase):
-    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open", batch="failure", attempt=1, touched_issues=(), comments=()):
+    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open", batch="failure", attempt=1, touched_issues=(), comments=(), found_before=None):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory)
             scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "state_after_the_comment": state_after_the_comment, "touched_issues": list(touched_issues), "comments": list(comments)}
             (fake / "scenario.json").write_text(json.dumps(scenario))
             (fake / "gh").write_text(FAKE_GH.format(python=sys.executable))
             (fake / "gh").chmod(0o755)
-            (fake / "script.sh").write_text(report_script())
+            (fake / "finds.sh").write_text(script_of(finds_job()))
+            (fake / "report.sh").write_text(script_of(report_job()))
             environment = {
                 **os.environ,
                 "PATH": f"{directory}:{os.environ['PATH']}",
@@ -113,8 +138,18 @@ class NightFuzzingIssues(unittest.TestCase):
                 "BATCH": batch,
                 "ATTEMPT": str(attempt),
                 "GOAL_LABEL": GOAL,
+                "GITHUB_OUTPUT": str(fake / "output"),
             }
-            done = subprocess.run(["bash", "-e", "-o", "pipefail", str(fake / "script.sh")], env=environment, cwd=directory, capture_output=True, text=True)
+            if found_before is None:
+                done = subprocess.run(["bash", "-e", "-o", "pipefail", str(fake / "finds.sh")], env=environment, cwd=directory, capture_output=True, text=True)
+                if done.returncode != 0:
+                    return done, []
+                name, _, found = (fake / "output").read_text().removesuffix("\n").partition("=")
+                self.assertEqual(name, "targets")
+                self.assertNotIn("\n", found)
+            else:
+                found = found_before
+            done = subprocess.run(["bash", "-e", "-o", "pipefail", str(fake / "report.sh")], env={**environment, "FOUND": found}, cwd=directory, capture_output=True, text=True)
             calls = [json.loads(line) for line in (fake / "calls").read_text().splitlines()] if (fake / "calls").exists() else []
         return done, calls
 
@@ -202,15 +237,16 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertEqual([" ".join(call["arguments"][1:3]) for call in calls], expected, name)
             self.assertIn("<!-- night-fuzzing-run: 7 a -->", calls[-1]["body"], name)
 
-    def test_a_report_run_again_after_its_crash_inputs_were_deleted_reports_no_unfinished_night(self):
+    def test_a_report_run_again_after_its_crash_inputs_were_deleted_still_delivers_the_rest(self):
         _, first = self.report(["crashes-a"])
         delivered = {"user": {"login": "github-actions[bot]"}, "body": first[0]["body"]}
-        for touched, expected in [([delivered], 0), ([], 1), ([{**delivered, "body": delivered["body"].replace("run: 7 a", "run: 77 a")}], 1)]:
-            done, calls = self.report([], attempt=2, touched_issues=touched)
+        artifacts = "repos/o/r/actions/runs/7/artifacts?per_page=100"
+        for found, targets in [("a", []), ("a b", ["b"])]:
+            done, calls = self.report([], attempt=2, touched_issues=[delivered], found_before=found, refused=[artifacts])
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(len(calls), expected)
-            for call in calls:
-                self.assertIn("its artifacts hold no crash input", call["body"])
+            self.assertEqual([call["arguments"][:2] for call in calls], [["issue", "create"]] * len(targets))
+            for call, target in zip(calls, targets, strict=True):
+                self.assertIn(f"`{target}`", call["body"])
 
     def test_a_report_run_again_fails_when_it_cannot_tell_what_was_delivered(self):
         since = "since=2026-12-20T01:23:00Z&per_page=100"
@@ -273,6 +309,7 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_it_runs_after_every_night_of_main(self):
+        self.assertEqual(finds_job().split("        run: |\n", 1)[0], FINDS_JOB_BEFORE_ITS_SCRIPT)
         self.assertEqual(report_job().split("        run: |\n", 1)[0], REPORT_JOB_BEFORE_ITS_SCRIPT)
 
     def test_the_night_starts_the_long_fuzzing_whose_failure_counts(self):
