@@ -12,10 +12,14 @@ const HFS_PLUS_HEADER_AT: u64 = 1024;
 const HFS_PLUS_HEADER_BYTES: usize = 44;
 const HFS_PLUS_BLOCK_SIZE_AT: usize = 40;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
+const HFS_BITMAP_STARTS_AT: usize = 14;
+const HFS_BITMAP_START: &[u8] = &[0, 3];
+const HFS_BLOCK_SIZE_AT: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileSystemVolume {
     HfsPlus,
+    Hfs,
     Apfs,
     ExFat,
     Ntfs,
@@ -45,7 +49,7 @@ pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume
         return Ok(begun);
     }
     object.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
-    Ok(marked_as_hfs_plus(&header))
+    Ok(marked_as_hfs_plus(&header).or_else(|| marked_as_hfs(&header)))
 }
 
 fn marked_by_its_boot_sector(start: &[u8]) -> Option<FileSystemVolume> {
@@ -72,6 +76,15 @@ fn marked_as_hfs_plus(header: &[u8]) -> Option<FileSystemVolume> {
         && block_size.is_power_of_two()
         && block_size >= SMALLEST_HFS_PLUS_BLOCK;
     marked.then_some(FileSystemVolume::HfsPlus)
+}
+
+fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
+    let block_size = word_at(header, HFS_BLOCK_SIZE_AT).map(u32::from_be_bytes)?;
+    let marked = holds(header, 0, b"BD")
+        && holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START)
+        && block_size > 0
+        && block_size.is_multiple_of(SMALLEST_HFS_PLUS_BLOCK);
+    marked.then_some(FileSystemVolume::Hfs)
 }
 
 fn holds(bytes: &[u8], at: usize, mark: &[u8]) -> bool {
@@ -142,6 +155,24 @@ mod tests {
         let version_of_the_other: [(usize, &[u8]); 2] =
             [(1024, b"H+\0\x05"), (1064, &4096u32.to_be_bytes())];
         assert_eq!(volume_marked(&version_of_the_other), None);
+    }
+
+    #[test]
+    fn an_hfs_volume_has_its_bitmap_at_the_third_sector_and_blocks_of_whole_sectors() {
+        for (bitmap, block_size, volume) in [
+            ([0, 3], 512u32, Some(FileSystemVolume::Hfs)),
+            ([0, 3], 1536, Some(FileSystemVolume::Hfs)),
+            ([0, 3], 0, None),
+            ([0, 3], 513, None),
+            ([0, 4], 512, None),
+        ] {
+            let parts: [(usize, &[u8]); 3] = [
+                (1024, b"BD"),
+                (1038, &bitmap),
+                (1044, &block_size.to_be_bytes()),
+            ];
+            assert_eq!(volume_marked(&parts), volume, "{bitmap:?} {block_size}");
+        }
     }
 
     #[test]

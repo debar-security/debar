@@ -2915,6 +2915,14 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             disk_image(&[(32, b"NXSB\0\x10\0\0")]),
             Some("apfs-volume"),
         ),
+        (
+            "hfs",
+            disk_image(&[
+                (HFS_PLUS_VOLUME_HEADER, b"BD"),
+                (HFS_PLUS_VOLUME_HEADER + 14, b"\0\x03\0\x10\0\0\x02\0"),
+            ]),
+            Some("hfs-volume"),
+        ),
         ("exfat", boot_sector(3, b"EXFAT   "), Some("exfat-volume")),
         ("ntfs", boot_sector(3, b"NTFS    "), Some("ntfs-volume")),
         ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
