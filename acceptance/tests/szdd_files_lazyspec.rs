@@ -123,6 +123,17 @@ fn gzip_named(name: &str, contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn gzip_whose_spaces_come_from_before_the_start(letter: u8, contents: &[u8]) -> Vec<u8> {
+    let gzip = gzip_named("my      file.txt", contents);
+    let spaces = Token::Copy {
+        back: 100,
+        length: 6,
+    };
+    let (before, after) = (&gzip[..12], &gzip[18..]);
+    let tokens = [literals(before), vec![spaces], tokens_with_copies(after)].concat();
+    szdd_file(letter, length_of(&gzip), &data_of(&tokens))
+}
+
 fn sha256(bytes: &[u8]) -> String {
     lowercase_hex(&Sha256::digest(bytes))
 }
@@ -398,34 +409,6 @@ fn an_szdd_file_whose_data_does_not_end_with_its_content_is_named_as_damaged() {
                 "{REQUIREMENT}: {case}, letter {letter}"
             );
         }
-        let named_with_spaces = gzip_named("my      file.txt", &harmless);
-        let spaces_at = 12;
-        let spaces_from_before = data_of(
-            &[
-                literals(&named_with_spaces[..spaces_at]),
-                vec![Token::Copy {
-                    back: 100,
-                    length: 6,
-                }],
-                tokens_with_copies(&named_with_spaces[spaces_at + 6..]),
-            ]
-            .concat(),
-        );
-        let seen = scanned(
-            &directory,
-            &compiled.image,
-            &szdd_file(letter, length_of(&named_with_spaces), &spaces_from_before),
-            &[],
-        );
-        let damaged_in_the_other_reading = if letter == NO_LETTER {
-            vec!["damaged-structure"]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(
-            seen.limits_named, damaged_in_the_other_reading,
-            "{REQUIREMENT}: letter {letter}"
-        );
         let holding = [
             compressed(letter, &text_holding(b"MEMBERBODY", 200)).as_slice(),
             b"followed by something",
@@ -436,6 +419,19 @@ fn an_szdd_file_whose_data_does_not_end_with_its_content_is_named_as_damaged() {
             seen.detections.contains(&MEMBER.to_owned()),
             "{REQUIREMENT}: letter {letter}"
         );
+    }
+}
+
+#[test]
+fn damage_in_either_reading_of_an_szdd_files_content_is_named() {
+    const REQUIREMENT: &str =
+        "An SZDD File Whose Data Does Not End With Its Content Is Named As Damaged";
+    let (directory, compiled) = databases("szdd-either-reading");
+    let contents = text_holding(b"nothing", 200);
+    for (letter, limits) in [(NO_LETTER, vec!["damaged-structure"]), (b'e', vec![])] {
+        let file = gzip_whose_spaces_come_from_before_the_start(letter, &contents);
+        let seen = scanned(&directory, &compiled.image, &file, &[]);
+        assert_eq!(seen.limits_named, limits, "{REQUIREMENT}: letter {letter}");
     }
 }
 
