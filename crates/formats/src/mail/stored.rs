@@ -3,6 +3,7 @@ use debar_platform::input::InputError;
 use crate::mail::header_text::field;
 use crate::mail::line_decoding::uudecoded_line;
 use crate::mail::lines::{LineReader, RawLine, Reading, up_to_the_first_nul, without_line_ends};
+use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::object::Object;
 
 const SPACE: &[u8] = b" ";
@@ -178,6 +179,7 @@ pub struct StoredLines<'o> {
     ended: bool,
     peeked: Option<StoredLine>,
     uuencoded_blocks: Option<UuencodedBlocks>,
+    stretches_looked_at: usize,
 }
 
 enum Read {
@@ -194,6 +196,7 @@ impl<'o> StoredLines<'o> {
             ended: false,
             peeked: None,
             uuencoded_blocks: None,
+            stretches_looked_at: 0,
         }
     }
 
@@ -209,6 +212,46 @@ impl<'o> StoredLines<'o> {
             self.peeked = self.read_line()?;
         }
         Ok(self.peeked.as_ref())
+    }
+
+    pub fn note_every_line_in(&mut self, notable: &mut NotableLines) -> Result<(), InputError> {
+        loop {
+            notable.reached(self.next_mark());
+            match self.read()? {
+                Some(Read::Line(line)) => {
+                    if let Some(text) = &line.text {
+                        notable.holds_a_line(text);
+                    }
+                }
+                Some(Read::UuencodedBlock(_)) => {}
+                None => break,
+            }
+        }
+        if self.ended {
+            notable.ends_at_the_line_fold_limit();
+        }
+        Ok(())
+    }
+
+    pub fn pass_over_lines_without(&mut self, notable: Notable, lines: &NotableLines) {
+        let next = self
+            .peeked
+            .as_ref()
+            .map_or_else(|| self.next_mark(), |line| line.mark);
+        if let Some(mark) =
+            lines.next_after_lines_without(notable, next, self.to, &mut self.stretches_looked_at)
+        {
+            self.peeked = None;
+            self.reader.move_to(mark.position);
+            self.storing = mark.storing;
+        }
+    }
+
+    const fn next_mark(&self) -> Mark {
+        Mark {
+            position: self.reader.position(),
+            storing: self.storing,
+        }
     }
 
     pub const fn ended_at_the_line_fold_limit(&self) -> bool {
@@ -239,10 +282,7 @@ impl<'o> StoredLines<'o> {
 
     fn read(&mut self) -> Result<Option<Read>, InputError> {
         while !self.ended {
-            let mark = Mark {
-                position: self.reader.position(),
-                storing: self.storing,
-            };
+            let mark = self.next_mark();
             let read = if self.storing.lines == LineSource::Mailbox {
                 self.reader
                     .next_line_up_to_a_line_feed()?

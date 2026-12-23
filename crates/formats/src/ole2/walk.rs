@@ -9,7 +9,7 @@ const DEEPEST_WALKED_LEVEL: u32 = 100;
 const MOST_STREAMS_WALKED: u64 = 100_000;
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FolderId(pub usize);
 
 pub const TOP_FOLDER: FolderId = FolderId(0);

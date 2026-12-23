@@ -7,7 +7,7 @@ use debar_platform::spill::PAGE_BYTES;
 use crate::scan_stop::{ScanStop, StopReason};
 use crate::verification::Examined;
 
-const PARTS_OF_A_UNIT: u64 = 1024;
+pub(crate) const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
@@ -19,7 +19,7 @@ const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UN
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
-const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
+pub const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -45,6 +45,19 @@ const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
+const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 6_500;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP: u64 = 35;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP: u64 = 80;
+const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
+const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
+const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
@@ -76,6 +89,14 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
+const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
+const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
+const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
+const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -200,6 +221,19 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    LinksRead {
+        bytes: u64,
+        tags: u64,
+    },
+    LinkRulesRead {
+        rules: u64,
+    },
+    LinkChecked {
+        bytes_cleaned: u64,
+        expressions_tried: u64,
+        bytes_searched: u64,
+        bytes_digested: u64,
     },
 }
 
@@ -347,6 +381,33 @@ impl SetupWork {
             Self::Ciphered { bytes } => {
                 parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
             }
+            Self::LinksRead { bytes, tags } => parts_for_instructions(
+                bytes
+                    .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
+                    .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
+            ),
+            Self::LinkRulesRead { rules } => {
+                parts_for_instructions(rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ))
+            }
+            Self::LinkChecked {
+                bytes_cleaned,
+                expressions_tried,
+                bytes_searched,
+                bytes_digested,
+            } => parts_for_instructions(
+                bytes_cleaned
+                    .saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED)
+                    .saturating_add(
+                        expressions_tried.saturating_mul(INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
+                    )
+                    .saturating_add(
+                        bytes_searched.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
+                    )
+                    .saturating_add(
+                        bytes_digested.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
+                    )
+                    .saturating_add(INSTRUCTIONS_FOR_A_LINK_CHECKED),
+            ),
         }
     }
 }
@@ -377,6 +438,77 @@ impl CandidateWork {
                     .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
             ),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryWork {
+    SignaturesRead { signatures: usize },
+    SignaturesTested { signatures: usize },
+}
+
+impl EntryWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::SignaturesRead { signatures } => {
+                as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ)
+            }
+            Self::SignaturesTested { signatures } => {
+                as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED)
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpressionWork {
+    AutomatonOpened,
+    AutomatonCopied { bytes: usize },
+    TextCompiled { states: u32 },
+    SearchStarted,
+    Walked(Walked),
+    StateMade { of_states: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Walked {
+    InPlace(StepsWalked),
+    Lazily(StepsWalked),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepsWalked {
+    pub stepped: u64,
+    pub leaps: u64,
+    pub stops: u64,
+}
+
+impl ExpressionWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
+            Self::AutomatonCopied { bytes } => {
+                as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON)
+            }
+            Self::TextCompiled { states } => {
+                u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)
+            }
+            Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
+            Self::Walked(Walked::InPlace(StepsWalked {
+                stepped,
+                leaps,
+                stops,
+            })) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STEP)
+                .saturating_add(leaps.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP))
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STOP)),
+            Self::Walked(Walked::Lazily(StepsWalked { stepped, stops, .. })) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP)
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP)),
+            Self::StateMade { of_states } => of_states
+                .saturating_mul(INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE)
+                .saturating_add(INSTRUCTIONS_FOR_A_STATE_MADE),
+        })
     }
 }
 
@@ -454,12 +586,12 @@ pub(crate) struct ReservedWork<'w>(&'w Cell<u64>);
 impl ReservedWork<'_> {
     #[inline]
     #[must_use]
-    pub(crate) fn burn_a_unit(self) -> bool {
+    pub(crate) fn burn(self, parts: u64) -> bool {
         let reserved = self.0.get();
-        if reserved < PARTS_OF_A_UNIT {
+        if reserved < parts {
             return false;
         }
-        self.0.set(reserved.saturating_sub(PARTS_OF_A_UNIT));
+        self.0.set(reserved.saturating_sub(parts));
         true
     }
 }
@@ -695,6 +827,20 @@ impl WorkMeter {
         candidates: CandidateWork,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(candidates.parts())
+    }
+
+    pub(crate) fn charge_entry_within_the_budget(
+        &self,
+        tested: EntryWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(tested.parts())
+    }
+
+    pub(crate) fn charge_expression_within_the_budget(
+        &self,
+        done: ExpressionWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(done.parts())
     }
 
     #[inline]
@@ -933,7 +1079,9 @@ impl Drop for ChargingRestored<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
+    use super::{
+        ByteWork, PARTS_OF_A_UNIT, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of,
+    };
     use debar_platform::input::InputError;
 
     use crate::scan_stop::{ScanStop, StopReason};
@@ -1043,8 +1191,9 @@ mod tests {
                 let bytes = (step * 7919) % 3000;
                 let (plain_charged, stoppable_charged) = if step % 5 == 0 {
                     (
-                        plain.reserve(step % 17) > 0 && plain.reserved().burn_a_unit(),
-                        stoppable.reserve(step % 17) > 0 && stoppable.reserved().burn_a_unit(),
+                        plain.reserve(step % 17) > 0 && plain.reserved().burn(PARTS_OF_A_UNIT),
+                        stoppable.reserve(step % 17) > 0
+                            && stoppable.reserved().burn(PARTS_OF_A_UNIT),
                     )
                 } else if step % 7 == 0 {
                     plain.release_reservation();

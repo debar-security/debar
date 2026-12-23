@@ -18,7 +18,7 @@ mod rar3_compression;
 mod rar5_compression;
 #[path = "rar_archive.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
-mod rar_archive;
+pub mod rar_archive;
 
 use std::io::Write as _;
 

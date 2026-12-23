@@ -4,11 +4,12 @@ use debar_platform::input::InputError;
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::BoundedMemory;
 use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
-use crate::mail::lines::Reading;
+use crate::mail::lines::{Reading, charge_work_on};
 use crate::mail::output::TextSegment;
 use crate::mail::text_lines::{TextLine, TextLines, TextPosition};
 use crate::object::Object;
 
+const WORK_OF_LOOKING_AT_A_RULE_IN_BYTES: usize = 2;
 const SHORTEST_BOUNCE_START: usize = 6;
 const LONGEST_BOUNCE_START: usize = 71;
 const MAILBOX_SEPARATOR: &[u8] = b"From ";
@@ -24,21 +25,78 @@ const ATTACHED_MESSAGE: &[u8] = b"message/rfc822";
 #[derive(Clone, Copy)]
 pub struct LineTyping<'m> {
     magic: TypeMagic<'m>,
+    first_bytes_of_mail: FirstBytes,
+}
+
+#[derive(Clone, Copy)]
+struct FirstBytes([u64; 4]);
+
+impl FirstBytes {
+    const NONE: Self = Self([0; 4]);
+    const EVERY_ONE: Self = Self([u64::MAX; 4]);
+
+    fn with(mut self, byte: u8) -> Self {
+        if let Some(word) = self.0.get_mut(usize::from(byte / 64)) {
+            *word |= 1 << (byte % 64);
+        }
+        self
+    }
+
+    fn contains(&self, byte: u8) -> bool {
+        self.0
+            .get(usize::from(byte / 64))
+            .is_some_and(|word| word & (1 << (byte % 64)) != 0)
+    }
 }
 
 impl<'m> LineTyping<'m> {
-    pub const fn new(magic: TypeMagic<'m>) -> Self {
-        Self { magic }
+    pub fn charged_to(object: &Object<'_>, magic: TypeMagic<'m>) -> Result<Self, InputError> {
+        charge_a_look_at_every_rule(object, magic)?;
+        Ok(Self::new(magic))
+    }
+
+    fn new(magic: TypeMagic<'m>) -> Self {
+        let first_bytes_of_mail = magic
+            .rules(MagicTable::Files)
+            .filter(|rule| rule.found == ObjectKind::Mail)
+            .fold(FirstBytes::NONE, |first_bytes, rule| {
+                match (rule.offset, rule.bytes.first()) {
+                    (0, Some(first)) => first_bytes.with(*first),
+                    _ => FirstBytes::EVERY_ONE,
+                }
+            });
+        Self {
+            magic,
+            first_bytes_of_mail,
+        }
     }
 
     fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
-        object.charge_decoded(self.magic.rule_count())?;
+        if !line
+            .first()
+            .is_some_and(|first| self.first_bytes_of_mail.contains(*first))
+        {
+            return Ok(false);
+        }
+        charge_a_look_at_every_rule(object, self.magic)?;
         Ok(self
             .magic
             .rules(MagicTable::Files)
             .find(|rule| rule.holds(line))
             .is_some_and(|rule| rule.found == ObjectKind::Mail))
     }
+}
+
+fn charge_a_look_at_every_rule(
+    object: &Object<'_>,
+    magic: TypeMagic<'_>,
+) -> Result<(), InputError> {
+    charge_work_on(
+        object,
+        magic
+            .rule_count()
+            .saturating_mul(WORK_OF_LOOKING_AT_A_RULE_IN_BYTES),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +435,7 @@ mod tests {
             Some(typing),
             None,
             64,
+            crate::context::LinksInMail::NotChecked,
             &crate::held_bytes::BoundedMemory::bounded_by(None),
         )
         .walk(message, None)
@@ -569,5 +628,17 @@ Hello\nTo: someone\nContent-Type: application/x\n\nbody =\nsplit g10\n"
                 b"To: someone\nContent-Type: application/x\n\nbody \nsplit g10\n"
             )]
         );
+    }
+
+    #[test]
+    fn a_line_typed_as_mail_away_from_its_first_byte_is_found_too() {
+        let object = Object::held(Vec::new(), debar_matching::WorkMeter::unlimited());
+        let mut builder = ImageBuilder::new();
+        builder.add_type_magic(MagicTable::Files, 2, b"To: ", ObjectKind::Mail);
+        let compiled = builder.finish().unwrap();
+        let image = Image::open(&compiled).unwrap();
+        let typing = LineTyping::new(image.type_magic().unwrap().unwrap());
+        assert!(typing.types_as_mail(&object, b"> To: someone").unwrap());
+        assert!(!typing.types_as_mail(&object, b"To: someone").unwrap());
     }
 }

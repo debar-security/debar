@@ -445,7 +445,6 @@ mod tests {
                 kind: "logical signatures",
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
-                matched_by_scans: true,
             }],
             ..Account::default()
         }

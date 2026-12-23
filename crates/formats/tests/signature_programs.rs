@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+#[path = "modules/x86_instruction_form.rs"]
+mod x86_instruction_form;
+
 use std::cell::Cell;
 
 use debar_formats::{
@@ -12,10 +15,12 @@ use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
     HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
+    build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
 const SETUP: u64 = FACT_ENTRIES + STATE_ZEROED;
@@ -44,6 +49,7 @@ fn rules() -> ProgramRules {
             }],
         }],
         section_record: SectionRecord::default(),
+        instruction_record: form(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -1371,6 +1377,103 @@ fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
         RunEnd::LimitReached(ProgramLimit::Work)
     );
     assert_eq!(returning(reading(1).run_over(b"a", missing)), u32::MAX);
+}
+
+fn decoding_at(position: u64, field: u32) -> Program {
+    const RECORD_AT: u32 = 40;
+    let word = Width::Word;
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: RECORD_AT + 64,
+        constants: vec![position, 0, 0x5555_5555],
+        instructions: vec![
+            I::Copy {
+                width: word,
+                destination: RECORD_AT,
+                source: Program::constant(2),
+            },
+            I::Copy {
+                width: word,
+                destination: RECORD_AT + 60,
+                source: Program::constant(2),
+            },
+            I::Host {
+                call: HostCall::SeekObject,
+                width: word,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            I::Host {
+                call: HostCall::DecodeInstruction,
+                width: word,
+                destination: 0,
+                arguments: ArgumentRange { first: 2, count: 2 },
+            },
+            I::Return {
+                width: word,
+                value: Operand::Frame(field),
+            },
+        ],
+        arguments: vec![
+            argument(Program::constant(0), word),
+            argument(Program::constant(1), word),
+            argument(Operand::FrameAddress(RECORD_AT), Width::Double),
+            argument(Program::constant(1), word),
+        ],
+    }
+}
+
+#[test]
+fn decoding_an_instruction_answers_where_the_next_one_starts_and_writes_its_record() {
+    const ANSWER: u32 = 0;
+    const RECORD_START: u32 = 40;
+    const RECORD_PADDING: u32 = 40 + 60;
+    const LEFT_AS_IT_WAS: u32 = 0x5555_5555;
+    let after = |object: &[u8], position, field| {
+        returning(decoding_at(position, field).run_over(object, 1_000))
+    };
+    let push_ebp_then_no_instruction = [0x90, 0x55, 0xd6];
+    assert_eq!(after(&push_ebp_then_no_instruction, 1, ANSWER), 2);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 1, RECORD_START),
+        u32::from(form().number_of(X86Operation::Push).unwrap())
+    );
+    assert_eq!(after(&push_ebp_then_no_instruction, 1, RECORD_PADDING), 0);
+
+    let failed = u32::MAX;
+    assert_eq!(after(&push_ebp_then_no_instruction, 2, ANSWER), failed);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 2, RECORD_START),
+        LEFT_AS_IT_WAS
+    );
+    assert_eq!(after(&push_ebp_then_no_instruction, 2, RECORD_PADDING), 0);
+
+    assert_eq!(after(&push_ebp_then_no_instruction, 3, ANSWER), failed);
+    assert_eq!(
+        after(&push_ebp_then_no_instruction, 3, RECORD_PADDING),
+        LEFT_AS_IT_WAS
+    );
+}
+
+#[test]
+fn decoding_an_instruction_is_charged_eight_units_and_a_miss_nothing() {
+    let decoding = host_then_return(
+        HostCall::DecodeInstruction,
+        vec![
+            argument(Operand::FrameAddress(24), Width::Double),
+            argument(Program::constant(0), Width::Word),
+        ],
+        vec![64; 9],
+    );
+    let (entry_frame, call, arguments, return_) = (1, 1, 2, 1);
+    let missing = SETUP + entry_frame + call + arguments + return_;
+    let decoded = missing + 8;
+    assert_eq!(returning(decoding.run_over(&[0x90], decoded)), 1);
+    assert_eq!(
+        decoding.run_over(&[0x90], decoded - 1),
+        RunEnd::LimitReached(ProgramLimit::Work)
+    );
+    assert_eq!(returning(decoding.run_over(&[], missing)), u32::MAX);
 }
 
 #[test]
