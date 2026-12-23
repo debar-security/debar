@@ -1,0 +1,3 @@
+Test.Both;Target:0;0&1;48656c6c6f;776f726c64
+Test.Count;Target:0;(0>2)|1;6f72;656e64696e67::i
+Test.Expression;Target:0;0&1;6f72;0/ord[a-z]+ to/
