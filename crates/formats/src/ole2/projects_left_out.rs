@@ -24,7 +24,7 @@ pub struct Folder(usize);
 #[derive(Default)]
 pub struct ProjectsLeftOut {
     waiting: VecDeque<ProjectLeftOut>,
-    streams: BTreeMap<String, Vec<(Folder, StreamChain)>>,
+    streams: BTreeMap<String, BTreeSet<(Folder, StreamChain)>>,
     _held: Option<GrowingRoom>,
 }
 
@@ -110,7 +110,7 @@ impl ProjectsLeftOut {
             return Ok(Self::default());
         };
         let mut waiting = BTreeSet::new();
-        let mut streams: BTreeMap<String, Vec<(Folder, StreamChain)>> = BTreeMap::new();
+        let mut streams: BTreeMap<String, BTreeSet<(Folder, StreamChain)>> = BTreeMap::new();
         let mut not_read_whole = BTreeSet::new();
         for ((index, entry), place) in (0..).zip(entries.into_items()).zip(0usize..) {
             let Some((name, chain)) = entry.stream else {
@@ -129,7 +129,7 @@ impl ProjectsLeftOut {
                     directory: chain,
                 });
             }
-            streams.entry(name).or_default().push((folder, chain));
+            streams.entry(name).or_default().insert((folder, chain));
         }
         Ok(Self {
             waiting: waiting
@@ -151,21 +151,25 @@ impl ProjectsLeftOut {
         folder: Folder,
         name: &str,
     ) -> Result<Vec<StreamChain>, InputError> {
-        let everywhere = self.streams.get(name).map_or(&[][..], Vec::as_slice);
-        for _ in everywhere {
-            sectors.charge_an_entry_kept()?;
-        }
-        let within: BTreeSet<StreamChain> = everywhere
-            .iter()
-            .filter(|(holding, _)| *holding == folder)
+        let Some(everywhere) = self.streams.get(name) else {
+            return Ok(Vec::new());
+        };
+        let within: Vec<StreamChain> = everywhere
+            .range((folder, StreamChain::FIRST_IN_ORDER)..)
+            .take_while(|(holding, _)| *holding == folder)
             .map(|(_, chain)| *chain)
             .collect();
-        if within.is_empty() {
+        let found = if within.is_empty() {
             let anywhere: BTreeSet<StreamChain> =
                 everywhere.iter().map(|(_, chain)| *chain).collect();
-            return Ok(anywhere.into_iter().collect());
+            anywhere.into_iter().collect()
+        } else {
+            within
+        };
+        for _ in &found {
+            sectors.charge_an_entry_kept()?;
         }
-        Ok(within.into_iter().collect())
+        Ok(found)
     }
 }
 
