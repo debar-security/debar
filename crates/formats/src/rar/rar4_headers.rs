@@ -4,10 +4,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured, OldStyleComment,
-    RECOVERY_RECORD_NAME, Rar4Compression, Rar4Method, Read, RecoveryData, Refusal, ServiceData,
-    service_block_named,
+    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, CommentInAHeader, Content,
+    Decoder, Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ,
+    MainHeader, Obscured, OldStyleComment, RECOVERY_RECORD_NAME, Rar4Compression, Rar4Method, Read,
+    RecoveryData, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -44,6 +44,12 @@ const SPLIT_BEFORE: u16 = 0x0001;
 const SPLIT_AFTER: u16 = 0x0002;
 const ENCRYPTED: u16 = 0x0004;
 const FILE_COMMENT: u16 = 0x0008;
+const SALT: u16 = 0x0400;
+const SALT_BYTES: usize = 8;
+const MORE_TIMES: u16 = 0x1000;
+const MORE_TIMES_FIELD: usize = 2;
+const TIME_PRESENT: u16 = 8;
+const DOS_TIME_BYTES: usize = 4;
 const DIRECTORY_WINDOW: u16 = 0x00e0;
 const WINDOW_SHIFT: u16 = 5;
 const SOLID: u16 = 0x0010;
@@ -71,6 +77,7 @@ const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
 const SERVICE_METHODS: std::ops::RangeInclusive<u8> = STORED..=BEST_METHOD;
 
 const COMMENT_NAME: &[u8] = b"CMT";
+const COMMENT_IN_UTF_16: u32 = 1;
 const OLD_STREAM_SUBTYPE: u16 = 0x0105;
 const OLD_SUBTYPE_AT: usize = 11;
 const OLD_RECOVERY_SECTORS_AT: usize = 12;
@@ -116,7 +123,14 @@ impl Header {
     }
 
     fn crc_holds(&self) -> bool {
-        let read = self.read.get(2..).unwrap_or_default();
+        self.crc_holds_over(self.read.len())
+    }
+
+    fn crc_holds_over(&self, length: usize) -> bool {
+        let read = self
+            .read
+            .get(2..length.min(self.read.len()))
+            .unwrap_or_default();
         let stored = self.read.get(..2).map_or(0, |crc| {
             u16::from_le_bytes(<[u8; 2]>::try_from(crc).unwrap_or_default())
         });
@@ -159,10 +173,18 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     else {
         return Ok(Read::Refused(Refusal::Broken));
     };
+    let crc_holds = if kind == FILE && flags & FILE_COMMENT != 0 {
+        header.crc_holds_over(length_before_a_comment(&header, flags))
+    } else {
+        header.crc_holds()
+    };
     let kind = match kind {
         MAIN => BlockKind::Main(main_header(object, at, flags)?),
         END => BlockKind::End,
-        FILE => BlockKind::File(file_header(&header, flags, at, header_end)),
+        FILE => BlockKind::File(FileHeader {
+            comment_in_its_header: comment_in_a_file_header(object, &header, flags, at)?,
+            ..file_header(&header, flags, header_end)
+        }),
         SERVICE => service_block(&header, flags, header_end),
         OLD_SERVICE => old_service_block(&header, added),
         PROTECT => old_recovery_block(&header),
@@ -180,7 +202,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         next_at,
         cut_short: header.cut_short(),
         fields: FieldsHeld::of(header.fields_missing.get(), false),
-        crc_holds: header.crc_holds(),
+        crc_holds,
     }))
 }
 
@@ -290,6 +312,7 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, In
         refused_by_its_header: false,
         opens_no_window: false,
         obscured: Obscured::Plain,
+        encoding: CommentEncoding::OfTheArchive,
     }))
 }
 
@@ -341,7 +364,7 @@ fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
     }
 }
 
-fn file_header(header: &Header, flags: u16, header_at: u64, data_at: u64) -> FileHeader {
+fn file_header(header: &Header, flags: u16, data_at: u64) -> FileHeader {
     let fields = file_fields(header, flags, data_at);
     let directory = flags & DIRECTORY_WINDOW == DIRECTORY_WINDOW
         || (fields.version < FIRST_VERSION_WITHOUT_DOS_DIRECTORIES
@@ -365,16 +388,65 @@ fn file_header(header: &Header, flags: u16, header_at: u64, data_at: u64) -> Fil
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
         listed_crc: Some(fields.crc),
-        comment_in_its_header: (flags & FILE_COMMENT != 0).then(|| {
-            let after_the_name = u64::try_from(fields.after_the_name).unwrap_or(u64::MAX);
-            ObjectWindow {
-                offset: header_at.saturating_add(after_the_name),
-                length: data_at
-                    .saturating_sub(header_at)
-                    .saturating_sub(after_the_name),
-            }
-        }),
+        comment_in_its_header: None,
     }
+}
+
+fn length_before_a_comment(header: &Header, flags: u16) -> usize {
+    let fields = Header {
+        read: header.read.clone(),
+        length_read: header.length_read,
+        fields_missing: std::cell::Cell::new(false),
+    };
+    let mut length = file_fields(&fields, flags, 0).after_the_name;
+    if flags & SALT != 0 {
+        length = length.saturating_add(SALT_BYTES);
+    }
+    if flags & MORE_TIMES != 0 {
+        length = length.saturating_add(more_times_length(fields.u16_at(length)));
+    }
+    length.min(header.read.len())
+}
+
+fn more_times_length(modes: u16) -> usize {
+    let times = [12, 8, 4].into_iter().enumerate().map(|(number, shift)| {
+        let mode = modes >> shift;
+        let precision = usize::from(mode & 3);
+        match (mode & TIME_PRESENT != 0, number) {
+            (false, _) => 0,
+            (true, 0) => precision,
+            (true, _) => precision.saturating_add(DOS_TIME_BYTES),
+        }
+    });
+    times.fold(MORE_TIMES_FIELD, usize::saturating_add)
+}
+
+fn comment_in_a_file_header(
+    object: &Object<'_>,
+    header: &Header,
+    flags: u16,
+    header_at: u64,
+) -> Result<Option<Box<CommentInAHeader>>, InputError> {
+    if flags & FILE_COMMENT == 0 {
+        return Ok(None);
+    }
+    let after = |length: usize| header_at.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    let ends_at = after(header.length_read);
+    let starts_at = after(length_before_a_comment(header, flags));
+    let found = match old_style_comment(object, starts_at)? {
+        OldStyleComment::Readable(comment)
+            if comment.data.at.saturating_add(comment.data.packed_size) <= ends_at =>
+        {
+            CommentInAHeader::Readable { comment, ends_at }
+        }
+        OldStyleComment::Readable(_) | OldStyleComment::Refused => {
+            CommentInAHeader::Unread(ObjectWindow {
+                offset: starts_at,
+                length: ends_at.saturating_sub(starts_at),
+            })
+        }
+    };
+    Ok(Some(Box::new(found)))
 }
 
 fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
@@ -400,6 +472,11 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
         opens_no_window: false,
         obscured: Obscured::Plain,
+        encoding: if fields.attributes & COMMENT_IN_UTF_16 == 0 {
+            CommentEncoding::OfTheArchive
+        } else {
+            CommentEncoding::Utf16LittleEndian
+        },
     })
 }
 

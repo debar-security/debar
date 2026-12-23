@@ -4,9 +4,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FieldsHeld, FileHeader, MainHeader, Obscured, OldStyleComment, Rar4Compression,
-    Rar4Method, Read, Refusal,
+    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, CommentInAHeader, Content,
+    Decoder, Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, MainHeader, Obscured,
+    OldStyleComment, Rar4Compression, Rar4Method, Read, Refusal,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -156,6 +156,7 @@ fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<OldStyleCom
                 refused_by_its_header: false,
                 opens_no_window: false,
                 obscured: Obscured::Plain,
+                encoding: CommentEncoding::OfTheArchive,
             })),
         );
     }
@@ -180,6 +181,7 @@ fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<OldStyleCom
             refused_by_its_header: false,
             opens_no_window: false,
             obscured: Obscured::ByTheCommentKey,
+            encoding: CommentEncoding::OfTheArchive,
         })),
     )
 }
@@ -235,9 +237,11 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
         listed_crc: None,
-        comment_in_its_header: (flags & FILE_COMMENT != 0).then(|| ObjectWindow {
-            offset: name_end,
-            length: data_at.saturating_sub(name_end),
+        comment_in_its_header: (flags & FILE_COMMENT != 0).then(|| {
+            Box::new(CommentInAHeader::Unread(ObjectWindow {
+                offset: name_end,
+                length: data_at.saturating_sub(name_end),
+            }))
         }),
     };
     Ok(Read::Block(Block {

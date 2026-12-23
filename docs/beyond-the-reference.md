@@ -108,9 +108,17 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own header and packed data hold.
 
+## All of a RAR archive's comments are scanned
+
+- **Debar reports**: the detections in a comment past the text the reference scanner reads of it (its first zero byte, its 65,535th byte or its first character outside ASCII), in a comment marked as UTF-16 as UTF-8 text too, and in the comments the reference scanner passes over: after a file, a second one, and inside a RAR 1.5 to 2.x file's own header.
+- **The reference scanner reports**: only what matches in the text it reads of the archive comment.
+- **Settings that matter**: native mode only, with RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report does not change.
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "All Of A RAR Comment Is Scanned As Extra Content".
+- **Never a false positive because**: the bytes matched are the comment's own, decoded by the decoder that reads the archive comment and checked against its CRC-32 where it has one.
+
 ## A RAR archive holding data no file was read from is named as not wholly scanned
 
-- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a RAR archive in which a block's data, part of what a file decodes to, or part of a comment was read into nothing that is scanned; `damaged-structure`, or `missing-volume` in a volume, for one with a file that does not decode to the size and CRC-32 its header lists. The archive is then `incomplete` where nothing is detected.
+- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a RAR archive in which a block's data or part of what a file decodes to was read into nothing that is scanned; `damaged-structure`, or `missing-volume` in a volume, for one with a file that does not decode to the size and CRC-32 its header lists. The archive is then `incomplete` where nothing is detected.
 - **The reference scanner reports**: nothing found, and no word that content was left out.
 - **Settings that matter**: native mode only. The comparison report does not change.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It".

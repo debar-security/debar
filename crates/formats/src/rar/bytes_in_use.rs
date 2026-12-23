@@ -6,8 +6,8 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::blocks::block_at;
 use crate::rar::headers::{
-    Block, BlockKind, Content, EntryKind, FileHeader, Format, MainHeader, OldStyleComment, Read,
-    RecoveryData,
+    Block, BlockKind, CommentInAHeader, Content, EntryKind, FileHeader, Format, MainHeader,
+    OldStyleComment, Read, RecoveryData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::bytes_present;
@@ -84,7 +84,13 @@ fn content_of(
         }) => Some((comment.data.at, comment.data.packed_size)),
         BlockKind::File(file) => file
             .comment_in_its_header
-            .map(|window| (window.offset, window.length)),
+            .as_deref()
+            .map(|found| match *found {
+                CommentInAHeader::Readable { comment, ends_at } => {
+                    (comment.data.at, ends_at.saturating_sub(comment.data.at))
+                }
+                CommentInAHeader::Unread(window) => (window.offset, window.length),
+            }),
         BlockKind::Main(_)
         | BlockKind::HeadersEncrypted
         | BlockKind::Comment(_)

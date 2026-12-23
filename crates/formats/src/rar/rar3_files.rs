@@ -10,7 +10,7 @@ use crate::object::Object;
 use crate::rar::comment_text::{CommentTextOfAStream, ContentExtent};
 use crate::rar::declared_size::DeclaredSize;
 use crate::rar::entry_production::{
-    Decoded, DecodedComment, DecodingDone, Reading, not_negative, produced,
+    Decoded, DecodedComment, DecodingDone, Reading, WholeCommentBeingKept, not_negative, produced,
 };
 use crate::rar::headers::{EntryData, Rar4Compression, Rar4Method};
 use crate::rar::rar_bits::PackedBits;
@@ -158,6 +158,7 @@ impl Rar3ArchiveDecoder {
         let mut crc = flate2::Crc::new();
         let mut text = CommentTextOfAStream::new();
         let mut extent = ContentExtent::new();
+        let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
         let last_write_only = matches!(kept, CommentKept::LastWrite);
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
@@ -172,7 +173,7 @@ impl Rar3ArchiveDecoder {
                 text.take(bytes);
             }
             extent.take(bytes);
-            Ok(())
+            whole.take(bytes)
         };
         let memory = context.decoder_memory();
         let ending = self.decoded_into(&packed, data, compression, &mut sink, kept, &memory)?;
@@ -196,6 +197,7 @@ impl Rar3ArchiveDecoder {
             limits,
             dropped_by_the_reference,
             extent,
+            whole: whole.finished(),
             read: ending.read,
         })
     }

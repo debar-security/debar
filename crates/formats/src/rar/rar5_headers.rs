@@ -4,9 +4,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured, Rar5Compression,
-    Rar5Distances, Read, Refusal, ServiceData, service_block_named,
+    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, Content, Decoder, Encryption,
+    EntryData, EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured,
+    Rar5Compression, Rar5Distances, Read, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -392,6 +392,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                         && entry.version == RAR5_COMPRESSION
                         && (data_size != 0 || entry.header.split_after),
                     obscured: Obscured::Plain,
+                    encoding: CommentEncoding::OfTheArchive,
                 })
             } else {
                 service_block_named(entry.stored_name, data_size)

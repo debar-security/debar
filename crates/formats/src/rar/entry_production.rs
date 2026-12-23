@@ -4,7 +4,7 @@ use debar_image::FoundBy;
 use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
@@ -28,6 +28,7 @@ pub struct DecodedComment {
     pub limits: Vec<Limit>,
     pub dropped_by_the_reference: bool,
     pub extent: ContentExtent,
+    pub whole: WholeComment,
     pub read: Reading,
 }
 
@@ -61,10 +62,58 @@ impl DecodedComment {
             limits,
             dropped_by_the_reference: false,
             extent: ContentExtent::new(),
+            whole: WholeComment::NotWanted,
             read: Reading {
                 packed_bytes: 0,
                 more_than_declared: false,
             },
+        }
+    }
+}
+
+pub enum WholeComment {
+    NotWanted,
+    Refused(Limit),
+    Kept(Rc<dyn ObjectBytes>),
+}
+
+pub enum WholeCommentBeingKept {
+    NotWanted,
+    Refused(Limit),
+    Kept(Box<dyn Production>),
+}
+
+impl WholeCommentBeingKept {
+    pub fn started(context: &ModuleContext) -> Result<Self, ModuleError> {
+        if context.accounts().is_none() {
+            return Ok(Self::NotWanted);
+        }
+        match context.produce_beyond_the_reference() {
+            Ok(production) => Ok(Self::Kept(production)),
+            Err(StoreError::Refused(limit)) => Ok(Self::Refused(limit)),
+            Err(fault) => Err(fault.into()),
+        }
+    }
+
+    pub fn take(&mut self, bytes: &[u8]) -> Result<(), ModuleError> {
+        let Self::Kept(production) = self else {
+            return Ok(());
+        };
+        match production.write(bytes) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Refused(limit)) => {
+                *self = Self::Refused(limit);
+                Ok(())
+            }
+            Err(fault) => Err(fault.into()),
+        }
+    }
+
+    pub fn finished(self) -> WholeComment {
+        match self {
+            Self::NotWanted => WholeComment::NotWanted,
+            Self::Refused(limit) => WholeComment::Refused(limit),
+            Self::Kept(production) => WholeComment::Kept(production.finished()),
         }
     }
 }

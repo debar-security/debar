@@ -151,7 +151,7 @@ pub struct FileHeader {
     pub split_before: bool,
     pub split_after: bool,
     pub listed_crc: Option<u32>,
-    pub comment_in_its_header: Option<ObjectWindow>,
+    pub comment_in_its_header: Option<Box<CommentInAHeader>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -220,6 +220,19 @@ pub struct CommentData {
     pub refused_by_its_header: bool,
     pub opens_no_window: bool,
     pub obscured: Obscured,
+    pub encoding: CommentEncoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentInAHeader {
+    Readable { comment: CommentData, ends_at: u64 },
+    Unread(ObjectWindow),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentEncoding {
+    OfTheArchive,
+    Utf16LittleEndian,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

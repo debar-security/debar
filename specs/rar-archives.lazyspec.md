@@ -179,11 +179,21 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - The entry tested when the limit is reached is the last one tested.
 - The limit is reported when limit alerts are asked for.
 
+## All Of A RAR Comment Is Scanned As Extra Content
+
+- A comment that holds more than the text the reference scanner reads of it, up to a zero byte, its 65,535th byte or a character outside ASCII, is also scanned whole, as it is stored once decoded; zero bytes at its end are not more.
+- A comment a RAR 1.5 to 4.x service header marks as UTF-16 is then also scanned as UTF-8 text, a unit that is no character becoming U+FFFD.
+- So are scanned whole: a comment after a file header, a second one, one in a later main header, and a comment block inside a RAR 1.5 to 2.x file's own header.
+- Each is extra content (`extra-content`) one level below the archive, scanned after the files the walk has handed on before it, and an archive whose comments and files are all scanned names nothing.
+- A comment of these that is encrypted, fails its checksum or cannot be decoded is not scanned, and is named as extra content.
+- The header checksum of a RAR 1.5 to 2.x file whose header holds a comment covers the header before the comment.
+- The comparison report neither scans nor names a comment as extra content.
+
 ## A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned
 
 - An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
 - Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
-- The archive comment, a quick-open record and a recovery record are not service data; every other comment is, such as one after a file header, one in a main header after the first, or a RAR 1.5 to 2.x comment block outside the main header; a comment that cannot be read names `damaged-structure` instead.
+- The archive comment, a quick-open record and a recovery record are not service data; a RAR 1.5 to 2.x comment block of its own is, and in the comparison report so is every other comment, such as one after a file header or one in a main header after the first; a comment that cannot be read names `damaged-structure` instead.
 - A block of a kind the format does not define, holding data, is service data too.
 - The scan is not wholly scanned, and the entries after them are scanned.
 
@@ -215,10 +225,10 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 ## A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It
 
 - An archive with nothing detected is `incomplete`, never `clean`, when the data of one of its blocks was read into no file or comment handed on for scanning and nothing else names it.
-- Data on a directory, on a block that is no file, past what a file decodes, or past the size a stored file declares names `bytes-in-use` with the cause `not-accounted-for`, and so does a comment inside a file's own header.
+- Data on a directory, on a block that is no file, past what a file decodes, or past the size a stored file declares names `bytes-in-use` with the cause `not-accounted-for`, and so does a comment inside a file's own header that is not a comment block, or is RAR 1.4's.
 - A link's data names it too, unless it is stored and reads as a path: at most 4,095 bytes, no name in it longer than 255, and no control character.
 - A quick-open record names it unless every header it copies is held by the archive, byte for byte, where the copy says it lies; a recovery record names it unless it is laid out as one.
-- A file that decodes to more than the size it declares, and a comment not taken whole into its text, name `content-found-and-not-handed-on` with the same cause.
+- A file or comment that decodes to more than the size it declares names `content-found-and-not-handed-on` with the same cause.
 - A file whose decoded bytes are fewer than it declares, or do not have the CRC-32 its header lists, names `missing-volume` in an archive marked as a volume and `damaged-structure` in any other, and is scanned as decoded.
 - An empty file, and what follows the archive's end block, name nothing.
 - An intact archive whose files are all scanned names nothing, whatever its version and method, and so does a volume all of whose files lie in it whole.

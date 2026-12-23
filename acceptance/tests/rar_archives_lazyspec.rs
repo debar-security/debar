@@ -2026,7 +2026,11 @@ fn a_large_compressed_comment_is_held_as_its_text() {
         [length_of(&text), length_of(&file)],
         "{RAR5_DECODED} holding 64 KiB"
     );
-    assert_eq!(named, json!([]), "{RAR5_DECODED} holding 64 KiB");
+    assert_eq!(
+        named,
+        json!(["ExtraSize"]),
+        "{RAR5_DECODED} holding 64 KiB: the rest of the comment does not fit"
+    );
 }
 
 fn matched_at_depth_one(
@@ -6191,7 +6195,10 @@ fn archives_of(packed_by: PackedBy, files: &[&[u8]]) -> ArchivesOfOneMethod {
         ),
         (
             "a comment".to_owned(),
-            whole.clone().with_comment(b"a comment of its own").bytes(),
+            whole
+                .clone()
+                .with_comment(b"a comment\0and words after it")
+                .bytes(),
         ),
     ];
     let short = files[1][..files[1].len() / 2].to_vec();
@@ -6225,14 +6232,6 @@ fn archives_of(packed_by: PackedBy, files: &[&[u8]]) -> ArchivesOfOneMethod {
             "a recovery record of something else".to_owned(),
             changed(&|archive| archive.entries.push(Entry::service("RR", files[1]))),
             BYTES_IN_USE,
-        ),
-        (
-            "a comment past its text".to_owned(),
-            whole
-                .clone()
-                .with_comment(b"a comment\0and words after it")
-                .bytes(),
-            NOT_HANDED_ON,
         ),
         (
             "a file declaring more than it holds".to_owned(),
@@ -6336,4 +6335,193 @@ fn a_rar_archive_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         );
         assert_eq!(everything_named(&native), [name], "{REQUIREMENT}: {what}");
     }
+}
+
+const FIRST_FILES_COMMENT_FLAG: u8 = 0x08;
+
+fn low_crc_of(bytes: &[u8]) -> [u8; 2] {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    let [low, high, ..] = crc.sum().to_le_bytes();
+    [low, high]
+}
+
+fn comment_block(comment: &[u8]) -> Vec<u8> {
+    const STORED: u8 = 0x30;
+    let length = u16::try_from(comment.len()).unwrap();
+    let mut header = vec![0x75, 0, 0];
+    header.extend((13 + length).to_le_bytes());
+    header.extend(length.to_le_bytes());
+    header.extend([15, STORED]);
+    header.extend(low_crc_of(comment));
+    [low_crc_of(&header).as_slice(), &header, comment].concat()
+}
+
+fn with_a_comment_block_in_the_first_files_header(archive: &Archive, block: &[u8]) -> Vec<u8> {
+    let at = archive.entry_offsets()[0];
+    let mut bytes = archive.bytes();
+    let size = usize::from(u16::from_le_bytes([bytes[at + 5], bytes[at + 6]]));
+    let longer = u16::try_from(size + block.len()).unwrap().to_le_bytes();
+    bytes[at + 5..at + 7].copy_from_slice(&longer);
+    bytes[at + 3] |= FIRST_FILES_COMMENT_FLAG;
+    let check = low_crc_of(&bytes[at + 2..at + size]);
+    bytes[at..at + 2].copy_from_slice(&check);
+    bytes.splice(at + size..at + size, block.iter().copied());
+    bytes
+}
+
+fn marked_as_utf_16(archive: &Archive) -> Vec<u8> {
+    const ATTRIBUTES_AT: usize = 28;
+    let mut bytes = archive.bytes();
+    let at = RAR4_COMMENT_AT;
+    bytes[at + ATTRIBUTES_AT..at + ATTRIBUTES_AT + 4].copy_from_slice(&[1, 0, 0, 0]);
+    let size = usize::from(bytes[at + 5]);
+    let check = low_crc_of(&bytes[at + 2..at + size]);
+    bytes[at..at + 2].copy_from_slice(&check);
+    bytes
+}
+
+fn archives_with_a_marker_in_a_comment(marker: &str, file: &Entry) -> Vec<(String, Vec<u8>)> {
+    let marker = marker.as_bytes();
+    let after = |before: &[u8]| [before, marker, b" and more"].concat();
+    let past_the_cap = after(&text_holding(b"", "a long comment", 3_000));
+    let mut archives = Vec::new();
+    for format in Format::ALL {
+        let archive = Archive::new(format, std::slice::from_ref(file));
+        for (what, comment) in [
+            ("after a zero byte", after(b"a comment\0")),
+            ("past its 65,535th byte", past_the_cap.clone()),
+            (
+                "after a character outside ASCII",
+                after("caf\u{e9} ".as_bytes()),
+            ),
+        ] {
+            let packed = match format {
+                Format::Rar4 => rar3_compression::compressed(&comment),
+                Format::Rar5 => compressed(&comment),
+            };
+            archives.push((
+                format!("{format:?} stored, {what}"),
+                archive.clone().with_comment(&comment).bytes(),
+            ));
+            archives.push((
+                format!("{format:?} packed, {what}"),
+                archive
+                    .clone()
+                    .with_packed_comment(&comment, packed)
+                    .bytes(),
+            ));
+        }
+        for (what, entries) in [
+            (
+                "after a file",
+                vec![file.clone(), Entry::service("CMT", &after(b"about it "))],
+            ),
+            (
+                "the second",
+                vec![
+                    Entry::service("CMT", b"the first one"),
+                    Entry::service("CMT", &after(b"the second ")),
+                    file.clone(),
+                ],
+            ),
+        ] {
+            archives.push((format!("{format:?} {what}"), rar_archive(format, &entries)));
+        }
+    }
+    let rar4 = Archive::new(Format::Rar4, std::slice::from_ref(file));
+    archives.push((
+        "in the main header, after a zero byte".to_owned(),
+        rar4.clone()
+            .with_old_style_comment(&after(b"a comment\0"))
+            .bytes(),
+    ));
+    archives.push((
+        "in a file's own header".to_owned(),
+        with_a_comment_block_in_the_first_files_header(&rar4, &comment_block(&after(b"of it "))),
+    ));
+    archives
+}
+
+#[test]
+fn all_of_a_rar_comment_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str = "All Of A RAR Comment Is Scanned As Extra Content";
+    const MARKER: &str = "INNERBODYTEXT";
+    const WORDS: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}";
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let file = Entry::file("a.txt", &text_holding(b"words", "a file", 5));
+    let words = format!(
+        "Test.Utf8:0:*:{}\nTest.Utf16:0:*:{}\n",
+        lowercase_hex(WORDS.as_bytes()),
+        lowercase_hex(&wide(WORDS)),
+    );
+    let (directory, compiled) =
+        databases_holding("rar-whole-comment", "", &[("words.ndb", &words)]);
+    for (what, archive) in archives_with_a_marker_in_a_comment(MARKER, &file) {
+        let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+        let found = native["detections"].to_string();
+        assert!(
+            found.contains("Test.Inner"),
+            "{REQUIREMENT}: {what} {native}"
+        );
+        assert!(
+            everything_named(&native).is_empty(),
+            "{REQUIREMENT}: {what} {native}"
+        );
+        let clean = archives_with_a_marker_in_a_comment("nothing at all", &file)
+            .into_iter()
+            .find(|(other, _)| *other == what)
+            .unwrap()
+            .1;
+        let native = debar_scan(&directory, &compiled.image, &clean, &[]);
+        assert_eq!(native["verdict"], json!("clean"), "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        let below: Vec<Value> = reported[1..].to_vec();
+        let read_whole_by_the_reference = what == "Rar4 stored, after a character outside ASCII";
+        assert!(
+            read_whole_by_the_reference
+                || !every_detection(&below)
+                    .iter()
+                    .any(|name| name.starts_with("Test.Inner")),
+            "{REQUIREMENT}: {what}, in the comparison report"
+        );
+    }
+
+    let comment = wide(&format!("{WORDS} \u{1f600} {MARKER}"));
+    let in_utf_16 = marked_as_utf_16(
+        &Archive::new(Format::Rar4, std::slice::from_ref(&file))
+            .with_packed_comment(&comment, rar3_compression::compressed(&comment)),
+    );
+    let native = debar_scan(&directory, &compiled.image, &in_utf_16, &[]);
+    let found = native["detections"].to_string();
+    for name in ["Test.Utf8", "Test.Utf16", "Test.Inner"] {
+        assert!(found.contains(name), "{REQUIREMENT}: {name} {native}");
+    }
+
+    let failing = {
+        let mut block = comment_block(b"a comment whose check fails");
+        let last = block.len() - 1;
+        block[last] ^= 1;
+        let archive = Archive::new(Format::Rar4, std::slice::from_ref(&file));
+        with_a_comment_block_in_the_first_files_header(&archive, &block)
+    };
+    let native = debar_scan(&directory, &compiled.image, &failing, &[]);
+    assert_eq!(native["verdict"], json!("incomplete"), "{REQUIREMENT}");
+    assert_eq!(
+        everything_named(&native),
+        ["damaged-structure"],
+        "{REQUIREMENT}"
+    );
+
+    let commented = Archive::new(Format::Rar4, std::slice::from_ref(&file))
+        .with_old_style_comment(b"holding INNERBODYTEXT");
+    let commented =
+        with_a_comment_block_in_the_first_files_header(&commented, &comment_block(b"of the file"));
+    let found = objects(&directory, &compiled.image, &commented, &[]);
+    assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        distinct(members(&found)[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT}: the archive's comment beside a file's"
+    );
 }

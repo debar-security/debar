@@ -2,12 +2,17 @@ use std::ops::ControlFlow;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::module::ModuleError;
+use crate::object::Object;
 use crate::rar::headers::Format;
 use crate::rar::names::{LAST_ASCII, MAPPED_NAME_MARK, mapped_byte};
+use crate::rar::present::bytes_present;
 
 const LONGEST_COMMENT_TEXT: usize = 65_535;
 const PIECE_LENGTH: u64 = 64 * 1024;
 const REPLACEMENT_CHARACTER: u32 = 0xfffd;
+const UNPAIRED_BYTE: u16 = 0xfffd;
+const HIGH_SURROGATES: std::ops::RangeInclusive<u16> = 0xd800..=0xdbff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conversion {
@@ -39,6 +44,31 @@ pub fn comment_text(
         }
     }
     Ok(text.ended())
+}
+
+pub fn utf8_of_utf16(
+    comment: &Object<'_>,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), ModuleError>,
+) -> Result<(), ModuleError> {
+    let length = comment.length();
+    let mut at = 0u64;
+    let mut high_surrogate = None;
+    while at < length {
+        let taken = length.saturating_sub(at).min(PIECE_LENGTH);
+        let piece = bytes_present(comment, at, taken)?;
+        at = at.saturating_add(taken);
+        comment.charge_decoded(piece.len())?;
+        let units = piece.chunks(2).map(|unit| match unit {
+            [low, high] => u16::from_le_bytes([*low, *high]),
+            _ => UNPAIRED_BYTE,
+        });
+        let mut units: Vec<u16> = high_surrogate.take().into_iter().chain(units).collect();
+        if at < length {
+            high_surrogate = units.pop_if(|last| HIGH_SURROGATES.contains(last));
+        }
+        each(String::from_utf16_lossy(&units).as_bytes())?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

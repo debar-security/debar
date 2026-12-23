@@ -309,13 +309,14 @@ fn with_a_comment_in_its_header(entry: &Entry, comment: &[u8], flagged: bool) ->
     if flagged {
         bytes[at + 3] |= RAR4_FILE_COMMENT;
     }
-    let check = crc32(&bytes[at + 2..at + size]);
+    let covered = if flagged { size - comment.len() } else { size };
+    let check = crc32(&bytes[at + 2..at + covered]);
     bytes[at..at + 2].copy_from_slice(&check[..2]);
     bytes
 }
 
 #[test]
-fn a_comment_in_a_files_own_header_is_named() {
+fn what_a_files_own_header_holds_as_a_comment_and_is_none_is_named() {
     let entry = Entry::file("a", &text(0, 900));
     let commented = |flagged| {
         named_in(&with_a_comment_in_its_header(
@@ -380,38 +381,23 @@ fn an_empty_file_in_a_solid_archive_names_nothing() {
 }
 
 #[test]
-fn a_comment_whose_text_ends_before_it_does_is_named() {
-    let plain = text(1, 300);
-    let zeros_after = [plain.clone(), vec![0; 9]].concat();
+fn a_comment_whose_text_ends_before_it_does_is_scanned_whole() {
     let after_a_zero = [text(1, 300), vec![0], text(2, 300)].concat();
     let outside_ascii = [text(1, 300), "é".as_bytes().to_vec(), text(2, 300)].concat();
-    let longest = text(1, 65_535);
-    let longer = text(1, 65_536);
     for packed_by in [PackedBy::Rar29, PackedBy::Rar5] {
-        for (comment, cut_when_stored, cut_when_packed) in [
-            (&plain, false, false),
-            (&zeros_after, false, false),
-            (&longest, false, false),
-            (&longer, true, true),
-            (&after_a_zero, true, true),
-            (&outside_ascii, packed_by == PackedBy::Rar5, true),
-        ] {
+        for comment in [&text(1, 65_536), &after_a_zero, &outside_ascii] {
             let archive = two_files(packed_by);
             let packed = match packed_by.format() {
                 Format::Rar4 => rar3_compression::compressed(comment),
                 Format::Rar5 => compressed(comment),
             };
-            for (archive, cut) in [
-                (archive.clone().with_comment(comment), cut_when_stored),
-                (
-                    archive.with_packed_comment(comment, packed),
-                    cut_when_packed,
-                ),
+            for archive in [
+                archive.clone().with_comment(comment),
+                archive.with_packed_comment(comment, packed),
             ] {
-                let expected: &[&str] = if cut { &[NOT_HANDED_ON] } else { &[] };
                 assert_eq!(
                     named_in(&archive.bytes()),
-                    expected,
+                    Vec::<String>::new(),
                     "{packed_by:?} {}",
                     comment.len()
                 );
