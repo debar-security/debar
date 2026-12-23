@@ -581,7 +581,7 @@ impl<'o> DiskImage<'o> {
         self.pending.push_back(owed.handed_on_as(Part {
             bytes: PartBytes::Regenerable(Box::new(measured.image)),
             role: PartRole::Child {
-                kind: (kind != ObjectKind::AnyPartition).then_some(kind),
+                kind: Some(kind),
                 found_by: FoundBy::DebarAlone,
             },
         }));

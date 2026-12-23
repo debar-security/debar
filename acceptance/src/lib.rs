@@ -23,6 +23,7 @@ pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzfse_stream;
 pub mod lzx_compression;
+pub mod native_scan;
 pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;

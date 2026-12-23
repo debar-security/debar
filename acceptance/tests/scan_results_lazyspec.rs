@@ -1500,7 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 30] = [
+const UNOPENED_TYPES: [(&str, &str); 29] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1513,7 +1513,6 @@ const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
-    ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),

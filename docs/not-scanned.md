@@ -218,10 +218,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS and FAT volumes, and partition tables (MBR, GPT and APM), in a disk image or inside a DMG. Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
+- **What**: ISO 9660 and UDF images, HFS, APFS, exFAT, NTFS and FAT volumes, and partition tables (MBR, GPT and APM), in a disk image or inside a DMG. An HFS+ volume that is a file of its own, with no DMG or partition table around it. Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
 - **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## Files an HFS+ volume compresses with LZBITMAP
+
+- **What**: A file on an HFS+ volume whose `com.apple.decmpfs` attribute names a method other than stored, zlib, LZVN and LZFSE (1, 3, 4 and 7 to 12), such as LZBITMAP (13 and 14).
+- **What Debar does instead**: The packed bytes are matched as they are. With nothing detected, the file is `incomplete`, naming `undecoded-compression` (`specs/hfs-plus-volumes.lazyspec.md`, "What An HFS+ Volume Holds That Debar Cannot Read Is Named").
+- **Why**: No tool in common use writes them on HFS+.
+- **Status**: Not yet.
 
 ## Apple disk images that are encrypted, sparse or not whole
 

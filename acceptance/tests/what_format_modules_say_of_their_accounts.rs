@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 4] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 7] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -18,6 +18,18 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 4] = [
     (
         "apple_disk_image.rs",
         "a resource of an image's property list that is empty",
+    ),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "a fork handed on as the reference scanner reads it",
+    ),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "content handed on as the reference scanner unpacks it",
+    ),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "a compressed file that is empty",
     ),
     (
         "ole2/stream_decoding.rs",

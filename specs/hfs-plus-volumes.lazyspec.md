@@ -1,0 +1,37 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# HFS+ volumes
+
+What a scan finds inside an HFS+ volume that a disk image holds, as a user of the supported signature format observes it.
+
+## The Files Of An HFS+ Volume Are Scanned As Objects Of Their Own
+
+- A partition of a disk image that starts as an HFS+ volume is opened, case-sensitive (HFSX) or not. Each regular file's data fork is an object one level below the volume, and so is its resource fork, after it, in the order of the volume's catalog.
+- What a file compressed with zlib unpacks to is an object too, before the file's forks.
+- An empty fork is no object, and nor is a folder.
+- A detection in a file is reported on that file's object.
+
+## An HFS+ Volume Ends At The First File That Cannot Be Read
+
+- The files before it are still scanned.
+- A fork whose blocks lie outside the volume, compressed content that does not decode, and a fork or unpacked content larger than `limits.file-size` each end the volume.
+- `debar comparison-report` shows nothing of the files after it. A scan goes on with them, and names `damaged-structure` or `file-size` for the file it could not read.
+
+## What The Reference Scanner Passes Over In An HFS+ Volume Is Scanned Too
+
+- A scan also scans, and `debar comparison-report` leaves out, each of these:
+- A file compressed with LZVN or LZFSE, or stored by the same means, in its attribute or its resource fork.
+- The part of a fork beyond its first eight pieces.
+- Each extended attribute of a file, and the text of a symbolic link.
+- Bytes that lie behind the end of a file in its last block, before or after the volume's header, or behind the volume, unless they are one byte repeated.
+- An HFS+ volume wrapped in an HFS one, as disk images of early macOS versions hold it.
+
+## What An HFS+ Volume Holds That Debar Cannot Read Is Named
+
+- `undecoded-compression` is named for a file compressed by a method Debar does not know, and `damaged-structure` for a volume, a file or an attribute that is damaged or not all there.
+- `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
+- A volume that is whole, with nothing detected, is `clean`.
