@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::{
-    compile, instruction_counter, lowercase_hex, release_binaries, run, scratch_directory,
-    write_file,
+    CompiledImage, compile, instruction_counter, lowercase_hex, release_binaries, run,
+    scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -67,16 +67,183 @@ fn instructions_to_scan(image: &Path, input: &Path, into: &Path) -> u64 {
         .unwrap()
 }
 
-#[test]
-fn bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_are_charged() {
-    let directory = scratch_directory("pdf-filter-cost").unwrap();
+fn image_matching_nothing(directory: &Path) -> CompiledImage {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let absent = format!("Test.Absent:0:*:{}\n", lowercase_hex(b"debar measurement"));
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     write_file(&databases.join("local.ndb"), absent.as_bytes()).unwrap();
-    let compiled = compile(&databases, &directory, "loose").unwrap();
-    let input = directory.join("chain.pdf");
+    compile(&databases, directory, "loose").unwrap()
+}
+
+fn too_costly_for_their_charge(
+    documents: &[(&str, Vec<u8>)],
+    image: &Path,
+    directory: &Path,
+) -> Vec<String> {
+    let input = directory.join("scanned.pdf");
+    write_file(&input, &pdf_attaching("/FlateDecode", &zlib(b""))).unwrap();
+    let started = instructions_to_scan(image, &input, directory);
+    let mut too_costly = Vec::new();
+    for (name, document) in documents {
+        write_file(&input, document).unwrap();
+        let spent = instructions_to_scan(image, &input, directory).saturating_sub(started);
+        let charged = work_units_to_scan(image, &input);
+        let paid_for = charged
+            .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
+            .saturating_mul(MOST_WORK_DONE_FOR_THE_WORK_CHARGED);
+        let line = format!("{name}: {spent} instructions for {charged} units");
+        println!("{line}");
+        if spent > paid_for {
+            too_costly.push(line);
+        }
+    }
+    too_costly
+}
+
+fn repeated(count: usize, object: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for number in 1..=count {
+        pdf.extend_from_slice(&object(number));
+    }
+    pdf.extend_from_slice(b"\ntrailer\n<<>>\n%%EOF\n");
+    pdf
+}
+
+fn attached(number: usize, keys: &str, data: &[u8]) -> Vec<u8> {
+    let mut object =
+        format!("{number} 0 obj\n<< /Type /EmbeddedFile {keys} >>\nstream\n").into_bytes();
+    object.extend_from_slice(data);
+    object.extend_from_slice(b"\nendstream\nendobj\n");
+    object
+}
+
+fn documents_of_every_costly_shape() -> Vec<(&'static str, Vec<u8>)> {
+    let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
+    let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
+    let rows = zlib(&vec![0; 1 << 20]);
+    let runs = zlib(&b"\x81a".repeat(1 << 18));
+    let members: String = (0..2_000).map(|at| format!("{} {at} ", 10 + at)).collect();
+    let object_stream = [members.as_bytes(), &[b'1'; 4_000]].concat();
+    let listed: String = (0..20_000)
+        .map(|row| format!("{:010} 00000 n \n", row * 7))
+        .collect();
+    vec![
+        (
+            "heads of objects",
+            repeated(20_000, |number| format!("{number} 0 obj ").into_bytes()),
+        ),
+        (
+            "heads behind comments",
+            repeated(20_000, |number| format!("{number} % \n0 obj ").into_bytes()),
+        ),
+        (
+            "objects inside a string that never ends",
+            repeated(5_000, |_| b"9 0 obj << /X (endobj\n".to_vec()),
+        ),
+        (
+            "streams that never end",
+            repeated(5_000, |number| {
+                format!("{number} 0 obj<</Filter/AHx>>stream\n4").into_bytes()
+            }),
+        ),
+        (
+            "lengths by reference",
+            repeated(1_500, |number| {
+                attached(number, "/Length 1 0 R /Filter /AHx", b"41>")
+            }),
+        ),
+        (
+            "every object of one number",
+            repeated(1_500, |number| {
+                format!("7 0 obj {number} endobj\n").into_bytes()
+            })
+            .into_iter()
+            .chain(attached(8, "/Length 7 0 R /Filter /FlateDecode", b"x"))
+            .collect(),
+        ),
+        (
+            "small streams",
+            repeated(500, |number| {
+                attached(number, "/Filter /FlateDecode", &zlib(b"a"))
+            }),
+        ),
+        (
+            "filters in a chain",
+            repeated(200, |number| {
+                attached(number, &six_filters, &inflated_six_times)
+            }),
+        ),
+        (
+            "predictions of short rows",
+            repeated(1, |number| {
+                attached(
+                    number,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>",
+                    &rows,
+                )
+            }),
+        ),
+        (
+            "predictions of a picture",
+            repeated(1, |number| {
+                attached(
+                    number,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 1 >>",
+                    &rows,
+                )
+            }),
+        ),
+        (
+            "repeated runs",
+            repeated(1, |number| {
+                attached(number, "/Filter [/FlateDecode /RunLengthDecode]", &runs)
+            }),
+        ),
+        (
+            "members of object streams",
+            repeated(20, |number| {
+                attached(
+                    number,
+                    &format!(
+                        "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
+                        members.len()
+                    ),
+                    &zlib(&object_stream),
+                )
+            }),
+        ),
+        (
+            "rows of a table",
+            repeated(1, |_| {
+                format!("1 0 obj << /EF 2 0 R >> endobj\nxref\n0 20000\n{listed}").into_bytes()
+            }),
+        ),
+        (
+            "brackets that never close",
+            repeated(1, |_| {
+                [b"1 0 obj << /A ".as_slice(), &b"[ ".repeat(60_000)].concat()
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged() {
+    let directory = scratch_directory("pdf-shape-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
+    let too_costly = too_costly_for_their_charge(
+        &documents_of_every_costly_shape(),
+        &compiled.image,
+        &directory,
+    );
+    assert_eq!(too_costly, Vec::<String>::new());
+}
+
+#[test]
+fn bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_are_charged() {
+    let directory = scratch_directory("pdf-filter-cost").unwrap();
+    let compiled = image_matching_nothing(&directory);
     let spaces = zlib(&vec![b' '; BYTES_PASSED_ON]);
     let zeros = zlib(&vec![0; BYTES_PASSED_ON]);
     let chains = [
@@ -86,22 +253,7 @@ fn bytes_one_pdf_filter_passes_to_the_next_never_cost_more_than_twice_what_they_
         ("/FlateDecode /LZWDecode", zeros.clone()),
         ("/FlateDecode /FlateDecode", zeros),
     ];
-    write_file(&input, &pdf_attaching("/FlateDecode", &zlib(b""))).unwrap();
-    let started = instructions_to_scan(&compiled.image, &input, &directory);
-    let mut too_costly = Vec::new();
-    for (filters, data) in chains {
-        write_file(&input, &pdf_attaching(filters, &data)).unwrap();
-        let spent =
-            instructions_to_scan(&compiled.image, &input, &directory).saturating_sub(started);
-        let charged = work_units_to_scan(&compiled.image, &input);
-        let paid_for = charged
-            .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
-            .saturating_mul(MOST_WORK_DONE_FOR_THE_WORK_CHARGED);
-        let line = format!("{filters}: {spent} instructions for {charged} units");
-        println!("{line}");
-        if spent > paid_for {
-            too_costly.push(line);
-        }
-    }
+    let documents = chains.map(|(filters, data)| (filters, pdf_attaching(filters, &data)));
+    let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
     assert_eq!(too_costly, Vec::<String>::new());
 }
