@@ -34,7 +34,7 @@ What a scan finds inside a compiled AutoIt script (`EA05` and `EA06`), alone or 
 ## Members The Reference Scanner Misses Are Scanned In Native Mode
 
 - These are the members after a packed one of fewer than four bytes, those from an EA06 member with no kind on, and those of an archive whose mark is not the file's first bytes but lies within its first 1,024.
-- They are extra content. The reference's report (`debar comparison-report`) does not change.
+- They are extra content. The reference's report (`debar comparison-report`) leaves them out unless it is given `--unproved-extra-content`.
 
 ## A Compiled AutoIt Script Not Read Whole Is Incomplete, Naming What Was Left
 

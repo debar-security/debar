@@ -80,11 +80,7 @@ fn compiled_image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, AUTOIT_MARK, ObjectKind::AutoIt);
-        for kind in [
-            ObjectKind::Text,
-            ObjectKind::BinaryData,
-            ObjectKind::AutoIt,
-        ] {
+        for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::AutoIt] {
             describe(&mut builder, kind);
         }
         builder
@@ -144,9 +140,7 @@ fn lagged_generator(seed: u32, bytes: &[u8]) -> Vec<u8> {
     let mut step = || {
         let second = words.get(10).copied().unwrap_or(0);
         let first = words.pop_front().unwrap_or(0);
-        let made = first
-            .rotate_left(9)
-            .wrapping_add(second.rotate_left(13));
+        let made = first.rotate_left(9).wrapping_add(second.rotate_left(13));
         words.push_front(made);
         words.rotate_right(1);
         made

@@ -104,7 +104,7 @@ Each case is one `##` section with the same fields, in this order:
 
 - **Debar reports**: in native mode, the detections in a compiled AutoIt script's members after a packed one of fewer than four bytes, in those from an `EA06` member with no kind on, in those of an archive whose mark lies past the file's first byte but within its first 1,024, and in an `EA06` script written with all the characters of its strings where the reference scanner drops some. A member damaged, cut short, packed in a way Debar does not know, or missing where one is due makes the file `incomplete`, naming `damaged-structure` or `undecoded-compression`.
 - **The reference scanner reports**: only what the members it reaches match, with half of a string in Cyrillic or Chinese missing, and `OK` when nothing does.
-- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report does not change.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/autoit-scripts.lazyspec.md`, "Members The Reference Scanner Misses Are Scanned In Native Mode", "An EA06 Script Is Scanned As The Text Its Tokens Stand For" and "A Compiled AutoIt Script Not Read Whole Is Incomplete, Naming What Was Left".
 - **Never a false positive because**: each member holds the bytes the archive gives it, unpacked as the reference scanner unpacks the members it reaches. The comparison harness's proof of these detections is still outstanding (Constitution §1).
 

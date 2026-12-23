@@ -66,11 +66,15 @@ impl Bench {
     }
 
     fn compared(&self, contents: &[u8]) -> Vec<Value> {
+        self.compared_with(contents, &[])
+    }
+
+    fn compared_with(&self, contents: &[u8], options: &[&str]) -> Vec<Value> {
         let input = self.directory.join("input");
         write_file(&input, contents).unwrap();
         let directory: &Path = &self.directory;
-        comparison_report_objects(&self.compiled.image, &["--every-match"], &input, directory)
-            .unwrap()
+        let options = [&["--every-match"], options].concat();
+        comparison_report_objects(&self.compiled.image, &options, &input, directory).unwrap()
     }
 
     fn native(&self, contents: &[u8], settings: &[&str]) -> Seen {
@@ -380,6 +384,13 @@ fn members_the_reference_scanner_misses_are_scanned_in_native_mode() {
         );
         assert!(
             bench.native(file, &[]).names("Test.First.UNOFFICIAL"),
+            "{REQUIREMENT} {index}"
+        );
+        let asked_for = bench.compared_with(file, &["--unproved-extra-content"]);
+        assert!(
+            asked_for
+                .iter()
+                .any(|object| !detections(object).is_empty()),
             "{REQUIREMENT} {index}"
         );
     }
