@@ -138,6 +138,7 @@ pub enum ModuleOutput<'o> {
     MemberHandedOnFrom {
         starts_at: u64,
     },
+    TextWithLinks(Vec<u8>),
 }
 
 impl ModuleOutput<'_> {
