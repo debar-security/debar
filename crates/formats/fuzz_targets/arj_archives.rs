@@ -7,12 +7,12 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
+    ByteSet, Category, FoundBy, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
+    DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
 };
 use flate2::Crc;
@@ -142,6 +142,7 @@ struct Bounds {
     deepest_level: u32,
     most_files: u64,
     finished: u64,
+    most_extra_files_waiting: u64,
 }
 
 impl ObjectObserver for Bounds {
@@ -152,12 +153,23 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
+        if object.found_by == FoundBy::DebarAlone {
+            return;
+        }
         self.finished = self.finished.saturating_add(1);
         assert!(
             self.finished <= self.most_files,
             "{} objects finished where {} files are allowed",
             self.finished,
             self.most_files
+        );
+    }
+
+    fn extra_content_waiting(&mut self, waiting: usize) {
+        assert!(
+            u64::try_from(waiting).is_ok_and(|waiting| waiting <= self.most_extra_files_waiting),
+            "{waiting} objects of extra content wait where {} may",
+            self.most_extra_files_waiting
         );
     }
 }
@@ -188,7 +200,12 @@ fn fuzzed(input: &[u8]) {
         object.to_vec()
     };
     let most_files = u64::from(files % 64).saturating_add(1);
+    let most_extra_files_waiting = u64::from(files >> 6);
     let limits = Limits {
+        extra_content: ExtraContentLimits {
+            most_files: most_extra_files_waiting,
+            ..ExtraContentLimits::default()
+        },
         longest_scan: Some(ScanTime::from_milliseconds(
             u64::from(files).saturating_add(1),
         )),
@@ -214,6 +231,7 @@ fn fuzzed(input: &[u8]) {
         deepest_level: limits.deepest_level.level(),
         most_files,
         finished: 0,
+        most_extra_files_waiting,
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(

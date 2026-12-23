@@ -16,7 +16,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::arj::as_the_format_states_it::{Place, Stands, step_at};
-use crate::arj::headers::archive_length_the_reference_measures;
+use crate::arj::headers::{an_archive_s_own_header_holds, archive_length_the_reference_measures};
 use crate::arj::members::Members;
 use crate::context::ModuleContext;
 use crate::module::{
@@ -65,11 +65,13 @@ impl FormatModule for ArjArchives {
 }
 
 pub fn starts_an_arj_archive_of_unread_members(from: &Object<'_>) -> Result<bool, InputError> {
-    let main = step_at(from, Place::THE_START)?;
-    let (Stands::AnArchive(stated), Some(behind)) = (main.stands, main.next) else {
+    if !an_archive_s_own_header_holds(from, Place::THE_START.at)? {
         return Ok(false);
+    }
+    let Some(behind) = step_at(from, Place::THE_START)?.next else {
+        return Ok(true);
     };
-    Ok(stated.check_holds && !matches!(step_at(from, behind)?.stands, Stands::TheEnd))
+    Ok(!matches!(step_at(from, behind)?.stands, Stands::TheEnd))
 }
 
 impl StatesBytesInUse for ArjArchives {

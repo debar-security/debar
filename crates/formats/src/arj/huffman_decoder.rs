@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::arj::bit_window::BitWindow;
 use crate::arj::code_tables::{Branches, CodeTable, Found, NoSuchTable};
-use crate::arj::decoding::{Decoding, Ended, PaidFor};
+use crate::arj::decoding::{Decoding, Ended, PaidFor, UNITS_FOR_A_SYMBOL, units_to_copy};
 use crate::arj::sliding_output::{Copied, SlidingOutput, Take};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -23,7 +23,8 @@ const SHORT_LENGTH_BITS: u32 = 3;
 const LONGEST_SHORT_LENGTH: u32 = 6;
 const A_RUN_MAY_FOLLOW_LENGTH: usize = 3;
 const MOVES_NO_WINDOW: u32 = 17;
-const UNITS_FOR_A_BLOCK: u64 = 512;
+const UNITS_FOR_A_BLOCK: u64 = 256;
+const UNITS_FOR_A_SYMBOL_LENGTH: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LengthsOf {
@@ -62,7 +63,7 @@ pub fn decode(
     let mut paid = PaidFor::nothing();
     let mut ended = Ended::WhereDeclared;
     while !decoder.is_broken() && output.produced() < size {
-        paid.one_more_after(output.produced(), archive)?;
+        paid.spend(UNITS_FOR_A_SYMBOL, archive)?;
         let symbol = decoder.symbol(archive)?;
         if symbol < FIRST_COPY_SYMBOL {
             output.put(u8::try_from(symbol).unwrap_or(0), take)?;
@@ -70,6 +71,7 @@ pub fn decode(
             let length = symbol
                 .saturating_sub(FIRST_COPY_SYMBOL)
                 .saturating_add(SHORTEST_COPY);
+            paid.spend(units_to_copy(length), archive)?;
             let distance = decoder.distance()?;
             if output.copy(distance, length, take)? == Copied::FromOutsideTheWindow {
                 ended = Ended::Broken;
@@ -99,7 +101,7 @@ impl HuffmanDecoder<'_> {
             archive.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
             self.symbols_left = self.bits.take(BLOCK_SIZE_BITS)?;
             self.read_short_lengths(LengthsOf::SymbolLengths)?;
-            self.read_symbol_lengths()?;
+            self.read_symbol_lengths(archive)?;
             self.read_short_lengths(LengthsOf::Distances)?;
         }
         self.symbols_left = self.symbols_left.wrapping_sub(1);
@@ -182,7 +184,7 @@ impl HuffmanDecoder<'_> {
         *at = end;
     }
 
-    fn read_symbol_lengths(&mut self) -> Result<(), InputError> {
+    fn read_symbol_lengths(&mut self, archive: &Object<'_>) -> Result<(), InputError> {
         let given = self.bits.take(SYMBOL_COUNT_BITS)?;
         if self.is_broken() {
             return Ok(());
@@ -196,6 +198,9 @@ impl HuffmanDecoder<'_> {
             self.symbols.every_code_is(only);
             return Ok(());
         }
+        archive
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_SYMBOL_LENGTH.saturating_mul(u64::from(given)))?;
         let given = usize::from(given);
         let mut at = 0usize;
         while at < given {

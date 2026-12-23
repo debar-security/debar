@@ -32,6 +32,7 @@ impl<'o> BitWindow<'o> {
         Ok(window)
     }
 
+    #[inline]
     pub fn shown(&self) -> u16 {
         u16::try_from(self.held >> (BITS_HELD - BITS_SHOWN)).unwrap_or(u16::MAX)
     }
@@ -48,6 +49,7 @@ impl<'o> BitWindow<'o> {
         self.bytes_wanted().min(self.declared).min(self.present)
     }
 
+    #[inline]
     pub fn move_on_by(&mut self, bits: u32) -> Result<(), InputError> {
         if self.stands_still {
             return Ok(());
@@ -58,6 +60,7 @@ impl<'o> BitWindow<'o> {
         self.fill()
     }
 
+    #[inline]
     pub fn take(&mut self, bits: u32) -> Result<u16, InputError> {
         let value = u32::from(self.shown())
             .checked_shr(BITS_SHOWN.saturating_sub(bits))

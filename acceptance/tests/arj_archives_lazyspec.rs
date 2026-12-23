@@ -97,7 +97,7 @@ impl Seen {
     fn found_on(&self, contents: &[u8]) -> Vec<String> {
         let hash = sha256(contents);
         let on_it = self.objects.iter().find(|object| object["sha256"] == *hash);
-        let mut names = on_it.map(detections).unwrap_or_default();
+        let mut names = on_it.map_or_default(detections);
         names.dedup();
         names
     }
@@ -381,6 +381,14 @@ fn a_damaged_arj_is_never_clean() {
     let kept = second().len() - 100;
     assert_eq!(seen.members(), [sha256(&second()[..kept])], "{REQUIREMENT}");
     assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+
+    let mut changed = stored;
+    changed[cut_at] ^= 1;
+    let seen = fixture.seen(&changed);
+    let mut scanned = second();
+    scanned[kept] ^= 1;
+    assert_eq!(seen.members(), [sha256(&scanned)], "{REQUIREMENT}");
+    assert_eq!(seen.limits(), [""; 0], "{REQUIREMENT}");
 }
 
 #[test]

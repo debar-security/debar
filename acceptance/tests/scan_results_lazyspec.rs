@@ -2501,7 +2501,7 @@ fn repeating_arj_marks() -> Vec<u8> {
 }
 
 fn arj_main_header() -> Vec<u8> {
-    let mut header = vec![0u8; 32];
+    let mut header = vec![0u8; 30];
     if let Some([size, version, oldest, host, flags, security, file_type]) =
         header.first_chunk_mut::<7>()
     {
@@ -2516,7 +2516,7 @@ fn arj_main_header() -> Vec<u8> {
     let mut crc = flate2::Crc::new();
     crc.update(&header);
     let mut arj = b"\x60\xea".to_vec();
-    arj.extend_from_slice(&32u16.to_le_bytes());
+    arj.extend_from_slice(&30u16.to_le_bytes());
     arj.extend_from_slice(&header);
     arj.extend_from_slice(&crc.sum().to_le_bytes());
     arj

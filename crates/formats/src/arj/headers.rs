@@ -72,6 +72,20 @@ struct Basic {
 }
 
 impl Basic {
+    fn check_holds(&self) -> bool {
+        let Some((header, after)) = usize::try_from(self.size)
+            .ok()
+            .and_then(|size| self.header_and_check.split_at_checked(size))
+        else {
+            return false;
+        };
+        let mut crc = Crc::new();
+        crc.update(header);
+        after
+            .first_chunk::<4>()
+            .is_some_and(|check| crc.sum() == u32::from_le_bytes(*check))
+    }
+
     fn first_part(&self) -> usize {
         self.header_and_check
             .first()
@@ -225,13 +239,7 @@ pub fn read_as_the_format_states_it(
     let broken = Ok(Read::Broken { stopped_at: at });
     let size = usize::try_from(basic.size).unwrap_or(0);
     let first_part = basic.first_part();
-    let (Some(header), Some(check)) = (
-        basic.header_and_check.get(..size),
-        basic
-            .header_and_check
-            .get(size..)
-            .and_then(|after| after.first_chunk::<4>()),
-    ) else {
+    let Some(header) = basic.header_and_check.get(..size) else {
         return broken;
     };
     let Some(name) = header
@@ -245,9 +253,7 @@ pub fn read_as_the_format_states_it(
     archive
         .work()
         .charge_bytes_within_the_budget(ByteWork::Digested, basic.size)?;
-    let mut crc = Crc::new();
-    crc.update(header);
-    let check_holds = crc.sum() == u32::from_le_bytes(*check);
+    let check_holds = basic.check_holds();
     let comment = header.get(after_the_name..).unwrap_or_default();
     let comment_length = comment
         .iter()
@@ -283,6 +289,16 @@ pub fn read_as_the_format_states_it(
             length: extended_length,
         }),
     }))
+}
+
+pub fn an_archive_s_own_header_holds(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    let Read::Header(basic) = basic_header_at(archive, at)? else {
+        return Ok(false);
+    };
+    archive
+        .work()
+        .charge_bytes_within_the_budget(ByteWork::Digested, basic.size)?;
+    Ok(basic.check_holds() && basic.member(Vec::new(), at).describes_an_archive())
 }
 
 enum ExtendedHeaders {

@@ -30,6 +30,7 @@ impl<'w> SlidingOutput<'w> {
         self.produced
     }
 
+    #[inline]
     pub fn put(&mut self, byte: u8, take: &mut Take<'_>) -> Result<(), ModuleError> {
         self.produced = self.produced.saturating_add(1);
         self.write(byte, take)
@@ -45,13 +46,26 @@ impl<'w> SlidingOutput<'w> {
         let Some(mut from) = self.place_before(distance) else {
             return Ok(Copied::FromOutsideTheWindow);
         };
-        for _ in 0..length {
-            let byte = self.window.get(from).copied().unwrap_or(0);
-            self.write(byte, take)?;
-            from = from.saturating_add(1);
-            if from >= WINDOW_BYTES {
-                from = 0;
+        let mut left = usize::from(length);
+        while left > 0 {
+            let behind = self.at.checked_sub(from).filter(|behind| *behind > 0);
+            let run = left
+                .min(WINDOW_BYTES.saturating_sub(self.at))
+                .min(WINDOW_BYTES.saturating_sub(from))
+                .min(behind.unwrap_or(WINDOW_BYTES));
+            let source = from..from.saturating_add(run);
+            if source.end > self.window.len() || run == 0 {
+                return Ok(Copied::FromOutsideTheWindow);
             }
+            self.window.copy_within(source, self.at);
+            left = left.saturating_sub(run);
+            if behind != Some(run) {
+                from = from.saturating_add(run);
+                if from >= WINDOW_BYTES {
+                    from = 0;
+                }
+            }
+            self.moved_on_by(run, take)?;
         }
         Ok(Copied::Whole)
     }
@@ -63,11 +77,17 @@ impl<'w> SlidingOutput<'w> {
         }
     }
 
+    #[inline]
     fn write(&mut self, byte: u8, take: &mut Take<'_>) -> Result<(), ModuleError> {
         if let Some(slot) = self.window.get_mut(self.at) {
             *slot = byte;
         }
-        self.at = self.at.saturating_add(1);
+        self.moved_on_by(1, take)
+    }
+
+    #[inline]
+    fn moved_on_by(&mut self, bytes: usize, take: &mut Take<'_>) -> Result<(), ModuleError> {
+        self.at = self.at.saturating_add(bytes);
         if self.at >= WINDOW_BYTES {
             self.at = 0;
             take(self.window)?;
@@ -92,4 +112,51 @@ impl<'w> SlidingOutput<'w> {
 fn in_sixteen_bits(place: i32) -> i32 {
     let [first, second, ..] = place.to_le_bytes();
     i32::from(i16::from_le_bytes([first, second]))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::*;
+
+    #[test]
+    fn a_copy_repeats_what_it_writes_itself_and_goes_round_the_window() {
+        for before in [1, 5, 300, WINDOW_BYTES - 100, WINDOW_BYTES + 40] {
+            for distance in [0u16, 1, 6, 70, 255, 700, 26_000, 26_623] {
+                for length in [3u16, 7, 64, 258] {
+                    let mut window = vec![0; WINDOW_BYTES];
+                    let mut taken = Vec::new();
+                    let mut take = |bytes: &[u8]| {
+                        taken.extend_from_slice(bytes);
+                        Ok(())
+                    };
+                    let mut output = SlidingOutput::into(&mut window);
+                    let mut expected = vec![0u8; WINDOW_BYTES];
+                    for at in 0..before {
+                        let byte = u8::try_from(at % 251).unwrap();
+                        output.put(byte, &mut take).unwrap();
+                        expected.push(byte);
+                    }
+                    assert_eq!(
+                        output.copy(distance, length, &mut take).unwrap(),
+                        Copied::Whole
+                    );
+                    output.rest(&mut take).unwrap();
+                    for _ in 0..length {
+                        expected.push(expected[expected.len() - 1 - usize::from(distance)]);
+                    }
+                    assert_eq!(
+                        taken,
+                        expected[WINDOW_BYTES..],
+                        "{before} {distance} {length}"
+                    );
+                }
+            }
+        }
+    }
 }

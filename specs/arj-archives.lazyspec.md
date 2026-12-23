@@ -23,7 +23,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 ## An ARJ Behind A Program Is Opened As An Object Of Its Own
 
 - A self-extractor's archive is an object from its main header to its end mark, and its files are scanned one level below it.
-- An archive whose main header holds and whose first file header cannot be read leaves the file `incomplete`, naming `arj-archive` with the cause `damage`.
+- An archive whose main header holds, with no file header that can be read behind it, leaves the file `incomplete`, naming `arj-archive` with the cause `damage`.
 - An archive of no files leaves no finding.
 
 ## An ARJ File Debar Cannot Decode Is Named
@@ -34,8 +34,9 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 
 ## A Damaged ARJ Is Never Clean
 
-- An archive cut short, one with a header that cannot be read or whose check fails, and a file whose data does not decode or does not give the size and check its header lists name `damaged-structure` among the limits reached.
+- An archive cut short, one with a header that cannot be read or whose check fails, a compressed file whose data does not decode or does not give the size and check its header lists, and a stored file of another size than its header lists name `damaged-structure` among the limits reached.
 - The files before the damage are scanned, and a stored file cut short is scanned as far as it goes.
+- A stored file whose own check fails has all its bytes scanned, and leaves no finding for the check.
 - With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
 
 ## What An ARJ Holds Beside Its Files' Own Bytes Is Scanned

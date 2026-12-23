@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 const MARK: [u8; 2] = [0x60, 0xea];
 const FIXED_FIELDS: usize = 30;
@@ -94,7 +94,7 @@ impl Bits {
 
 #[must_use]
 pub fn tokens_of(contents: &[u8], window: usize) -> Vec<Token> {
-    let mut latest: HashMap<&[u8], usize> = HashMap::new();
+    let mut latest: BTreeMap<&[u8], usize> = BTreeMap::new();
     let mut tokens = Vec::new();
     let mut at = 0;
     while at < contents.len() {

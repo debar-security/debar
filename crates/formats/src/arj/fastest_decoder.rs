@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::arj::bit_window::{BITS_SHOWN, BitWindow};
-use crate::arj::decoding::{Decoding, Ended, PaidFor};
+use crate::arj::decoding::{Decoding, Ended, PaidFor, UNITS_FOR_A_SYMBOL, units_to_copy};
 use crate::arj::sliding_output::{Copied, SlidingOutput, Take};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -67,7 +67,7 @@ pub fn decode(
     let mut paid = PaidFor::nothing();
     let mut ended = Ended::WhereDeclared;
     while !bits.behind.stands_still() && output.produced() < size {
-        paid.one_more_after(output.produced(), archive)?;
+        paid.spend(UNITS_FOR_A_SYMBOL, archive)?;
         let number = bits.number(NARROWEST_LENGTH, WIDEST_LENGTH)?;
         if bits.behind.stands_still() {
             break;
@@ -85,6 +85,7 @@ pub fn decode(
             break;
         }
         let length = number.saturating_add(SHORTEST_COPY_LESS_ONE);
+        paid.spend(units_to_copy(length), archive)?;
         if output.copy(distance, length, take)? == Copied::FromOutsideTheWindow {
             ended = Ended::Broken;
             break;
