@@ -1,4 +1,11 @@
+mod compositions;
+mod decoder;
+mod encodings;
+mod four_byte_runs;
+
 use debar_platform::input::ObjectBytes;
+
+use crate::ole2::codepages::decoder::{AsciiKeeper, Decoder, Kept, Undecodable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Codepage(pub u16);
@@ -7,79 +14,82 @@ pub const LATIN_1: Codepage = Codepage(28591);
 pub const UTF_16_LITTLE_ENDIAN: Codepage = Codepage(1200);
 const US_ASCII: Codepage = Codepage(20127);
 const UTF_8: Codepage = Codepage(65001);
-const WINDOWS_1252: Codepage = Codepage(1252);
 const CONTINUATION_MASK: u8 = 0b1100_0000;
 const CONTINUATION: u8 = 0b1000_0000;
 
-const WINDOWS_1252_FROM_0X80: [Option<char>; 32] = [
-    Some('\u{20ac}'),
-    None,
-    Some('\u{201a}'),
-    Some('\u{0192}'),
-    Some('\u{201e}'),
-    Some('\u{2026}'),
-    Some('\u{2020}'),
-    Some('\u{2021}'),
-    Some('\u{02c6}'),
-    Some('\u{2030}'),
-    Some('\u{0160}'),
-    Some('\u{2039}'),
-    Some('\u{0152}'),
-    None,
-    Some('\u{017d}'),
-    None,
-    None,
-    Some('\u{2018}'),
-    Some('\u{2019}'),
-    Some('\u{201c}'),
-    Some('\u{201d}'),
-    Some('\u{2022}'),
-    Some('\u{2013}'),
-    Some('\u{2014}'),
-    Some('\u{02dc}'),
-    Some('\u{2122}'),
-    Some('\u{0161}'),
-    Some('\u{203a}'),
-    Some('\u{0153}'),
-    None,
-    Some('\u{017e}'),
-    Some('\u{0178}'),
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Decoding {
+    AsTheReference,
+    KeepingAscii,
+}
 
-const HIGH_SURROGATES: std::ops::RangeInclusive<u16> = 0xd800..=0xdbff;
-const LOW_SURROGATES: std::ops::RangeInclusive<u16> = 0xdc00..=0xdfff;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Losses {
+    pub ascii_reads_otherwise: bool,
+    pub codepage_is_not_decoded: bool,
+}
 
-pub fn to_utf8(bytes: &[u8], codepage: Codepage) -> Option<Vec<u8>> {
+impl Losses {
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            ascii_reads_otherwise: self.ascii_reads_otherwise || other.ascii_reads_otherwise,
+            codepage_is_not_decoded: self.codepage_is_not_decoded || other.codepage_is_not_decoded,
+        }
+    }
+}
+
+pub fn to_utf8(bytes: &[u8], codepage: Codepage, decoding: Decoding) -> (Option<Vec<u8>>, Losses) {
     let mut check = ConversionCheck::new(codepage);
     check.take(bytes);
-    let mut converter = check.finish()?;
-    let mut utf8 = Vec::with_capacity(bytes.len());
-    converter.convert(bytes, &mut utf8);
-    Some(utf8)
+    let (converter, losses) = check.finish(decoding);
+    let text = converter.map(|mut converter| {
+        let mut text = Vec::with_capacity(bytes.len());
+        converter.convert(bytes, &mut text);
+        converter.finish(&mut text);
+        text
+    });
+    (text, losses)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Reading {
+    Copied,
+    Decoded(Decoder),
+    Failed(Undecodable),
+}
+
+impl Reading {
+    fn of(codepage: Codepage) -> Self {
+        match codepage {
+            US_ASCII | UTF_8 => Self::Copied,
+            Codepage(number) => Decoder::of(number).map_or(
+                Self::Failed(Undecodable::BeyondWhatDebarReads),
+                Self::Decoded,
+            ),
+        }
+    }
 }
 
 pub struct ConversionCheck {
     codepage: Codepage,
+    reading: Reading,
     length: u64,
     first: Option<u8>,
     last: Option<u8>,
     last_lead: Option<(u64, u8)>,
-    units: Utf16Units,
     converted_length: u64,
-    fails: bool,
 }
 
 impl ConversionCheck {
-    pub const fn new(codepage: Codepage) -> Self {
+    pub fn new(codepage: Codepage) -> Self {
         Self {
             codepage,
+            reading: Reading::of(codepage),
             length: 0,
             first: None,
             last: None,
             last_lead: None,
-            units: Utf16Units::NONE,
             converted_length: 0,
-            fails: false,
         }
     }
 
@@ -98,44 +108,28 @@ impl ConversionCheck {
             self.last = Some(*last);
         }
         self.length = self.length.saturating_add(bytes.length());
-        match self.codepage {
-            US_ASCII | UTF_8 => {}
-            LATIN_1 => {
-                for byte in bytes {
-                    self.convert_to(char::from(*byte).len_utf8());
-                }
-            }
-            WINDOWS_1252 => {
-                for byte in bytes {
-                    match windows_1252(*byte) {
-                        Some(character) => self.convert_to(character.len_utf8()),
-                        None => self.fails = true,
-                    }
-                }
-            }
-            UTF_16_LITTLE_ENDIAN => {
-                for byte in bytes {
-                    match self.units.take(*byte, None) {
-                        Some(converted) => self.convert_to(converted),
-                        None => self.fails = true,
-                    }
-                }
-            }
-            _ => self.fails = true,
-        }
-    }
-
-    fn convert_to(&mut self, converted_bytes: usize) {
+        let Reading::Decoded(decoder) = &mut self.reading else {
+            return;
+        };
+        let mut converted = 0usize;
+        let taken = bytes.iter().try_for_each(|byte| {
+            decoder.take(*byte, |character| {
+                converted = converted.saturating_add(character.len_utf8());
+            })
+        });
         self.converted_length = self
             .converted_length
-            .saturating_add(u64::try_from(converted_bytes).unwrap_or(u64::MAX));
+            .saturating_add(u64::try_from(converted).unwrap_or(u64::MAX));
+        if let Err(undecodable) = taken {
+            self.reading = Reading::Failed(undecodable);
+        }
     }
 
     pub fn allocates_within(&self, largest_allocation: u64) -> bool {
         let fits = |bytes: u64| bytes.saturating_add(1) <= largest_allocation;
-        match self.codepage {
-            US_ASCII | UTF_8 => fits(self.length),
-            _ => {
+        match self.reading {
+            Reading::Copied => fits(self.length),
+            Reading::Decoded(_) | Reading::Failed(_) => {
                 let first_attempt = self.length.saturating_mul(2);
                 fits(first_attempt)
                     && (self.converted_length <= first_attempt
@@ -144,24 +138,52 @@ impl ConversionCheck {
         }
     }
 
-    pub fn finish(self) -> Option<Converter> {
-        if self.fails || self.length == 0 || !self.units.finished() {
-            return None;
+    pub fn finish(self, decoding: Decoding) -> (Option<Converter>, Losses) {
+        if self.length == 0 {
+            return (None, Losses::default());
         }
-        let zeroed_from = if self.codepage == UTF_8 {
-            self.utf8_zeroed_from()
-        } else {
-            None
+        let zeroed_from = (self.codepage == UTF_8)
+            .then(|| self.utf8_zeroed_from())
+            .flatten();
+        let as_the_reference = match self.reading {
+            Reading::Copied => Some(Converting::Copying {
+                position: 0,
+                zeroed_from: zeroed_from.map(|(from, _)| from),
+            }),
+            Reading::Decoded(decoder) if decoder.ends_whole() => {
+                Decoder::of(self.codepage.0).map(Converting::Decoding)
+            }
+            Reading::Decoded(_) | Reading::Failed(_) => None,
         };
-        Some(Converter {
-            codepage: self.codepage,
-            position: 0,
-            zeroed_from,
-            units: Utf16Units::NONE,
-        })
+        let losses = Losses {
+            ascii_reads_otherwise: match self.reading {
+                Reading::Copied => zeroed_from.is_some_and(|(_, lead)| lead.is_ascii()),
+                Reading::Decoded(decoder) => {
+                    !(decoder.ends_whole() && decoder.gives_every_ascii_byte_as_itself())
+                }
+                Reading::Failed(_) => true,
+            },
+            codepage_is_not_decoded: matches!(
+                self.reading,
+                Reading::Failed(Undecodable::BeyondWhatDebarReads)
+            ),
+        };
+        let converting = match decoding {
+            Decoding::AsTheReference => as_the_reference,
+            Decoding::KeepingAscii => Some(match self.reading {
+                Reading::Copied => Converting::Copying {
+                    position: 0,
+                    zeroed_from: None,
+                },
+                Reading::Decoded(_) | Reading::Failed(_) => {
+                    Converting::KeepingAscii(AsciiKeeper::of(self.codepage.0))
+                }
+            }),
+        };
+        (converting.map(Converter), losses)
     }
 
-    fn utf8_zeroed_from(&self) -> Option<u64> {
+    fn utf8_zeroed_from(&self) -> Option<(u64, u8)> {
         if self.last.is_some_and(|last| last & CONTINUATION == 0) {
             return None;
         }
@@ -170,86 +192,61 @@ impl ConversionCheck {
             .or_else(|| self.first.map(|first| (0, first)))?;
         let character_bytes = self.length.saturating_sub(start);
         let lead_ones = u64::from(lead.leading_ones());
-        (lead_ones != character_bytes).then_some(start)
+        (lead_ones != character_bytes).then_some((start, lead))
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct Converter {
-    codepage: Codepage,
-    position: u64,
-    zeroed_from: Option<u64>,
-    units: Utf16Units,
+pub struct Converter(Converting);
+
+#[derive(Debug, Clone)]
+enum Converting {
+    Copying {
+        position: u64,
+        zeroed_from: Option<u64>,
+    },
+    Decoding(Decoder),
+    KeepingAscii(AsciiKeeper),
 }
 
 impl Converter {
     pub fn convert(&mut self, bytes: &[u8], into: &mut Vec<u8>) {
-        match self.codepage {
-            UTF_8 => {
-                for (byte, position) in bytes.iter().zip(self.position..) {
-                    let zeroed = self.zeroed_from.is_some_and(|from| position >= from);
+        match &mut self.0 {
+            Converting::Copying {
+                position,
+                zeroed_from,
+            } => {
+                for (byte, position) in bytes.iter().zip(*position..) {
+                    let zeroed = zeroed_from.is_some_and(|from| position >= from);
                     into.push(if zeroed { 0 } else { *byte });
                 }
+                *position = position.saturating_add(bytes.length());
             }
-            LATIN_1 => {
+            Converting::Decoding(decoder) => {
                 for byte in bytes {
-                    push_char(char::from(*byte), into);
+                    let _checked_before =
+                        decoder.take(*byte, |character| push_char(character, into));
                 }
             }
-            WINDOWS_1252 => {
-                for character in bytes.iter().filter_map(|byte| windows_1252(*byte)) {
-                    push_char(character, into);
-                }
-            }
-            UTF_16_LITTLE_ENDIAN => {
+            Converting::KeepingAscii(keeper) => {
                 for byte in bytes {
-                    let _converted = self.units.take(*byte, Some(into));
+                    keeper.take(*byte, |kept| push_kept(kept, into));
                 }
             }
-            _ => into.extend_from_slice(bytes),
         }
-        self.position = self.position.saturating_add(bytes.length());
+    }
+
+    pub fn finish(&mut self, into: &mut Vec<u8>) {
+        if let Converting::KeepingAscii(keeper) = &mut self.0 {
+            keeper.finish(|kept| push_kept(kept, into));
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Utf16Units {
-    odd_byte: Option<u8>,
-    high_surrogate: Option<u16>,
-}
-
-impl Utf16Units {
-    const NONE: Self = Self {
-        odd_byte: None,
-        high_surrogate: None,
-    };
-
-    fn take(&mut self, byte: u8, into: Option<&mut Vec<u8>>) -> Option<usize> {
-        let Some(low_byte) = self.odd_byte.take() else {
-            self.odd_byte = Some(byte);
-            return Some(0);
-        };
-        let unit = u16::from_le_bytes([low_byte, byte]);
-        let character = match self.high_surrogate.take() {
-            Some(high) if LOW_SURROGATES.contains(&unit) => {
-                char::decode_utf16([high, unit]).next().and_then(Result::ok)
-            }
-            Some(_) => None,
-            None if HIGH_SURROGATES.contains(&unit) => {
-                self.high_surrogate = Some(unit);
-                return Some(0);
-            }
-            None => char::decode_utf16([unit]).next().and_then(Result::ok),
-        };
-        let character = character?;
-        if let Some(into) = into {
-            push_char(character, into);
-        }
-        Some(character.len_utf8())
-    }
-
-    const fn finished(self) -> bool {
-        self.odd_byte.is_none() && self.high_surrogate.is_none()
+fn push_kept(kept: Kept, into: &mut Vec<u8>) {
+    match kept {
+        Kept::Character(character) => push_char(character, into),
+        Kept::Byte(byte) => into.push(byte),
     }
 }
 
@@ -258,32 +255,30 @@ fn push_char(character: char, into: &mut Vec<u8>) {
     into.extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
 }
 
-fn windows_1252(byte: u8) -> Option<char> {
-    match byte {
-        0x80..=0x9f => WINDOWS_1252_FROM_0X80
-            .get(usize::from(byte.saturating_sub(0x80)))
-            .copied()
-            .flatten(),
-        _ => Some(char::from(byte)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
 
-    fn converted_in_pieces_of(bytes: &[u8], codepage: Codepage, piece: usize) -> Option<Vec<u8>> {
+    const WINDOWS_1252: Codepage = Codepage(1252);
+
+    fn converted_in_pieces_of(
+        bytes: &[u8],
+        codepage: Codepage,
+        decoding: Decoding,
+        piece: usize,
+    ) -> Option<Vec<u8>> {
         let mut check = ConversionCheck::new(codepage);
         for chunk in bytes.chunks(piece) {
             check.take(chunk);
         }
-        let mut converter = check.finish()?;
+        let mut converter = check.finish(decoding).0?;
         let mut utf8 = Vec::new();
         for chunk in bytes.chunks(piece) {
             converter.convert(chunk, &mut utf8);
         }
+        converter.finish(&mut utf8);
         Some(utf8)
     }
 
@@ -292,10 +287,20 @@ mod tests {
         codepage: Codepage,
         expected: Option<&[u8]>,
     ) {
-        assert_eq!(to_utf8(bytes, codepage).as_deref(), expected, "whole");
+        reads_alike_in_every_piece_size(bytes, codepage, Decoding::AsTheReference, expected);
+    }
+
+    fn reads_alike_in_every_piece_size(
+        bytes: &[u8],
+        codepage: Codepage,
+        decoding: Decoding,
+        expected: Option<&[u8]>,
+    ) {
+        let (whole, _) = to_utf8(bytes, codepage, decoding);
+        assert_eq!(whole.as_deref(), expected, "whole in {codepage:?}");
         for piece in 1..=bytes.len() {
             assert_eq!(
-                converted_in_pieces_of(bytes, codepage, piece).as_deref(),
+                converted_in_pieces_of(bytes, codepage, decoding, piece).as_deref(),
                 expected,
                 "in pieces of {piece}"
             );
@@ -374,5 +379,217 @@ mod tests {
         let mut plain = ConversionCheck::new(WINDOWS_1252);
         plain.take(b"ab");
         assert!(plain.allocates_within(5));
+    }
+
+    #[rustfmt::skip]
+    const IN_EVERY_CODEPAGE: [(u16, &[u8], &str); 68] = [
+        (37, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (437, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (500, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (708, b"\xc1\xc2\xc3", "\u{621}\u{622}\u{623}"),
+        (775, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (850, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (852, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (855, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (857, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (860, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (861, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (863, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (864, b"\xc1\xc2\xc3", "\u{fe80}\u{fe81}\u{fe83}"),
+        (865, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (866, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (869, b"\xc1\xc2\xc3", "\u{2534}\u{252c}\u{251c}"),
+        (870, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (874, b"\xc1\xc2\xc3", "\u{e21}\u{e22}\u{e23}"),
+        (875, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (936, b"\xb0\xa1", "\u{554a}"),
+        (949, b"\xb0\xa1", "\u{ac00}"),
+        (950, b"\xb0\xa1", "\u{965b}"),
+        (1026, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (1250, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{102}"),
+        (1251, b"\xc1\xc2\xc3", "\u{411}\u{412}\u{413}"),
+        (1252, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (1253, b"\xc1\xc2\xc3", "\u{391}\u{392}\u{393}"),
+        (1254, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (1255, b"\xc1\xc2\xc3", "\u{5b1}\u{5b2}\u{5b3}"),
+        (1256, b"\xc1\xc2\xc3", "\u{621}\u{622}\u{623}"),
+        (1257, b"\xc1\xc2\xc3", "\u{12e}\u{100}\u{106}"),
+        (1258, b"\xcc\xd2\xde", "\u{300}\u{309}\u{303}"),
+        (1361, b"\xb0\xa1", "\u{c330}"),
+        (10000, b"\xc1\xc2\xc3", "\u{a1}\u{ac}\u{221a}"),
+        (20273, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20277, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20278, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20280, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20284, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20285, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20290, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20297, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20420, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20423, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20424, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20866, b"\xc1\xc2\xc3", "\u{430}\u{431}\u{446}"),
+        (20871, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20880, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20905, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (20932, b"\xb0\xa1", "\u{4e9c}"),
+        (21025, b"\xc1\xc2\xc3", "\u{41}\u{42}\u{43}"),
+        (21866, b"\xc1\xc2\xc3", "\u{430}\u{431}\u{446}"),
+        (28591, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (28592, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{102}"),
+        (28593, b"\xc1\xc2\xc4", "\u{c1}\u{c2}\u{c4}"),
+        (28594, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (28595, b"\xc1\xc2\xc3", "\u{421}\u{422}\u{423}"),
+        (28596, b"\xc1\xc2\xc3", "\u{621}\u{622}\u{623}"),
+        (28597, b"\xc1\xc2\xc3", "\u{391}\u{392}\u{393}"),
+        (28598, b"\xdf\xe0\xe1", "\u{2017}\u{5d0}\u{5d1}"),
+        (28599, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (28603, b"\xc1\xc2\xc3", "\u{12e}\u{100}\u{106}"),
+        (28605, b"\xc1\xc2\xc3", "\u{c1}\u{c2}\u{c3}"),
+        (51932, b"\xb0\xa1", "\u{4e9c}"),
+        (51936, b"\xb0\xa1", "\u{554a}"),
+        (51949, b"\xb0\xa1", "\u{ac00}"),
+        (54936, b"\xb0\xa1", "\u{554a}"),
+        (65001, b"\xc8\xa1", "\u{221}"),
+    ];
+
+    #[test]
+    fn every_codepage_the_reference_converts_is_decoded_alike_whole_and_in_pieces() {
+        for (codepage, bytes, text) in IN_EVERY_CODEPAGE {
+            converts_alike_in_every_piece_size(bytes, Codepage(codepage), Some(text.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn encodings_of_several_forms_convert_alike_whole_and_in_pieces() {
+        for (codepage, bytes, text) in [
+            (
+                932,
+                b"\x5c\x7e\xb1\x82\xa0".as_slice(),
+                "\u{a5}\u{203e}\u{ff71}\u{3042}",
+            ),
+            (
+                20932,
+                b"a\x8e\xb1\x8f\xb0\xa1\xa4\xa2",
+                "a\u{ff71}\u{4e02}\u{3042}",
+            ),
+            (1361, b"\x5c", "\u{20a9}"),
+            (51949, b"\xa2\xe8", "\u{327e}"),
+            (
+                54936,
+                b"\x81\x30\x81\x30\x90\x30\x81\x30a",
+                "\u{80}\u{10000}a",
+            ),
+            (1201, b"\x00a\xd8\x3d\xde\x00", "a\u{1f600}"),
+            (12000, b"\x00\xf6\x01\x00", "\u{1f600}"),
+            (12001, b"\x00\x01\xf6\x00", "\u{1f600}"),
+            (65000, b"a+2D3eAA-b+-", "a\u{1f600}b+"),
+            (50220, b"plain", "plain"),
+            (37, b"\xc8\x85\x93\x93\x96", "Hello"),
+        ] {
+            converts_alike_in_every_piece_size(bytes, Codepage(codepage), Some(text.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn hebrew_and_vietnamese_marks_join_their_letter_and_a_letter_left_waiting_is_dropped() {
+        for (codepage, bytes, text) in [
+            (1255, b"\xe0\xc7 ".as_slice(), "\u{fb2e} "),
+            (1255, b"\xe0\xe1", "\u{5d0}"),
+            (1258, b"a\xcc ", "\u{e0} "),
+            (1258, b"ab ", "ab "),
+            (1258, b"ab", "a"),
+        ] {
+            converts_alike_in_every_piece_size(bytes, Codepage(codepage), Some(text.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn bytes_a_codepage_does_not_define_or_that_end_part_way_fail_whole_and_in_pieces() {
+        for (codepage, bytes) in [
+            (932, b"a\x82".as_slice()),
+            (932, b"\x87\x40"),
+            (936, b"\x81\x40"),
+            (949, b"\xff\xff"),
+            (54936, b"\x81\x30\x81"),
+            (54936, b"\x81\x30\x81a"),
+            (1253, b"\xaa"),
+            (12000, b"\x00\xd8\x00\x00"),
+            (65000, b"\\"),
+            (65000, b"a+"),
+            (50220, b"\x1b$B$\x22"),
+            (0, b"a"),
+            (10007, b"a"),
+        ] {
+            converts_alike_in_every_piece_size(bytes, Codepage(codepage), None);
+        }
+    }
+
+    #[test]
+    fn text_keeping_ascii_holds_every_ascii_byte_and_every_character_its_codepage_defines() {
+        for (codepage, bytes, text) in [
+            (
+                932,
+                b"C:\\\x82\xa0~\x87\x40\x82".as_slice(),
+                b"C:\\\xe3\x81\x82~\x87@\x82".as_slice(),
+            ),
+            (54936, b"\x81\x30\x81a\x81\x30", b"\x810\xe4\xb9\xa4\x810"),
+            (1258, b"a\xccb", b"a\xcc\x80b"),
+            (1200, b"a\0b", b"a\0b"),
+            (37, b"ab\xc1", b"ab\xc1"),
+            (65000, b"+AGE-", b"+AGE-"),
+            (65001, b"a\x82", b"a\x82"),
+            (999, b"a\\\xff", b"a\\\xff"),
+        ] {
+            reads_alike_in_every_piece_size(
+                bytes,
+                Codepage(codepage),
+                Decoding::KeepingAscii,
+                Some(text),
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_conversion_loses_is_told() {
+        const NOTHING: Losses = Losses {
+            ascii_reads_otherwise: false,
+            codepage_is_not_decoded: false,
+        };
+        const ASCII: Losses = Losses {
+            ascii_reads_otherwise: true,
+            codepage_is_not_decoded: false,
+        };
+        const THE_CODEPAGE: Losses = Losses {
+            ascii_reads_otherwise: true,
+            codepage_is_not_decoded: true,
+        };
+        for (codepage, bytes, losses) in [
+            (932, b"a\x82\xa0".as_slice(), NOTHING),
+            (932, b"a\\", ASCII),
+            (932, b"a\x82", ASCII),
+            (1252, b"a\\\xe9", NOTHING),
+            (1252, b"\x81", ASCII),
+            (1258, b"ab ", NOTHING),
+            (1258, b"ab", ASCII),
+            (1258, b"a\xcc ", ASCII),
+            (37, b"a", ASCII),
+            (1200, b"a\0", ASCII),
+            (65000, b"a-b", NOTHING),
+            (65000, b"+-", ASCII),
+            (65001, b"a\x82", ASCII),
+            (65001, b"\xe2\x82", NOTHING),
+            (20127, b"a\xff", NOTHING),
+            (50220, b"a", NOTHING),
+            (50220, b"\x1b(B", THE_CODEPAGE),
+            (0, b"a", THE_CODEPAGE),
+            (0, b"", NOTHING),
+        ] {
+            assert_eq!(
+                to_utf8(bytes, Codepage(codepage), Decoding::AsTheReference).1,
+                losses,
+                "{bytes:02x?} in {codepage}"
+            );
+        }
     }
 }

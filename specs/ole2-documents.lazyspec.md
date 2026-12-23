@@ -49,6 +49,13 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
 
+## A VBA Project's Text Is Converted From The Code Page It Names
+
+- The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, UTF-7, UTF-8, UTF-16 and UTF-32.
+- A source its code page cannot convert is written as `<Error decoding module data>`, and a name as `<error decoding string>`.
+- Where a source or name is not converted, or an ASCII byte in one is given another character, native mode also matches the project's text with every ASCII byte as it is written, as extra content (`extra-content`).
+- A project in a code page Debar does not decode, a number that names no code page included, is named `vba-project-code-page`, and a file in which nothing is detected is `incomplete`.
+
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
 - `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.

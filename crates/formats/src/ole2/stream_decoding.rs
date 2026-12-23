@@ -11,6 +11,7 @@ use crate::held_bytes::ChargedRoom;
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::{Object, Regenerable};
+use crate::ole2::codepages::{Decoding, Losses};
 use crate::ole2::compressed_container::{
     Records, StreamedContainer, decompressed, starts_as_a_container,
 };
@@ -100,13 +101,21 @@ pub fn file_of_the_package<'o>(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsciiInTheText {
+    AsWritten,
+    ReadOtherwise,
+}
+
 pub fn project_text_of<'o>(
     sectors: &Rc<Sectors<'o>>,
     directories: &[StreamChain],
     beside_them: &mut dyn ModuleStreams,
+    decoding: Decoding,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<(), ModuleError> {
+) -> Result<AsciiInTheText, ModuleError> {
+    let mut losses = Losses::default();
     let mut written = None;
     let mut length = 0u64;
     for directory in directories {
@@ -127,16 +136,17 @@ pub fn project_text_of<'o>(
         };
         let mut sources = ProjectSources::within(
             sectors,
+            decoding,
             context.largest_vba_module(),
             context.work(),
             context.regenerated_reading(),
         );
-        match every_source_noted(&records.bytes, &mut sources, beside_them) {
+        match every_source_noted(&records.bytes, decoding, &mut sources, beside_them) {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 context.reached_silently(limit);
                 continue;
             }
-            noted => noted?,
+            noted => losses = losses.and(noted?).and(sources.losses()),
         }
         name_what_is_left_out(sources.left_out(), context);
         let production = match &mut written {
@@ -148,20 +158,40 @@ pub fn project_text_of<'o>(
         let pulled = pull_into(&mut reading, production.as_mut(), most_written)?;
         length = length.saturating_add(pulled.length);
     }
-    if let Some(production) = written
-        && context.admit_a_view(length).is_ok()
-    {
-        pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
+    let ascii = if losses.ascii_reads_otherwise {
+        AsciiInTheText::ReadOtherwise
+    } else {
+        AsciiInTheText::AsWritten
+    };
+    match (written, decoding, ascii) {
+        (None, _, _) => {}
+        (Some(production), Decoding::KeepingAscii, AsciiInTheText::AsWritten) => {
+            released_unfinished(production);
+        }
+        (Some(production), _, _) => {
+            if context.admit_a_view(length).is_ok() {
+                pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
+            }
+        }
     }
-    Ok(())
+    if losses.codepage_is_not_decoded
+        && decoding == Decoding::AsTheReference
+        && (context.records_wanted() || context.facts_wanted())
+    {
+        pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+            Unsupported::VbaProjectCodePage,
+        )));
+    }
+    Ok(ascii)
 }
 
 fn every_source_noted(
     records: &[u8],
+    decoding: Decoding,
     sources: &mut ProjectSources<'_>,
     beside_it: &mut dyn ModuleStreams,
-) -> Result<(), ModuleError> {
-    let mut text = ProjectText::of(records);
+) -> Result<Losses, ModuleError> {
+    let mut text = ProjectText::of(records, decoding);
     let mut record = 0usize;
     while let Ok(Some(segment)) = text.next_segment() {
         if let ProjectSegment::Source(source) = segment {
@@ -169,7 +199,7 @@ fn every_source_noted(
             record = record.saturating_add(1);
         }
     }
-    Ok(())
+    Ok(text.losses())
 }
 
 fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
@@ -233,7 +263,7 @@ fn records_of_a_project(
         Records::Unreadable => return Ok(damaged),
         Records::LeftOutUnder(_) => return Ok(ProjectRecords::NotAProject),
     };
-    let mut text = ProjectText::of(&bytes);
+    let mut text = ProjectText::of(&bytes, Decoding::AsTheReference);
     loop {
         match text.next_segment() {
             Ok(Some(_)) => {}

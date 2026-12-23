@@ -10,7 +10,7 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::ModuleError;
-use crate::ole2::codepages::{ConversionCheck, Converter};
+use crate::ole2::codepages::{ConversionCheck, Converter, Decoding, Losses};
 use crate::ole2::compressed_container::{Decompressed, Decompression, StreamedContainer};
 use crate::ole2::normalised_source::SourceNormaliser;
 use crate::ole2::project_text::{ModuleSource, ProjectSegment, ProjectText};
@@ -70,11 +70,14 @@ pub struct ProjectSources<'o> {
     sources: ChargedList<SourceAt>,
     largest_module: u64,
     left_out: LeftOutOfTheText,
+    decoding: Decoding,
+    losses: Losses,
 }
 
 impl<'o> ProjectSources<'o> {
     pub fn within(
         sectors: &Rc<Sectors<'o>>,
+        decoding: Decoding,
         largest_module: Option<u64>,
         work: WorkMeter,
         memory: &BoundedMemory,
@@ -89,11 +92,17 @@ impl<'o> ProjectSources<'o> {
             sources: ChargedList::within(memory),
             largest_module: largest_module.unwrap_or(u64::MAX),
             left_out: LeftOutOfTheText::default(),
+            decoding,
+            losses: Losses::default(),
         }
     }
 
     pub const fn left_out(&self) -> LeftOutOfTheText {
         self.left_out
+    }
+
+    pub const fn losses(&self) -> Losses {
+        self.losses
     }
 
     pub fn note(
@@ -140,7 +149,12 @@ impl<'o> ProjectSources<'o> {
             let Some(stream) = measured(&mut self.streams, &self.sectors, *chain)? else {
                 return Ok(None);
             };
-            let check = checked(stream, source, self.largest_module, &self.work)?;
+            let check = checked(
+                stream,
+                (source, self.decoding),
+                self.largest_module,
+                &self.work,
+            )?;
             damaged |= check.is_damaged();
             if let Some(text) = self.text_of(*chain, source, check) {
                 return self.text_kept(record, text).map(Some);
@@ -168,7 +182,12 @@ impl<'o> ProjectSources<'o> {
                 self.left_out.read_too_often = true;
                 break;
             }
-            let check = checked(&stream, source, self.largest_module, &self.work)?;
+            let check = checked(
+                &stream,
+                (source, self.decoding),
+                self.largest_module,
+                &self.work,
+            )?;
             damaged |= check.is_damaged();
             if let Some(text) = self.text_of(*chain, source, check) {
                 converted = true;
@@ -185,6 +204,7 @@ impl<'o> ProjectSources<'o> {
         source: &ModuleSource,
         check: Check,
     ) -> Option<SourceText> {
+        self.losses = self.losses.and(check.losses);
         self.left_out.cut_by_the_module_size |= check.cut_by_the_module_size;
         match check.verdict {
             Verdict::Damaged | Verdict::Empty => None,
@@ -236,6 +256,7 @@ struct Check {
     verdict: Verdict,
     kept: u64,
     cut_by_the_module_size: bool,
+    losses: Losses,
 }
 
 impl Check {
@@ -253,7 +274,7 @@ enum Verdict {
 
 fn checked(
     stream: &ChainedStream<'_>,
-    source: &ModuleSource,
+    (source, decoding): (&ModuleSource, Decoding),
     largest_module: u64,
     work: &WorkMeter,
 ) -> Result<Check, InputError> {
@@ -261,6 +282,7 @@ fn checked(
         verdict,
         kept: 0,
         cut_by_the_module_size,
+        losses: Losses::default(),
     };
     let mut container = StreamedContainer::new(stream, Reading::First);
     let mut decompression = Decompression::from(u64::from(source.offset), work.clone());
@@ -301,17 +323,15 @@ fn checked(
         return Ok(without_text(Verdict::Empty, past_the_largest));
     }
     let converts_within = check.allocates_within(largest_module);
-    let verdict = if converts_within {
-        check
-            .finish()
-            .map_or(Verdict::Undecodable, Verdict::Converts)
-    } else {
-        Verdict::Undecodable
-    };
+    let (converter, losses) = check.finish(decoding);
+    let verdict = converter
+        .filter(|_| converts_within)
+        .map_or(Verdict::Undecodable, Verdict::Converts);
     Ok(Check {
         verdict,
         kept,
         cut_by_the_module_size: past_the_largest || !converts_within,
+        losses,
     })
 }
 
@@ -326,7 +346,7 @@ pub struct ProjectTextReading<'s, 'd, 'o> {
 impl<'s, 'd, 'o> ProjectTextReading<'s, 'd, 'o> {
     pub fn new(records: &'d [u8], sources: &'s ProjectSources<'o>) -> Self {
         Self {
-            text: ProjectText::of(records),
+            text: ProjectText::of(records, sources.decoding),
             sources,
             records: 0,
             next_source: 0,
@@ -429,6 +449,9 @@ impl<'o> ModuleReading<'o> {
         self.read = self.read.saturating_add(piece.length());
         self.converter.convert(piece, &mut self.converted);
         self.ended |= self.read >= self.kept;
+        if self.ended {
+            self.converter.finish(&mut self.converted);
+        }
         self.normaliser.take(&self.converted, into);
         if self.ended {
             self.normaliser.finish(into);

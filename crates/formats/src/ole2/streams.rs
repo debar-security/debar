@@ -9,6 +9,7 @@ use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
+use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
@@ -19,8 +20,8 @@ use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    carries_the_compressed_stream_mark, child, file_of_the_package, found_by_debar_alone,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    AsciiInTheText, carries_the_compressed_stream_mark, child, file_of_the_package,
+    found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, ReadByTheReference, StoragesHandedOver, StreamsHandedOver,
@@ -60,6 +61,7 @@ struct FolderPass<'o> {
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
     storages_handed_over: Option<StoragesHandedOver>,
     a_project_leaves_a_stream_out: bool,
+    a_projects_ascii_reads_otherwise: bool,
     scan: FolderScan,
 }
 
@@ -132,6 +134,7 @@ impl<'o> DocumentStreams<'o> {
                     let read = ReadByTheReference {
                         storages: pass.storages_handed_over,
                         a_project_leaves_a_stream_out: pass.a_project_leaves_a_stream_out,
+                        a_projects_ascii_reads_otherwise: pass.a_projects_ascii_reads_otherwise,
                         ..ReadByTheReference::with(pass.findings, handed_over)
                     };
                     self.phase = self.streams_left_out(read, context)?;
@@ -378,6 +381,7 @@ impl<'o> Pass<'o> {
             storages: None,
             storages_handed_over,
             a_project_leaves_a_stream_out: false,
+            a_projects_ascii_reads_otherwise: false,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.lists_a_workbook(),
@@ -526,8 +530,16 @@ impl<'o> FolderPass<'o> {
                         folder,
                         a_stream_is_left_out: false,
                     };
-                    project_text_of(&self.sectors, &[dir], &mut beside_it, context, pending)?;
+                    let ascii = project_text_of(
+                        &self.sectors,
+                        &[dir],
+                        &mut beside_it,
+                        Decoding::AsTheReference,
+                        context,
+                        pending,
+                    )?;
                     self.a_project_leaves_a_stream_out |= beside_it.a_stream_is_left_out;
+                    self.a_projects_ascii_reads_otherwise |= ascii == AsciiInTheText::ReadOtherwise;
                 }
             }
             if !pending.is_empty() {

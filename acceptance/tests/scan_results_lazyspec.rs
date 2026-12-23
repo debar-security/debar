@@ -24,7 +24,7 @@ use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
-use acceptance::vba_project::{Module, compressed, dir_stream};
+use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -1868,6 +1868,16 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "ole2-vba-project-without-unicode-module-names",
             ole2_document_holding_a_project(&compressed(&without_unicode_names)),
             "vba-project-without-unicode-module-names",
+            "not-built",
+        ),
+        left(
+            "ole2-vba-project-in-a-code-page-debar-does-not-decode",
+            ole2_document_holding_a_project(&compressed(&dir_stream_in_codepage(
+                "VBAProject",
+                u16::MAX,
+                &[],
+            ))),
+            "vba-project-code-page",
             "not-built",
         ),
         left(

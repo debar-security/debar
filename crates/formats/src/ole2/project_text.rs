@@ -1,4 +1,4 @@
-use crate::ole2::codepages::{Codepage, LATIN_1, UTF_16_LITTLE_ENDIAN, to_utf8};
+use crate::ole2::codepages::{Codepage, Decoding, LATIN_1, Losses, UTF_16_LITTLE_ENDIAN, to_utf8};
 use crate::ole2::directory::decoded_name;
 
 const BANNER: &[u8] = b"REM VBA project extracted from Microsoft Office document\n\n";
@@ -72,17 +72,23 @@ pub struct ProjectText<'d> {
 }
 
 impl<'d> ProjectText<'d> {
-    pub fn of(dir: &'d [u8]) -> Self {
+    pub fn of(dir: &'d [u8], decoding: Decoding) -> Self {
         Self {
             writer: Writer {
                 records: Records { bytes: dir, at: 0 },
                 text: BANNER.to_vec(),
                 source: None,
                 codepage: LATIN_1,
+                decoding,
+                losses: Losses::default(),
                 unread: ProjectUnread::Damaged,
             },
             ended: false,
         }
+    }
+
+    pub const fn losses(&self) -> Losses {
+        self.writer.losses
     }
 
     pub fn next_segment(&mut self) -> Result<Option<ProjectSegment>, ProjectUnread> {
@@ -171,6 +177,8 @@ struct Writer<'d> {
     text: Vec<u8>,
     source: Option<ModuleSource>,
     codepage: Codepage,
+    decoding: Decoding,
+    losses: Losses,
     unread: ProjectUnread,
 }
 
@@ -265,7 +273,7 @@ impl<'d> Writer<'d> {
             return false;
         }
         self.text.extend_from_slice(prefix);
-        self.converted(data, self.codepage);
+        self.converted(data);
         self.text.push(b'\n');
         true
     }
@@ -276,7 +284,7 @@ impl<'d> Writer<'d> {
         }
         self.text
             .extend_from_slice(b"REM PROJECTDOCSTRINGUNICODE: ");
-        self.converted(data, UTF_16_LITTLE_ENDIAN);
+        self.unicode_converted(data);
         self.text.push(b'\n');
         true
     }
@@ -286,7 +294,7 @@ impl<'d> Writer<'d> {
             return false;
         }
         self.text.extend_from_slice(b"REM PROJECTHELPFILEPATH: ");
-        self.converted(first, self.codepage);
+        self.converted(first);
         self.text.push(b'\n');
         let Some(next_id) = self.records.peek_id() else {
             return false;
@@ -313,7 +321,7 @@ impl<'d> Writer<'d> {
             );
         }
         self.text.extend_from_slice(b"REM PROJECTHELPFILEPATH2: ");
-        self.converted(second.data, UTF_16_LITTLE_ENDIAN);
+        self.unicode_converted(second.data);
         self.text.push(b'\n');
         true
     }
@@ -339,7 +347,7 @@ impl<'d> Writer<'d> {
 
     fn module(&mut self, name: &'d [u8]) -> bool {
         self.text.extend_from_slice(b"\n\nREM MODULENAME: ");
-        let name_text = self.converted(name, self.codepage);
+        let name_text = self.converted(name);
         if self.records.holds_next_a_whole(MODULE_STREAM_NAME) {
             self.unread = ProjectUnread::WithoutUnicodeModuleNames;
             return false;
@@ -357,7 +365,7 @@ impl<'d> Writer<'d> {
             return false;
         };
         self.text.extend_from_slice(b"\nREM MODULESTREAMNAME: ");
-        let stream_name_text = self.converted(stream_name, self.codepage);
+        let stream_name_text = self.converted(stream_name);
         let Some(stream_unicode) = self.sub_record(MODULE_STREAM_NAME_UNICODE) else {
             return false;
         };
@@ -382,7 +390,7 @@ impl<'d> Writer<'d> {
             return false;
         };
         self.text.extend_from_slice(b"\nREM MODULEDOCSTRING: ");
-        let docstring_text = self.converted(docstring, self.codepage);
+        let docstring_text = self.converted(docstring);
         let Some(docstring_unicode) = self.sub_record(MODULE_DOCSTRING_UNICODE) else {
             return false;
         };
@@ -474,7 +482,7 @@ impl<'d> Writer<'d> {
         warning: &[u8],
     ) {
         self.text.extend_from_slice(prefix);
-        let converted = self.converted(unicode, UTF_16_LITTLE_ENDIAN);
+        let converted = self.unicode_converted(unicode);
         if let (Some(single_byte), Some(converted)) = (single_byte, converted)
             && single_byte != converted.as_slice()
         {
@@ -482,15 +490,23 @@ impl<'d> Writer<'d> {
         }
     }
 
-    fn converted(&mut self, data: &[u8], codepage: Codepage) -> Option<Vec<u8>> {
+    fn converted(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let (converted, losses) = to_utf8(data, self.codepage, self.decoding);
+        self.losses = self.losses.and(losses);
+        self.write_converted(data, converted)
+    }
+
+    fn unicode_converted(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let (converted, _) = to_utf8(data, UTF_16_LITTLE_ENDIAN, Decoding::AsTheReference);
+        self.write_converted(data, converted)
+    }
+
+    fn write_converted(&mut self, data: &[u8], converted: Option<Vec<u8>>) -> Option<Vec<u8>> {
         if data.is_empty() {
             return None;
         }
-        let converted = to_utf8(data, codepage);
-        match &converted {
-            Some(text) => self.text.extend_from_slice(text),
-            None => self.text.extend_from_slice(UNDECODABLE_STRING),
-        }
+        self.text
+            .extend_from_slice(converted.as_deref().unwrap_or(UNDECODABLE_STRING));
         converted
     }
 }

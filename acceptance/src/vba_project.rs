@@ -111,11 +111,31 @@ pub fn dir_stream(project_name: &str, modules: &[Module]) -> Vec<u8> {
 
 #[must_use]
 pub fn dir_stream_in_codepage(project_name: &str, codepage: u16, modules: &[Module]) -> Vec<u8> {
-    let named: Vec<(&str, u32)> = modules
+    let named: Vec<(NameInACodepage, u32)> = modules
         .iter()
-        .map(|module| (module.name.as_str(), 0))
+        .map(|module| (NameInACodepage::ascii(&module.name), 0))
         .collect();
     dir_records(project_name, codepage, &named)
+}
+
+#[derive(Debug, Clone)]
+pub struct NameInACodepage {
+    pub written: Vec<u8>,
+    pub unicode: String,
+}
+
+impl NameInACodepage {
+    fn ascii(name: &str) -> Self {
+        Self {
+            written: name.as_bytes().to_vec(),
+            unicode: name.to_owned(),
+        }
+    }
+}
+
+#[must_use]
+pub fn dir_stream_naming_a_module_in(codepage: u16, name: NameInACodepage) -> Vec<u8> {
+    dir_records("VBAProject", codepage, &[(name, 0)])
 }
 
 #[must_use]
@@ -129,10 +149,14 @@ pub fn dir_stream_naming_one_stream_at(stream_name: &str, offsets: &[u32]) -> Ve
 
 #[must_use]
 pub fn dir_stream_naming_streams_at(streams_at: &[(&str, u32)]) -> Vec<u8> {
-    dir_records("VBAProject", WINDOWS_1252, streams_at)
+    let named: Vec<(NameInACodepage, u32)> = streams_at
+        .iter()
+        .map(|(name, offset)| (NameInACodepage::ascii(name), *offset))
+        .collect();
+    dir_records("VBAProject", WINDOWS_1252, &named)
 }
 
-fn dir_records(project_name: &str, codepage: u16, modules: &[(&str, u32)]) -> Vec<u8> {
+fn dir_records(project_name: &str, codepage: u16, modules: &[(NameInACodepage, u32)]) -> Vec<u8> {
     let mut records = Vec::new();
     record(&mut records, 0x0001, &1u32.to_le_bytes());
     record(&mut records, 0x0002, &0x409u32.to_le_bytes());
@@ -154,10 +178,14 @@ fn dir_records(project_name: &str, codepage: u16, modules: &[(&str, u32)]) -> Ve
     );
     record(&mut records, 0x0013, &0xffffu16.to_le_bytes());
     for (name, offset) in modules {
-        let unicode: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        record(&mut records, 0x0019, name.as_bytes());
+        let unicode: Vec<u8> = name
+            .unicode
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        record(&mut records, 0x0019, &name.written);
         record(&mut records, 0x0047, &unicode);
-        record(&mut records, 0x001a, name.as_bytes());
+        record(&mut records, 0x001a, &name.written);
         record(&mut records, 0x0032, &unicode);
         record(&mut records, 0x001c, b"");
         record(&mut records, 0x0048, b"");

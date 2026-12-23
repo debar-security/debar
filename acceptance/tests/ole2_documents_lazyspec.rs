@@ -19,8 +19,9 @@ use acceptance::produced_bytes::{
 use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
-    Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
-    dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
+    Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
+    dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
+    dir_stream_naming_streams_at, minimal_vba_project_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -3735,4 +3736,315 @@ fn a_cut_stream_of_an_excel_workbook_with_pictures_is_named() {
             "damaged-structure".to_owned()
         )]
     );
+}
+
+struct InALanguage {
+    language: &'static str,
+    codepage: u16,
+    module: (&'static [u8], &'static str),
+    greeting: (&'static [u8], &'static str),
+}
+
+const LANGUAGES: [InALanguage; 15] = [
+    InALanguage {
+        language: "Japanese",
+        codepage: 932,
+        module: (
+            b"\x95W\x8f\x80\x83\x82\x83W\x83\x85\x81[\x83\x8b",
+            "標準モジュール",
+        ),
+        greeting: (
+            b"\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd\x90\xa2\x8aE",
+            "こんにちは世界",
+        ),
+    },
+    InALanguage {
+        language: "simplified Chinese",
+        codepage: 936,
+        module: (b"\xc4\xa3\xbf\xe9", "模块"),
+        greeting: (b"\xc4\xe3\xba\xc3\xca\xc0\xbd\xe7", "你好世界"),
+    },
+    InALanguage {
+        language: "traditional Chinese",
+        codepage: 950,
+        module: (b"\xbc\xd2\xb2\xd5", "模組"),
+        greeting: (b"\xb1z\xa6n\xa5@\xac\xc9", "您好世界"),
+    },
+    InALanguage {
+        language: "Korean",
+        codepage: 949,
+        module: (b"\xb8\xf0\xb5\xe2", "모듈"),
+        greeting: (
+            b"\xbe\xc8\xb3\xe7\xc7\xcf\xbc\xbc\xbf\xe4 \xbc\xbc\xb0\xe8",
+            "안녕하세요 세계",
+        ),
+    },
+    InALanguage {
+        language: "Korean of combined letters",
+        codepage: 1361,
+        module: (b"\xa1\xa1\x97I", "모듈"),
+        greeting: (b"\xb4e\x91w\xd0a\xadA\xb6a", "안녕하세요"),
+    },
+    InALanguage {
+        language: "Russian",
+        codepage: 1251,
+        module: (b"\xcc\xee\xe4\xf3\xeb\xfc", "Модуль"),
+        greeting: (b"\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0", "Привет мир"),
+    },
+    InALanguage {
+        language: "Greek",
+        codepage: 1253,
+        module: (
+            b"\xcb\xe5\xe9\xf4\xef\xf5\xf1\xe3\xe9\xea\xde",
+            "Λειτουργική",
+        ),
+        greeting: (
+            b"\xc3\xe5\xe9\xdc \xf3\xef\xf5 \xea\xfc\xf3\xec\xe5",
+            "Γειά σου κόσμε",
+        ),
+    },
+    InALanguage {
+        language: "Polish",
+        codepage: 1250,
+        module: (b"Modu\xb3", "Moduł"),
+        greeting: (
+            b"Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1",
+            "Zażółć gęślą jaźń",
+        ),
+    },
+    InALanguage {
+        language: "Turkish",
+        codepage: 1254,
+        module: (b"Mod\xfcl", "Modül"),
+        greeting: (b"G\xfcnayd\xfdn d\xfcnya", "Günaydın dünya"),
+    },
+    InALanguage {
+        language: "Hebrew",
+        codepage: 1255,
+        module: (b"\xee\xe5\xe3\xe5\xec", "מודול"),
+        greeting: (b"\xf9\xec\xe5\xed \xf2\xe5\xec\xed", "שלום עולם"),
+    },
+    InALanguage {
+        language: "Arabic",
+        codepage: 1256,
+        module: (b"\xe6\xcd\xcf\xc9", "وحدة"),
+        greeting: (
+            b"\xe3\xd1\xcd\xc8\xc7 \xc8\xc7\xe1\xda\xc7\xe1\xe3",
+            "مرحبا بالعالم",
+        ),
+    },
+    InALanguage {
+        language: "Lithuanian",
+        codepage: 1257,
+        module: (b"Modulis_\xeb", "Modulis_ė"),
+        greeting: (b"Labas pasauli \xe0\xe8\xe6", "Labas pasauli ąčę"),
+    },
+    InALanguage {
+        language: "Vietnamese",
+        codepage: 1258,
+        module: (b"M\xf4_\xf0un", "Mô_đun"),
+        greeting: (b"Ch\xe0o th\xea\xec gi\xf5\xeci", "Chào thế giới"),
+    },
+    InALanguage {
+        language: "Thai",
+        codepage: 874,
+        module: (b"\xe2\xc1\xb4\xd9\xc5", "โมดูล"),
+        greeting: (
+            b"\xca\xc7\xd1\xca\xb4\xd5\xaa\xd2\xc7\xe2\xc5\xa1",
+            "สวัสดีชาวโลก",
+        ),
+    },
+    InALanguage {
+        language: "Western",
+        codepage: 10000,
+        module: (b"Mod\x8fle", "Modèle"),
+        greeting: (b"O\x9d \x90tes-vous", "Où êtes-vous"),
+    },
+];
+const ASCII_PATH: &[u8] = b"C:\\Temp\\Report.txt";
+const PATH_FOUND: &str = "Test.Path.UNOFFICIAL";
+const NO_TEXT_FOUND: &str = "Test.Undecodable.UNOFFICIAL";
+
+fn source_greeting(greeting: &[u8]) -> Vec<u8> {
+    [
+        b"Sub AutoOpen()\r\n    MsgBox \"".as_slice(),
+        greeting,
+        b"\"\r\n    Kill \"",
+        ASCII_PATH,
+        b"\"\r\nEnd Sub\r\n",
+    ]
+    .concat()
+}
+
+fn project_with_a_module_named(
+    codepage: u16,
+    (written, unicode): (&[u8], &str),
+    source: &[u8],
+) -> Vec<u8> {
+    let name = NameInACodepage {
+        written: written.to_vec(),
+        unicode: unicode.to_owned(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_a_module_in(codepage, name)),
+            ),
+            Node::stream(unicode, &compressed(source)),
+        ],
+    )])
+}
+
+fn patterns_of_project_texts() -> String {
+    let pattern = |name: &str, text: &[u8]| format!("{name}:0:*:{}\n", lowercase_hex(text));
+    let languages = LANGUAGES.iter().enumerate().map(|(number, language)| {
+        let greeting = format!("msgbox \"{}\"", language.greeting.1);
+        pattern(&format!("Test.Greeting{number}"), greeting.as_bytes())
+    });
+    languages
+        .chain([
+            pattern("Test.Path", ASCII_PATH),
+            pattern("Test.Undecodable", b"<Error decoding module data>"),
+        ])
+        .collect()
+}
+
+#[test]
+fn a_vba_projects_text_is_converted_from_the_code_page_it_names() {
+    const REQUIREMENT: &str = "A VBA Project's Text Is Converted From The Code Page It Names";
+    let patterns = patterns_of_project_texts();
+    let (directory, compiled) =
+        databases_with("ole2-vba-code-pages", &[("text.ndb", patterns.as_str())]);
+    let found_by_the_reference = |document: &[u8]| {
+        let mut names = detections(&objects(&directory, &compiled.image, document, &[])[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let found_natively = |document: &[u8]| {
+        let (mut names, findings) = detected_natively(&directory, &compiled.image, document);
+        names.dedup();
+        (names, findings)
+    };
+    for (number, language) in LANGUAGES.iter().enumerate() {
+        let greeting = format!("Test.Greeting{number}.UNOFFICIAL");
+        let document = project_with_a_module_named(
+            language.codepage,
+            language.module,
+            &source_greeting(language.greeting.0),
+        );
+        let of_the_reference = found_by_the_reference(&document);
+        let (natively, findings) = found_natively(&document);
+        let what = language.language;
+        assert!(
+            of_the_reference.contains(&greeting),
+            "{REQUIREMENT}: {what} in a comparison report: {of_the_reference:?}"
+        );
+        assert_eq!(
+            of_the_reference.iter().any(|name| name == PATH_FOUND),
+            !matches!(language.codepage, 932 | 1361),
+            "{REQUIREMENT}: {what}: a backslash the code page gives another character"
+        );
+        assert_eq!(
+            natively,
+            [greeting, PATH_FOUND.to_owned()],
+            "{REQUIREMENT}: {what} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{REQUIREMENT}: {what} is decoded whole"
+        );
+    }
+    assert_text_a_code_page_does_not_define_is_matched_as_written(
+        REQUIREMENT,
+        &found_by_the_reference,
+        &found_natively,
+    );
+    assert_a_code_page_debar_does_not_decode_is_named(REQUIREMENT, &directory, &compiled.image);
+}
+
+type DetectedAndNamed<'s> = dyn Fn(&[u8]) -> (Vec<String>, Value) + 's;
+
+fn assert_text_a_code_page_does_not_define_is_matched_as_written(
+    requirement: &str,
+    found_by_the_reference: &dyn Fn(&[u8]) -> Vec<String>,
+    found_natively: &DetectedAndNamed<'_>,
+) {
+    for (codepage, undefined) in [
+        (932, b"\x87\x40".as_slice()),
+        (932, b"\x82"),
+        (936, b"\x81\x40"),
+        (949, b"\xff"),
+        (950, b"\xfe\xfe"),
+        (1252, b"\x81"),
+        (1253, b"\xaa"),
+        (1200, b"of an odd length"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(undefined),
+        );
+        assert_eq!(
+            found_by_the_reference(&document),
+            [NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage}"
+        );
+        let (natively, findings) = found_natively(&document);
+        assert_eq!(
+            natively,
+            [PATH_FOUND, NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{requirement}: {undefined:02x?} in {codepage} leaves nothing out"
+        );
+    }
+}
+
+fn assert_a_code_page_debar_does_not_decode_is_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let (clean_directory, clean) = databases("ole2-vba-code-pages-clean");
+    for (codepage, greeting) in [
+        (0, b"Hello".as_slice()),
+        (999, b"Hello"),
+        (10007, b"\x8f\xf0\xe8\xe2\xe5\xf2"),
+        (u16::MAX, b"Hello"),
+        (50220, b"\x1b$B$3$s\x1b(B"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(greeting),
+        );
+        let (names, _) = detected_natively(directory, image, &document);
+        assert!(
+            names.iter().any(|name| name == PATH_FOUND),
+            "{requirement}: the text in code page {codepage} is matched as written: {names:?}"
+        );
+        let input = clean_directory.join("document");
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&clean.image, &input, &[]);
+        assert_eq!(
+            result["verdict"], "incomplete",
+            "{requirement}: code page {codepage}: {result}"
+        );
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["what"] == "vba-project-code-page"),
+            "{requirement}: code page {codepage}: {result}"
+        );
+    }
 }
