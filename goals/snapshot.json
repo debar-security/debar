@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T00:34:07Z",
+ "generatedAt": "2026-12-23T00:57:47Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -213,11 +213,11 @@
    ],
    "gaps": [],
    "label": "goal: Detection: PDF",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 5,
     "closed14d": 1,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -268,8 +268,11 @@
      "url": "https://github.com/debar-security/debar/issues/826",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/826-attachments-after-a-name-holding-stream",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -687,12 +690,12 @@
     "Large real-file corpus comparison"
    ],
    "label": "goal: Same detections proven by the harness",
-   "state": "active",
+   "state": "waiting",
    "counts": {
-    "open": 14,
+    "open": 15,
     "closed14d": 1,
-    "active": 1,
-    "waiting": 0
+    "active": 0,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -832,11 +835,29 @@
      "url": "https://github.com/debar-security/debar/issues/810",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "t3/matching-cost-of-shared-beginnings",
-      "stale": false
-     },
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 831,
+      "title": "Bound matching by the scan time limit however many signatures begin alike",
+      "url": "https://github.com/debar-security/debar/pull/831",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
+    },
+    {
+     "number": 830,
+     "title": "A signature program can be told too small a count when one alternative reaches far ahead",
+     "url": "https://github.com/debar-security/debar/issues/830",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
@@ -1308,7 +1329,7 @@
     "open": 39,
     "closed14d": 3,
     "active": 14,
-    "waiting": 2
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -1632,12 +1653,20 @@
      "url": "https://github.com/debar-security/debar/issues/790",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "t3/matching-cost-of-shared-beginnings",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 831,
+      "title": "Bound matching by the scan time limit however many signatures begin alike",
+      "url": "https://github.com/debar-security/debar/pull/831",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 795,
@@ -1692,8 +1721,11 @@
      "url": "https://github.com/debar-security/debar/issues/823",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "t3/cost-of-one-object",
+      "stale": false
+     },
      "pr": null
     },
     {
