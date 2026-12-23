@@ -208,7 +208,6 @@ impl<'o> Section<'o> {
         let Some(mut beyond) = context.beyond_the_reference() else {
             return Ok(Next::Nothing);
         };
-        let owed = beyond.content_owed();
         let object = self.object.clone().read_again_and_metered_by(beyond.work());
         let read = match beyond.no_place_beyond_the_reference() {
             Some(limit) => Err(limit),
@@ -234,10 +233,10 @@ impl<'o> Section<'o> {
                         beyond.reached_silently(limit);
                     }
                 }
-                owed.settled_by_the_scan();
                 Next::OfEverythingElse { contents, at: 0 }
             }
             Err(limit) => {
+                let owed = beyond.content_owed();
                 beyond.left_out_under(limit).settles(owed);
                 Next::Nothing
             }
