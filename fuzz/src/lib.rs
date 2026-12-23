@@ -5,6 +5,8 @@ mod held_bytes_losses;
 #[path = "../../acceptance/src/hfs_plus_volume.rs"]
 pub mod hfs_plus_volume;
 mod ole2_workbook_from_fuzz_input;
+#[path = "../../acceptance/src/partition_tables.rs"]
+pub mod partition_tables;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
 #[path = "../../acceptance/src/scan_time_stop.rs"]
