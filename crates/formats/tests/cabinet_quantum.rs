@@ -1101,6 +1101,10 @@ fn bytes_decoded_past_the_length_their_data_block_declares_are_named() {
             ([FRAME_BYTES, FRAME_BYTES, LAST], [false; 5]),
             ([911, FRAME_BYTES, LAST], [false, true, true, true, true]),
             (
+                [65_535, FRAME_BYTES, LAST],
+                [false, false, false, true, true],
+            ),
+            (
                 [FRAME_BYTES + 1, FRAME_BYTES, LAST],
                 [false, false, false, true, true],
             ),
