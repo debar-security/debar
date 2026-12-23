@@ -14,7 +14,9 @@ const DEFAULT_SECONDS_A_FORMAT: u64 = 60;
 const DEFAULT_SEARCHES_AT_ONCE: usize = 3;
 const LONGEST_PAST_ITS_TIME: Duration = Duration::from_secs(300);
 const BETWEEN_LOOKS_AT_A_SEARCH: Duration = Duration::from_millis(200);
-const TENTHS_ALLOWED_OF_THE_CHARGE: u64 = 20;
+const MOST_TENTHS_OF_THE_CHARGE: u64 = 20;
+const LEAST_TENTHS_OF_THE_CHARGE: u64 = 5;
+const LEAST_UNITS_THAT_SHOW_A_CHARGE: u64 = 100_000;
 const PROFILE_TOTALS: [&str; 2] = ["summary:", "totals:"];
 const SCALED_DOWN_FOR_CALLGRIND: [u64; 4] = [256, 64, 16, 4];
 const LONGEST_UNDER_CALLGRIND: Duration = Duration::from_secs(180);
@@ -23,19 +25,56 @@ const COUNTED_IN_INSTRUCTIONS: &str = "Instructions";
 const SEEDS: &str = "cost-search/seeds";
 const SMALL_DATABASES: &str = "cost-search/one-signature-of-each-kind";
 const RESULTS: &str = "target/cost-search";
+const RESULTS_OF_CHEAP_FILES: &str = "target/cost-search/cheap";
 const SUMMARY: &str = "summary.txt";
 const SEARCHER: &str = "target/release/cost-search";
 const COMPILER: &str = "target/release/debar-compiler";
-pub const USAGE: &str = "cost-search [--seconds COUNT] [--at-once COUNT] [--random-seed NUMBER] [--format NAME]... [--official-signatures] [--public-log]";
+pub const USAGE: &str = "cost-search [--seconds COUNT] [--at-once COUNT] [--looking-for dear|cheap] [--random-seed NUMBER] [--format NAME]... [--official-signatures] [--public-log]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostSearch {
     pub seconds_a_format: u64,
     pub searches_at_once: usize,
     pub random_seed: u64,
+    pub looking_for: LookingFor,
     pub formats: Vec<String>,
     pub official_signatures: bool,
     pub public_log: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookingFor {
+    Dear,
+    Cheap,
+}
+
+impl LookingFor {
+    fn named(name: &str) -> Option<Self> {
+        [Self::Dear, Self::Cheap]
+            .into_iter()
+            .find(|one| one.name() == name)
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Dear => "dear",
+            Self::Cheap => "cheap",
+        }
+    }
+
+    const fn is_past_what_is_allowed(self, tenths_of_the_charge: u64) -> bool {
+        match self {
+            Self::Dear => tenths_of_the_charge > MOST_TENTHS_OF_THE_CHARGE,
+            Self::Cheap => tenths_of_the_charge < LEAST_TENTHS_OF_THE_CHARGE,
+        }
+    }
+
+    const fn results(self) -> &'static str {
+        match self {
+            Self::Dear => RESULTS,
+            Self::Cheap => RESULTS_OF_CHEAP_FILES,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +113,7 @@ pub struct Found {
     pub file_bytes: u64,
     pub scale: u64,
     pub tenths_of_the_charge: u64,
+    pub looking_for: LookingFor,
     pub counted: Counted,
     pub printed: String,
 }
@@ -112,6 +152,7 @@ impl CostSearch {
             seconds_a_format: DEFAULT_SECONDS_A_FORMAT,
             searches_at_once: DEFAULT_SEARCHES_AT_ONCE,
             random_seed: 0,
+            looking_for: LookingFor::Dear,
             formats: Vec::new(),
             official_signatures: false,
             public_log: runs_in_ci,
@@ -140,6 +181,9 @@ impl CostSearch {
                         .ok_or_else(refused)?;
                 }
                 "--random-seed" => asked.random_seed = value.parse().map_err(|_| refused())?,
+                "--looking-for" => {
+                    asked.looking_for = LookingFor::named(value).ok_or_else(refused)?;
+                }
                 "--format" => asked.formats.push(value.clone()),
                 _ => return Err(refused()),
             }
@@ -236,6 +280,7 @@ impl Found {
             file_bytes: finding.get("file_bytes")?.as_u64()?,
             scale: finding.get("scale")?.as_u64()?,
             tenths_of_the_charge: tenths(finding.get("times_the_charge")?.as_f64()?),
+            looking_for: LookingFor::named(finding.get("looking_for")?.as_str()?)?,
             counted: if counted_in_instructions {
                 Counted::InInstructions
             } else {
@@ -251,7 +296,12 @@ impl Found {
             Counted::InInstructions => Verdict::Found,
             Counted::AgainByCallgrind {
                 tenths_of_the_charge,
-            } if tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE => Verdict::Found,
+            } if self
+                .looking_for
+                .is_past_what_is_allowed(tenths_of_the_charge) =>
+            {
+                Verdict::Found
+            }
             Counted::AgainByCallgrind { .. } => Verdict::WithinTheCharge,
             Counted::InProcessorTimeOnly | Counted::NotAgainByCallgrind { .. } => {
                 Verdict::NotSettled
@@ -302,7 +352,7 @@ impl fmt::Display for Outcome {
             }
             Ended::HeldByATry => write!(
                 formatter,
-                "{}: ONE TRY HELD IT; its recipe is in {RESULTS}/{}.held.json",
+                "{}: ONE TRY HELD IT; its recipe is in {}.held.json beside the summary",
                 self.format, self.format
             )?,
         }
@@ -363,7 +413,7 @@ pub fn judged(outcomes: &[Outcome]) -> Result<(), CostSearchError> {
         Ok(())
     } else {
         Err(CostSearchError(format!(
-            "{}; {RESULTS}/{SUMMARY} on the machine that ran this says which and why",
+            "{}; {SUMMARY} under {RESULTS} on the machine that ran this says which and why",
             told_in_public(outcomes)
         )))
     }
@@ -410,7 +460,7 @@ struct Searcher<'a> {
 }
 
 pub fn run(root: &Path, asked: &CostSearch, databases: &Path) -> Result<(), CostSearchError> {
-    let results = root.join(RESULTS);
+    let results = root.join(asked.looking_for.results());
     std::fs::create_dir_all(&results).map_err(|error| failed(&results.display(), &error))?;
     finished(Command::new("cargo").current_dir(root).args([
         "build",
@@ -463,7 +513,10 @@ pub fn run(root: &Path, asked: &CostSearch, databases: &Path) -> Result<(), Cost
     if asked.public_log {
         println!("{}", told_in_public(&outcomes));
     } else {
-        println!("\n{summary}The recipes are in {RESULTS}; {SEARCHER} replay scans one again.");
+        println!(
+            "\n{summary}The recipes are in {}; {SEARCHER} replay scans one again.",
+            asked.looking_for.results()
+        );
     }
     judged(&outcomes)
 }
@@ -628,6 +681,7 @@ impl Searcher<'_> {
             .args(["--format", format])
             .args(["--seconds", &self.asked.seconds_a_format.to_string()])
             .args(["--random-seed", &self.asked.random_seed.to_string()])
+            .args(["--looking-for", self.asked.looking_for.name()])
             .args(["--each-measurement", "yes"])
             .stdout(Stdio::piped())
             .stderr(messages)
@@ -675,7 +729,7 @@ impl Searcher<'_> {
                 continue;
             }
             let printed = &found.printed;
-            found.counted = counted_at_growing_scales(found.scale, |scale| {
+            found.counted = counted_at_growing_scales(found.looking_for, found.scale, |scale| {
                 self.under_callgrind(printed, scale)
             });
             if found.verdict() == Verdict::Found {
@@ -728,20 +782,26 @@ pub struct Replayed {
 }
 
 pub fn counted_at_growing_scales(
+    looking_for: LookingFor,
     found_at: u64,
     mut count: impl FnMut(u64) -> Result<Replayed, CostSearchError>,
 ) -> Counted {
     let mut at_the_largest = Counted::NotAgainByCallgrind {
-        reason: "it was never counted".to_owned(),
+        reason: "it was never counted over enough units".to_owned(),
     };
     for scaled_down in SCALED_DOWN_FOR_CALLGRIND {
         let scale = found_at.checked_div(scaled_down).unwrap_or(0).max(1);
         match tenths_a_doubling_adds(scale, &mut count) {
-            Ok(tenths_of_the_charge) => {
+            Ok(Doubling { units, .. })
+                if looking_for == LookingFor::Cheap && units < LEAST_UNITS_THAT_SHOW_A_CHARGE => {}
+            Ok(Doubling {
+                tenths_of_the_charge,
+                ..
+            }) => {
                 at_the_largest = Counted::AgainByCallgrind {
                     tenths_of_the_charge,
                 };
-                if tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE {
+                if looking_for.is_past_what_is_allowed(tenths_of_the_charge) {
                     break;
                 }
             }
@@ -755,16 +815,24 @@ pub fn counted_at_growing_scales(
     at_the_largest
 }
 
+struct Doubling {
+    units: u64,
+    tenths_of_the_charge: u64,
+}
+
 fn tenths_a_doubling_adds(
     scale: u64,
     count: &mut impl FnMut(u64) -> Result<Replayed, CostSearchError>,
-) -> Result<u64, CostSearchError> {
+) -> Result<Doubling, CostSearchError> {
     let one = count(scale)?;
     let twice = count(scale.saturating_mul(2))?;
     let instructions = twice.instructions.saturating_sub(one.instructions);
     let units = twice.units.saturating_sub(one.units).max(1);
-    Ok(instructions
-        .saturating_mul(10)
-        .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
-        .unwrap_or(u64::MAX))
+    Ok(Doubling {
+        units,
+        tenths_of_the_charge: instructions
+            .saturating_mul(10)
+            .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
+            .unwrap_or(u64::MAX),
+    })
 }

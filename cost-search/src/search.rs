@@ -6,10 +6,10 @@ use debar_platform::stopwatch::Stopwatch;
 use crate::elites::{Behaviour, Elite, Elites};
 use crate::found_stretches::FoundStretches;
 use crate::moves::changed;
-use crate::projection::{Belief, Projection};
+use crate::projection::{Belief, Projection, Sought};
 use crate::random_choices::RandomChoices;
 use crate::recipe::Recipe;
-use crate::scan_cost::{Cost, CostNotMeasured, RecipeMeter};
+use crate::scan_cost::{Cost, CostNotMeasured, INSTRUCTIONS_A_UNIT_STANDS_FOR, RecipeMeter};
 use crate::smallest_recipe::smallest;
 
 const BYTES_AIMED_AT: usize = 2 * 1024;
@@ -65,6 +65,7 @@ pub trait Announcer {
 pub struct Search<'m, M> {
     meter: &'m mut M,
     announcer: &'m mut dyn Announcer,
+    sought: Sought,
     random: RandomChoices,
     seeds: Vec<Recipe>,
     donors: Vec<Recipe>,
@@ -104,6 +105,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
     pub fn new(
         meter: &'m mut M,
         announcer: &'m mut dyn Announcer,
+        sought: Sought,
         random: RandomChoices,
         seeds: Vec<Recipe>,
         donors: Vec<Recipe>,
@@ -111,6 +113,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         Self {
             meter,
             announcer,
+            sought,
             random,
             seeds,
             donors,
@@ -219,7 +222,8 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             self.searched.of_another_kind = self.searched.of_another_kind.saturating_add(1);
             return Ok(None);
         }
-        let projection = Projection::from_doublings(&doublings.costs, Belief::WhileSearching);
+        let projection =
+            Projection::from_doublings(&doublings.costs, Belief::WhileSearching, self.sought);
         self.keep(child, &doublings, projection);
         if !projection.passes_what_is_allowed() {
             return Ok(None);
@@ -252,15 +256,23 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
     fn doublings(
         &mut self,
         recipe: &Recipe,
-        scale: u32,
+        wanted: u32,
         aim: usize,
         most_work_to_start: u64,
     ) -> Result<Doublings, CostNotMeasured> {
         let most = aim.saturating_mul(LARGEST_WRITTEN_OVER_THE_AIM);
-        let mut scale = scale;
+        let mut scale = wanted.min(LEAST_SCALE);
         let mut first = self.cost_of(recipe, scale, most)?;
-        while first.instructions > most_work_to_start && scale > LEAST_SCALE {
-            scale = (scale >> 2).max(LEAST_SCALE);
+        let affordable = most_work_to_start
+            .checked_div(first.instructions)
+            .and_then(|times| u32::try_from(times).ok())
+            .map_or(wanted, |times| scale.saturating_mul(times));
+        if affordable > scale && wanted > scale {
+            scale = wanted.min(affordable);
+            first = self.cost_of(recipe, scale, most)?;
+        }
+        while first.instructions > most_work_to_start && scale > 1 {
+            scale = (scale >> 2).max(1);
             first = self.cost_of(recipe, scale, most)?;
         }
         let second = self.cost_of(recipe, scale.saturating_mul(2), most)?;
@@ -275,11 +287,14 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         let watch = Stopwatch::start();
         let mut scale = start.scale.saturating_mul(4);
         let mut costs = start.costs;
-        let mut projection = Projection::from_doublings(&costs, Belief::WhenProving);
+        let mut projection = Projection::from_doublings(&costs, Belief::WhenProving, self.sought);
         for _ in 0..DOUBLINGS_TO_PROVE {
             let [_, second, third] = &costs;
-            let is_enough =
-                third.instructions >= WORK_ENOUGH_TO_PROVE || third.stopped_by_the_scan_time_limit;
+            let is_enough = third.instructions >= WORK_ENOUGH_TO_PROVE
+                || third.stopped_by_the_scan_time_limit
+                || (self.sought == Sought::Cheap
+                    && third.units.saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
+                        >= WORK_ENOUGH_TO_PROVE);
             if is_enough || !projection.passes_what_is_allowed() || watch.elapsed() > LONGEST_PROOF
             {
                 break;
@@ -294,7 +309,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             };
             scale = scale.saturating_mul(2);
             costs = [second.clone(), third.clone(), next];
-            projection = Projection::from_doublings(&costs, Belief::WhenProving);
+            projection = Projection::from_doublings(&costs, Belief::WhenProving, self.sought);
         }
         let [_, _, cost] = costs;
         Ok(Finding {
@@ -394,6 +409,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         Some(Projection::from_doublings(
             &doublings.costs,
             Belief::WhenProving,
+            self.sought,
         ))
     }
 }
