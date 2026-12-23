@@ -260,13 +260,13 @@ fn update_through(
         Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
         None => HeldImage::ToBeCompiled,
     };
-    if !set.takes_anything() && own_unchanged && matches!(held, HeldImage::AsTheSettingsAsk) {
+    if let HeldImage::AsTheSettingsAsk(left_out) = &held
+        && !set.takes_anything()
+        && own_unchanged
+    {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
-            warnings: passed_over
-                .into_iter()
-                .map(AfterPublishing::MirrorPassedOver)
-                .collect(),
+            warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
@@ -282,7 +282,7 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings = warnings_known_before_publishing(passed_over, &finished);
+    let mut warnings = warnings_known_so_far(passed_over, finished.signatures_left_out());
     match publication::publish(generations, &finished, &settings.image_path) {
         Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
@@ -332,7 +332,7 @@ fn update_through(
         confinement: finished.confinement().clone(),
         replaced_unreadable_image: match held {
             HeldImage::Unreadable(reason) => Some(reason),
-            HeldImage::AsTheSettingsAsk | HeldImage::ToBeCompiled => None,
+            HeldImage::AsTheSettingsAsk(_) | HeldImage::ToBeCompiled => None,
         },
         own_files_not_read: own_databases.not_read(),
     };
@@ -346,12 +346,11 @@ fn update_through(
     })
 }
 
-fn warnings_known_before_publishing(
+fn warnings_known_so_far(
     passed_over: Vec<MirrorFailure>,
-    finished: &generations::FinishedGeneration,
+    signatures_left_out: &[SignaturesLeftOut],
 ) -> Vec<AfterPublishing> {
-    let publishers: Vec<SignaturesLeftOut> = finished
-        .signatures_left_out()
+    let publishers: Vec<SignaturesLeftOut> = signatures_left_out
         .iter()
         .filter(|left_out| left_out.signed_by_the_publisher)
         .cloned()
@@ -436,10 +435,32 @@ fn waiting_outcome(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum HeldImage {
-    AsTheSettingsAsk,
+    AsTheSettingsAsk(Vec<SignaturesLeftOut>),
     ToBeCompiled,
     Unreadable(String),
+}
+
+impl HeldImage {
+    fn judged(
+        checked: Result<Vec<SignaturesLeftOut>, String>,
+        skip_unsupported_signatures: bool,
+    ) -> Self {
+        match checked {
+            Err(reason) => Self::Unreadable(reason),
+            Ok(left_out) => {
+                let leaves_out_the_operators = left_out
+                    .iter()
+                    .any(|left_out| !left_out.signed_by_the_publisher);
+                if leaves_out_the_operators && !skip_unsupported_signatures {
+                    Self::ToBeCompiled
+                } else {
+                    Self::AsTheSettingsAsk(left_out)
+                }
+            }
+        }
+    }
 }
 
 fn held_image(
@@ -447,19 +468,10 @@ fn held_image(
     settings: &UpdateSettings,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> HeldImage {
-    match check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT) {
-        Err(reason) => HeldImage::Unreadable(reason),
-        Ok(left_out) => {
-            let leaves_out_the_operators = left_out
-                .iter()
-                .any(|left_out| !left_out.signed_by_the_publisher);
-            if leaves_out_the_operators && !settings.skip_unsupported_signatures {
-                HeldImage::ToBeCompiled
-            } else {
-                HeldImage::AsTheSettingsAsk
-            }
-        }
-    }
+    HeldImage::judged(
+        check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT),
+        settings.skip_unsupported_signatures,
+    )
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(
@@ -620,9 +632,8 @@ mod tests {
         }
     }
 
-    fn warned(signatures_left_out: Vec<SignaturesLeftOut>) -> Vec<String> {
-        let finished = generations::FinishedGeneration::leaving_out(signatures_left_out);
-        warnings_known_before_publishing(Vec::new(), &finished)
+    fn warned(signatures_left_out: &[SignaturesLeftOut]) -> Vec<String> {
+        warnings_known_so_far(Vec::new(), signatures_left_out)
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -630,10 +641,7 @@ mod tests {
 
     #[test]
     fn an_update_warns_of_the_signatures_its_publisher_signed_that_were_left_out_and_no_others() {
-        let warnings = warned(vec![
-            left_out("own.ldb", false),
-            left_out("daily.ldb", true),
-        ]);
+        let warnings = warned(&[left_out("own.ldb", false), left_out("daily.ldb", true)]);
 
         assert!(
             matches!(warnings.as_slice(), [warning]
@@ -641,10 +649,26 @@ mod tests {
                     && !warning.contains("own.ldb")),
             "{warnings:?}"
         );
+        assert_eq!(warned(&[left_out("own.ldb", false)]), Vec::<String>::new());
+        assert_eq!(warned(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_image_in_use_that_needs_no_compile_keeps_what_it_left_out_for_the_warning() {
+        let publishers = vec![left_out("daily.ldb", true)];
+        let own = vec![left_out("own.ldb", false)];
+        let kept = |left_out: &[SignaturesLeftOut]| HeldImage::AsTheSettingsAsk(left_out.to_vec());
+        for (held, skip, judged) in [
+            (&publishers, false, kept(&publishers)),
+            (&publishers, true, kept(&publishers)),
+            (&own, true, kept(&own)),
+            (&own, false, HeldImage::ToBeCompiled),
+        ] {
+            assert_eq!(HeldImage::judged(Ok(held.clone()), skip), judged);
+        }
         assert_eq!(
-            warned(vec![left_out("own.ldb", false)]),
-            Vec::<String>::new()
+            HeldImage::judged(Err("damaged".to_owned()), false),
+            HeldImage::Unreadable("damaged".to_owned())
         );
-        assert_eq!(warned(Vec::new()), Vec::<String>::new());
     }
 }

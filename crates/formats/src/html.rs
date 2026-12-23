@@ -3,6 +3,7 @@ mod data_uris;
 mod entities;
 mod growing;
 mod kept_text;
+mod links;
 mod name_table;
 mod output;
 mod page_chunks;
@@ -25,6 +26,7 @@ mod view_work;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
+use debar_matching::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, StoreError, write_within};
@@ -43,6 +45,8 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+
+pub use crate::html::links::links_in;
 
 pub struct HtmlPages;
 
@@ -516,7 +520,6 @@ fn kept_first_view(
     })
 }
 
-const INSTRUCTIONS_IN_A_UNIT: u64 = 35;
 const PASSES_OVER_THE_SCRIPTS: u64 = 2;
 const TIMES_THE_RATE_SEEN_SET_ASIDE: u64 = 2;
 const FEWEST_BYTES_A_RATE_IS_SEEN_OVER: u64 = 4 * 1024;
@@ -525,7 +528,7 @@ const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS: u64 = 1_000_000_000;
 const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS_FOR_A_BYTE_OF_THEIR_PAGE: u64 = 1_000;
 
 fn instructions(units: u64) -> u64 {
-    units.saturating_mul(INSTRUCTIONS_IN_A_UNIT)
+    units.saturating_mul(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
 }
 
 fn unpacking_in_the_first_pass(page: &Object<'_>) -> UnpackingBound {
@@ -554,7 +557,7 @@ impl MatchingRate {
     fn instructions_set_aside_a_byte(self) -> u64 {
         let beyond_what_every_byte_costs = instructions(self.units.saturating_sub(self.bytes))
             .div_ceil(self.bytes.max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER));
-        INSTRUCTIONS_IN_A_UNIT.saturating_add(
+        INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS.saturating_add(
             beyond_what_every_byte_costs.saturating_mul(TIMES_THE_RATE_SEEN_SET_ASIDE),
         )
     }
@@ -625,7 +628,7 @@ impl ScriptsLeft {
         context.set_aside_for_later_views(
             to_match_them
                 .saturating_add(to_make_them_again)
-                .div_ceil(INSTRUCTIONS_IN_A_UNIT),
+                .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS),
         );
         Ok(())
     }
@@ -1424,7 +1427,10 @@ Content-transfer-encoding: base64\n\nQUJD"
 
         assert_eq!(bound_within(10, u64::MAX / 1_024), 1_000_000_000);
         assert_eq!(bound_within(4_000_000, u64::MAX / 1_024), 4_000_000 * 1_000);
-        assert_eq!(bound_within(10, 1_600), 100 * INSTRUCTIONS_IN_A_UNIT);
+        assert_eq!(
+            bound_within(10, 1_600),
+            100 * INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS
+        );
     }
 
     #[test]

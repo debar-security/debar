@@ -154,6 +154,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. The reference scanner does not search these objects' bytes for executables either, so no signature observes such an executable as an object and no detection it makes is lost; searching them would add detections beyond the reference.
 - **Status**: Not planned. Decided 2026-12-17.
 
+## Links the check of a message's links passes over
+
+- **What**: The links in mail that Debar does not check against the lists of monitored and allowed addresses (`.pdb`, `.gdb` and `.wdb` files): those in an attachment, in a page or document outside mail, and in a text part larger than the scanner the lists were written for checks. Also three options of that scanner: `PhishingScanURLs`, which turns its check off, and `AlertPhishingSSLMismatch` and `AlertPhishingCloak`, which report two disguises whatever domain the link shows.
+- **What Debar does instead**: The message and its parts are matched against every other signature, and the result does not say that such links were not checked. The check is always on when the databases monitor an address, and makes the same reports as that scanner does with those options at their defaults (`specs/links-in-mail.lazyspec.md`).
+- **Why**: The lists are written and tested against what their scanner checks. A wider check would report ordinary mail, and no comparison has proved such reports (Constitution §1).
+- **Status**: Not planned. Decided 2026-12-23.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -214,15 +221,22 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660, UDF and HFS+ file systems, DMG images and partition tables (MBR, GPT and APM).
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported not wholly scanned, naming the image or table, such as `iso-9660-image` or `mbr-partition-table` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
+## Objects found in a file after ten others
+
+- **What**: An archive, executable or disk image inside a file, found by its mark after ten marks were found before it. Every mark counts, also one with no valid object behind it: a UDF image alone holds several UDF marks, so an archive after ten of them is past the count. ZIP archives, and executables inside an executable, are counted up to the scan's limit of files instead of ten.
+- **What Debar does instead**: The object's bytes are matched as part of the file, but it is not opened. The result names `object-found-past-the-recorded-count`, so a file with nothing detected is `incomplete`, never `clean`.
+- **Why**: The scanner the signatures were written for opens the first ten and says nothing of the rest. Opening more would find more than it does, which a comparison must prove first (Constitution §1).
+- **Status**: No. It is named in the result.
+
 ## Installers
 
-- **What**: NSIS, AutoIt and InstallShield installers and the files they carry.
-- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -323,16 +337,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built. Unpacking one adds detections beyond the reference, which a comparison must prove, and `upx -d` does not restore a program whose pack header is changed.
 - **Status**: Not yet. [#703](https://github.com/debar-security/debar/issues/703).
 
-## Links in mail checked for phishing
-
-- **What**: The check of the links in a mail message against the publisher's lists of monitored and allowed URLs (`.pdb`, `.gdb` and `.wdb` files), which the scanner the lists were written for makes by default.
-- **What Debar does instead**: The lists are compiled into the image and nothing reads them. The message, its parts and its text are matched against every other signature, but a detection only this check would make is missing, and the result does not say so: an otherwise complete scan with nothing detected reports nothing found. A list of monitored URLs of your own is refused when the databases are compiled ([`signature-databases.md`](signature-databases.md)).
-- **Why**: Not built yet. Roadmap piece 6.
-- **Status**: Not yet. [#781](https://github.com/debar-security/debar/issues/781).
-
 ## Signature programs
 
-- **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (executable facts, buffers, new content handed back, disassembly, icons), and every hook program. The 65 triggered programs whose calls Debar provides run in the scan and report what they detect.
+- **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (new content handed back, icons), and every hook program. The 70 triggered programs whose calls Debar provides run in the scan and report what they detect.
 - **What Debar does instead**: The programs are compiled into the image and their triggers match, but a program not yet runnable does not run, so a detection it would make is missing. When such a program's trigger matches, the scan records the program as not scanned, cause `not-built`, so a file with nothing detected is not wholly scanned in native mode, naming the program (`signature-program 3986187.cbc` in text, `"what": "signature-program", "program": "3986187.cbc"` in JSON). A file the databases trust by a false-positive hash stays `clean`, since trust covers the whole file, programs left unrun included. A hook program left unrun is recorded when its trigger matches on an object whose scan reaches its hook: an object typed as, or given, a kind the hook is for, outside a raw-only scan (the Mach-O hook is for universal Mach-O binaries too). A trigger that matches in a view of the object, such as its normalised text, counts as matching on the object. That file is not wholly scanned and names the program. A hook program whose trigger matches on another kind of object is not recorded, so an otherwise complete scan with nothing detected reports the file nothing found. Running hook programs is open work in slice 4 of `architecture-overview/signature-programs.md`. A hook program with no trigger is recorded the same way at every object whose scan reaches its hook, once its own bytes are matched, unless the compiler proved it inert: no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A raw-only scan reaches no hook. An inert program is never recorded, triggered or not. In the pinned databases the only triggerless programs are the two PDF hook programs, `3986206.cbc` and `3986212.cbc`; both are proven inert, and the compiler's account lists them as inert, so no pinned file is affected. With `matching.programs` off, no program runs, and each program that would have run or been recorded as not built is recorded the same way with cause `setting`, naming the setting (`signature-program 3986187.cbc by matching.programs` in text, `"cause": "setting", "setting": "matching.programs"` in JSON); a program from a database file outside its publisher's signed containers, while `matching.unsigned-programs` is off, is recorded so naming `matching.unsigned-programs`. Compatibility mode reports nothing found for these files, as the scanner it stands in for does.
 - **Why**: Not built yet. Roadmap piece 7.
 - **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292).

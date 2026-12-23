@@ -39,7 +39,7 @@ use debar_image::{
     PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
     SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison,
+    ValueComparison, X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -5197,6 +5197,7 @@ fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,

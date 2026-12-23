@@ -4,6 +4,7 @@ use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::data_uri_files::DataUriFiles;
+use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
@@ -79,6 +80,20 @@ impl<'o> PageInChunks<'o> {
         }
     }
 
+    pub fn for_its_links(page: Object<'o>) -> Self {
+        let mut chunks = Self::new(page, ScriptsOfThePage::PassedOver);
+        chunks.normaliser = PageNormaliser::new(&chunks.work).noting_its_links();
+        chunks
+    }
+
+    pub fn link_events(&mut self) -> Vec<LinkEvent> {
+        self.normaliser.link_events().collect()
+    }
+
+    pub fn text_of_the_chunk(&self) -> &[u8] {
+        &self.chunk
+    }
+
     pub fn output(&mut self, view: View) -> &mut Output {
         match self.normaliser.output(view) {
             Some(output) => output,
@@ -143,6 +158,7 @@ impl<'o> PageInChunks<'o> {
         }
         self.let_the_open_script_hold_what_the_written_ones_held();
         if !self.read_a_chunk(reread)? {
+            self.chunk.clear();
             self.normaliser.finish();
             self.finish_the_open_script();
             self.read_to_the_end = true;

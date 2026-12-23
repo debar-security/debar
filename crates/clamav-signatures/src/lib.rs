@@ -8,6 +8,7 @@ mod container;
 mod container_lines;
 mod database_files;
 mod default_file_types;
+mod disassembled_instructions;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
@@ -30,11 +31,12 @@ mod program_text;
 mod regular_expression_classes;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
+mod top_level_domains;
 mod type_names;
 mod url_lines;
 
 pub use account::{
-    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 pub use body_pattern::MalformedBody;
 pub use byte_comparison_subsignatures::MalformedByteComparison;

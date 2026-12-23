@@ -1,9 +1,10 @@
 use std::ops::Range;
 
-use debar_matching::PageStep;
+use debar_matching::{LinkFoundIn, PageStep};
 
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
+use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
 use crate::html::view_work::ViewWork;
@@ -15,7 +16,7 @@ const MOST_GROUPED_HIGH_BYTES: usize = 3;
 const FIRST_HIGH_BYTE: u8 = 0x80;
 const FULL_STOPS: [[u8; 3]; 3] = [[0xe3, 0x80, 0x82], [0xef, 0xbc, 0x8e], [0xef, 0xb9, 0x92]];
 const FULL_STOP_VALUES: [u64; 3] = [0x3002, 0xff0e, 0xfe52];
-const FULL_STOP_LEAD: u8 = 0xa1;
+pub const FULL_STOP_LEAD: u8 = 0xa1;
 const BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD: [u8; 3] = *b"CDO";
 const LARGEST_SINGLE_BYTE_ENTITY: u64 = 0xfe;
 const ENTITY_VALUE_MASK: u64 = 0xffff;
@@ -123,13 +124,22 @@ impl HighByteGroup {
     }
 
     fn is_full_stop(&self) -> bool {
-        FULL_STOPS.iter().any(|stop| stop.as_slice() == self.0)
+        is_a_full_stop(&self.0)
     }
+}
+
+pub fn is_a_full_stop(group: &[u8]) -> bool {
+    FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
+}
+
+pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
+    BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&after_its_lead)
 }
 
 struct Argument {
     name: Vec<u8>,
     value: Vec<u8>,
+    has_a_value: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +160,7 @@ impl Tag {
             self.arguments.push(Argument {
                 name: std::mem::take(&mut self.argument_name),
                 value: Vec::new(),
+                has_a_value: false,
             });
         }
         self.argument_name_ended = false;
@@ -157,6 +168,9 @@ impl Tag {
 
     fn store_argument_with_its_value(&mut self) {
         let mut value = std::mem::take(&mut self.value);
+        if let Some(end) = value.iter().position(|byte| *byte == 0) {
+            value.truncate(end);
+        }
         if value.first() == Some(&b'"') {
             value.remove(0);
             value.pop();
@@ -164,6 +178,7 @@ impl Tag {
         self.arguments.push(Argument {
             name: std::mem::take(&mut self.argument_name),
             value,
+            has_a_value: true,
         });
         self.argument_name_ended = false;
         self.quote = None;
@@ -173,6 +188,64 @@ impl Tag {
 
     fn argument(&self, name: &[u8]) -> Option<&Argument> {
         self.arguments.iter().find(|argument| argument.name == name)
+    }
+
+    fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
+        self.argument(name)
+            .filter(|argument| argument.has_a_value)
+            .map(|argument| argument.value.as_slice())
+    }
+
+    fn address_in(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.value_of(name)
+            .filter(|value| !value.is_empty())
+            .map(<[u8]>::to_vec)
+    }
+
+    fn link_event(&self, at: usize) -> Option<LinkEvent> {
+        if self.name.starts_with(b"/") {
+            let element = match self.name.as_slice() {
+                b"/a" => ClosedElement::Anchor,
+                b"/form" => ClosedElement::Form,
+                _ => ClosedElement::Another,
+            };
+            return Some(LinkEvent::TagCloses { element, at });
+        }
+        self.opened_element()
+            .map(|element| LinkEvent::TagOpens { element, at })
+    }
+
+    fn opened_element(&self) -> Option<OpenedElement> {
+        let content = |arguments: &[(&[u8], LinkFoundIn)]| {
+            OpenedElement::Content(
+                arguments
+                    .iter()
+                    .filter_map(|(argument, found_in)| {
+                        Some((*found_in, self.address_in(argument)?))
+                    })
+                    .collect(),
+            )
+        };
+        let opened = match self.name.as_slice() {
+            b"script" | b"style" | b"%@" => return None,
+            b"a" => self
+                .address_in(b"href")
+                .map(|address| OpenedElement::Anchor {
+                    address,
+                    title: self.value_of(b"title").map(<[u8]>::to_vec),
+                }),
+            b"form" => self.value_of(b"action").map(|action| OpenedElement::Form {
+                action: action.to_vec(),
+            }),
+            b"img" => Some(content(&[
+                (b"src", LinkFoundIn::APicture),
+                (b"dynsrc", LinkFoundIn::AnotherElement),
+            ])),
+            b"iframe" => Some(content(&[(b"src", LinkFoundIn::AnotherElement)])),
+            b"area" => Some(content(&[(b"href", LinkFoundIn::AnotherElement)])),
+            _ => None,
+        };
+        Some(opened.unwrap_or(OpenedElement::Another))
     }
 
     fn push_value_byte(&mut self, byte: u8) {
@@ -203,6 +276,7 @@ pub struct PageNormaliser {
     byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
     work: ViewWork,
+    link_events: Option<Vec<LinkEvent>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +314,24 @@ impl PageNormaliser {
             byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
             work: work.clone(),
+            link_events: None,
+        }
+    }
+
+    pub fn noting_its_links(mut self) -> Self {
+        self.link_events = Some(Vec::new());
+        self
+    }
+
+    pub fn link_events(&mut self) -> impl Iterator<Item = LinkEvent> + '_ {
+        self.link_events
+            .iter_mut()
+            .flat_map(|events| events.drain(..))
+    }
+
+    fn note(&mut self, event: impl FnOnce(&Tag) -> Option<LinkEvent>) {
+        if let Some(events) = &mut self.link_events {
+            events.extend(event(&self.tag));
         }
     }
 
@@ -432,6 +524,8 @@ impl PageNormaliser {
         self.mark_script_text_start();
         match byte {
             b'<' => {
+                let at = self.byte_in_hand_at;
+                self.note(|_| Some(LinkEvent::MarkupOpens { at }));
                 self.without_comments.write(b'<');
                 self.separate_in_text_without_tags();
                 self.tag = Tag::default();
@@ -769,6 +863,7 @@ impl PageNormaliser {
     fn act_on_the_tag(&mut self) {
         let acted_at = self.byte_in_hand_at;
         self.work.take(PageStep::TagActedOn, 1);
+        self.note(|tag| tag.link_event(acted_at));
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
@@ -887,7 +982,7 @@ impl PageNormaliser {
         if from == EntityEnteredFrom::Value {
             self.tag.push_value_byte(b'&');
             for &byte in &name {
-                self.tag.push_value_byte(byte);
+                self.tag.push_value_byte(byte.to_ascii_lowercase());
             }
         }
     }
@@ -923,7 +1018,7 @@ impl PageNormaliser {
             if let Some(value) = grown {
                 self.entity_value = value;
             } else {
-                self.write_numeric_low_byte(from);
+                self.write_unfinished_numeric_entity();
                 self.state = return_state(from);
             }
             return Step::Consumed;
@@ -944,14 +1039,14 @@ impl PageNormaliser {
             self.state = return_state(from);
             return Step::Consumed;
         }
-        self.write_numeric_low_byte(from);
+        self.write_unfinished_numeric_entity();
         self.state = return_state(from);
         Step::Again
     }
 
-    fn write_numeric_low_byte(&mut self, from: EntityEnteredFrom) {
+    fn write_unfinished_numeric_entity(&mut self) {
         let byte = low_byte(self.entity_value.unsigned_abs());
-        self.write_numeric_byte(from, byte);
+        self.without_comments.write(byte);
     }
 
     fn write_numeric_byte(&mut self, from: EntityEnteredFrom, byte: u8) {

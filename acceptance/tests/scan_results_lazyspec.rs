@@ -25,6 +25,10 @@ use acceptance::seven_zip_archive::{
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream};
+use acceptance::windows_executable::{
+    WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
+    raw_data_resource,
+};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -2017,7 +2021,271 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(ole2_documents_left_encrypted());
     files.extend(macro_sheets_left_unlisted());
     files.extend(content_found_by_modules_and_at_offsets());
+    files.extend(installers_left_unopened()?);
     Ok(files)
+}
+
+const INNO_SETUP_TABLE_RESOURCE: u32 = 11111;
+const INNO_SETUP_POINTER_AT: usize = 0x30;
+
+fn inno_setup_table(mark: &[u8], declared: &[u8]) -> Vec<u8> {
+    let mut table = b"rDlPtS".to_vec();
+    table.extend_from_slice(mark);
+    table.extend_from_slice(declared);
+    table.resize(table.len().max(44), 0);
+    table
+}
+
+const INNO_SETUP_MARK_BEFORE_A_REVISION: &[u8] = b"\xcd\xe6\xd7\x7b\x0b\x2a";
+
+fn current_inno_setup_table() -> Vec<u8> {
+    table_of_revision_1([0x200, 0, 0])
+}
+
+fn table_of_revision_1([program, data, files]: [u32; 3]) -> Vec<u8> {
+    let declared: Vec<u8> = [1, 0x200, program, 0x100, 0, data, files]
+        .iter()
+        .flat_map(|field| field.to_le_bytes())
+        .collect();
+    inno_setup_table(INNO_SETUP_MARK_BEFORE_A_REVISION, &declared)
+}
+
+fn table_of_revision_2([program, data, files]: [u64; 3]) -> Vec<u8> {
+    let mut declared = 2u32.to_le_bytes().to_vec();
+    for field in [0x4000, program, 0, data, files] {
+        declared.extend_from_slice(&field.to_le_bytes());
+    }
+    declared.resize(52, 0);
+    inno_setup_table(INNO_SETUP_MARK_BEFORE_A_REVISION, &declared)
+}
+
+fn program_with_an_inno_setup_table(table: &[u8]) -> Vec<u8> {
+    program_with_resources(&raw_data_resource(
+        program_resources_address(),
+        INNO_SETUP_TABLE_RESOURCE,
+        table,
+    ))
+}
+
+fn followed_by(mut program: Vec<u8>, data: &[u8]) -> Vec<u8> {
+    program.extend_from_slice(data);
+    program.extend_from_slice(&clean_contents());
+    program
+}
+
+fn inno_setup_installer_whose_header_points_at_its_table() -> Checked<Vec<u8>> {
+    let mut installer = followed_by(program_with_resources(&[]), b"");
+    let table_at = u32::try_from(installer.len())?;
+    installer.extend(inno_setup_table(b"07\x87eVx", &[0, 2, 0, 0, 0, 1, 0, 0]));
+    let mut pointer = b"Inno".to_vec();
+    pointer.extend_from_slice(&table_at.to_le_bytes());
+    pointer.extend_from_slice(&(!table_at).to_le_bytes());
+    put(&mut installer, INNO_SETUP_POINTER_AT, &pointer)?;
+    Ok(installer)
+}
+
+fn with_its_last_section_reaching_the_end(mut program: Vec<u8>, data: &[u8]) -> Checked<Vec<u8>> {
+    let end_before = u32::try_from(program.len())?;
+    let start_and_length = (0..program.len().min(0x400))
+        .step_by(4)
+        .find(|at| {
+            let field = |at: usize| {
+                program
+                    .get(at..at.saturating_add(4))
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map_or(0, u32::from_le_bytes)
+            };
+            let length = field(*at);
+            length > 0 && field(at.saturating_add(4)).checked_add(length) == Some(end_before)
+        })
+        .ok_or("no section ends the program")?;
+    let start = program
+        .get(start_and_length.saturating_add(4)..start_and_length.saturating_add(8))
+        .ok_or("no start")?;
+    let start = u32::from_le_bytes(start.try_into()?);
+    program.extend_from_slice(data);
+    program.resize(program.len().next_multiple_of(512), 0);
+    let length = u32::try_from(program.len())?.saturating_sub(start);
+    put(&mut program, start_and_length, &length.to_le_bytes())?;
+    Ok(program)
+}
+
+const CERTIFICATE_TABLE_AT: usize = 0x80 + 24 + 96 + 32;
+const DEBUG_DIRECTORY_AT: usize = CERTIFICATE_TABLE_AT + 16;
+
+fn section_of_a_program(virtual_address: u32, raw_pointer: u32, raw_size: u32) -> WindowsSection {
+    WindowsSection {
+        virtual_address,
+        virtual_size: raw_size,
+        raw_pointer,
+        raw_size,
+    }
+}
+
+fn program_of_sections(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
+    WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections,
+        length,
+    }
+    .bytes()
+}
+
+fn install_shield_installer_whose_last_section_holds_its_files() -> Checked<Vec<u8>> {
+    let sections = vec![
+        section_of_a_program(0x1000, 0x400, 0x200),
+        section_of_a_program(0x2000, 0x800, 0x400),
+    ];
+    let mut installer = program_of_sections(sections, 0xc00);
+    put(&mut installer, 0xa00, b"ISSetupStream\0\x01")?;
+    Ok(installer)
+}
+
+fn install_shield_installer_after(fields: &[(usize, [u32; 2])]) -> Checked<Vec<u8>> {
+    let section = section_of_a_program(0x1000, 0x400, 0x200);
+    let mut program = program_of_sections(vec![section], 0x600);
+    for (at, [first, second]) in fields {
+        put(&mut program, *at, &first.to_le_bytes())?;
+        put(&mut program, at.saturating_add(4), &second.to_le_bytes())?;
+    }
+    program.resize(0x630, 0);
+    Ok(followed_by(program, b"ISSetupStream\0\x01"))
+}
+
+fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
+    let inno_setup = followed_by(
+        program_with_an_inno_setup_table(&current_inno_setup_table()),
+        b"zlb\x1a",
+    );
+    let install_shield =
+        |mark: &[u8]| followed_by(program_with_resources(&[]), &[mark, &[1, 0, 0, 0]].concat());
+    let places_named = |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"");
+    let inno_setup_in_its_last_section = with_its_last_section_reaching_the_end(
+        program_with_an_inno_setup_table(&current_inno_setup_table()),
+        b"zlb\x1a",
+    )?;
+    let inside_a_zip = zip_archive(&[Member::deflated("setup.exe", &inno_setup)]);
+    Ok([
+        ("inno-setup", inno_setup, "inno-setup-installer"),
+        (
+            "inno-setup-inside-a-zip",
+            inside_a_zip,
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-last-section-holds-its-files",
+            inno_setup_in_its_last_section,
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-names-only-its-data",
+            places_named(table_of_revision_1([0, 0x200, 0])),
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-names-only-its-files",
+            places_named(table_of_revision_1([0, 0, 0x200])),
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-has-places-of-eight-bytes",
+            places_named(table_of_revision_2([1 << 40, 0x200, 0])),
+            "inno-setup-installer",
+        ),
+        (
+            "installshield-whose-last-section-holds-its-files",
+            install_shield_installer_whose_last_section_holds_its_files()?,
+            "installshield-installer",
+        ),
+        (
+            "installshield-after-a-certificate-table",
+            install_shield_installer_after(&[(CERTIFICATE_TABLE_AT, [0x600, 0x30])])?,
+            "installshield-installer",
+        ),
+        (
+            "installshield-after-debug-data",
+            install_shield_installer_after(&[
+                (DEBUG_DIRECTORY_AT, [0x1000, 28]),
+                (0x400 + 16, [0x30, 0]),
+                (0x400 + 24, [0x600, 0]),
+            ])?,
+            "installshield-installer",
+        ),
+        (
+            "inno-setup-whose-header-points-at-its-table",
+            inno_setup_installer_whose_header_points_at_its_table()?,
+            "inno-setup-installer",
+        ),
+        (
+            "installshield-stream",
+            install_shield(b"ISSetupStream\0"),
+            "installshield-installer",
+        ),
+        (
+            "installshield-files",
+            install_shield(b"InstallShield\0"),
+            "installshield-installer",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, contents, what)| left(name, contents, what, "not-built"))
+    .collect())
+}
+
+fn inno_setup_installer_with_its_header_changed(at: usize, byte: u8) -> Checked<Vec<u8>> {
+    let mut installer = inno_setup_installer_whose_header_points_at_its_table()?;
+    put(
+        &mut installer,
+        INNO_SETUP_POINTER_AT.saturating_add(at),
+        &[byte],
+    )?;
+    Ok(installer)
+}
+
+fn programs_that_carry_no_installer() -> Checked<Vec<(&'static str, Vec<u8>)>> {
+    const WITHIN_THE_COMPLEMENT: usize = 8;
+    let holding =
+        |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"signature");
+    let mut without_its_mark = current_inno_setup_table();
+    put(&mut without_its_mark, 0, b"R")?;
+    let past_the_end = u32::try_from(1 << 24)?;
+    Ok(vec![
+        (
+            "program-with-data-after-it",
+            followed_by(program_with_resources(&[]), b"appended"),
+        ),
+        (
+            "program-with-an-installer-mark-later-in-the-data-after-it",
+            followed_by(program_with_resources(&[]), b"text, ISSetupStream\0"),
+        ),
+        (
+            "inno-setup-program-whose-files-are-not-in-it",
+            holding(table_of_revision_1([past_the_end; 3])),
+        ),
+        (
+            "inno-setup-program-not-yet-given-files",
+            holding(table_of_revision_1([0; 3])),
+        ),
+        (
+            "inno-setup-program-with-places-of-eight-bytes-not-yet-given-files",
+            holding(table_of_revision_2([0; 3])),
+        ),
+        (
+            "inno-setup-table-without-its-mark",
+            holding(without_its_mark),
+        ),
+        (
+            "header-pointing-at-a-table-without-its-mark",
+            inno_setup_installer_with_its_header_changed(0, b'J')?,
+        ),
+        (
+            "header-whose-pointer-does-not-match-its-complement",
+            inno_setup_installer_with_its_header_changed(WITHIN_THE_COMPLEMENT, 0x55)?,
+        ),
+    ])
 }
 
 const PDF_CATALOGUE: &[u8] = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
@@ -2371,6 +2639,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             listed_as_a_false_positive(),
         ),
     ];
+    let clean: Vec<_> = clean
+        .into_iter()
+        .chain(programs_that_carry_no_installer()?)
+        .collect();
     let mut command = debar_scan(image)?;
     for (name, contents) in &clean {
         let path = files.join(name);
@@ -2546,9 +2818,133 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
+    a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
+    Ok(())
+}
+
+const DISK_IMAGE_LENGTH: usize = 160 * 512;
+const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
+const SECTOR: usize = 2_048;
+const DMG_TRAILER: usize = 512;
+const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
+
+fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = vec![0u8; DISK_IMAGE_LENGTH];
+    for (at, mark) in marks {
+        for (byte, marked) in image.iter_mut().skip(*at).zip(*mark) {
+            *byte = *marked;
+        }
+    }
+    image
+}
+
+fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
+    let begins = [b"\0BEA01\x01".as_slice(), &[0; 8]].concat();
+    let describes = [b"\0".as_slice(), descriptors, b"\x01"].concat();
+    disk_image(&[
+        (from, &begins),
+        (from.wrapping_add(SECTOR), &describes),
+        (from.wrapping_add(2 * SECTOR), b"\0TEA01\x01"),
+    ])
+}
+
+fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disk-images")?;
+    let iso_9660 = disk_image(&[
+        (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
+        (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
+    ]);
+    let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
+    let hfs_plus = |mark: &[u8]| {
+        disk_image(&[
+            (HFS_PLUS_VOLUME_HEADER, mark),
+            (HFS_PLUS_VOLUME_HEADER + 40, b"\0\0\x10\0"),
+        ])
+    };
+    let boot_sector = |at: usize, mark: &[u8]| {
+        disk_image(&[(0, b"\xeb\x76\x90"), (at, mark), (510, b"\x55\xaa")])
+    };
+    for (name, contents, named) in [
+        (
+            "udf-2",
+            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR),
+            Some("udf-image"),
+        ),
+        (
+            "udf-3",
+            udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
+            Some("udf-image"),
+        ),
+        ("iso-9660", iso_9660, Some("iso-9660-image")),
+        ("dmg", dmg, Some("dmg-image")),
+        (
+            "hfs-plus",
+            hfs_plus(b"H+\0\x04\x80\0"),
+            Some("hfs-plus-partition"),
+        ),
+        (
+            "hfs-plus-case-sensitive",
+            hfs_plus(b"HX\0\x05\x80\0"),
+            Some("hfs-plus-partition"),
+        ),
+        (
+            "apfs",
+            disk_image(&[(32, b"NXSB\0\x10\0\0")]),
+            Some("apfs-volume"),
+        ),
+        ("exfat", boot_sector(3, b"EXFAT   "), Some("exfat-volume")),
+        ("ntfs", boot_sector(3, b"NTFS    "), Some("ntfs-volume")),
+        ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
+        ("fat-16", boot_sector(54, b"FAT16   "), Some("fat-volume")),
+        ("fat-32", boot_sector(82, b"FAT32   "), Some("fat-volume")),
+        ("zeros", disk_image(&[]), None),
+        (
+            "apfs-mark-without-a-block-size",
+            disk_image(&[(32, b"NXSB")]),
+            None,
+        ),
+        (
+            "hfs-plus-mark-without-a-block-size",
+            disk_image(&[(HFS_PLUS_VOLUME_HEADER, b"H+\0\x04")]),
+            None,
+        ),
+        (
+            "exfat-mark-without-a-boot-signature",
+            disk_image(&[(3, b"EXFAT   ")]),
+            None,
+        ),
+        (
+            "udf-mark-past-its-place",
+            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR + SECTOR),
+            None,
+        ),
+    ] {
+        let file = directory.join(name);
+        write_file(&file, &contents)?;
+        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
+        let record = records.first().ok_or("no record")?;
+        let findings: Vec<&str> = record["findings"]
+            .as_array()
+            .ok_or("no findings")?
+            .iter()
+            .filter_map(|finding| finding["what"].as_str())
+            .collect();
+        assert_eq!(
+            findings,
+            named.into_iter().collect::<Vec<_>>(),
+            "{requirement}: {name}: {record}"
+        );
+        let (verdict, code) = match named {
+            Some(_) => ("incomplete", 2),
+            None => ("clean", 0),
+        };
+        assert_eq!(record["verdict"], verdict, "{requirement}: {name}");
+        assert_eq!(exit, Some(code), "{requirement}: {name}");
+    }
     Ok(())
 }
 

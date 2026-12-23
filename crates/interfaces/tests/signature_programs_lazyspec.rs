@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../formats/tests/modules/x86_instruction_form.rs"]
+mod x86_instruction_form;
+
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
@@ -19,7 +22,7 @@ use debar_image::{
     PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
     SignatureGroup, SignatureProgram, Subsignature, TextNormalisation, TypeFinding, TypingRules,
-    Width, build_program_section,
+    Width, X86Operation, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -27,6 +30,7 @@ use debar_scan::{
     ScanSettings, ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
 };
 use serde_json::{Value, json};
+use x86_instruction_form::form;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -83,6 +87,7 @@ fn rules() -> ProgramRules {
             }],
         }],
         section_record: SectionRecord::default(),
+        instruction_record: form(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -1711,7 +1716,8 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::FindInObject
         | HostCall::FindInObjectWithin
         | HostCall::ObjectByteAt
-        | HostCall::ReadNumber => Reach::TheObject,
+        | HostCall::ReadNumber
+        | HostCall::DecodeInstruction => Reach::TheObject,
         HostCall::CheckText
         | HostCall::CheckTextNotEmpty
         | HostCall::AllocateBuffer
@@ -1738,6 +1744,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::AllocateBuffer,
         HostCall::FindInMemory,
         HostCall::ExecutableSection,
+        HostCall::DecodeInstruction,
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -1811,7 +1818,7 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         HostCall::ReadNumber => (5, 1),
         HostCall::AllocateBuffer => (7, 1),
         HostCall::FindInMemory => (6, 4),
-        HostCall::ExecutableSection => (10, 2),
+        HostCall::ExecutableSection | HostCall::DecodeInstruction => (10, 2),
         HostCall::ReadObject
         | HostCall::FindInObject
         | HostCall::FindInObjectWithin
@@ -2320,9 +2327,9 @@ const MACH_O_FACTS_NAME: &str = "Test.Program.MachOFacts";
 const MACH_O_FACTS_MARK: &[u8] = b"MACH-O-FACTS-PROGRAM-MARK";
 const NO_FACTS_MARK: &[u8] = b"NO-FACTS-PROGRAM-MARK";
 const EXECUTABLE_FACTS_REGION: i32 = 4;
-const SECTION_RECORD_AT: u32 = 64;
-const FACTS_CONSTANTS_AT: u32 = 104;
-const SECTION_ANSWER_AT: u32 = 0;
+const RECORD_AT: u32 = 64;
+const FACTS_CONSTANTS_AT: u32 = 128;
+const CALL_ANSWER_AT: u32 = 0;
 const FACT_LOADED_AT: u32 = 8;
 const FACT_HOLDS_AT: u32 = 16;
 const A_FAILED_CALL: u64 = 0xffff_ffff;
@@ -2337,12 +2344,17 @@ enum FactCheck {
         number: u64,
         answer: u64,
     },
-    SectionField {
+    RecordField {
         offset: u32,
         expected: u64,
     },
+    Instruction {
+        position: u64,
+        answer: u64,
+    },
 }
 
+#[allow(clippy::too_many_lines)]
 fn naming_when_its_executable_facts_are(name: &str, checks: &[FactCheck]) -> ProgramBody {
     let mut constants = vec![
         pointer_into(GLOBALS_REGION, NAME_AT),
@@ -2378,24 +2390,46 @@ fn naming_when_its_executable_facts_are(name: &str, checks: &[FactCheck]) -> Pro
             FactCheck::Section { number, answer } => {
                 let number = constant(number, &mut constants);
                 let first = u32::try_from(arguments.len()).unwrap();
-                arguments.push(passing(
-                    Operand::FrameAddress(SECTION_RECORD_AT),
-                    Width::Double,
-                ));
+                arguments.push(passing(Operand::FrameAddress(RECORD_AT), Width::Double));
                 arguments.push(passing(number, Width::Word));
                 instructions.push(I::Host {
                     call: HostCall::ExecutableSection,
                     width: Width::Word,
-                    destination: SECTION_ANSWER_AT,
+                    destination: CALL_ANSWER_AT,
                     arguments: ArgumentRange { first, count: 2 },
                 });
-                (Operand::Frame(SECTION_ANSWER_AT), Width::Word, answer)
+                (Operand::Frame(CALL_ANSWER_AT), Width::Word, answer)
             }
-            FactCheck::SectionField { offset, expected } => {
+            FactCheck::Instruction { position, answer } => {
+                let position = constant(position, &mut constants);
+                let from_the_start = constant(0, &mut constants);
+                let first = u32::try_from(arguments.len()).unwrap();
+                arguments.push(passing(position, Width::Word));
+                arguments.push(passing(from_the_start, Width::Word));
+                arguments.push(passing(Operand::FrameAddress(RECORD_AT), Width::Double));
+                arguments.push(passing(from_the_start, Width::Word));
+                instructions.push(I::Host {
+                    call: HostCall::SeekObject,
+                    width: Width::Word,
+                    destination: CALL_ANSWER_AT,
+                    arguments: ArgumentRange { first, count: 2 },
+                });
+                instructions.push(I::Host {
+                    call: HostCall::DecodeInstruction,
+                    width: Width::Word,
+                    destination: CALL_ANSWER_AT,
+                    arguments: ArgumentRange {
+                        first: first + 2,
+                        count: 2,
+                    },
+                });
+                (Operand::Frame(CALL_ANSWER_AT), Width::Word, answer)
+            }
+            FactCheck::RecordField { offset, expected } => {
                 instructions.push(I::Load {
                     width: Width::Word,
                     destination: FACT_LOADED_AT,
-                    address: Operand::FrameAddress(SECTION_RECORD_AT + offset),
+                    address: Operand::FrameAddress(RECORD_AT + offset),
                 });
                 (Operand::Frame(FACT_LOADED_AT), Width::Word, expected)
             }
@@ -2511,7 +2545,7 @@ fn facts_and_sections(
             answer: 0,
         });
         for (field, expected) in (0u32..).step_by(4).zip(fields) {
-            checks.push(FactCheck::SectionField {
+            checks.push(FactCheck::RecordField {
                 offset: field,
                 expected: *expected,
             });
@@ -2542,11 +2576,11 @@ fn a_failed_section_answer_leaving_the_record_as_it_was() -> [FactCheck; 3] {
             number: 2,
             answer: A_FAILED_CALL,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 0,
             expected: 0x2000,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 16,
             expected: 0xc000_0040,
         },
@@ -2584,39 +2618,39 @@ fn executable_fact_checks() -> (Vec<FactCheck>, Vec<FactCheck>) {
             number: 0,
             answer: 0,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 0,
             expected: 0x1000,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 4,
             expected: 0x1000,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 8,
             expected: 0x400,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 12,
             expected: 0x600,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 16,
             expected: 0x6000_0020,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 20,
             expected: 0x1000,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 24,
             expected: 0x234,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 28,
             expected: 0x400,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 32,
             expected: 0x500,
         },
@@ -2624,7 +2658,7 @@ fn executable_fact_checks() -> (Vec<FactCheck>, Vec<FactCheck>) {
             number: 1,
             answer: 0,
         },
-        FactCheck::SectionField {
+        FactCheck::RecordField {
             offset: 16,
             expected: 0xc000_0040,
         },
@@ -2874,4 +2908,108 @@ fn a_signature_program_reads_an_executables_entry_point_section_count_header_siz
             scanned.native_line()
         );
     }
+}
+
+const EXECUTABLE_START: &[u8] = b"MZ";
+const DECODED_NAME: &str = "Test.Program.Instructions";
+const DECODED_MARK: &[u8] = b"INSTRUCTIONS-PROGRAM-MARK";
+const PUSH_A_REGISTER_WITH_WORD_OPERANDS: &[u8] = &[0x66, 0x55];
+const JUMP_BACK_FIVE: &[u8] = &[0xe9, 0xfb, 0xff, 0xff, 0xff];
+const LOAD_FROM_AN_ADDRESS: &[u8] = &[0x64, 0x8b, 0x44, 0x8b, 0xf0];
+const NO_INSTRUCTION: &[u8] = &[0x0f, 0x0f];
+const JUMP_CUT_SHORT: &[u8] = &[0xe9, 0x00];
+
+fn a_program_naming_what_it_decodes(code_at: u64, length: u64) -> ProgramBody {
+    let field = |offset, expected| FactCheck::RecordField { offset, expected };
+    let operation = |operation: X86Operation| u64::from(form().number_of(operation).unwrap());
+    let checks = [
+        FactCheck::Instruction {
+            position: code_at,
+            answer: code_at + 2,
+        },
+        field(0, operation(X86Operation::Push) + 0x1_0000),
+        field(4, 0x000d_0363),
+        FactCheck::Instruction {
+            position: code_at + 2,
+            answer: code_at + 7,
+        },
+        field(0, operation(X86Operation::Jmp)),
+        field(4, 0xfb02_0263),
+        field(8, 0xffff_ffff),
+        FactCheck::Instruction {
+            position: code_at + 7,
+            answer: code_at + 12,
+        },
+        field(0, operation(X86Operation::Mov)),
+        field(4, 0x0000_031c),
+        field(15, 0x0301_0204),
+        field(19, 0xfff0_0004),
+        FactCheck::Instruction {
+            position: code_at + 12,
+            answer: A_FAILED_CALL,
+        },
+        FactCheck::Instruction {
+            position: length - 2,
+            answer: A_FAILED_CALL,
+        },
+        FactCheck::Instruction {
+            position: length,
+            answer: A_FAILED_CALL,
+        },
+    ];
+    naming_when_its_executable_facts_are(DECODED_NAME, &checks)
+}
+
+#[test]
+fn a_signature_program_decodes_the_x86_instruction_at_its_position_in_the_object() {
+    let requirement =
+        "A Signature Program Decodes The x86 Instruction At Its Position In The Object";
+    let code = [
+        EXECUTABLE_START,
+        PUSH_A_REGISTER_WITH_WORD_OPERANDS,
+        JUMP_BACK_FIVE,
+        LOAD_FROM_AN_ADDRESS,
+        NO_INSTRUCTION,
+        DECODED_MARK,
+        JUMP_CUT_SHORT,
+    ]
+    .concat();
+    let mut builder = builder_with_kinds();
+    describe_executable_kinds(&mut builder);
+    builder.set_program_rules(rules());
+    let id = builder
+        .add_signature_program(SignatureProgram {
+            identifier: "instructions.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(a_program_naming_what_it_decodes(
+                u64::try_from(EXECUTABLE_START.len()).unwrap(),
+                u64::try_from(code.len()).unwrap(),
+            )),
+        })
+        .unwrap();
+    add_trigger(&mut builder, LogicalOutcome::RunProgram(id), DECODED_MARK);
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let scanned = Scanned::of(&image, &code);
+    assert_eq!(
+        names_reported(&scanned),
+        json!([DECODED_NAME]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+    let mut another_register = code;
+    another_register[EXECUTABLE_START.len() + 1] = 0x56;
+    let scanned = Scanned::of(&image, &another_register);
+    assert_eq!(
+        names_reported(&scanned),
+        json!([]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+    assert_eq!(scanned.verdict, Verdict::NothingFound, "{requirement}");
 }

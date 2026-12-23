@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest as _, Sha256};
@@ -35,6 +35,7 @@ use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::top_level_domains::TopLevelDomains;
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -202,6 +203,21 @@ pub struct SectionExtent {
     pub item_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DetectsOnlyWith {
+    PotentiallyUnwantedSignatures,
+    UnsignedPrograms,
+}
+
+const fn needed_by(category: Category) -> Option<DetectsOnlyWith> {
+    match category {
+        Category::Malware => None,
+        Category::PotentiallyUnwanted => Some(DetectsOnlyWith::PotentiallyUnwantedSignatures),
+    }
+}
+
+type SignatureVisitor<'v> = dyn FnMut(Option<DetectsOnlyWith>) -> ControlFlow<()> + 'v;
+
 pub struct Image<'m> {
     bytes: &'m [u8],
     digest: &'m [u8],
@@ -210,6 +226,7 @@ pub struct Image<'m> {
     automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
+    type_anchor_reach: u64,
     type_magic: Option<TypeMagic<'m>>,
     kinds_within_their_matching_counts:
         [AtomicBool; ObjectKind::ALL.len() * SelectionShape::ALL.len()],
@@ -295,11 +312,12 @@ impl<'m> Image<'m> {
             automata,
             programs: None,
             type_reaches: Vec::new(),
+            type_anchor_reach: 0,
             type_magic: None,
             kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
         image.programs = image.indexed_programs()?;
-        image.type_reaches = image.checked_type_recognition()?;
+        (image.type_reaches, image.type_anchor_reach) = image.checked_type_recognition()?;
         image.type_magic = image.checked_type_magic()?;
         Ok(image)
     }
@@ -315,19 +333,26 @@ impl<'m> Image<'m> {
             .saturating_mul(2)
     }
 
-    fn checked_type_recognition(&self) -> Result<Vec<TypeReach>, ImageError> {
+    #[must_use]
+    pub const fn type_anchor_reach(&self) -> u64 {
+        self.type_anchor_reach
+    }
+
+    fn checked_type_recognition(&self) -> Result<(Vec<TypeReach>, u64), ImageError> {
+        let nothing_recognised = || Ok((Vec::new(), 0));
         let Some(kinds) = self.object_kinds()? else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let Some(group) = kinds.typing_rules().recognition_group else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let Some(view) = self.pattern_group(group)? else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let malformed = |reason| ImageError::PatternGroupMalformed { group, reason };
         let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
         let mut reaches: Vec<TypeReach> = Vec::new();
+        let mut anchor_reach = 0;
         for index in 0..view.all_signature_count() {
             let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
             let record = view.signature(id).map_err(malformed)?;
@@ -354,6 +379,7 @@ impl<'m> Image<'m> {
             if description.offset_action.is_none() {
                 continue;
             }
+            anchor_reach = anchor_reach.max(completing_anchor(&view, &record).map_err(malformed)?);
             let Some(lag) = arrival_lag(&view, &record).map_err(malformed)? else {
                 continue;
             };
@@ -368,7 +394,7 @@ impl<'m> Image<'m> {
                 }),
             }
         }
-        Ok(reaches)
+        Ok((reaches, anchor_reach))
     }
 
     fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {
@@ -522,6 +548,20 @@ impl<'m> Image<'m> {
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
     }
 
+    pub fn top_level_domains(&self) -> Result<Option<TopLevelDomains<'m>>, ImageError> {
+        let kind = SectionKind::TopLevelDomains;
+        self.optional_section_bytes(kind, 0)
+            .map(TopLevelDomains::read)
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn monitors_addresses(&self) -> Result<bool, ImageError> {
+        Ok(self
+            .url_rules()?
+            .is_some_and(|rules| rules.monitor_an_address()))
+    }
+
     pub fn url_rules(&self) -> Result<Option<UrlRules<'m>>, ImageError> {
         let kind = SectionKind::UrlRules;
         self.optional_section_bytes(kind, 0)
@@ -546,30 +586,64 @@ impl<'m> Image<'m> {
     }
 
     pub fn holds_a_signature(&self) -> Result<bool, ImageError> {
-        Ok(self.holds_a_listed_detection()?
-            || self.holds_a_hash_no_other_cancels()?
-            || self.blocks_a_certificate()?
-            || self.runs_a_signature_program()?)
+        let found = self.each_signature(&mut |_| ControlFlow::Break(()))?;
+        Ok(found.is_break())
     }
 
-    fn holds_a_listed_detection(&self) -> Result<bool, ImageError> {
+    pub fn needed_by_every_signature(&self) -> Result<BTreeSet<DetectsOnlyWith>, ImageError> {
+        let mut needed = BTreeSet::new();
+        let found = self.each_signature(&mut |needs| match needs {
+            Some(needs) => {
+                needed.insert(needs);
+                ControlFlow::Continue(())
+            }
+            None => ControlFlow::Break(()),
+        })?;
+        Ok(match found {
+            ControlFlow::Continue(()) => needed,
+            ControlFlow::Break(()) => BTreeSet::new(),
+        })
+    }
+
+    fn each_signature(
+        &self,
+        visit: &mut SignatureVisitor<'_>,
+    ) -> Result<ControlFlow<()>, ImageError> {
+        let ended = self.each_listed_detection(visit)?.is_break()
+            || self.each_partition_detecting(visit)?.is_break()
+            || self.each_blocked_certificate(visit)?.is_break()
+            || self.each_program_that_may_report(visit)?.is_break();
+        Ok(if ended {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    }
+
+    fn each_listed_detection(
+        &self,
+        visit: &mut SignatureVisitor<'_>,
+    ) -> Result<ControlFlow<()>, ImageError> {
         for section in &self.sections {
             let group = SignatureGroup(section.qualifier);
-            let detects = match section.kind {
+            let found = match section.kind {
                 SectionKind::PatternGroup => match self.pattern_group(group)? {
                     Some(patterns) => patterns
-                        .holds_a_detection()
+                        .each_detection(|category| visit(needed_by(category)))
                         .map_err(|reason| ImageError::PatternGroupMalformed { group, reason })?,
-                    None => false,
+                    None => ControlFlow::Continue(()),
                 },
                 SectionKind::LogicalGroup => match self.logical_group(group)? {
                     Some(logical) => logical
-                        .holds_a_detection()
+                        .each_detection(|category| visit(needed_by(category)))
                         .map_err(|reason| ImageError::LogicalGroupMalformed { group, reason })?,
-                    None => false,
+                    None => ControlFlow::Continue(()),
                 },
-                SectionKind::ContainerSignatures => section.item_count > 0,
-                SectionKind::Databases
+                SectionKind::ContainerSignatures if section.item_count > 0 => visit(None),
+                SectionKind::UrlRules if self.monitors_addresses()? => visit(None),
+                SectionKind::ContainerSignatures
+                | SectionKind::UrlRules
+                | SectionKind::Databases
                 | SectionKind::HashSizes
                 | SectionKind::HashFilter
                 | SectionKind::HashEntries
@@ -582,74 +656,97 @@ impl<'m> Image<'m> {
                 | SectionKind::EngineFeatures
                 | SectionKind::CertificateRules
                 | SectionKind::IconSignatures
-                | SectionKind::UrlRules
                 | SectionKind::SignaturePrograms
                 | SectionKind::EngineAlerts
-                | SectionKind::SignaturesLeftOut => false,
+                | SectionKind::SignaturesLeftOut
+                | SectionKind::TopLevelDomains => ControlFlow::Continue(()),
             };
-            if detects {
-                return Ok(true);
+            if found.is_break() {
+                return Ok(found);
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
-    fn holds_a_hash_no_other_cancels(&self) -> Result<bool, ImageError> {
-        for key in PartitionKey::all_with(HashPurpose::ExecutableSectionDetection) {
-            if let Some(partition) = self.hash_partition(key)?
-                && partition.entries().next().is_some()
-            {
-                return Ok(true);
-            }
-        }
-        for key in PartitionKey::all_with(HashPurpose::WholeObjectDetection) {
-            let malformed = |reason| ImageError::HashPartitionMalformed { key, reason };
-            let Some(partition) = self.hash_partition(key)? else {
-                continue;
-            };
-            let trusting = PartitionKey {
-                purpose: HashPurpose::WholeObjectTrust,
-                category: Category::Malware,
-                ..key
-            };
-            let Some(trusted) = self.hash_partition(trusting)? else {
-                return Ok(true);
-            };
-            for entry in partition.entries() {
-                let (size, digest) = entry.map_err(malformed)?;
-                if !trusted.holds(size, digest).map_err(malformed)? {
-                    return Ok(true);
+    fn each_partition_detecting(
+        &self,
+        visit: &mut SignatureVisitor<'_>,
+    ) -> Result<ControlFlow<()>, ImageError> {
+        for purpose in [
+            HashPurpose::ExecutableSectionDetection,
+            HashPurpose::WholeObjectDetection,
+        ] {
+            for key in PartitionKey::all_with(purpose) {
+                if self.holds_a_hash_no_other_cancels(key)?
+                    && visit(needed_by(key.category)).is_break()
+                {
+                    return Ok(ControlFlow::Break(()));
                 }
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
-    fn blocks_a_certificate(&self) -> Result<bool, ImageError> {
-        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules);
-        let Some(rules) = self.certificate_rules()? else {
+    fn holds_a_hash_no_other_cancels(&self, key: PartitionKey) -> Result<bool, ImageError> {
+        let malformed = |reason| ImageError::HashPartitionMalformed { key, reason };
+        let Some(partition) = self.hash_partition(key)? else {
             return Ok(false);
         };
-        for rule in rules.rules() {
-            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked {
+        let trusted = match key.purpose {
+            HashPurpose::WholeObjectDetection => self.hash_partition(PartitionKey {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                ..key
+            })?,
+            HashPurpose::ExecutableSectionDetection | HashPurpose::WholeObjectTrust => None,
+        };
+        for entry in partition.entries() {
+            let (size, digest) = entry.map_err(malformed)?;
+            let cancelled = match &trusted {
+                Some(trusted) => trusted.holds(size, digest).map_err(malformed)?,
+                None => false,
+            };
+            if !cancelled {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn runs_a_signature_program(&self) -> Result<bool, ImageError> {
+    fn each_blocked_certificate(
+        &self,
+        visit: &mut SignatureVisitor<'_>,
+    ) -> Result<ControlFlow<()>, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules);
+        let Some(rules) = self.certificate_rules()? else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        for rule in rules.rules() {
+            if rule.map_err(malformed)?.trust == CertificateTrust::Blocked && visit(None).is_break()
+            {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn each_program_that_may_report(
+        &self,
+        visit: &mut SignatureVisitor<'_>,
+    ) -> Result<ControlFlow<()>, ImageError> {
         let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms);
         let Some(programs) = self.signature_programs()? else {
-            return Ok(false);
+            return Ok(ControlFlow::Continue(()));
         };
         for program in programs.programs() {
             let program = program.map_err(malformed)?;
-            if program.body.is_some() && !program.proven_inert {
-                return Ok(true);
+            let needs =
+                (!program.from_signed_container).then_some(DetectsOnlyWith::UnsignedPrograms);
+            if program.body.is_some() && !program.proven_inert && visit(needs).is_break() {
+                return Ok(ControlFlow::Break(()));
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
     pub fn object_kinds(&self) -> Result<Option<ObjectKinds<'m>>, ImageError> {
@@ -794,13 +891,21 @@ fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, Ima
 }
 
 const AUTOMATA_PER_EXPRESSION: u64 = 2;
+const AUTOMATA_PER_ENTRY_NAME: u64 = 1;
 
 fn most_automata(sections: &[SectionExtent]) -> usize {
     sections
         .iter()
-        .filter(|section| section.kind == SectionKind::PlugInSubsignatures)
-        .map(|section| {
-            let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
+        .filter_map(|section| {
+            let automata_per_item = match section.kind {
+                SectionKind::PlugInSubsignatures | SectionKind::UrlRules => AUTOMATA_PER_EXPRESSION,
+                SectionKind::ContainerSignatures => AUTOMATA_PER_ENTRY_NAME,
+                _ => return None,
+            };
+            Some((section, automata_per_item))
+        })
+        .map(|(section, automata_per_item)| {
+            let by_count = section.item_count.saturating_mul(automata_per_item);
             let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);
             usize::try_from(by_count).unwrap_or(usize::MAX).min(by_room)
         })
@@ -839,6 +944,16 @@ fn section_extents(
         });
     }
     Ok(extents)
+}
+
+fn completing_anchor(
+    view: &PatternGroup<'_>,
+    record: &PatternSignatureRecord,
+) -> Result<u64, GroupMalformed> {
+    let last_segment = record.segment_count.saturating_sub(1);
+    let program = ProgramId(record.first_program.0.saturating_add(last_segment));
+    let header = view.program_header(program)?;
+    Ok(u64::from(header.anchor().displacement.farthest))
 }
 
 fn arrival_lag(

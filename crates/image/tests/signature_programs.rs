@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD,
-    MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand, PointerNumbering, PrefixClass,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, DetectsOnlyWith, DivisionOverflow, Fact,
+    FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator,
+    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
+    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86_OPERATIONS,
+    X86InstructionRecord, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -31,6 +34,7 @@ fn rules() -> ProgramRules {
             }],
         }],
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
@@ -688,6 +692,46 @@ fn a_section_record_larger_than_the_largest_a_program_may_be_handed_is_refused()
 }
 
 #[test]
+fn an_instruction_record_that_leaves_an_operation_out_or_reaches_past_its_bytes_is_refused() {
+    let described = |change: fn(&mut X86InstructionRecord)| {
+        let mut rules = rules();
+        rules.instruction_record = X86InstructionRecord {
+            bytes: 8,
+            operation_numbers: vec![0; X86_OPERATIONS],
+            ..X86InstructionRecord::default()
+        };
+        change(&mut rules.instruction_record);
+        build_program_section(&rules, &[returning_operand(Operand::Zero)])
+    };
+    let whole = described(|_| {}).unwrap();
+    let read = SignaturePrograms::read(&whole).unwrap();
+    assert_eq!(
+        read.index()
+            .unwrap()
+            .rules()
+            .instruction_record
+            .operation_numbers
+            .len(),
+        X86_OPERATIONS
+    );
+    let changes: [fn(&mut X86InstructionRecord); 5] = [
+        |record| {
+            record.operation_numbers.pop();
+        },
+        |record| record.operation_numbers.clear(),
+        |record| record.bytes = 7,
+        |record| record.operand_places.displacement = 5,
+        |record| record.bytes = 65,
+    ];
+    for change in changes {
+        assert_eq!(
+            described(change),
+            Err(ProgramsNotBuilt::InstructionRecordIncomplete)
+        );
+    }
+}
+
+#[test]
 fn region_numbers_that_could_name_two_regions_are_refused() {
     let numbered = |change: fn(&mut ProgramRules)| {
         let mut rules = rules();
@@ -799,6 +843,22 @@ fn image_holding(program: SignatureProgram) -> Vec<u8> {
     builder.set_program_rules(rules());
     builder.add_signature_program(program).unwrap();
     builder.finish().unwrap()
+}
+
+#[test]
+fn only_a_program_from_an_unsigned_file_needs_unsigned_programs_turned_on() {
+    for (from_signed_container, needed) in [
+        (true, BTreeSet::new()),
+        (false, BTreeSet::from([DetectsOnlyWith::UnsignedPrograms])),
+    ] {
+        let image = image_holding(SignatureProgram {
+            from_signed_container,
+            ..returning_operand(Operand::Zero)
+        });
+        let opened = Image::open(&image).unwrap();
+        assert_eq!(opened.holds_a_signature(), Ok(true));
+        assert_eq!(opened.needed_by_every_signature(), Ok(needed));
+    }
 }
 
 #[test]

@@ -100,6 +100,30 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".
 - **Never a false positive because**: each stream is read from the file by the same rules, and is the same object, as in a workbook whose streams the reference scanner does scan. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned
+
+- **Debar reports**: in native mode, the detections in every stream an OLE2 document's directory holds: all the streams of a document with 4,096-byte sectors, as many installers have, and the streams beside a directory entry that is damaged; and in what is decoded from those streams, such as a VBA project's source, a macro sheet's listing or a packaged file. What one entry holds never depends on another: a sector two streams share is read for both, a VBA project's modules are read whatever else links to them, and every stream of a module's name with them, and a presentation's storages are found through its own list of its records. A VBA project is read whatever streams lie beside it, and a document's short streams are found whatever size its header calls short. A stream or entry that cannot be followed whole is an `extra-not-scanned` finding naming `damaged-structure`, so a file with nothing detected is `incomplete`.
+- **The reference scanner reports**: only what the streams it reaches match, as far as it reads them, and `OK` when nothing does.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; the streams are extra content (`specs/extra-content.lazyspec.md`). What an archive inside such a stream decompresses to is held within `memory.extra-content`, so a large installer can name it. The comparison report leaves the streams out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode", "A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named", "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches" and "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says".
+- **Never a false positive because**: each stream holds the bytes the file's own directory and sector tables give it, read as the format's specification states. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
+## Compressed streams of every OLE2 document are scanned as stored and inflated
+
+- **Debar reports**: in native mode, the detections in what a compressed stream inflates to, also in a document whose streams the reference scanner scans only as stored, and the detections in its stored bytes, those after its compressed data included, also where the reference scanner scans only what it inflates to.
+- **The reference scanner reports**: for a Word, PowerPoint or macro document, only what such a stream matches as stored; for any other, only what it inflates to.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "No Compressed OLE2 Stream Goes Unscanned In Native Mode".
+- **Never a false positive because**: the stored bytes are the file's own, and the inflated ones are what the reference scanner's own reading of a compressed stream gives, in a document where it makes one. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
+## The storages of every PowerPoint document are scanned
+
+- **Debar reports**: in native mode, the detections in the storages embedded in a PowerPoint 97 to 2003 document, also where the reference scanner reads none of them or loses its place among them.
+- **The reference scanner reports**: for such a document, only what its streams match as stored. It scans the storages of any other, and so does Debar in every mode.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`. The comparison report leaves these storages out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own".
+- **Never a false positive because**: a storage is inflated from the document by the same rules wherever it lies, and is the same object as in a document whose storages the reference scanner reads. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-work` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

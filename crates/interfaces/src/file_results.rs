@@ -864,9 +864,16 @@ impl SignaturesLeftOut {
             .collect();
         let more = match self.files.saturating_sub(first.len()) {
             0 => String::new(),
-            more => format!(" and {more} more, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}"),
+            more => format!(" and {more} more"),
         };
-        format!("{}{more}", first.join(", "))
+        let files = if self.files == 1 { "file" } else { "files" };
+        let lines = if self.lines == 1 { "line" } else { "lines" };
+        format!(
+            "{}{more}; {} {files}, {} {lines}, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}",
+            first.join(", "),
+            self.files,
+            self.lines
+        )
     }
 }
 
@@ -1274,7 +1281,7 @@ mod tests {
         assert!(record.to_string().len() < 1_000, "{record}");
         assert!(
             text.ends_with(
-                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more, listed in the account written when the image was compiled]"
+                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more; 5000 files, 10000 lines, listed in the account written when the image was compiled]"
             ),
             "{text}"
         );
@@ -1286,7 +1293,9 @@ mod tests {
 
         assert_eq!(record["signatures_left_out"]["files"], 1);
         assert!(
-            text.ends_with("[signatures left out: 0\\u{a}.cud (YARA rules)]"),
+            text.ends_with(
+                "[signatures left out: 0\\u{a}.cud (YARA rules); 1 file, 2 lines, listed in the account written when the image was compiled]"
+            ),
             "{text}"
         );
     }

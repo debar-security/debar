@@ -78,6 +78,12 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An ELF section gives its address, place and length; a Mach-O section gives its address, size, place and length rounded up to its alignment, or zero for a zero-filled section; every other field of either reads zero.
 - On any other object, or an executable whose headers do not parse, each of these facts reads zero and every section answers failure.
 
+## A Signature Program Decodes The x86 Instruction At Its Position In The Object
+
+- A run gets the operation, the prefixes and up to three operands of the instruction at its position, each operand with its kind, its size or register, and its value or address, and where the next instruction starts; its position does not move.
+- An instruction is read as 32-bit code, whatever the object is.
+- At the object's end, for bytes that are no x86 instruction the signature format knows, and for an instruction the object's end cuts, the answer is failure.
+
 ## Signature Program Runs Count One Unit Of The Scan Work Limit For Every Three Units Of Program Work
 
 - Each run counts its program work against `limits.scan-work`, one unit for every 3 units of program work, rounded up.

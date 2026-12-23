@@ -11,13 +11,17 @@
 mod test_container;
 
 use debar_formats::FormatModule;
-use debar_image::{Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator};
+use debar_image::{
+    Category, ContainerSignature, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator,
+    KindCondition, SizeCondition,
+};
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Limits, Matching, ObjectBytes,
     ObjectObserver, ScanReport, ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
+use regex_syntax::hir::{Dot, Hir, Repetition};
 use test_container::{
     ContainerWriter, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
 };
@@ -347,6 +351,71 @@ fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names
         report.limits
     );
     assert_eq!(reported_names(&report), ["Test.Part"]);
+}
+
+#[test]
+fn an_entry_whose_container_signatures_run_out_the_work_keeps_those_found_and_names_the_limit() {
+    const MORE_STATES_THAN_THE_WORK_COMPILES: u32 = 60_000;
+    let rule = |name, entry_name| ContainerSignature {
+        name,
+        indicator: Indicator::Strong,
+        container: KindCondition::AnyKind,
+        container_size: SizeCondition::Any,
+        entry_name,
+        compressed_size: SizeCondition::Any,
+        real_size: SizeCondition::Any,
+        encrypted: None,
+        position: SizeCondition::Any,
+    };
+    let any_byte = Hir::dot(Dot::AnyByte);
+    let costly = Hir::concat(vec![
+        Hir::literal(*b"a"),
+        Hir::repetition(Repetition {
+            min: 0,
+            max: Some(MORE_STATES_THAN_THE_WORK_COMPILES),
+            greedy: true,
+            sub: Box::new(any_byte),
+        }),
+        Hir::literal(*b"b"),
+    ]);
+    let mut builder = test_container_image_builder().unwrap();
+    builder
+        .add_container_signature(&rule("Test.Costly", Some(costly)))
+        .unwrap();
+    builder
+        .add_container_signature(&rule("Test.Entry", None))
+        .unwrap();
+    let image = builder.finish().unwrap();
+
+    let report = scan_with_modules(
+        &Image::open(&image).unwrap(),
+        &Held(&ContainerWriter::new().entry(b"ab", 1).end().finish()),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(SCAN_TIME_MILLISECONDS)),
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        },
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    );
+
+    assert_eq!(reported_names(&report), ["Test.Entry"]);
+    assert!(
+        matches!(report.completion, Completion::LimitReached),
+        "{:?}",
+        report.completion
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
 }
 
 const WINDOWED_REGION: u64 = 256 * 1024;
