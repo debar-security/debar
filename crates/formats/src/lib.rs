@@ -75,6 +75,8 @@ mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
+mod xml;
+mod xml_documents;
 mod xz;
 mod yc_packed_executables;
 mod zip;
@@ -158,6 +160,9 @@ pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecut
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xml_documents::{
+    HANGUL_XML_DOCUMENTS, WORD_AND_EXCEL_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
+};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
@@ -176,6 +181,9 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &PDF_DOCUMENTS,
     &FLASH_FILES,
     &RTF_DOCUMENTS,
+    &WORD_AND_EXCEL_XML_DOCUMENTS,
+    &HANGUL_XML_DOCUMENTS,
+    &XML_DATA_PACKAGES,
     &HTML_PAGES,
     &MAIL_MESSAGES,
     &PLAIN_TEXT,

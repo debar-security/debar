@@ -274,6 +274,11 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             Some(not_built("excel-4-macro-sheet"))
         }
         Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
+        Fact::Unsupported(Unsupported::WordOrExcelXmlDocument) => {
+            Some(not_built("word-or-excel-2003-xml-document"))
+        }
+        Fact::Unsupported(Unsupported::HangulXmlDocument) => Some(not_built("hwp-xml-document")),
+        Fact::Unsupported(Unsupported::XmlDataPackage) => Some(not_built("xdp-package")),
         Fact::Unsupported(Unsupported::CompressedFlashFile) => {
             Some(not_built("compressed-flash-file"))
         }

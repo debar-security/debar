@@ -1,0 +1,411 @@
+mod prolog;
+mod tags;
+
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::module::ObjectWindow;
+use crate::object::Object;
+use crate::xml::bytes::XmlBytes;
+use crate::xml::characters::{
+    Broken, Encoding, IN_A_COMMENT, IN_AN_INSTRUCTION, IN_CHARACTER_DATA, IN_TEXT, is_space,
+    pass_characters,
+};
+use crate::xml::names::{Name, NameHash, ShortText, pass_a_name};
+use crate::xml::pushes::{
+    SeenIn, aside_seen_in, push_of, reference_seen_in, tag_seen_in, text_seen_in,
+};
+
+const DEEPEST_ELEMENTS: usize = 256;
+const LONGEST_PIECE_OF_TEXT: u64 = 10_000_000;
+const LONGEST_REFERENCE: u64 = 64;
+const UNITS_FOR_A_CONSTRUCT: u64 = 6;
+const COMMENT_OPENS: &[u8] = b"<!--";
+const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
+const CHARACTER_DATA_ENDS: &[u8] = b"]]>";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumbersOfReferences {
+    EndInASemicolon,
+    MayLackTheirSemicolon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    pub construct_at: u64,
+    pub seen_in: SeenIn,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Tag {
+    pub name: Name,
+    pub at: u64,
+    pub ends_at: u64,
+}
+
+pub struct Attribute {
+    pub name: Name,
+    pub value: ObjectWindow,
+    pub short_value: ShortValue,
+}
+
+pub type ShortValue = ShortText<24>;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    Started { tag: Tag, empty: bool },
+    Ended(Tag),
+    Text,
+    TextBesideMarkup,
+    Finished,
+    Broken(Fault),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Before { a_document_type_was_read: bool },
+    Inside,
+    After,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpenElement {
+    name: NameHash,
+    prefixes_before_it: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Construct {
+    Tag,
+    Comment,
+    Instruction,
+    CharacterData,
+    Text,
+    Reference,
+}
+
+pub struct StrictReader<'o> {
+    bytes: XmlBytes<'o>,
+    encoding: Encoding,
+    numbers: NumbersOfReferences,
+    entities_may_be_declared: bool,
+    place: Place,
+    started: bool,
+    open: Vec<OpenElement>,
+    prefixes: Vec<NameHash>,
+    attribute_names: Vec<NameHash>,
+    construct_at: u64,
+    construct: Construct,
+    text_from: u64,
+    an_empty_element_is_open: bool,
+}
+
+impl<'o> StrictReader<'o> {
+    pub fn new(object: Object<'o>, numbers: NumbersOfReferences) -> Self {
+        let length = object.length();
+        Self {
+            bytes: XmlBytes::new(object, 0, length),
+            encoding: Encoding::Utf8,
+            numbers,
+            entities_may_be_declared: false,
+            place: Place::Before {
+                a_document_type_was_read: false,
+            },
+            started: false,
+            open: Vec::new(),
+            prefixes: Vec::new(),
+            attribute_names: Vec::new(),
+            construct_at: 0,
+            construct: Construct::Text,
+            text_from: 0,
+            an_empty_element_is_open: false,
+        }
+    }
+
+    pub const fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
+    pub fn position(&self) -> u64 {
+        self.bytes.position()
+    }
+
+    pub fn into_bytes(self) -> XmlBytes<'o> {
+        self.bytes
+    }
+
+    pub fn next_event(
+        &mut self,
+        each_attribute: &mut dyn FnMut(&Attribute),
+    ) -> Result<Event, InputError> {
+        if !self.started {
+            self.started = true;
+            if !self.pass_the_declaration()? {
+                return Ok(Event::Broken(Fault {
+                    construct_at: 0,
+                    seen_in: SeenIn::Push(0),
+                }));
+            }
+        }
+        self.bytes
+            .object()
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_CONSTRUCT)?;
+        if std::mem::take(&mut self.an_empty_element_is_open) {
+            self.close_an_element();
+        }
+        self.construct_at = self.bytes.position();
+        self.text_from = self.construct_at;
+        self.construct = Construct::Text;
+        match self.next_construct(each_attribute) {
+            Ok(event) => Ok(event),
+            Err(Broken::Input(error)) => Err(error),
+            Err(Broken::Malformed) => {
+                let seen_in = self.fault_seen_in()?;
+                Ok(Event::Broken(Fault {
+                    construct_at: self.construct_at,
+                    seen_in,
+                }))
+            }
+        }
+    }
+
+    fn fault_seen_in(&mut self) -> Result<SeenIn, InputError> {
+        let fault_at = self.bytes.position();
+        if fault_at >= self.bytes.ends_at() {
+            return Ok(SeenIn::TheEnd);
+        }
+        let construct_at = self.construct_at;
+        let bytes = &mut self.bytes;
+        match self.construct {
+            Construct::Tag => tag_seen_in(bytes, construct_at),
+            Construct::Comment => aside_seen_in(bytes, fault_at, b'-'),
+            Construct::Instruction => aside_seen_in(bytes, construct_at, b'?'),
+            Construct::CharacterData => Ok(SeenIn::Push(push_of(fault_at))),
+            Construct::Text => text_seen_in(bytes, self.text_from, fault_at),
+            Construct::Reference => reference_seen_in(bytes, self.text_from, fault_at),
+        }
+    }
+
+    fn next_construct(
+        &mut self,
+        each_attribute: &mut dyn FnMut(&Attribute),
+    ) -> Result<Event, Broken> {
+        let Some(first) = self.bytes.peek()? else {
+            return if self.place == Place::After {
+                Ok(Event::Finished)
+            } else {
+                Err(Broken::Malformed)
+            };
+        };
+        if first != b'<' {
+            return self.text();
+        }
+        self.construct = Construct::Tag;
+        match self.bytes.at_least(2)?.get(1).copied() {
+            Some(b'/') => self.end_tag(),
+            Some(b'!') => self.comment_or_character_data(),
+            Some(b'?') => self.instruction(),
+            _ => self.start_tag(each_attribute),
+        }
+    }
+
+    fn text(&mut self) -> Result<Event, Broken> {
+        let from = self.construct_at;
+        let blank = self.pass_spaces()? && matches!(self.bytes.peek()?, None | Some(b'<'));
+        if self.place != Place::Inside && !blank {
+            return Err(Broken::Malformed);
+        }
+        if !blank {
+            self.pass_a_text()?;
+        }
+        self.window_from(from)?;
+        Ok(Event::Text)
+    }
+
+    fn pass_a_text(&mut self) -> Result<(), Broken> {
+        loop {
+            match pass_characters(&mut self.bytes, self.encoding, IN_TEXT)? {
+                None | Some(b'<') => return Ok(()),
+                Some(b'&') => {
+                    self.construct = Construct::Reference;
+                    self.pass_a_reference()?;
+                    self.construct = Construct::Text;
+                    self.text_from = self.bytes.position();
+                }
+                Some(_) => {
+                    if self
+                        .bytes
+                        .at_least(CHARACTER_DATA_ENDS.len())?
+                        .starts_with(CHARACTER_DATA_ENDS)
+                    {
+                        return Err(Broken::Malformed);
+                    }
+                    self.bytes.pass(1);
+                }
+            }
+        }
+    }
+
+    fn window_from(&self, from: u64) -> Result<ObjectWindow, Broken> {
+        let length = self.bytes.position().saturating_sub(from);
+        if length > LONGEST_PIECE_OF_TEXT {
+            return Err(Broken::Malformed);
+        }
+        Ok(ObjectWindow {
+            offset: from,
+            length,
+        })
+    }
+
+    fn pass_spaces(&mut self) -> Result<bool, InputError> {
+        let from = self.bytes.position();
+        loop {
+            let rest = self.bytes.rest()?;
+            let held = rest.len();
+            let spaces = rest.iter().take_while(|byte| is_space(**byte)).count();
+            self.bytes.pass(spaces);
+            if spaces < held || held == 0 {
+                return Ok(self.bytes.position() > from);
+            }
+        }
+    }
+
+    fn comment_or_character_data(&mut self) -> Result<Event, Broken> {
+        if self.bytes.pass_if_next(COMMENT_OPENS)? {
+            self.construct = Construct::Comment;
+            let from = self.bytes.position();
+            loop {
+                if pass_characters(&mut self.bytes, self.encoding, IN_A_COMMENT)?.is_none() {
+                    return Err(Broken::Malformed);
+                }
+                if self.bytes.pass_if_next(b"-->")? {
+                    self.window_from(from)?;
+                    return Ok(Event::TextBesideMarkup);
+                }
+                if self.bytes.pass_if_next(b"--")? {
+                    return Err(Broken::Malformed);
+                }
+                self.bytes.pass(1);
+            }
+        }
+        if self.place != Place::Inside {
+            return self.document_type();
+        }
+        if !self.bytes.pass_if_next(CHARACTER_DATA_OPENS)? {
+            return Err(Broken::Malformed);
+        }
+        self.construct = Construct::CharacterData;
+        let from = self.bytes.position();
+        loop {
+            if pass_characters(&mut self.bytes, self.encoding, IN_CHARACTER_DATA)?.is_none() {
+                return Err(Broken::Malformed);
+            }
+            if self.bytes.pass_if_next(CHARACTER_DATA_ENDS)? {
+                self.window_from(from)?;
+                return Ok(Event::TextBesideMarkup);
+            }
+            self.bytes.pass(1);
+        }
+    }
+
+    fn instruction(&mut self) -> Result<Event, Broken> {
+        self.construct = Construct::Instruction;
+        self.bytes.pass(2);
+        let target = pass_a_name(&mut self.bytes, self.encoding)?;
+        if target.prefix.is_none() && target.local.is_in_any_case(b"xml") {
+            return Err(Broken::Malformed);
+        }
+        if !self.pass_spaces()? && self.bytes.peek()? != Some(b'?') {
+            return Err(Broken::Malformed);
+        }
+        let from = self.bytes.position();
+        loop {
+            if pass_characters(&mut self.bytes, self.encoding, IN_AN_INSTRUCTION)?.is_none() {
+                return Err(Broken::Malformed);
+            }
+            if self.bytes.pass_if_next(b"?>")? {
+                self.window_from(from)?;
+                return Ok(Event::TextBesideMarkup);
+            }
+            self.bytes.pass(1);
+        }
+    }
+
+    fn pass_a_reference(&mut self) -> Result<(), Broken> {
+        let ahead = self
+            .bytes
+            .at_least(usize::try_from(LONGEST_REFERENCE).unwrap_or(0))?;
+        let read = Reference::at_the_start_of(ahead, self.numbers);
+        let length = match read {
+            Some(reference) => reference.length,
+            None if self.entities_may_be_declared => {
+                self.bytes.pass(1);
+                pass_a_name(&mut self.bytes, self.encoding)?;
+                1
+            }
+            None => return Err(Broken::Malformed),
+        };
+        self.bytes.pass(length);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    pub stands_for: char,
+    pub length: usize,
+}
+
+impl Reference {
+    pub fn at_the_start_of(text: &[u8], numbers: NumbersOfReferences) -> Option<Self> {
+        let after = text.strip_prefix(b"&")?;
+        if let Some(number) = after.strip_prefix(b"#") {
+            return Self::of_a_number(number, numbers);
+        }
+        [
+            (b"amp;".as_slice(), '&'),
+            (b"lt;", '<'),
+            (b"gt;", '>'),
+            (b"quot;", '"'),
+            (b"apos;", '\''),
+        ]
+        .into_iter()
+        .find(|(name, _)| after.starts_with(name))
+        .map(|(name, stands_for)| Self {
+            stands_for,
+            length: name.len().saturating_add(1),
+        })
+    }
+
+    fn of_a_number(number: &[u8], numbers: NumbersOfReferences) -> Option<Self> {
+        let (digits, radix, before) = match number.strip_prefix(b"x") {
+            Some(digits) => (digits, 16, 3usize),
+            None => (number, 10, 2),
+        };
+        let mut value = 0u32;
+        let mut length = 0usize;
+        for byte in digits {
+            let Some(digit) = char::from(*byte).to_digit(radix) else {
+                break;
+            };
+            value = value.saturating_mul(radix).saturating_add(digit);
+            length = length.saturating_add(1);
+        }
+        let stands_for = char::from_u32(value).filter(|character| {
+            matches!(
+                character,
+                '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..
+            )
+        })?;
+        let ended = digits.get(length) == Some(&b';');
+        if length == 0 || (!ended && numbers == NumbersOfReferences::EndInASemicolon) {
+            return None;
+        }
+        Some(Self {
+            stands_for,
+            length: before
+                .saturating_add(length)
+                .saturating_add(usize::from(ended)),
+        })
+    }
+}

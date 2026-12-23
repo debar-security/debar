@@ -300,10 +300,17 @@ fn adler_after(adler: (u32, u32), bytes: &[u8]) -> (u32, u32) {
     (low, high)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndsWith {
+    AChecksum,
+    ItsLastBlock,
+}
+
 pub struct DeflateDecoder {
     held: Vec<u8>,
     bit_at: usize,
     state: State,
+    ends_with: EndsWith,
     last_block: bool,
     pending: Option<Output>,
     history: History,
@@ -320,6 +327,7 @@ impl DeflateDecoder {
             held: Vec::new(),
             bit_at: 0,
             state: State::ZlibHeader,
+            ends_with: EndsWith::AChecksum,
             last_block: false,
             pending: None,
             history: History::empty(),
@@ -328,6 +336,17 @@ impl DeflateDecoder {
             stopped: None,
             work,
         }
+    }
+
+    #[must_use]
+    pub fn raw(work: WorkMeter) -> Self {
+        let mut decoder = Self {
+            state: State::BlockHeader,
+            ends_with: EndsWith::ItsLastBlock,
+            ..Self::zlib(work)
+        };
+        decoder.history.start();
+        decoder
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
@@ -599,6 +618,9 @@ impl DeflateDecoder {
     }
 
     fn adler_caught_up(&mut self, output: &[u8]) {
+        if self.ends_with == EndsWith::ItsLastBlock {
+            return;
+        }
         let fresh = output.get(self.adler_from..).unwrap_or_default();
         self.adler = adler_after(self.adler, fresh);
         self.adler_from = output.len();
@@ -622,7 +644,10 @@ impl DeflateDecoder {
                 None => Some(Unit::Corrupt),
             },
             State::Dynamic(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
-            State::Trailer => Self::trailer(&mut bits, self.adler),
+            State::Trailer => match self.ends_with {
+                EndsWith::AChecksum => Self::trailer(&mut bits, self.adler),
+                EndsWith::ItsLastBlock => Some(Unit::StreamEnded),
+            },
             State::StoredData { .. } => Some(Unit::Corrupt),
         };
         let touched = bits.touched();
