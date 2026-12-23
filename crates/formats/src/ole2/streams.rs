@@ -19,15 +19,14 @@ use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    carries_the_compressed_stream_mark, child, file_of_the_package, found_by_debar_alone,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    child, file_of_the_package, found_by_debar_alone, inflated_stream, listing_and_pictures_of,
+    project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, ReadByTheReference, StoragesHandedOver, StreamsHandedOver,
     StreamsLeftOut,
 };
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 pub struct DocumentStreams<'o> {
     document: Object<'o>,
@@ -272,10 +271,6 @@ impl<'o> DocumentStreams<'o> {
                     && !reported.workbook.has_macro_sheets_left_unlisted,
                 Fact::Unsupported(Unsupported::MacroSheetInABookStream),
             ),
-            (
-                records_wanted && found.is_hangul && !reported.is_hangul,
-                Fact::Unsupported(Unsupported::HangulDocument),
-            ),
         ];
         self.pending.extend(
             facts
@@ -402,7 +397,7 @@ impl<'o> Pass<'o> {
             };
             match self.admission(&entry, context) {
                 Admission::Counted => {
-                    self.stream_as_read(entry.chain, context, pending)?;
+                    self.stream_as_read(&entry, context, pending)?;
                     if !pending.is_empty() {
                         return Ok(true);
                     }
@@ -416,16 +411,20 @@ impl<'o> Pass<'o> {
 
     fn stream_as_read(
         &self,
-        chain: StreamChain,
+        entry: &DirectoryEntry,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
         let sectors = Rc::clone(&self.sectors);
-        let Some(stream) = ChainedStream::to_hand_on(sectors, chain, context.accounts())? else {
+        let Some(stream) = ChainedStream::to_hand_on(sectors, entry.chain, context.accounts())?
+        else {
             return Ok(());
         };
-        if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
-            return inflated_stream(stream, HeldAtTheDamage::LeftOut, context, pending);
+        let compressed_as = self
+            .findings
+            .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
+        if let Some(compressed_as) = compressed_as {
+            return inflated_stream(stream, compressed_as, context, pending);
         }
         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
         Ok(())

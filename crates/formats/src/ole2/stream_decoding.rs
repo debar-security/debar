@@ -5,7 +5,7 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{DecodingEnd, ReadFrom, Settlement};
-use crate::byte_store::{StoreError, released_unfinished};
+use crate::byte_store::{Production, StoreError, released_unfinished};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::ChargedRoom;
@@ -22,6 +22,7 @@ use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
 };
+use crate::ole2::raw_deflate_stream;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
 use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
@@ -41,12 +42,42 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
     Ok(mark == COMPRESSED_STREAM_MARK)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressedAs {
+    ZlibBehindItsSize(HeldAtTheDamage),
+    RawDeflate,
+}
+
+impl CompressedAs {
+    const fn starts_at(self) -> u64 {
+        match self {
+            Self::ZlibBehindItsSize(_) => COMPRESSED_STREAM_MARK_AT,
+            Self::RawDeflate => 0,
+        }
+    }
+
+    fn inflate(
+        self,
+        compressed: &Object<'_>,
+        largest_file: Option<u64>,
+        production: &mut dyn Production,
+    ) -> Result<InflatedStream, ModuleError> {
+        match self {
+            Self::ZlibBehindItsSize(held) => inflate(compressed, largest_file, held, production),
+            Self::RawDeflate => raw_deflate_stream::inflate(compressed, largest_file, production),
+        }
+    }
+}
+
 pub fn inflated_stream<'o>(
     stream: ChainedStream<'o>,
-    held_at_the_damage: HeldAtTheDamage,
+    compressed_as: CompressedAs,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
+    if stream.length() == 0 {
+        return Ok(());
+    }
     let Some(reading_charged) =
         context.regenerated_reading_charged(stream.most_reading_state_bytes())
     else {
@@ -55,7 +86,7 @@ pub fn inflated_stream<'o>(
     let owed = context.content_owed();
     let lies = stream.where_it_lies();
     let Some(compressed) = Object::regenerable(Box::new(stream), context.work(), reading_charged)
-        .onward_from(COMPRESSED_STREAM_MARK_AT)
+        .onward_from(compressed_as.starts_at())
     else {
         return Ok(());
     };
@@ -69,7 +100,7 @@ pub fn inflated_stream<'o>(
         inflation,
         extent,
         read,
-    } = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
+    } = compressed_as.inflate(&compressed, cut, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -86,7 +117,7 @@ pub fn inflated_stream<'o>(
             PartBytes::Decoded {
                 kept: production.finished(),
                 from: lies.map_or(ReadFrom::BytesOtherPartsHold, |lies| {
-                    let read = COMPRESSED_STREAM_MARK_AT.saturating_add(read);
+                    let read = compressed_as.starts_at().saturating_add(read);
                     ReadFrom::TheObject(Box::new(lies.up_to(read)))
                 }),
                 ended: inflation.end(),

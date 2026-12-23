@@ -5,8 +5,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::little_endian::Fields;
 use crate::ole2::directory::{DirectoryEntry, EntryType};
 use crate::ole2::folders::PACKAGE_STREAM;
+use crate::ole2::hangul_documents::{HANGUL_HEADER_BYTES_READ, HANGUL_HEADER_STREAM, HangulHeader};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::ChainedStream;
+use crate::ole2::stream_decoding::{CompressedAs, carries_the_compressed_stream_mark};
+use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 const MACRO_STREAM_NAMES: [&str; 4] = [
     "_vba_project",
@@ -17,8 +20,6 @@ const MACRO_STREAM_NAMES: [&str; 4] = [
 const VBA_PROJECT_NAME: &str = "_vba_project";
 pub const LISTED_WORKBOOK_NAME: &str = "workbook";
 const WORKBOOK_NAMES: [&str; 2] = [LISTED_WORKBOOK_NAME, "book"];
-const HANGUL_HEADER_NAME: &str = "fileheader";
-const HANGUL_SIGNATURE: &[u8] = b"HWP Document File";
 const BOUNDSHEET: u16 = 0x85;
 const BOUNDSHEET_SHEET_TYPE_AT: u16 = 5;
 const MACRO_SHEET: u8 = 1;
@@ -39,7 +40,7 @@ const WORKBOOK_SEARCHED_BYTES: u64 = 512;
 pub struct Findings {
     pub project: ProjectSigns,
     pub workbook: WorkbookSigns,
-    pub is_hangul: bool,
+    pub hangul: Option<HangulHeader>,
     pub encrypted: bool,
 }
 
@@ -73,6 +74,20 @@ impl Findings {
         self.project.names_a_macro_stream || self.workbook.has_macro_sheets
     }
 
+    pub fn compressed_to_the_reference(
+        self,
+        name: Option<&str>,
+        stream: &ChainedStream<'_>,
+    ) -> Result<Option<CompressedAs>, InputError> {
+        Ok(match self.hangul {
+            Some(header) => header
+                .the_reference_inflates(name)
+                .then_some(CompressedAs::RawDeflate),
+            None => carries_the_compressed_stream_mark(stream)?
+                .then_some(CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::LeftOut)),
+        })
+    }
+
     pub fn note_counted_stream(
         &mut self,
         sectors: &Rc<Sectors<'_>>,
@@ -82,11 +97,16 @@ impl Findings {
             return Ok(());
         };
         self.note_a_streams_name(name);
-        if !self.is_hangul && name == HANGUL_HEADER_NAME && entry.chain.declared_size > 0 {
-            let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
+        if self.hangul.is_none() && name == HANGUL_HEADER_STREAM && entry.chain.declared_size > 0 {
+            let beginning = ChainedStream::whatever_it_declares(
+                sectors,
+                entry.chain,
+                HANGUL_HEADER_BYTES_READ,
+            )?;
+            let Some(beginning) = beginning else {
                 return Ok(());
             };
-            self.is_hangul = starts_with(&stream, HANGUL_SIGNATURE)?;
+            self.hangul = hangul_header_in(&beginning)?;
         }
         let is_listed = name == LISTED_WORKBOOK_NAME;
         if WORKBOOK_NAMES.contains(&name)
@@ -106,7 +126,7 @@ impl Findings {
     }
 
     pub fn are_read_from_a_stream_named(name: &str) -> bool {
-        name == HANGUL_HEADER_NAME
+        name == HANGUL_HEADER_STREAM
             || WORKBOOK_NAMES.contains(&name)
             || WORD_LIKE_NAMES.contains(&name)
     }
@@ -114,8 +134,8 @@ impl Findings {
     pub fn of_a_stream(name: &str, stream: &ChainedStream<'_>) -> Result<Self, InputError> {
         let mut findings = Self::default();
         findings.note_a_streams_name(name);
-        if name == HANGUL_HEADER_NAME {
-            findings.is_hangul = starts_with(stream, HANGUL_SIGNATURE)?;
+        if name == HANGUL_HEADER_STREAM {
+            findings.hangul = hangul_header_in(stream)?;
         }
         if WORKBOOK_NAMES.contains(&name) {
             findings.note_workbook_records(stream, name == LISTED_WORKBOOK_NAME)?;
@@ -135,7 +155,7 @@ impl Findings {
         self.encrypted |= ENCRYPTION_STREAM_NAMES.contains(&name);
     }
 
-    pub const fn and(self, other: Self) -> Self {
+    pub fn and(self, other: Self) -> Self {
         Self {
             project: ProjectSigns {
                 names_a_macro_stream: self.project.names_a_macro_stream
@@ -150,7 +170,7 @@ impl Findings {
                 has_drawing_group: self.workbook.has_drawing_group
                     || other.workbook.has_drawing_group,
             },
-            is_hangul: self.is_hangul || other.is_hangul,
+            hangul: self.hangul.or(other.hangul),
             encrypted: self.encrypted || other.encrypted,
         }
     }
@@ -252,9 +272,9 @@ impl RecordReader {
     }
 }
 
-fn starts_with(stream: &ChainedStream<'_>, expected: &[u8]) -> Result<bool, InputError> {
-    let wanted = expected.length();
-    Ok(first_bytes(stream, wanted)?.is_some_and(|found| found == expected))
+fn hangul_header_in(stream: &ChainedStream<'_>) -> Result<Option<HangulHeader>, InputError> {
+    let there = stream.length().min(HANGUL_HEADER_BYTES_READ);
+    Ok(first_bytes(stream, there)?.and_then(|beginning| HangulHeader::read_from(&beginning)))
 }
 
 fn first_bytes(stream: &ChainedStream<'_>, wanted: u64) -> Result<Option<Vec<u8>>, InputError> {

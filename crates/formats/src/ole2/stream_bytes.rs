@@ -96,11 +96,18 @@ impl<'o> ChainedStream<'o> {
         chain: StreamChain,
         most: u64,
     ) -> Result<Option<Self>, InputError> {
+        Self::whatever_it_declares(sectors, chain, u64::from(chain.declared_size).min(most))
+    }
+
+    pub fn whatever_it_declares(
+        sectors: &Rc<Sectors<'o>>,
+        chain: StreamChain,
+        most: u64,
+    ) -> Result<Option<Self>, InputError> {
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
             return Ok(None);
         };
-        let declared = u64::from(chain.declared_size).min(most);
-        let mut walked = Cursor::reading(sectors, chain, declared);
+        let mut walked = Cursor::reading(sectors, chain, most);
         while walked.next_unit(sectors)?.is_some() {}
         let length = walked.next_stream_offset;
         Ok(Some(Self {

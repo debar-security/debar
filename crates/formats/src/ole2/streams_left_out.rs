@@ -24,8 +24,8 @@ use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, carries_the_compressed_stream_mark, child,
-    file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
+    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, CompressedAs, carries_the_compressed_stream_mark,
+    child, file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
@@ -577,7 +577,8 @@ impl<'o> StreamsLeftOut<'o> {
     }
 
     fn is_compressed(&self, stream: &ChainedStream<'_>) -> Result<bool, InputError> {
-        let is_hangul = self.by_the_reference.findings.is_hangul || self.findings.is_hangul;
+        let is_hangul =
+            self.by_the_reference.findings.hangul.is_some() || self.findings.hangul.is_some();
         Ok(!is_hangul && carries_the_compressed_stream_mark(stream)?)
     }
 
@@ -640,9 +641,12 @@ impl<'o> StreamsLeftOut<'o> {
             file_of_the_package(package, context, pending)?;
         }
         match compressed {
-            Some(compressed) => {
-                inflated_stream(compressed, HeldAtTheDamage::HandedOut, context, pending)
-            }
+            Some(compressed) => inflated_stream(
+                compressed,
+                CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::HandedOut),
+                context,
+                pending,
+            ),
             None => Ok(()),
         }
     }
