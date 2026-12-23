@@ -111,6 +111,9 @@ pub struct DiskImage {
     pub other_resources: Vec<(String, Vec<u8>)>,
     pub data_in_every_table: u64,
     pub in_a_resource_fork_too: bool,
+    pub resources_of_the_fork: Vec<(String, Vec<u8>)>,
+    pub after_the_list: Vec<u8>,
+    pub before_the_list: Vec<u8>,
     pub without_a_property_list: bool,
     pub segments: u32,
 }
@@ -142,6 +145,7 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
         runs.push(places);
     }
     let data_fork = bytes.len();
+    bytes.extend_from_slice(&image.before_the_list);
     let named: Vec<(&str, &[u8])> = image
         .partitions
         .iter()
@@ -153,9 +157,20 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
         bytes.extend_from_slice(property_list(&named, &image.other_resources).as_bytes());
     }
     let property_list = list_at..bytes.len();
+    bytes.extend_from_slice(&image.after_the_list);
     let fork_at = bytes.len();
     if image.in_a_resource_fork_too {
-        bytes.extend_from_slice(&resource_fork(&tables));
+        let resources: Vec<(&str, &[u8])> = tables
+            .iter()
+            .map(|table| ("blkx", table.as_slice()))
+            .chain(
+                image
+                    .resources_of_the_fork
+                    .iter()
+                    .map(|(kind, data)| (kind.as_str(), data.as_slice())),
+            )
+            .collect();
+        bytes.extend_from_slice(&resource_fork(&resources));
     }
     let resource_fork = fork_at..bytes.len();
     let checksums: Option<Vec<u8>> = image
@@ -271,34 +286,39 @@ pub fn base64(bytes: &[u8]) -> String {
     text
 }
 
-fn resource_fork(tables: &[Vec<u8>]) -> Vec<u8> {
+fn resource_fork(resources: &[(&str, &[u8])]) -> Vec<u8> {
     const HEADER: usize = 256;
     const MAP_HEADER: usize = 28;
     let mut data = Vec::new();
     let mut references = Vec::new();
-    for table in tables {
+    let mut kinds: Vec<(&str, usize, usize)> = Vec::new();
+    for (kind, resource) in resources {
         let at = data.len();
-        data.extend_from_slice(&narrow(table.len()).to_be_bytes());
-        data.extend_from_slice(table);
+        data.extend_from_slice(&narrow(resource.len()).to_be_bytes());
+        data.extend_from_slice(resource);
+        match kinds.last_mut() {
+            Some((last, _, count)) if last == kind => *count = count.saturating_add(1),
+            _ => kinds.push((kind, references.len(), 1)),
+        }
         references.extend_from_slice(&[0, 0, 0xff, 0xff]);
         references.extend_from_slice(&narrow(at).to_be_bytes());
         references.extend_from_slice(&0u32.to_be_bytes());
     }
+    let short = |number: usize| u16::try_from(number).unwrap_or(u16::MAX).to_be_bytes();
+    let types = kinds.len().saturating_mul(8).saturating_add(2);
     let mut map = vec![0u8; MAP_HEADER.saturating_sub(4)];
-    map.extend_from_slice(&28u16.to_be_bytes());
-    let names_at = narrow(
+    map.extend_from_slice(&short(MAP_HEADER));
+    map.extend_from_slice(&short(
         MAP_HEADER
-            .saturating_add(10)
+            .saturating_add(types)
             .saturating_add(references.len()),
-    );
-    map.extend_from_slice(&u16::try_from(names_at).unwrap_or(u16::MAX).to_be_bytes());
-    map.extend_from_slice(&0u16.to_be_bytes());
-    map.extend_from_slice(b"blkx");
-    let last = u16::try_from(tables.len())
-        .unwrap_or(u16::MAX)
-        .wrapping_sub(1);
-    map.extend_from_slice(&last.to_be_bytes());
-    map.extend_from_slice(&10u16.to_be_bytes());
+    ));
+    map.extend_from_slice(&short(kinds.len().saturating_sub(1)));
+    for (kind, first, count) in kinds {
+        map.extend_from_slice(kind.as_bytes());
+        map.extend_from_slice(&short(count.saturating_sub(1)));
+        map.extend_from_slice(&short(types.saturating_add(first)));
+    }
     map.extend_from_slice(&references);
     let mut fork = Vec::new();
     for field in [

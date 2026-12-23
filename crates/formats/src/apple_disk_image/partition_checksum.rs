@@ -4,7 +4,7 @@ use flate2::Crc;
 use crate::apple_disk_image::block_table::{Holding, Run};
 use crate::object::Object;
 
-const UNITS_TO_JOIN_TWO_SUMS: u64 = 16;
+const UNITS_TO_JOIN_TWO_SUMS: u64 = 24;
 const ZEROS_IN_A_SECTOR: usize = 512;
 
 pub struct PartitionChecksum {

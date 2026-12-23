@@ -13,67 +13,21 @@ mod disk_image_scans;
 #[path = "../../../acceptance/src/lzfse_stream.rs"]
 #[allow(dead_code)]
 mod lzfse_stream;
+#[path = "modules/written_disk_images.rs"]
+mod written_disk_images;
 #[path = "../../../acceptance/src/xz_files.rs"]
 #[allow(dead_code)]
 mod xz_files;
 
-use std::io::Write as _;
-
-use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
+use apple_disk_image::{DiskImage, Holding, Partition, SECTOR};
 use debar_scan::{NotScannedCause, Verdict};
-use disk_image_scans::{MARK, Scanned, scanned, scanned_forgetting};
-use lzfse_stream::{BlockKind, lzfse_stream};
+use disk_image_scans::{Scanned, scanned, scanned_forgetting};
+use written_disk_images::{holding, sum_of, text, whole, with_its_list, written, zlib};
 use xz_files::{Check, compressed_xz_file};
 
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";
 const MISSING_SEGMENT: &str = "MissingVolume";
-
-fn text(name: usize, sectors: usize) -> Vec<u8> {
-    (0u32..)
-        .flat_map(|line| format!("line {line} of partition {name}\n").into_bytes())
-        .take(sectors * SECTOR)
-        .collect()
-}
-
-fn zlib(contents: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(contents).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn holding(name: usize, how: Holding, sectors: usize) -> Partition {
-    let contents = text(name, sectors);
-    let packed = match how {
-        Holding::Zlib => zlib(&contents),
-        Holding::Adc => adc_run(&contents),
-        Holding::Lzfse => lzfse_stream(
-            &contents,
-            &[
-                BlockKind::PackedWeights,
-                BlockKind::Lzvn,
-                BlockKind::PlainWeights,
-                BlockKind::Stored,
-            ],
-            700,
-        ),
-        Holding::Lzma => compressed_xz_file(&contents, Check::Crc32).unwrap(),
-        _ => contents,
-    };
-    Partition::named(&format!("partition {name}"))
-        .followed_by(how, sectors, packed)
-        .terminated()
-}
-
-fn whole(image: &DiskImage) -> Scanned {
-    scanned(&written(image))
-}
-
-fn written(image: &DiskImage) -> Vec<u8> {
-    let mut image = image.clone();
-    image.before_the_first_run = MARK.to_vec();
-    apple_disk_image::apple_disk_image(&image).bytes
-}
 
 const EVERY_WAY: [Holding; 5] = [
     Holding::Stored,
@@ -260,27 +214,13 @@ fn an_ill_formed_property_list_is_named_and_its_tables_are_read() {
     assert_eq!(seen.times_holding(&text(2, 5)), 1);
 }
 
-fn with_its_list(image: &DiskImage, changed: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut image = image.clone();
-    image.before_the_first_run = MARK.to_vec();
-    let written = apple_disk_image::apple_disk_image(&image);
-    let list = changed(std::str::from_utf8(&written.bytes[written.property_list.clone()]).unwrap());
-    let mut trailer = written.bytes[written.property_list.end..].to_vec();
-    trailer[224..232].copy_from_slice(&u64::try_from(list.len()).unwrap().to_be_bytes());
-    [
-        &written.bytes[..written.property_list.start],
-        list.as_bytes(),
-        &trailer,
-    ]
-    .concat()
-}
-
 #[test]
 fn a_letter_written_as_a_reference_led_by_zeros_is_that_letter() {
     let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
     for reference in ["&#0000000000000000000098;", "&#x000000000000000000062;"] {
         let seen = scanned(&with_its_list(&image, |list| {
             list.replacen("bWlza", &format!("{reference}Wlza"), 1)
+                .into_bytes()
         }));
         assert_eq!(seen.times_holding(&text(1, 5)), 1, "{reference}");
         assert_eq!(seen.named(), Vec::<String>::new(), "{reference}");
@@ -298,6 +238,7 @@ fn a_table_whose_element_has_the_last_of_many_prefixes_is_read() {
         list.replacen("<plist", &format!("<plist{declared}"), 1)
             .replacen("<data>", "<p39:data>", 1)
             .replacen("</data>", "</p39:data>", 1)
+            .into_bytes()
     }));
     assert_eq!(seen.times_holding(&text(1, 5)), 1);
     assert_eq!(seen.named(), Vec::<String>::new());
@@ -309,6 +250,7 @@ fn a_property_list_of_nothing_but_references_is_read_to_its_end() {
     let seen = scanned(&with_its_list(&image, |list| {
         let references = "&#98;".repeat(400_000);
         list.replacen("<dict>", &format!("<dict><string>{references}</string>"), 1)
+            .into_bytes()
     }));
     assert_eq!(seen.times_holding(&text(1, 5)), 1);
     assert_eq!(seen.named(), Vec::<String>::new());
@@ -316,12 +258,6 @@ fn a_property_list_of_nothing_but_references_is_read_to_its_end() {
 
 const NOT_ACCOUNTED_FOR: NotScannedCause = NotScannedCause::NotAccountedFor;
 const CHECKSUM_OF_TABLES_FROM_THE_END: usize = 512 - 360;
-
-fn sum_of(contents: &[u8]) -> u32 {
-    let mut sum = flate2::Crc::new();
-    sum.update(contents);
-    sum.sum()
-}
 
 fn leaving_bytes_in_no_run() -> (DiskImage, Vec<u8>) {
     let left_over = text(77, 3);

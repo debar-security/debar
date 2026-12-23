@@ -59,6 +59,12 @@ impl<'o> ZlibRun<'o> {
         })
     }
 
+    pub fn bytes_taken(&self) -> u64 {
+        let waiting = self.input.len().saturating_sub(self.taken);
+        self.read
+            .saturating_sub(u64::try_from(waiting).unwrap_or(u64::MAX))
+    }
+
     fn more_input(&mut self) -> Result<bool, InputError> {
         let left = self.packed.length().saturating_sub(self.read);
         let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(INPUT_BYTES);

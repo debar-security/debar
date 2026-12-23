@@ -91,14 +91,23 @@ impl RunsOfTheTables {
         let Some(trailer) = Trailer::of(image)? else {
             return Ok(None);
         };
-        if self.proved != self.met
-            || trailer.checksum_of_tables != Some(self.checksums_of_tables.sum())
+        let every_run_is_known = self.proved == self.met
+            && trailer.checksum_of_tables == Some(self.checksums_of_tables.sum());
+        if !every_run_is_known {
+            self.runs = ChargedList::within(memory);
+            let data_fork = trailer.data_fork_within().unwrap_or(ObjectWindow {
+                offset: 0,
+                length: trailer.starts_at,
+            });
+            if !self.runs.pushed(data_fork) {
+                return Ok(None);
+            }
+        }
+        if let Some(list) = trailer.property_list_within(image)
+            && !self.runs.pushed(list)
         {
             return Ok(None);
         }
-        let Some(data_fork) = trailer.data_fork_within() else {
-            return Ok(None);
-        };
         let runs = u64::try_from(self.runs.len()).unwrap_or(u64::MAX);
         let depths = u64::from(runs.checked_ilog2().unwrap_or(0)).saturating_add(1);
         image.work().charge_within_the_budget(
@@ -108,8 +117,8 @@ impl RunsOfTheTables {
         self.runs.sort_by_key(|run| run.offset);
         Ok(Some(BytesInNoRun {
             runs: std::mem::replace(&mut self.runs, ChargedList::within(memory)).into_items(),
-            at: data_fork.offset,
-            end: data_fork.end(),
+            at: 0,
+            end: trailer.starts_at,
         }))
     }
 }
