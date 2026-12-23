@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T02:06:35Z",
+ "generatedAt": "2026-12-23T03:24:35Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -66,7 +66,7 @@
    "label": "goal: Detection: mail",
    "state": "waiting",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 0,
     "active": 0,
     "waiting": 2
@@ -88,11 +88,21 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 841,
+     "title": "A few damaged messages have a link reported by the reference scanner and not by Debar",
+     "url": "https://github.com/debar-security/debar/issues/841",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -903,7 +913,7 @@
     "open": 27,
     "closed14d": 9,
     "active": 4,
-    "waiting": 8
+    "waiting": 9
    },
    "measurement": null,
    "issues": [
@@ -1035,18 +1045,18 @@
      "url": "https://github.com/debar-security/debar/issues/780",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 786,
-      "title": "Let the scan core tell when part of a container was left out unsaid",
+      "title": "Let the scan core notice what a format module leaves out unsaid",
       "url": "https://github.com/debar-security/debar/pull/786",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "none",
-       "harness": "none"
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
       }
      }
     },
@@ -1065,7 +1075,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "stale"
       }
@@ -1086,7 +1096,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -1218,8 +1228,11 @@
      "url": "https://github.com/debar-security/debar/issues/824",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "vba-code-pages",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1321,7 +1334,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "pass-merges",
       "harness": "pass-merges"
      }
@@ -1345,7 +1358,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -1367,10 +1380,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 39,
+    "open": 44,
     "closed14d": 3,
     "active": 14,
-    "waiting": 3
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -1724,9 +1737,9 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
-       "harness": "pass"
+       "harness": "stale"
       }
      }
     },
@@ -1775,11 +1788,72 @@
      "url": "https://github.com/debar-security/debar/issues/825",
      "state": "open",
      "closedAt": null,
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 840,
+      "title": "Search every format for files whose scan costs more than it is charged",
+      "url": "https://github.com/debar-security/debar/pull/840",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "none"
+      }
+     }
+    },
+    {
+     "number": 835,
+     "title": "Testing an archive's entries against container signatures is not charged to the scan time limit",
+     "url": "https://github.com/debar-security/debar/issues/835",
+     "state": "open",
+     "closedAt": null,
      "progress": "In Progress",
      "claim": {
-      "branch": "t3/find-uncharged-work-search",
+      "branch": "fix/835-entry-names-tested-once",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 836,
+     "title": "Signatures with regular expressions are charged far less than they cost when many of an operator's own match the same content",
+     "url": "https://github.com/debar-security/debar/issues/836",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 837,
+     "title": "Regular expressions in the official databases cost over four times what a scan is charged for them",
+     "url": "https://github.com/debar-security/debar/issues/837",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 838,
+     "title": "Reading an OLE2 document's macro project costs over three times what it is charged",
+     "url": "https://github.com/debar-security/debar/issues/838",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 839,
+     "title": "Reading a JPEG's segments costs over twice what it is charged",
+     "url": "https://github.com/debar-security/debar/issues/839",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
@@ -2299,9 +2373,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "396124b21bf0ec02930bb59174c8cfa0ce7ba99d",
-     "committedAt": "2026-12-22T23:16:30Z",
-     "commitsBehindMain": 0,
+     "sha": "b0ed532eea80367926c168c92e2d60a6e802e888",
+     "committedAt": "2026-12-22T22:30:42Z",
+     "commitsBehindMain": 1,
      "mainHead": "396124b21bf0ec02930bb59174c8cfa0ce7ba99d"
     },
     "checks": {
