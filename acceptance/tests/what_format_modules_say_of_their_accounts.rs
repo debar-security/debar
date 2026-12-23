@@ -8,7 +8,7 @@ use acceptance::workspace_root;
 
 const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
     (
-        "ole2/streams.rs",
+        "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",
     ),
     ("rar/entries.rs", "a directory or a link"),

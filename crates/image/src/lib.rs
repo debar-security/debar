@@ -30,9 +30,11 @@ mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
 mod signatures_left_out;
+mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod x86_instruction_records;
 
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
@@ -118,9 +120,15 @@ pub use signature_programs::{
     SignatureProgram, SignaturePrograms, Width, build as build_program_section,
 };
 pub use signatures_left_out::{SignaturesLeftOut, first_and_how_many_more};
+pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalformed};
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
     RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
     UrlVerdict,
+};
+pub use x86_instruction_records::{
+    LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
+    X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,
+    X86RegisterNumbers,
 };

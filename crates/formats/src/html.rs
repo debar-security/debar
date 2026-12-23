@@ -2,6 +2,7 @@ mod data_uri_files;
 mod data_uris;
 mod entities;
 mod kept_text;
+mod links;
 mod output;
 mod page_chunks;
 mod page_normaliser;
@@ -37,6 +38,8 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+
+pub use crate::html::links::links_in;
 
 pub struct HtmlPages;
 

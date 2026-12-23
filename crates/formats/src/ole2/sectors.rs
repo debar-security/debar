@@ -12,19 +12,19 @@ use crate::object::Object;
 use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
 use crate::ole2::visited::VisitedCharge;
 
-const TABLE_SECTOR_BYTES: u64 = 512;
-const ENTRIES_PER_TABLE_SECTOR: i32 = 128;
-const ENTRIES_PER_DIFAT_SECTOR: i32 = 127;
-const NEXT_DIFAT_SECTOR_SLOT: i32 = 127;
+pub const PIECE_BYTES: u64 = 512;
+const ENTRIES_PER_PIECE: i32 = 128;
 const PAST_THE_FAT: Sector = Sector(-10);
 const UNREADABLE: Sector = Sector(-1);
 const LARGEST_OFFSET: u64 = 0x7fff_ffff;
 const MAP_ENTRY_BYTES: u64 = 64;
-const SHARED_TABLE_BYTES: u64 = TABLE_SECTOR_BYTES + 16;
+const SHARED_TABLE_BYTES: u64 = PIECE_BYTES + 16;
 const SECTOR_BYTES_KEPT: u64 = 4;
 const FIRST_CHAIN_CAPACITY: usize = 4;
 const UNITS_FOR_A_CHAIN_STEP: u64 = 4;
 const UNITS_FOR_A_UNIT_WALKED: u64 = 2;
+const BITMAP_BYTES_CLEARED_IN_A_UNIT: u64 = 256;
+const UNITS_FOR_AN_ENTRY_KEPT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
@@ -97,19 +97,23 @@ enum TablesKept {
     WhileAStreamIsRead,
 }
 
+type PiecesOf<K> = BTreeMap<(K, i32), Option<Rc<[u8]>>>;
+
 pub struct Sectors<'o> {
     document: Object<'o>,
     geometry: Box<Geometry>,
-    fat: RefCell<BTreeMap<i32, Option<Rc<[u8]>>>>,
-    tables: RefCell<BTreeMap<Sector, Option<Rc<[u8]>>>>,
+    fat: RefCell<PiecesOf<i32>>,
+    tables: RefCell<PiecesOf<Sector>>,
     chains: RefCell<Chains>,
     difat: RefCell<Chain>,
     mini_stream_start: Cell<Option<Sector>>,
     remembered: RefCell<GrowingRoom>,
+    chains_held: RefCell<GrowingRoom>,
     memory: BoundedMemory,
     reading_refused: Cell<bool>,
     tables_kept: TablesKept,
     _held_while_streams_wait: Option<ChargedRoom>,
+    a_stream_not_read_whole: Cell<bool>,
 }
 
 impl<'o> Sectors<'o> {
@@ -123,15 +127,26 @@ impl<'o> Sectors<'o> {
             difat: RefCell::new(Chain::default()),
             mini_stream_start: Cell::new(None),
             remembered: RefCell::new(memory.growing_room()),
+            chains_held: RefCell::new(memory.growing_room()),
             memory: memory.clone(),
             reading_refused: Cell::new(false),
             tables_kept: TablesKept::WhileTheDocumentIsRead,
             _held_while_streams_wait: None,
+            a_stream_not_read_whole: Cell::new(false),
         }
     }
 
     pub fn read_beyond_the_reference(
         &self,
+        work: WorkMeter,
+        memory: &BoundedMemory,
+    ) -> Option<Self> {
+        self.read_beyond_the_reference_as(self.geometry.clone(), work, memory)
+    }
+
+    pub fn read_beyond_the_reference_as(
+        &self,
+        geometry: Box<Geometry>,
         work: WorkMeter,
         memory: &BoundedMemory,
     ) -> Option<Self> {
@@ -144,7 +159,7 @@ impl<'o> Sectors<'o> {
             _held_while_streams_wait: Some(held),
             ..Self::new(
                 self.document.clone().read_again_and_metered_by(work),
-                self.geometry.clone(),
+                geometry,
                 memory,
             )
         })
@@ -153,7 +168,7 @@ impl<'o> Sectors<'o> {
     pub fn a_stream_is_no_longer_read(&self) {
         match self.tables_kept {
             TablesKept::WhileTheDocumentIsRead => {}
-            TablesKept::WhileAStreamIsRead => self.forget_what_is_remembered(),
+            TablesKept::WhileAStreamIsRead => self.forget_the_tables(),
         }
     }
 
@@ -168,12 +183,29 @@ impl<'o> Sectors<'o> {
             .charge_within_the_budget(UNITS_FOR_A_UNIT_WALKED)
     }
 
+    pub fn charge_a_bitmap_cleared(&self, bytes: u64) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(bytes.div_ceil(BITMAP_BYTES_CLEARED_IN_A_UNIT))
+    }
+
+    pub fn charge_an_entry_kept(&self) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_AN_ENTRY_KEPT)
+    }
+
     pub const fn geometry(&self) -> &Geometry {
         &self.geometry
     }
 
     pub const fn document(&self) -> &Object<'o> {
         &self.document
+    }
+
+    pub fn visited_charge_for_each_of(&self, bitmaps: u64) -> Option<VisitedCharge> {
+        let highest = self.geometry.highest_unit_number;
+        self.required(|| VisitedCharge::for_each_of(bitmaps, &self.memory, highest))
     }
 
     pub fn visited_charge(&self, held_beside: u64) -> Option<VisitedCharge> {
@@ -204,20 +236,48 @@ impl<'o> Sectors<'o> {
     }
 
     fn forget_what_is_remembered(&self) {
-        let (Ok(mut fat), Ok(mut tables), Ok(mut chains), Ok(mut difat), Ok(mut remembered)) = (
+        self.forget_the_tables();
+        match self.tables_kept {
+            TablesKept::WhileTheDocumentIsRead => self.forget_the_chains(),
+            TablesKept::WhileAStreamIsRead => {}
+        }
+    }
+
+    pub fn follow_the_mini_stream_to_its_end(&self) -> Result<(), InputError> {
+        let sectors_at_most = self
+            .geometry
+            .document_length
+            .checked_div(self.geometry.sector_bytes())
+            .unwrap_or(0);
+        self.chain_from(ChainOf::MiniStream, sectors_at_most)?;
+        self.chain_from(ChainOf::MiniFat, sectors_at_most)?;
+        Ok(())
+    }
+
+    fn forget_the_tables(&self) {
+        let (Ok(mut fat), Ok(mut tables), Ok(mut remembered)) = (
             self.fat.try_borrow_mut(),
             self.tables.try_borrow_mut(),
-            self.chains.try_borrow_mut(),
-            self.difat.try_borrow_mut(),
             self.remembered.try_borrow_mut(),
         ) else {
             return;
         };
         fat.clear();
         tables.clear();
+        *remembered = self.memory.growing_room();
+    }
+
+    fn forget_the_chains(&self) {
+        let (Ok(mut chains), Ok(mut difat), Ok(mut held)) = (
+            self.chains.try_borrow_mut(),
+            self.difat.try_borrow_mut(),
+            self.chains_held.try_borrow_mut(),
+        ) else {
+            return;
+        };
         *chains = Chains::default();
         *difat = Chain::default();
-        *remembered = self.memory.growing_room();
+        *held = self.memory.growing_room();
     }
 
     pub fn take_reading_refused(&self) -> bool {
@@ -226,6 +286,14 @@ impl<'o> Sectors<'o> {
 
     pub fn note_reading_refused(&self) {
         self.reading_refused.set(true);
+    }
+
+    pub fn note_a_stream_not_read_whole(&self) {
+        self.a_stream_not_read_whole.set(true);
+    }
+
+    pub const fn a_stream_was_not_read_whole(&self) -> bool {
+        self.a_stream_not_read_whole.get()
     }
 
     pub const fn memory(&self) -> &BoundedMemory {
@@ -257,6 +325,18 @@ impl<'o> Sectors<'o> {
             offset,
             present: length.min(document_length.saturating_sub(offset)),
             length,
+        })
+    }
+
+    pub fn piece(&self, sector: Sector, piece: i32) -> Option<Span> {
+        let within = u64::try_from(piece).ok()?.checked_mul(PIECE_BYTES)?;
+        let first = self.span(sector, PIECE_BYTES)?;
+        let offset = first.offset.checked_add(within)?;
+        let document_length = self.geometry.document_length;
+        (offset < document_length).then(|| Span {
+            offset,
+            present: PIECE_BYTES.min(document_length.saturating_sub(offset)),
+            length: PIECE_BYTES,
         })
     }
 
@@ -295,7 +375,9 @@ impl<'o> Sectors<'o> {
     pub fn read(&self, span: Span) -> Result<Vec<u8>, InputError> {
         let mut bytes = vec![0u8; usize::try_from(span.length).unwrap_or(0)];
         let present = usize::try_from(span.present).unwrap_or(0);
-        if let Some(into) = bytes.get_mut(..present) {
+        if present > 0
+            && let Some(into) = bytes.get_mut(..present)
+        {
             self.document.read_at(span.offset, into)?;
         }
         Ok(bytes)
@@ -305,29 +387,37 @@ impl<'o> Sectors<'o> {
         if sector.is_end() {
             return Ok(sector);
         }
-        let table_index = sector.0.checked_div(ENTRIES_PER_TABLE_SECTOR).unwrap_or(0);
-        let slot = sector.0.checked_rem(ENTRIES_PER_TABLE_SECTOR).unwrap_or(0);
+        let entries = self.geometry.sectors_hold.table_entries;
+        let table_index = sector.0.checked_div(entries).unwrap_or(0);
+        let slot = sector.0.checked_rem(entries).unwrap_or(0);
         if i64::from(table_index) > i64::from(self.geometry.fat_sector_count) {
             return Ok(PAST_THE_FAT);
         }
-        let Some(table) = self.fat_table(table_index)? else {
+        let Some(table) = self.fat_table(table_index, piece_holding(slot))? else {
             return Ok(UNREADABLE);
         };
-        Ok(Sector::from_field(entry_at(&table, slot)))
+        Ok(Sector::from_field(entry_at(
+            &table,
+            slot_in_its_piece(slot),
+        )))
     }
 
     pub fn next_mini_sector(&self, mini: MiniSector) -> Result<MiniSector, InputError> {
         let Ok(number) = u64::try_from(mini.0) else {
             return Ok(mini);
         };
-        let per_table = u64::try_from(ENTRIES_PER_TABLE_SECTOR).unwrap_or(1);
+        let entries = self.geometry.sectors_hold.table_entries;
+        let per_table = u64::try_from(entries).unwrap_or(1);
         let steps = number.checked_div(per_table).unwrap_or(0);
-        let slot = mini.0.checked_rem(ENTRIES_PER_TABLE_SECTOR).unwrap_or(0);
+        let slot = mini.0.checked_rem(entries).unwrap_or(0);
         let sector = self.chain_from(ChainOf::MiniFat, steps)?;
-        let Some(table) = self.table(sector)? else {
+        let Some(table) = self.table(sector, piece_holding(slot))? else {
             return Ok(MiniSector(UNREADABLE.0));
         };
-        Ok(MiniSector::from_field(entry_at(&table, slot)))
+        Ok(MiniSector::from_field(entry_at(
+            &table,
+            slot_in_its_piece(slot),
+        )))
     }
 
     pub fn chain_from(&self, of: ChainOf, steps: u64) -> Result<Sector, InputError> {
@@ -423,7 +513,7 @@ impl<'o> Sectors<'o> {
         let bytes = u64::try_from(more)
             .unwrap_or(u64::MAX)
             .saturating_mul(bytes_each);
-        if !self.remember(bytes) {
+        if !self.chains_held.borrow_mut().grown_by(bytes) {
             return false;
         }
         remembered.reserve_exact(more);
@@ -434,11 +524,11 @@ impl<'o> Sectors<'o> {
         self.remembered.borrow_mut().grown_by(bytes)
     }
 
-    pub fn table(&self, sector: Sector) -> Result<Option<Rc<[u8]>>, InputError> {
-        if let Some(cached) = self.tables.borrow().get(&sector) {
+    fn table(&self, sector: Sector, piece: i32) -> Result<Option<Rc<[u8]>>, InputError> {
+        if let Some(cached) = self.tables.borrow().get(&(sector, piece)) {
             return Ok(cached.clone());
         }
-        let read = match self.span(sector, TABLE_SECTOR_BYTES) {
+        let read = match self.piece(sector, piece) {
             Some(span) => Some(Rc::from(self.read(span)?)),
             None => None,
         };
@@ -448,23 +538,28 @@ impl<'o> Sectors<'o> {
             MAP_ENTRY_BYTES
         };
         if self.remember(bytes) {
-            self.tables.borrow_mut().insert(sector, read.clone());
+            self.tables
+                .borrow_mut()
+                .insert((sector, piece), read.clone());
         }
         Ok(read)
     }
 
-    fn fat_table(&self, table_index: i32) -> Result<Option<Rc<[u8]>>, InputError> {
-        if let Some(cached) = self.fat.borrow().get(&table_index) {
+    fn fat_table(&self, table_index: i32, piece: i32) -> Result<Option<Rc<[u8]>>, InputError> {
+        if let Some(cached) = self.fat.borrow().get(&(table_index, piece)) {
             return Ok(cached.clone());
         }
         let holding = self.fat_sector_holding(table_index)?;
         let table = match holding {
-            Some(sector) => self.table(sector)?,
+            Some(sector) => self.table(sector, piece)?,
             None => None,
         };
-        let charged = holding.is_none_or(|sector| self.tables.borrow().contains_key(&sector));
+        let charged =
+            holding.is_none_or(|sector| self.tables.borrow().contains_key(&(sector, piece)));
         if charged && self.remember(MAP_ENTRY_BYTES) {
-            self.fat.borrow_mut().insert(table_index, table.clone());
+            self.fat
+                .borrow_mut()
+                .insert((table_index, piece), table.clone());
         }
         Ok(table)
     }
@@ -477,13 +572,17 @@ impl<'o> Sectors<'o> {
         }
         let header_count = i32::try_from(HEADER_FAT_SECTORS).unwrap_or(i32::MAX);
         let beyond = table_index.saturating_sub(header_count);
-        let difat_steps = beyond.checked_div(ENTRIES_PER_DIFAT_SECTOR).unwrap_or(0);
-        let slot = beyond.checked_rem(ENTRIES_PER_DIFAT_SECTOR).unwrap_or(0);
+        let entries = self.fat_sectors_in_a_difat_sector();
+        let difat_steps = beyond.checked_div(entries).unwrap_or(0);
+        let slot = beyond.checked_rem(entries).unwrap_or(0);
         let difat = self.difat_sector(usize::try_from(difat_steps).unwrap_or(0))?;
-        let Some(table) = self.table(difat)? else {
+        let Some(table) = self.table(difat, piece_holding(slot))? else {
             return Ok(None);
         };
-        Ok(Some(Sector::from_field(entry_at(&table, slot))))
+        Ok(Some(Sector::from_field(entry_at(
+            &table,
+            slot_in_its_piece(slot),
+        ))))
     }
 }
 
@@ -496,10 +595,25 @@ impl Sectors<'_> {
     }
 
     fn next_difat_sector(&self, sector: Sector) -> Result<Sector, InputError> {
-        Ok(self.table(sector)?.map_or(UNREADABLE, |table| {
-            Sector::from_field(entry_at(&table, NEXT_DIFAT_SECTOR_SLOT))
-        }))
+        let slot = self.fat_sectors_in_a_difat_sector();
+        Ok(self
+            .table(sector, piece_holding(slot))?
+            .map_or(UNREADABLE, |table| {
+                Sector::from_field(entry_at(&table, slot_in_its_piece(slot)))
+            }))
     }
+
+    fn fat_sectors_in_a_difat_sector(&self) -> i32 {
+        self.geometry.sectors_hold.table_entries.saturating_sub(1)
+    }
+}
+
+fn piece_holding(slot: i32) -> i32 {
+    slot.checked_div(ENTRIES_PER_PIECE).unwrap_or(0)
+}
+
+fn slot_in_its_piece(slot: i32) -> i32 {
+    slot.checked_rem(ENTRIES_PER_PIECE).unwrap_or(0)
 }
 
 fn entry_at(table: &[u8], slot: i32) -> u32 {

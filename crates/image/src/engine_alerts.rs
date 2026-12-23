@@ -12,6 +12,12 @@ pub enum EngineAlert {
     ScanTimeLimitExceeded,
     OverlappingParts,
     ObfuscatedNames,
+    BlockedAddress,
+    SuspectedPhishingAddress,
+    SuspectedMalwareAddress,
+    LinkShownAsAMonitoredDomain,
+    LinkShownAsSecure,
+    LinkHoldingANullByte,
 }
 
 impl EngineAlert {
@@ -24,6 +30,12 @@ impl EngineAlert {
             Self::ScanTimeLimitExceeded => 5,
             Self::OverlappingParts => 6,
             Self::ObfuscatedNames => 7,
+            Self::BlockedAddress => 8,
+            Self::SuspectedPhishingAddress => 9,
+            Self::SuspectedMalwareAddress => 10,
+            Self::LinkShownAsAMonitoredDomain => 11,
+            Self::LinkShownAsSecure => 12,
+            Self::LinkHoldingANullByte => 13,
         }
     }
 }

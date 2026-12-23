@@ -1255,6 +1255,8 @@ impl ObjectBytes for CountingReads<'_> {
     }
 }
 
+const UNPACKING_AND_INSTALLERS: usize = 2;
+
 #[test]
 fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Outcome {
     let object = Pe::new().bytes()?;
@@ -1269,7 +1271,7 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
         })
         .collect();
     assert_eq!(without_sections.len() + 1, BUILT_IN_MODULES.len());
-    let without_sections_or_unpacking: Vec<&dyn FormatModule> = without_sections
+    let without_reading_its_headers: Vec<&dyn FormatModule> = without_sections
         .iter()
         .copied()
         .filter(|module| {
@@ -1279,7 +1281,7 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
         })
         .collect();
     assert_eq!(
-        without_sections_or_unpacking.len() + 1,
+        without_reading_its_headers.len() + UNPACKING_AND_INSTALLERS,
         without_sections.len()
     );
     let bytes_read = |compiled: &[u8],
@@ -1320,7 +1322,7 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
                 off,
                 bytes_read(
                     &switched_off,
-                    FormatModules::new(&without_sections_or_unpacking),
+                    FormatModules::new(&without_reading_its_headers),
                     not_scanned
                 )?,
                 "with every unpacker off and no records wanted, nothing is read to unpack"
