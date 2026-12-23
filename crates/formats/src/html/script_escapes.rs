@@ -3,9 +3,13 @@ const UNREADABLE_BYTE: u8 = 0xff;
 const UNREADABLE_UNIT: u16 = 0xffff;
 const BYTES_OF_A_PERCENT_ESCAPE: usize = 6;
 
-pub fn decode_string_part(part: &[u8], into: &mut Vec<u8>) {
+pub const BYTES_OF_A_UNICODE_ESCAPE: usize = 6;
+
+pub fn decode_string_part(part: &[u8], up_to: usize, into: &mut Vec<u8>) -> usize {
     let mut at = 0usize;
-    while let Some(&byte) = part.get(at) {
+    while at < up_to
+        && let Some(&byte) = part.get(at)
+    {
         at = at.saturating_add(1);
         if byte != b'\\' {
             into.push(byte);
@@ -39,6 +43,7 @@ pub fn decode_string_part(part: &[u8], into: &mut Vec<u8>) {
             }
         }
     }
+    at
 }
 
 const fn control_escape(escaped: u8) -> u8 {
@@ -194,7 +199,7 @@ mod tests {
 
     fn decoded(part: &[u8]) -> Vec<u8> {
         let mut into = Vec::new();
-        decode_string_part(part, &mut into);
+        decode_string_part(part, part.len(), &mut into);
         into
     }
 

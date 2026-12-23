@@ -117,11 +117,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Text a web page's scripts unpack to past the scan time limit
 
-- **What**: What the scripts of a web page unpack to, from where unpacking them has used what `limits.scan-time` leaves for it. Only pages whose unpacking does not fit the limit lose anything:
+- **What**: What the scripts of a web page unpack to, from where unpacking them has used what `limits.scan-time` leaves for it. Only pages whose unpacking, with their `data:` files, does not fit the limit lose anything:
   - Text unpacked after that point is not matched.
   - The script unpacking stopped in, and each script after it, is written as it stands, so what follows lies at other offsets than it would unpacked. A signature tied to an offset in the page's scripts, or to their hash, can miss there.
-  - What is kept back to match the scripts is an estimate, taken from how fast the page itself was matched. Scripts that take far longer to match can use it up, and what is left of them is then not matched. A very large page can also use up the limit while it is read a second time to unpack its scripts.
-- **What Debar does instead**: The page without comments, the page without tags and the files in the page's `data:` URIs are matched first, whatever its scripts do, and then its scripts, unpacked as far as the limit allows. On such a page the `data:` files come before the scripts instead of after them, so a scan that stops at its first detection may report another of the page's detections. The file is reported not wholly scanned, naming `scan-time` (`specs/web-pages.lazyspec.md`, "Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else").
+  - Where the page's `data:` files take all of the limit but what its scripts need, the files not yet scanned are left out, and so is what the scripts would have unpacked to after that.
+  - What is kept back to match the scripts is an estimate, taken from how fast the page itself was matched. It can be up to about nine times too low. Scripts that take far longer to match can use it up, and what is left of them is then not matched. A very large page can also use up the limit while it is read a second time to unpack its scripts.
+- **What Debar does instead**: The page without comments, the page without tags and the files in the page's `data:` URIs are matched first, whatever its scripts do, and then its scripts, unpacked as far as the limit allows. Whenever a page's scripts need more unpacking than its first pass gives them, a page that fits the limit included, the `data:` files come before the scripts instead of after them, so a scan that stops at its first detection may report another of the page's detections. The file is reported not wholly scanned, naming `scan-time` (`specs/web-pages.lazyspec.md`, "Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else").
 - **Why**: A short script can unpack to work without end. Raising `limits.scan-time` unpacks more.
 - **Status**: Not scanned past the setting; a setting decides it.
 
