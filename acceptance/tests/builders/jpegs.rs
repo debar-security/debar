@@ -984,7 +984,7 @@ pub fn segments_of_every_kind() -> Vec<(&'static str, Vec<u8>)> {
         table
     };
     let short_codes = table(0x10, &[1; 9], 0x11);
-    let segments: [(&'static str, u8, Vec<u8>); 23] = [
+    let segments: [(&'static str, u8, Vec<u8>); 24] = [
         (
             "a huffman table of nine short codes",
             DHT,
@@ -998,6 +998,11 @@ pub fn segments_of_every_kind() -> Vec<(&'static str, Vec<u8>)> {
         ("a huffman table of one code", DHT, table(0x10, &[1], 0)),
         ("a huffman table of one direct code", DHT, table(0, &[1], 0)),
         ("a huffman table of no code", DHT, table(0x10, &[], 0)),
+        (
+            "a huffman table of 256 symbols",
+            DHT,
+            table(0x10, &[0, 0, 0, 0, 0, 0, 0, 200, 56], 0x11),
+        ),
         ("ordinary huffman tables", DHT, huffman_tables()),
         ("no huffman table", DHT, Vec::new()),
         ("a quantisation table", DQT, quantisation_table()),

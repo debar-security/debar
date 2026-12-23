@@ -752,6 +752,21 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_as_many_symbols_as_there_are_is_counted_and_one_of_more_is_not() {
+        let table_of = |at_eight_bits: u8, at_nine_bits: u8| {
+            let mut table = vec![0x10_u8];
+            table.extend([0; 7]);
+            table.extend([at_eight_bits, at_nine_bits]);
+            table.extend([0; 7]);
+            let symbols = usize::from(at_eight_bits).saturating_add(usize::from(at_nine_bits));
+            table.extend(vec![0x11; symbols]);
+            table
+        };
+        assert_eq!(tables_marked(&segment(&table_of(200, 56))), 1);
+        assert_eq!(tables_marked(&segment(&table_of(200, 57))), 0);
+    }
+
+    #[test]
     fn tables_marked_inside_the_symbols_of_another_are_counted_too() {
         let hidden = segment(&table(0, &[]).repeat(4));
         let around = segment(&table(0x10, &hidden));
