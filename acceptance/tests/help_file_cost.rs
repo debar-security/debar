@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use acceptance::help_file::HelpFile;
+use acceptance::help_file::{HelpFile, RESET_TABLE};
 use acceptance::lzx_compression::{
     FRAME_BYTES, LzxBlock, LzxBlocks, LzxCodes, LzxSettings, LzxToken, lzx_of_blocks,
 };
@@ -123,6 +123,11 @@ fn sections() -> Vec<(&'static str, usize, Vec<u8>)> {
             encoded(&[coded(literals(&text), FRAME_BYTES)]),
         ),
         (
+            "two letters under the shortest codes",
+            12,
+            encoded(&[coded(literals(&b"ab".repeat(FRAME_BYTES / 2)), FRAME_BYTES)]),
+        ),
+        (
             "bytes of no pattern under the longest codes",
             12,
             encoded(&[LzxBlock::Coded {
@@ -134,7 +139,7 @@ fn sections() -> Vec<(&'static str, usize, Vec<u8>)> {
         ),
         (
             "the longest matches",
-            200,
+            60,
             encoded(&[matches_as_long_as_they_can_be()]),
         ),
         (
@@ -155,7 +160,7 @@ fn sections() -> Vec<(&'static str, usize, Vec<u8>)> {
         ("a frame that fails at its end", 12, fails_at_its_end),
         (
             "bytes stored as they are",
-            200,
+            60,
             encoded(&[LzxBlock::Copied(without_a_pattern)]),
         ),
         (
@@ -278,11 +283,29 @@ fn with_the_directory(directory: &Directory) -> Vec<u8> {
 fn directories() -> Vec<(String, Vec<u8>)> {
     const NO_INDEX: u32 = u32::MAX;
     let mut shapes = Vec::new();
-    for (bytes, steps) in [(64, 100_000), (8192, 20_000)] {
-        let itself = chunk(b"PMGI", &[], &[1, b':', 1], 1, bytes);
+    let near = &RESET_TABLE.as_bytes()[..RESET_TABLE.len() - 1];
+    for (bytes, steps, indexed) in [
+        (64, 20_000, b":".as_slice()),
+        (8192, 20_000, b":"),
+        (1024, 2_000, near),
+        (8192, 400, near),
+        (1300, 2_000, b""),
+    ] {
+        let mut entry = entry_of(indexed);
+        entry.truncate(entry.len() - 3);
+        entry.push(1);
+        let count = if indexed == b":" {
+            1
+        } else {
+            (bytes - 14) / entry.len()
+        };
+        let itself = chunk(b"PMGI", &[], &entry.repeat(count), count, bytes);
         let one_page = chunk(b"PMGL", &[0, 0, NO_INDEX], &entry_of(b"/a"), 1, bytes);
         shapes.push((
-            format!("an index chunk of {bytes} bytes that leads to itself"),
+            format!(
+                "an index chunk of {bytes} bytes that leads to itself, of {count} names of {} bytes",
+                indexed.len()
+            ),
             with_the_directory(&Directory {
                 index_root: 1,
                 last_listing_chunk: 0,
@@ -290,6 +313,9 @@ fn directories() -> Vec<(String, Vec<u8>)> {
                 chunks: vec![one_page, itself],
             }),
         ));
+        if indexed != b":" {
+            continue;
+        }
         let to_each_other = [1, 0].map(|next| listing(&entry_of(b"/a"), next, bytes));
         shapes.push((
             format!("two listing chunks of {bytes} bytes that lead to each other"),
@@ -325,6 +351,103 @@ fn directories() -> Vec<(String, Vec<u8>)> {
     shapes
 }
 
+fn entry_at(name: &str, place: [usize; 3]) -> Vec<u8> {
+    let mut entry = entry_of(name.as_bytes());
+    entry.truncate(entry.len() - 3);
+    for number in place {
+        let mut sevens = vec![u8::try_from(number % 128).unwrap()];
+        let mut left = number / 128;
+        while left > 0 {
+            sevens.push(0x80 | u8::try_from(left % 128).unwrap());
+            left /= 128;
+        }
+        sevens.reverse();
+        entry.extend(sevens);
+    }
+    entry
+}
+
+fn stretches_of_one_byte() -> Vec<Shape> {
+    let count = 3_000;
+    let in_order: Vec<usize> = (0..count).collect();
+    let backwards = in_order.iter().rev().copied().collect();
+    let shuffled = in_order.iter().map(|at| at * 1_009 % count).collect();
+    [
+        ("in order", in_order),
+        ("backwards", backwards),
+        ("out of order", shuffled),
+    ]
+    .map(|(what, order)| {
+        let entries: Vec<Vec<u8>> = order
+            .into_iter()
+            .enumerate()
+            .map(|(number, at)| entry_at(&format!("::{number:05}"), [0, 200 + at * 4, 1]))
+            .collect();
+        let in_each = (8192 - 22) / 12;
+        let chunks: Vec<Vec<u8>> = (1..)
+            .zip(entries.chunks(in_each))
+            .map(|(next, listed)| {
+                chunk(b"PMGL", &[0, 0, next], &listed.concat(), listed.len(), 8192)
+            })
+            .collect();
+        let listed = u32::try_from(chunks.len()).unwrap();
+        let mut file = with_the_directory(&Directory {
+            index_root: u32::MAX,
+            last_listing_chunk: listed - 1,
+            declared_chunks: listed,
+            chunks,
+        });
+        file.extend(bytes_without_a_pattern(4 * count));
+        Shape {
+            what: format!("entries of one stored byte, {what}"),
+            file,
+        }
+    })
+    .into()
+}
+
+fn frames_cut_by_the_end_of_the_file(intervals: usize) -> Shape {
+    let whole = lzx_of_blocks(
+        WINDOW_BITS,
+        &[LzxBlock::Copied(bytes_without_a_pattern(FRAME_BYTES))],
+    )
+    .unwrap();
+    let mut help = help_file_decoding_the_same(&[], intervals);
+    help.encoded = Some(whole[..64].to_vec());
+    let help = (0..intervals).fold(help, |help, interval| {
+        help.with_entry(
+            &format!("/{interval:05}"),
+            1,
+            interval * FRAME_BYTES + 7,
+            60,
+        )
+    });
+    Shape {
+        what: "intervals whose block the end of the file cuts".to_owned(),
+        file: help.written().unwrap().bytes,
+    }
+}
+
+fn a_byte_repeated_passed_over_many_times() -> Shape {
+    let intervals = 40;
+    let mut tokens = literals(b"aa");
+    let mut left = FRAME_BYTES - 2;
+    while left > 0 {
+        let length = left.min(LONGEST_MATCH - 1);
+        tokens.push(LzxToken::Match { length, offset: 1 });
+        left -= length;
+    }
+    let encoded = lzx_of_blocks(WINDOW_BITS, &[coded(tokens, FRAME_BYTES)]).unwrap();
+    let help = help_file_decoding_the_same(&encoded, intervals);
+    let help = (0..100).fold(help, |help, entry| {
+        help.with_entry(&format!("::{entry:03}"), 1, 0, intervals * FRAME_BYTES)
+    });
+    Shape {
+        what: "one byte repeated, passed over many times".to_owned(),
+        file: help.written().unwrap().bytes,
+    }
+}
+
 fn shapes() -> Vec<Shape> {
     let mut shapes = Vec::new();
     for (what, intervals, encoded) in sections() {
@@ -342,6 +465,9 @@ fn shapes() -> Vec<Shape> {
         }
     }
     shapes.extend(sections_read_again_and_again());
+    shapes.extend(stretches_of_one_byte());
+    shapes.push(frames_cut_by_the_end_of_the_file(2_000));
+    shapes.push(a_byte_repeated_passed_over_many_times());
     shapes.extend(
         directories()
             .into_iter()

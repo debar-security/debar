@@ -9,6 +9,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 
 const BYTES_LOOKED_AT_ONCE: u64 = 4096;
+const TIMES_A_COMPARED_BYTE_IS_GONE_OVER: u64 = 2;
 
 pub struct HandedOn {
     stretches: ChargedList<ObjectWindow>,
@@ -158,7 +159,10 @@ pub fn is_one_byte_repeated(
     while at < within.end() {
         let length = within.end().saturating_sub(at).min(BYTES_LOOKED_AT_ONCE);
         work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
-        work.charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+        work.charge_bytes_within_the_budget(
+            ByteWork::Searched,
+            length.saturating_mul(TIMES_A_COMPARED_BYTE_IS_GONE_OVER),
+        )?;
         piece.resize(usize::try_from(length).unwrap_or(0), 0);
         bytes.read_again_at(at, &mut piece)?;
         let first = *repeated.get_or_insert(piece.first().copied().unwrap_or(0));
@@ -184,7 +188,10 @@ pub fn are_alike(
     while at < one.length() {
         let length = one.length().saturating_sub(at).min(BYTES_LOOKED_AT_ONCE);
         work.charge_bytes_within_the_budget(ByteWork::Read, length.saturating_mul(2))?;
-        work.charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+        work.charge_bytes_within_the_budget(
+            ByteWork::Searched,
+            length.saturating_mul(TIMES_A_COMPARED_BYTE_IS_GONE_OVER),
+        )?;
         let held = usize::try_from(length).unwrap_or(0);
         left.resize(held, 0);
         right.resize(held, 0);
