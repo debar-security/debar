@@ -24,7 +24,7 @@ const OTHER_RECOGNISED_IDENTIFIERS: [&[u8]; 3] = [b"TEA01", b"BOOT2", b"CDW02"];
 const RECORDS_OF_A_DIRECTORY_ITSELF: u32 = 2;
 const UNITS_FOR_A_RECORD: u64 = 40;
 const UNITS_FOR_A_SECTOR: u64 = 16;
-const UNITS_FOR_A_SECTOR_SEARCHED: u64 = 600;
+const UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 
 pub struct VolumeListing {
     volume: Volume,
@@ -317,17 +317,18 @@ impl VolumeListing {
                 }
                 true
             }
+            NextRecord::AboutToSearch { bytes } => {
+                object
+                    .work()
+                    .charge_within_the_budget(units_to_search(bytes))?;
+                true
+            }
             NextRecord::BrokenPlace => {
                 self.left.something_was_damaged = true;
                 true
             }
             NextRecord::Ended => false,
         };
-        if sector.were_searched_for() {
-            object
-                .work()
-                .charge_within_the_budget(UNITS_FOR_A_SECTOR_SEARCHED)?;
-        }
         directory.sector = more.then_some(sector);
         self.directory = Some(directory);
         Ok(())
@@ -551,4 +552,10 @@ impl VolumeListing {
             Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
         }
     }
+}
+
+fn units_to_search(bytes: usize) -> u64 {
+    u64::try_from(bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(UNITS_FOR_A_BYTE_SEARCHED)
 }

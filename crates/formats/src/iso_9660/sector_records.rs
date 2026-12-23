@@ -29,6 +29,9 @@ pub enum NextRecord<'b> {
         found: FoundWhere,
     },
     BrokenPlace,
+    AboutToSearch {
+        bytes: usize,
+    },
     Ended,
 }
 
@@ -50,13 +53,15 @@ impl RecordsInASector {
         }
     }
 
-    pub fn were_searched_for(&mut self) -> bool {
-        std::mem::take(&mut self.searched)
-    }
-
     pub fn next(&mut self, records_before: u32) -> NextRecord<'_> {
         while self.at < self.end {
             let at = self.at;
+            if self.standing == Standing::Anywhere && !self.searched {
+                self.searched = true;
+                return NextRecord::AboutToSearch {
+                    bytes: self.end.saturating_sub(at),
+                };
+            }
             let rest = self.bytes.get(at..self.end).unwrap_or_default();
             let record =
                 DirectoryRecord::at_the_start_of(rest.get(..LONGEST_RECORD_READ).unwrap_or(rest));
@@ -69,7 +74,6 @@ impl RecordsInASector {
                         continue;
                     }
                     self.standing = Standing::Anywhere;
-                    self.searched = true;
                     continue;
                 }
                 Standing::WhereARecordBegins if length_fits => Step {
@@ -84,7 +88,6 @@ impl RecordsInASector {
                 },
                 Standing::WhereARecordBegins => {
                     self.standing = Standing::Anywhere;
-                    self.searched = true;
                     self.at = at.saturating_add(1);
                     return NextRecord::BrokenPlace;
                 }

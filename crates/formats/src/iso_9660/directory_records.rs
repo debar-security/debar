@@ -10,7 +10,6 @@ const SIZE_AT: usize = 10;
 const FLAGS_AT: usize = 25;
 const FILE_UNIT_AT: usize = 26;
 const GAP_AT: usize = 27;
-const VOLUME_NUMBER_AT: usize = 28;
 const NAME_LENGTH_AT: usize = 32;
 const DIRECTORY: u8 = 2;
 const GOES_ON_IN_THE_NEXT_RECORD: u8 = 0x80;
@@ -127,16 +126,57 @@ impl<'b> DirectoryRecord<'b> {
     }
 
     pub fn fields_agree(&self) -> bool {
-        let volume_number = Fields::of(self.bytes);
-        self.bytes.len() >= NAME_AT.saturating_add(self.name_length())
-            && self.name_length() > 0
-            && self.extent().little_endian != 0
-            && self.extent().agrees()
-            && self.size().agrees()
-            && volume_number.u16_at(VOLUME_NUMBER_AT)
-                == volume_number
-                    .u16_at(VOLUME_NUMBER_AT.saturating_add(2))
-                    .swap_bytes()
+        let Some(
+            [
+                _,
+                _,
+                extent @ ..,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                volume_low,
+                volume_high,
+                volume_high_again,
+                volume_low_again,
+                name_length,
+            ],
+        ) = self.bytes.first_chunk::<NAME_AT>()
+        else {
+            return false;
+        };
+        let [
+            e0,
+            e1,
+            e2,
+            e3,
+            e4,
+            e5,
+            e6,
+            e7,
+            s0,
+            s1,
+            s2,
+            s3,
+            s4,
+            s5,
+            s6,
+            s7,
+        ] = *extent;
+        let block = u32::from_le_bytes([e0, e1, e2, e3]);
+        *name_length != 0
+            && block != 0
+            && block == u32::from_be_bytes([e4, e5, e6, e7])
+            && u32::from_le_bytes([s0, s1, s2, s3]) == u32::from_be_bytes([s4, s5, s6, s7])
+            && volume_low == volume_low_again
+            && volume_high == volume_high_again
+            && self.bytes.len() >= NAME_AT.saturating_add(usize::from(*name_length))
     }
 
     pub fn length_fits(&self) -> bool {
