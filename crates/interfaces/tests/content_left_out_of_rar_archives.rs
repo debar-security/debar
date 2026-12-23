@@ -32,13 +32,13 @@ mod rar_of_each_version;
 mod scans_by_one_module;
 
 use debar_formats::RAR_ARCHIVES;
-use debar_scan::ScanReport;
+use debar_scan::{NotScannedRecords, ScanReport};
 use flate2::Crc;
 use rar_archive::{Archive, Entry, EntryKind, Format, Host, rar_archive, vint};
 use rar_of_each_version::PackedBy;
 use rar5_compression::{Block, Token, compressed, compressed_blocks};
 use rar14_archive::{Archive14, Entry14};
-use scans_by_one_module::scanned_by;
+use scans_by_one_module::{scanned_by, scanned_keeping};
 
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
@@ -418,4 +418,70 @@ fn a_comment_whose_text_ends_before_it_does_is_named() {
             }
         }
     }
+}
+
+#[test]
+fn a_file_declared_longer_than_it_is_is_named_and_not_in_a_comparison_report() {
+    for packed_by in PackedBy::ALL {
+        let mut archive = two_files(packed_by);
+        archive.entries[1].declared_size = Some(1_000);
+        let archive = archive.bytes();
+        assert_eq!(named_in(&archive), [DAMAGED], "{packed_by:?}");
+        let report = scanned_keeping(NotScannedRecords::Dropped, &RAR_ARCHIVES, &archive, None);
+        let named_by_the_decoder = packed_by.format() == Format::Rar4 && !packed_by.is_stored();
+        let expected: &[&str] = if named_by_the_decoder {
+            &[DAMAGED]
+        } else {
+            &[]
+        };
+        assert_eq!(named(&report), expected, "{packed_by:?}");
+    }
+}
+
+#[test]
+fn the_few_bytes_an_encoder_leaves_after_a_ppmd_stream_name_nothing() {
+    for (left, expected) in [(16, &[][..]), (17, &[BYTES_IN_USE][..])] {
+        let mut archive = two_files(PackedBy::Rar29Ppmd);
+        let packed = archive.entries[1].packed.as_mut().unwrap();
+        packed.extend(text(2, left));
+        assert_eq!(named_in(&archive.bytes()), expected, "{left}");
+    }
+}
+
+fn rar5_block_holding(kind: u64, fields: &[u8], data: &[u8]) -> Vec<u8> {
+    const HAS_DATA: u64 = 2;
+    let mut header = vint(kind);
+    header.extend(vint(HAS_DATA));
+    header.extend(vint(u64::try_from(data.len()).unwrap()));
+    header.extend(fields);
+    let mut sized = vint(u64::try_from(header.len()).unwrap());
+    sized.extend(header);
+    [crc32(&sized).as_slice(), &sized, data].concat()
+}
+
+#[test]
+fn data_on_the_first_or_last_block_is_named_and_what_follows_the_last_is_not() {
+    const MAIN: u64 = 1;
+    const END: u64 = 5;
+    let data = text(1, 700);
+    let file = Archive::new(Format::Rar5, &[Entry::file("a", &text(0, 900))]);
+    let whole = file.bytes();
+    let file_at = file.entry_offsets()[0];
+    let main_at = 8;
+    let with_data_on_its_main_block = [
+        &whole[..main_at],
+        &rar5_block_holding(MAIN, &vint(0), &data),
+        &whole[file_at..],
+    ]
+    .concat();
+    let with_data_on_its_end_block = [
+        file.without_an_end().bytes(),
+        rar5_block_holding(END, &vint(0), &data),
+    ]
+    .concat();
+    for archive in [with_data_on_its_main_block, with_data_on_its_end_block] {
+        assert_eq!(named_in(&archive), [BYTES_IN_USE]);
+    }
+    let followed = [whole.as_slice(), &whole[file_at..]].concat();
+    assert_eq!(named_in(&followed), Vec::<String>::new());
 }
