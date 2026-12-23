@@ -4,7 +4,7 @@ use crate::byte_store::Production;
 use crate::deflate_decoder::DeflateDecoder;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::xml_documents::inflating::{Inflating, InflatingEnd};
+use crate::unpacking::{Unpacking, UnpackingEnd};
 
 const SIGNATURE: &[u8; 10] = b"ActiveMime";
 const USUAL_STARTS: [u64; 2] = [0x32, 0x22a];
@@ -25,11 +25,11 @@ pub fn unpack_into(
     object: &Object<'_>,
     most_written: Option<u64>,
     production: &mut dyn Production,
-) -> Result<Option<InflatingEnd>, ModuleError> {
+) -> Result<Option<UnpackingEnd>, ModuleError> {
     let Some(start) = start_of_the_stream(object)? else {
         return Ok(None);
     };
-    let mut inflating = Inflating::new(
+    let mut inflating = Unpacking::new(
         DeflateDecoder::zlib(object.work()),
         most_written,
         production,

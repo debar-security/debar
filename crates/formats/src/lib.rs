@@ -5,6 +5,7 @@ mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -69,12 +70,14 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod tar;
+mod unpacking;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
+mod xar_archive;
 mod xml;
 mod xml_documents;
 mod xz;
@@ -160,6 +163,7 @@ pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecut
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xar_archive::{XAR_ARCHIVES, XarArchives};
 pub use xml_documents::{
     EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
 };
@@ -176,6 +180,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &XAR_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

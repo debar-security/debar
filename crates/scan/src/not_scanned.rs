@@ -282,6 +282,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }
         Fact::Unsupported(Unsupported::HangulXmlDocument) => Some(not_built("hwp-xml-document")),
         Fact::Unsupported(Unsupported::XmlDataPackage) => Some(not_built("xdp-package")),
+        Fact::Unsupported(Unsupported::XarArchive) => Some(not_built("xar-archive")),
         Fact::Unsupported(Unsupported::CompressedFlashFile) => {
             Some(not_built("compressed-flash-file"))
         }

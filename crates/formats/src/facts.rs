@@ -60,6 +60,7 @@ pub enum Unsupported {
     ExcelXmlDocument,
     HangulXmlDocument,
     XmlDataPackage,
+    XarArchive,
     UpxPackedImage,
     UpackPackedImage,
     FsgPackedImage,
