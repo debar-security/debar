@@ -6,7 +6,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::byte_store::released_unfinished;
-use crate::context::{ItsMember, ModuleContext};
+use crate::context::{ItsMember, ModuleContext, UnprovedExtraContent};
 use crate::limits::{Extent, Limit};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -17,9 +17,13 @@ pub fn decoded_before_the_damage(
     compressed: &Object<'_>,
     context: &mut ModuleContext,
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
-    if !context.content_the_reference_passes_over_is_scanned()
-        || context.its_member() == ItsMember::ScannedInAPart
-    {
+    let wanted = match proof_of_what_was_held_in(method) {
+        ProofOfItsKind::ByTheComparison => context.content_the_reference_passes_over_is_scanned(),
+        ProofOfItsKind::NoneYet => {
+            context.unproved_extra_content() == UnprovedExtraContent::Scanned
+        }
+    };
+    if !wanted || context.its_member() == ItsMember::ScannedInAPart {
         return Ok(None);
     }
     let Some(work) = context.work_beyond_the_reference() else {
@@ -40,6 +44,18 @@ pub fn decoded_before_the_damage(
         context.reached_beyond_the_reference(Limit::LargestFile);
     }
     Ok(Some(decoded))
+}
+
+enum ProofOfItsKind {
+    ByTheComparison,
+    NoneYet,
+}
+
+const fn proof_of_what_was_held_in(method: Method) -> ProofOfItsKind {
+    match method {
+        Method::Deflate => ProofOfItsKind::ByTheComparison,
+        Method::Deflate64 | Method::Bzip2 | Method::Implode { .. } => ProofOfItsKind::NoneYet,
+    }
 }
 
 fn decoded_within_the_extra_limits(

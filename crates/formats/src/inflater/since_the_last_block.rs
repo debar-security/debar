@@ -1,4 +1,4 @@
-const MOST_BYTES_KEPT: usize = 4;
+const BYTES_OF_A_FLUSHED_BLOCK_AND_A_LINE_END: usize = 4;
 const LINE_ENDS: [&[u8]; 4] = [b"", b"\r\n", b"\n", b"\r"];
 const BITS_OPENING_A_FIXED_BLOCK: u32 = 3;
 const BITS_OF_AN_EMPTY_FIXED_BLOCK: u32 = 10;
@@ -8,7 +8,7 @@ const EMPTY_FIXED_BLOCK: u32 = 0b010;
 pub struct SinceTheLastBlock {
     bits_left_over: u32,
     bits_left_over_count: u32,
-    bytes: [u8; MOST_BYTES_KEPT],
+    bytes: [u8; BYTES_OF_A_FLUSHED_BLOCK_AND_A_LINE_END],
     taken: usize,
 }
 
@@ -17,7 +17,7 @@ impl SinceTheLastBlock {
         Self {
             bits_left_over: u32::from(bits_left_over),
             bits_left_over_count: u32::from(count),
-            bytes: [0; MOST_BYTES_KEPT],
+            bytes: [0; BYTES_OF_A_FLUSHED_BLOCK_AND_A_LINE_END],
             taken: 0,
         }
     }

@@ -22,8 +22,9 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 ## What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode
 
-- In a file nothing else is detected in, or when every match is asked for, `debar scan` scans what a member compressed with deflate, deflate64, bzip2 or implode decodes to before the point where its data is corrupt, as extra content (`specs/extra-content.lazyspec.md`): the extra-content limits bound it, and what they leave out is named.
+- In a file nothing else is detected in, or when every match is asked for, `debar scan` scans what a deflated member decodes to before the point where its data is corrupt, as extra content (`specs/extra-content.lazyspec.md`): the extra-content limits bound it, and what they leave out is named.
 - Deflate data is corrupt where zlib refuses it, such as at a copy from before the start of the member or at a block with no code to end it. Data that only ends early is scanned as any member's.
+- What a member compressed with deflate64, bzip2 or implode decodes to before its damage is extra content no comparison has proved (`specs/extra-content.lazyspec.md`), so only `debar comparison-report --unproved-extra-content` scans it.
 - The member's damage is named whether or not what came before it is scanned.
 - Nothing is scanned of such a member flagged as encrypted, or of one stored in fewer bytes than its size.
 - A member found in an OLE2 document's raw bytes with its data split, because the sectors of the stream holding it lie out of order, is not decoded again when that stream's own scan scanned it.

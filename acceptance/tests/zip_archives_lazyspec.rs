@@ -365,10 +365,11 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
             "{case}: the archive's own bytes hold the marker"
         );
 
+        let proved = member.code == DEFLATED;
         let scanned = native(&archive, &[]);
         assert_eq!(
             native_detections(&scanned),
-            MARKED,
+            if proved { &MARKED[..] } else { &[] },
             "{REQUIREMENT}: {case}: {scanned}"
         );
 
@@ -377,12 +378,15 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
             left_out["verdict"], "incomplete",
             "{REQUIREMENT}: {case}: {left_out}"
         );
-        for limit in ["damaged-structure", "extra-files"] {
-            assert!(
-                named_limits(&left_out).contains(&limit),
-                "{REQUIREMENT}: {case}: {left_out}"
-            );
-        }
+        assert_eq!(
+            named_limits(&left_out),
+            if proved {
+                &["damaged-structure", "extra-files"][..]
+            } else {
+                &["damaged-structure"]
+            },
+            "{REQUIREMENT}: {case}: {left_out}"
+        );
 
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(
@@ -412,6 +416,12 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
         );
     }
 
+    a_member_cut_inside_a_block_header_is_scanned_as_any_cut_short(REQUIREMENT);
+}
+
+fn a_member_cut_inside_a_block_header_is_scanned_as_any_cut_short(requirement: &str) {
+    let (directory, compiled) = databases("zip-cut-inside-a-block-header", "");
+    let text = text_holding(MEMBER_BODY, "a member cut after its marker");
     let cut_inside_a_block_header = &members_damaged_after(&text)[1].data;
     let cut_inside_a_block_header =
         &cut_inside_a_block_header[..cut_inside_a_block_header.len() - 40];
@@ -426,7 +436,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
     assert_eq!(
         hashes(&children_of(&reported, &reported[0]["id"])),
         [sha256(&text)],
-        "{REQUIREMENT}: data that only ends early"
+        "{requirement}: data that only ends early"
     );
 }
 

@@ -94,11 +94,12 @@ Each case is one `##` section with the same fields, in this order:
 
 ## What a damaged ZIP member decodes to before its damage is scanned
 
-- **Debar reports**: in native mode, the detections in what a ZIP member compressed with Deflate, Deflate64, bzip2 or Implode decodes to before the point where its data is corrupt. The member's damage is named as `damaged-structure` as well, and an `extra-not-scanned` finding names the limit when the extra-content limits leave the bytes out. Compatibility mode and the comparison report scan none of it. A member flagged as encrypted is left out, since what it decodes to is not its content.
+- **Debar reports**: in native mode, the detections in what a deflated ZIP member decodes to before the point where its data is corrupt. The member's damage is named as `damaged-structure` as well, and an `extra-not-scanned` finding names the limit when the extra-content limits leave the bytes out. Compatibility mode and the comparison report scan none of it. A member flagged as encrypted is left out, since what it decodes to is not its content, and so is one compressed with Deflate64, bzip2 or Implode, which no comparison proves yet (`docs/not-scanned.md`).
 - **The reference scanner reports**: nothing for such a member: it decodes the same bytes and drops them when it meets the damage. It scans what came before the end of a member that is only cut short, as Debar does.
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the bytes are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/zip-archives.lazyspec.md`, "What A ZIP Member Decodes To Before Its Damage Is Scanned In Native Mode".
-- **Never a false positive because**: the bytes are the ones the reference scanner scans for the same member when its data ends where the damage starts. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+- **Never a false positive because**: the bytes are the ones the reference scanner scans for the same member when its data ends where the damage starts.
+- **Admitted by**: the comparison harness's verified cause `zip-content-before-damage` (its pull request 107): zlib, called on the member's own data as the archive's directory places it, decodes it until it refuses it; what a member held is proved only when its SHA-256 equals that, and each detection Debar makes there passes only when the reference scanner makes it on that content under the archive's trust and context.
 
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
