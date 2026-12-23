@@ -39,7 +39,8 @@ running="$shared/check-as-ci/running"
 mkdir -p "$logs"
 mkdir "$running" 2>/dev/null ||
     refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
-trap 'rmdir "$running"' EXIT
+trap 'wait; rmdir "$running"' EXIT
+trap 'exit 130' HUP INT TERM
 
 [ -d "$checkout/.git" ] || git clone --quiet --no-checkout "$repository" "$checkout"
 git -C "$checkout" fetch --quiet --force --tags "$repository" HEAD

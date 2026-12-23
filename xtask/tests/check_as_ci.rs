@@ -331,6 +331,18 @@ fn nothing_an_earlier_run_left_but_its_build_output_reaches_the_next() {
 }
 
 #[test]
+fn an_interrupted_run_does_not_pass_and_leaves_the_next_free_to_start() {
+    let checkout = Checkout::new("interrupted");
+    checkout.stand_in("../stand-ins/python3", "#!/bin/sh\nkill -TERM \"$PPID\"\n");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(!result_line(&output).starts_with("PASSED"));
+    assert!(!checkout.directory.join(".git/check-as-ci/running").exists());
+}
+
+#[test]
 fn it_refuses_to_start_beside_another_run() {
     let checkout = Checkout::new("two-at-once");
     let running = checkout.directory.join(".git/check-as-ci/running");
