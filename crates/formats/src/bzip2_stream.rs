@@ -1,13 +1,18 @@
+mod randomised_blocks;
+
 use std::sync::LazyLock;
 
 use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::bzip2_stream::randomised_blocks::FlippedBits;
 use crate::compressed_bits::HighBitsFirst;
 use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode};
 
+const UNITS_FOR_A_SYMBOLS_BIT: u64 = 1;
+const UNITS_FOR_A_SORTED_BYTE: u64 = 3;
 const STREAM_MAGIC: [u8; 3] = *b"BZh";
 const SMALLEST_LEVEL: u8 = b'1';
 const LARGEST_LEVEL: u8 = b'9';
@@ -26,12 +31,26 @@ const LONGEST_RUN_WEIGHT: u32 = 2 * 1024 * 1024;
 const BYTES_BEFORE_A_COUNT: u32 = 4;
 const CRC_POLYNOMIAL: u32 = 0x04c1_1db7;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RandomisedBlocks {
+    Refused,
+    Decoded,
+}
+
 pub struct Bzip2<'o> {
+    randomised_blocks: RandomisedBlocks,
     bits: HighBitsFirst<'o>,
     largest_block: u32,
     combined_crc: u32,
     state: State,
     work: WorkMeter,
+    symbols_paid: SymbolsPaid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SymbolsPaid {
+    WithTheBytesScanned,
+    AsTheyAreDecoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +90,7 @@ struct Block {
     run_left: u32,
     crc: u32,
     stored_crc: u32,
+    flipped: Option<FlippedBits>,
 }
 
 enum Read<T> {
@@ -81,11 +101,21 @@ enum Read<T> {
 impl<'o> Bzip2<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
+            randomised_blocks: RandomisedBlocks::Refused,
             work: compressed.work(),
             bits: HighBitsFirst::new(compressed),
             largest_block: 0,
             combined_crc: 0,
             state: State::StreamHeader,
+            symbols_paid: SymbolsPaid::WithTheBytesScanned,
+        }
+    }
+
+    pub fn decoding_randomised_blocks(compressed: Object<'o>) -> Self {
+        Self {
+            randomised_blocks: RandomisedBlocks::Decoded,
+            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
+            ..Self::new(compressed)
         }
     }
 
@@ -232,7 +262,7 @@ impl<'o> Bzip2<'o> {
         let Some(randomised) = self.bits.bit()? else {
             return Ok(None);
         };
-        if randomised {
+        if randomised && self.randomised_blocks == RandomisedBlocks::Refused {
             return Ok(Some(Read::Invalid));
         }
         let Some(origin) = self.bits.bits(24)? else {
@@ -271,9 +301,10 @@ impl<'o> Bzip2<'o> {
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
+        let flipped = randomised.then(FlippedBits::from_the_start);
         Ok(Some(
             inverted(vector, origin).map_or(Read::Invalid, |vector| {
-                Read::Value(Block::new(vector, origin, stored_crc))
+                Read::Value(Block::new(vector, origin, stored_crc, flipped))
             }),
         ))
     }
@@ -362,6 +393,17 @@ impl<'o> Bzip2<'o> {
         Ok(Some(Read::Value(lengths)))
     }
 
+    fn charge_symbols(&self, bits: u64, sorted_bytes: u32) -> Result<(), InputError> {
+        match self.symbols_paid {
+            SymbolsPaid::WithTheBytesScanned => Ok(()),
+            SymbolsPaid::AsTheyAreDecoded => self.work.charge_within_the_budget(
+                bits.saturating_mul(UNITS_FOR_A_SYMBOLS_BIT).saturating_add(
+                    u64::from(sorted_bytes).saturating_mul(UNITS_FOR_A_SORTED_BYTE),
+                ),
+            ),
+        }
+    }
+
     fn symbols(
         &mut self,
         used: &[u8],
@@ -375,7 +417,13 @@ impl<'o> Bzip2<'o> {
         let mut decoded = 0u32;
         let mut run = 0u32;
         let mut run_weight = 1u32;
+        let mut paid_up_to = self.bits.bits_taken();
         loop {
+            if decoded.is_multiple_of(SYMBOLS_PER_GROUP) {
+                let begins_at = self.bits.bits_taken();
+                self.charge_symbols(begins_at.saturating_sub(paid_up_to), SYMBOLS_PER_GROUP)?;
+                paid_up_to = begins_at;
+            }
             let group = usize::try_from(decoded / SYMBOLS_PER_GROUP).unwrap_or(usize::MAX);
             let Some(code) = selectors
                 .get(group)
@@ -404,6 +452,7 @@ impl<'o> Bzip2<'o> {
                 if vector.len().saturating_add(run_length) > largest {
                     return Ok(Some(Read::Invalid));
                 }
+                self.charge_symbols(0, run)?;
                 vector.resize(vector.len().saturating_add(run_length), u32::from(byte));
                 run = 0;
                 run_weight = 1;
@@ -459,7 +508,7 @@ fn inverted(mut vector: Vec<u32>, origin: u32) -> Option<Vec<u32>> {
 }
 
 impl Block {
-    fn new(vector: Vec<u32>, origin: u32, stored_crc: u32) -> Self {
+    fn new(vector: Vec<u32>, origin: u32, stored_crc: u32, flipped: Option<FlippedBits>) -> Self {
         let length = u32::try_from(vector.len()).unwrap_or(0);
         let at = vector
             .get(usize::try_from(origin).unwrap_or(0))
@@ -475,6 +524,7 @@ impl Block {
             run_left: 0,
             crc: u32::MAX,
             stored_crc,
+            flipped,
         }
     }
 
@@ -494,7 +544,10 @@ impl Block {
             .unwrap_or(0);
         self.at = entry >> 8;
         self.fetched = self.fetched.saturating_add(1);
-        u8::try_from(entry & 0xff).unwrap_or(0)
+        let byte = u8::try_from(entry & 0xff).unwrap_or(0);
+        self.flipped
+            .as_mut()
+            .map_or(byte, |flipped| byte ^ flipped.next_bit())
     }
 
     fn emit(&mut self, into: &mut [u8]) -> usize {

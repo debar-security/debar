@@ -5,6 +5,7 @@ mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -17,11 +18,13 @@ pub use charged_list::ChargedItems;
 mod compressed_bits;
 mod context;
 mod cpio;
+mod decoded_byte_work;
 mod decoded_child;
 mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod deflate_decoder;
+mod egg;
 mod executable_layout;
 mod facts;
 mod file_system_volume;
@@ -37,6 +40,7 @@ mod in_place_sort;
 mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
+mod kept_output;
 mod kept_window;
 mod limits;
 mod little_endian;
@@ -72,6 +76,7 @@ mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
+mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
@@ -128,6 +133,7 @@ pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
@@ -171,6 +177,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &EGG_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

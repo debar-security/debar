@@ -16,6 +16,9 @@ mod aspack_packed;
 mod bmps;
 #[path = "../tests/builders/cpio_archive.rs"]
 mod cpio_archive;
+#[path = "../tests/builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "../tests/builders/encrypted_pdf.rs"]
 mod encrypted_pdf;
 #[path = "../tests/builders/fsg_packed.rs"]
@@ -192,6 +195,30 @@ fn archives() {
             files(&[("notes.txt", TEXT), ("data.csv", CSV)]),
         )])
         .unwrap(),
+    );
+    use egg_archive::{Block, Entry as EggEntry, egg_archive, solid_egg_archive};
+    out(
+        "egg",
+        "stored_deflated_and_bzip2.egg",
+        &egg_archive(&[
+            EggEntry::stored("notes.txt", TEXT).commented(b"kept as it is"),
+            EggEntry::deflated("data.csv", CSV),
+            EggEntry::of(
+                "more.txt",
+                vec![
+                    Block::packed_as(2, TEXT, acceptance::bzip2_files::bzip2_file(TEXT)),
+                    Block::stored(CSV),
+                ],
+            ),
+        ]),
+    );
+    out(
+        "egg",
+        "solid.egg",
+        &solid_egg_archive(
+            &[("notes.txt", TEXT), ("data.csv", CSV)],
+            &[Block::deflated(&[TEXT, CSV].concat())],
+        ),
     );
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
     for (variant, name) in [

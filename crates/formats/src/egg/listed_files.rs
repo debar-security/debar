@@ -1,0 +1,198 @@
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::egg::as_the_format_states_it::{self as stated, Holder, Stated};
+use crate::egg::as_the_reference_reads_it::{self as listed, ListedFile, Step};
+use crate::egg::blocks_of_a_file::BlockTotals;
+use crate::egg::records::FileHead;
+use crate::module::ObjectWindow;
+use crate::object::Object;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceReading {
+    pub starts_at: listed::Place,
+    pub ends_at: u64,
+    pub sees_files: bool,
+}
+
+pub fn reading_of(archive: &Object<'_>) -> Result<Option<ReferenceReading>, InputError> {
+    let Some(starts_at) = listed::first_place(archive)? else {
+        return Ok(None);
+    };
+    let mut place = starts_at;
+    loop {
+        let (step, next) = listed::step_at(archive, place)?;
+        place = next;
+        match step {
+            Step::File(_) | Step::Block(_) | Step::Comment(_) => {}
+            Step::GivenUp => return Ok(None),
+            Step::TheEnd => {
+                return Ok(Some(ReferenceReading {
+                    starts_at,
+                    ends_at: place.at,
+                    sees_files: place.at <= archive.length(),
+                }));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceFile {
+    pub file: ListedFile,
+    pub blocks_at: listed::Place,
+    pub blocks: BlockTotals,
+    pub next_file_at: listed::Place,
+    pub in_a_solid_archive: bool,
+}
+
+pub fn next_file_of_the_reference(
+    archive: &Object<'_>,
+    from: listed::Place,
+) -> Result<Option<ReferenceFile>, InputError> {
+    let mut place = from;
+    let (file, blocks_at) = loop {
+        let (step, next) = listed::step_at(archive, place)?;
+        place = next;
+        match step {
+            Step::File(file) => break (file, place),
+            Step::Block(_) | Step::Comment(_) => {}
+            Step::TheEnd | Step::GivenUp => return Ok(None),
+        }
+    };
+    let mut blocks = BlockTotals::default();
+    loop {
+        let (step, next) = listed::step_at(archive, place)?;
+        match step {
+            Step::Block(block) => blocks.add(&block),
+            Step::Comment(_) => {}
+            Step::File(_) | Step::TheEnd | Step::GivenUp => break,
+        }
+        place = next;
+    }
+    Ok(Some(ReferenceFile {
+        file,
+        blocks_at,
+        blocks,
+        next_file_at: place,
+        in_a_solid_archive: from.solid,
+    }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatedFile {
+    pub head: Option<FileHead>,
+    pub starts_at: u64,
+    pub encrypted: bool,
+    pub blocks_at: stated::Place,
+    pub blocks: BlockTotals,
+    pub in_a_solid_archive: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Comment {
+        stored: ObjectWindow,
+        encrypted: bool,
+        of: Holder,
+    },
+    SeveralVolumes,
+    Unreadable,
+}
+
+pub struct FormatFiles {
+    place: Option<stated::Place>,
+    gathered: Option<StatedFile>,
+}
+
+pub enum Found {
+    File(StatedFile),
+    Beside(Beside),
+    Nothing,
+}
+
+impl FormatFiles {
+    pub const fn from_the_start() -> Self {
+        Self {
+            place: Some(stated::Place::THE_START),
+            gathered: None,
+        }
+    }
+
+    pub fn next(&mut self, archive: &Object<'_>) -> Result<Found, InputError> {
+        while let Some(place) = self.place {
+            let Some(step) = stated::step_at(archive, place)? else {
+                self.place = None;
+                break;
+            };
+            match step.stated {
+                Stated::File(head) => {
+                    if let Some(gathered) = self.gathered.take() {
+                        return Ok(Found::File(gathered));
+                    }
+                    self.gathered = Some(StatedFile {
+                        head: Some(head),
+                        starts_at: head.record_at,
+                        encrypted: false,
+                        blocks_at: step.next,
+                        blocks: BlockTotals::default(),
+                        in_a_solid_archive: step.next.solid,
+                    });
+                }
+                Stated::Block(block) => {
+                    let file = self.gathered.get_or_insert(StatedFile {
+                        head: None,
+                        starts_at: place.at,
+                        encrypted: false,
+                        blocks_at: place,
+                        blocks: BlockTotals::default(),
+                        in_a_solid_archive: place.solid,
+                    });
+                    if file.blocks.count == 0 {
+                        file.blocks_at = place;
+                    }
+                    file.blocks.add(&block);
+                }
+                Stated::TheFileIsEncrypted => {
+                    if let Some(file) = &mut self.gathered {
+                        file.encrypted = true;
+                    }
+                }
+                Stated::TheEnd => {
+                    if let Some(gathered) = self.gathered.take() {
+                        return Ok(Found::File(gathered));
+                    }
+                }
+                Stated::Comment {
+                    stored,
+                    encrypted,
+                    of,
+                } => {
+                    self.place = Some(step.next);
+                    return Ok(Found::Beside(Beside::Comment {
+                        stored,
+                        encrypted,
+                        of,
+                    }));
+                }
+                Stated::SeveralVolumes => {
+                    self.place = Some(step.next);
+                    return Ok(Found::Beside(Beside::SeveralVolumes));
+                }
+                Stated::Unreadable(_) => {
+                    if self
+                        .gathered
+                        .as_ref()
+                        .is_some_and(|file| file.blocks.count > 0)
+                        && let Some(gathered) = self.gathered.take()
+                    {
+                        return Ok(Found::File(gathered));
+                    }
+                    self.place = Some(step.next);
+                    return Ok(Found::Beside(Beside::Unreadable));
+                }
+            }
+            self.place = Some(step.next);
+        }
+        Ok(self.gathered.take().map_or(Found::Nothing, Found::File))
+    }
+}

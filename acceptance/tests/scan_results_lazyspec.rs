@@ -1500,11 +1500,10 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
-    ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_MSCHM", "chm-file"),
     ("CL_TYPE_MSSZDD", "szdd-file"),
@@ -1556,7 +1555,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 8] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
@@ -1577,7 +1576,6 @@ const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
         FoundInside::AnExecutable,
     ),
     ("CL_TYPE_AUTOIT", "autoit-script", FoundInside::AnExecutable),
-    ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
 ];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {

@@ -5,23 +5,27 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../../acceptance/tests/builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
-#[path = "modules/ole2_scans.rs"]
+#[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
-mod ole2_scans;
+mod scans_by_one_module;
 
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, Stage,
+    AccountsForItself, EGG_ARCHIVES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    OLE2_DOCUMENTS, Object, PartSource, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
-use ole2_scans::scanned_by;
+use scans_by_one_module::scanned_by;
 
 struct Forgetting {
+    by: &'static dyn FormatModule,
     the_part: Option<usize>,
 }
 
@@ -32,15 +36,15 @@ struct Forgotten<'o> {
 
 impl FormatModule for Forgetting {
     fn kinds(&self) -> &[ObjectKind] {
-        OLE2_DOCUMENTS.kinds()
+        self.by.kinds()
     }
 
     fn stage(&self) -> Stage {
-        OLE2_DOCUMENTS.stage()
+        self.by.stage()
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        OLE2_DOCUMENTS.accounts_for_itself()
+        self.by.accounts_for_itself()
     }
 
     fn open<'o>(
@@ -49,7 +53,7 @@ impl FormatModule for Forgetting {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
-            parts: OLE2_DOCUMENTS.open(object, context)?,
+            parts: self.by.open(object, context)?,
             to_the_part: self.the_part,
         }))
     }
@@ -84,25 +88,14 @@ fn text(name: u32, length: usize) -> Vec<u8> {
         .collect()
 }
 
-fn scanned(document: &[u8], the_part: Option<usize>) -> ScanReport {
-    scanned_by(&Forgetting { the_part }, document, None)
-}
-
-#[test]
-fn a_stream_a_module_forgets_is_named_whichever_it_is() {
-    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
-    let streams: Vec<Node> = (0u32..)
-        .zip(lengths)
-        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
-        .collect();
-    let document = ole2_document(&streams);
-
-    let whole = scanned(&document, None);
-    assert_eq!(whole.verdict, Verdict::NothingFound);
+fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
+    let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
+    let whole = scanned(None);
+    assert_eq!(whole.verdict, Verdict::NothingFound, "{:?}", whole.limits);
     assert_eq!(whole.not_scanned, []);
 
-    for the_part in 0..lengths.len() {
-        let report = scanned(&document, Some(the_part));
+    for the_part in 0..parts {
+        let report = scanned(Some(the_part));
         assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
         assert_eq!(
             report
@@ -114,4 +107,48 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
             "{the_part}"
         );
     }
+    let past_the_last = scanned(Some(parts));
+    assert_eq!(past_the_last.verdict, Verdict::NothingFound);
+}
+
+#[test]
+fn a_stream_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
+    let streams: Vec<Node> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
+        .collect();
+    each_part_forgotten_is_named(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len());
+}
+
+#[test]
+fn a_file_or_text_of_an_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let mut archive = egg_archive::head();
+    for name in 0u32..4 {
+        let contents = text(name, 30_000);
+        let entry = if name.is_multiple_of(2) {
+            egg_archive::Entry::stored("file", &contents)
+        } else {
+            egg_archive::Entry::deflated("file", &contents)
+        };
+        archive.extend_from_slice(&entry.bytes());
+    }
+    let with_a_comment = egg_archive::Entry::stored("last", &text(4, 400)).commented(&text(5, 200));
+    archive.extend_from_slice(&with_a_comment.bytes());
+    archive.extend_from_slice(&egg_archive::comment(&text(6, 300)));
+    archive.extend_from_slice(&egg_archive::END_MARK);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, 7);
+}
+
+#[test]
+fn a_file_of_a_solid_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let files = [text(0, 9_000), text(1, 70), text(2, 30_000)];
+    let run = files.concat();
+    let named: Vec<(&str, &[u8])> = files.iter().map(|file| ("file", file.as_slice())).collect();
+    let blocks: Vec<egg_archive::Block> = run
+        .chunks(10_000)
+        .map(egg_archive::Block::deflated)
+        .collect();
+    let archive = egg_archive::solid_egg_archive(&named, &blocks);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, files.len());
 }

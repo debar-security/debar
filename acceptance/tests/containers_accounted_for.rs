@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
+
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -22,9 +26,11 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
+const EGG_MAGIC_BYTES: usize = 4;
 
 struct Planted {
     name: &'static str,
@@ -77,6 +83,65 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn planted_egg_archive() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let mut file = egg_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(EGG_MAGIC_BYTES..file.len()).collect();
+    for (entry, comment) in [
+        (
+            egg_archive::Entry::stored("one", &text_starting_with(first, 300)),
+            b"".as_slice(),
+        ),
+        (
+            egg_archive::Entry::deflated("two", &text_starting_with(second, 900)).commented(third),
+            third,
+        ),
+        (
+            egg_archive::Entry::deflated("four", &text_starting_with(fourth, 500)),
+            b"",
+        ),
+    ] {
+        let header = entry.header();
+        structure.extend(around_the_comment(file.len(), header.len(), comment));
+        file.extend_from_slice(&header);
+        file.extend_from_slice(&entry.blocks_bytes());
+    }
+    let ending = [egg_archive::comment(fifth), egg_archive::END_MARK.to_vec()].concat();
+    structure.extend(around_the_comment(file.len(), ending.len(), fifth));
+    file.extend_from_slice(&ending);
+    Planted {
+        name: "egg",
+        file,
+        structure,
+    }
+}
+
+fn around_the_comment(at: usize, length: usize, comment: &[u8]) -> [Range<usize>; 2] {
+    let end = at + length;
+    let after = end - egg_archive::END_MARK.len();
+    [at..after - comment.len(), after..end]
+}
+
+fn planted_solid_egg_archive() -> Planted {
+    let texts: Vec<Vec<u8>> = MARKERS
+        .iter()
+        .map(|marker| text_starting_with(marker, 400))
+        .collect();
+    let files: Vec<(&str, &[u8])> = texts.iter().map(|text| ("file", text.as_slice())).collect();
+    let run = egg_archive::Block::deflated(&texts.concat());
+    let file = egg_archive::solid_egg_archive(&files, std::slice::from_ref(&run));
+    let data_at = file.len() - egg_archive::END_MARK.len() - run.packed_size();
+    let structure = [
+        EGG_MAGIC_BYTES..data_at,
+        file.len() - egg_archive::END_MARK.len()..file.len(),
+    ];
+    Planted {
+        name: "solid-egg",
+        file,
+        structure: structure.into(),
     }
 }
 
@@ -157,8 +222,13 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [
+        planted_ole2_document(),
+        planted_egg_archive(),
+        planted_solid_egg_archive(),
+    ] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

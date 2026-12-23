@@ -544,6 +544,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/egg/texts.rs",
+        name: "LARGEST_SIZE_IN_TWO_BYTES",
+        basis: Basis::Format {
+            fact: "an EGG field gives its size in two bytes, or in four where its flag says so, which no writer needs for a name",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/decoded_child.rs",
         name: "LARGEST_WRITE_PAST_A_LIMIT",
         basis: Basis::Observed {

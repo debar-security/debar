@@ -209,10 +209,31 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
 - **Status**: Not yet. Roadmap piece 6.
 
+## EGG self-extractors no type signature names
+
+- **What**: The EGG archive in a self-extracting program, unless a type signature in use names it (`CL_TYPE_EGGSFX`). The official signatures hold no such one.
+- **What Debar does instead**: The program is matched as its own bytes; the archive is neither opened nor named. With such a type signature the archive is opened (`specs/egg-archives.lazyspec.md`, "An EGG Inside A Program Is Opened Where A Type Signature Names It").
+- **Why**: Debar finds archives inside programs by the type signatures, as the scanner whose signatures Debar supports does.
+- **Status**: Not yet.
+
+## EGG file names in the code pages of single countries
+
+- **What**: Characters outside ASCII in the name of an EGG file marked with a code page such as 949 (Korean) or 932 (Japanese). Names in UTF-8 and UTF-16 are read whole.
+- **What Debar does instead**: The name is tested against container signatures as the bytes the archive stores. The scanner whose signatures Debar supports turns it into UTF-8 first, so a container signature that spells such characters in UTF-8 is not made by Debar. Every other field, the file's content and names in ASCII are tested alike.
+- **Why**: Turning them into UTF-8 needs tables Debar does not carry. No container signature in the official databases tests an EGG, and none spells a character outside ASCII.
+- **Status**: Not yet.
+
+## EGG files Debar cannot decode
+
+- **What**: Encrypted files of an EGG archive, files with a block of the AZO method (3) or of a method no EGG writer is known to use, files of an archive in several volumes that go on in another one, and files whose blocks do not decode or do not match the size and check they list.
+- **What Debar does instead**: Each file is tested against container signatures, the archive's other files are scanned, and what decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on. The archive is reported not wholly scanned, naming `encrypted`, `undecoded-compression`, `missing-volume` or `damaged-structure` (`specs/egg-archives.lazyspec.md`, "An EGG File Debar Cannot Decode Is Named" and "A Damaged EGG Is Never Clean").
+- **Why**: An encrypted file needs a password. AZO is not described in public by its maker; the scanner whose signatures Debar supports does not decode it either. A volume holds only its own part of a file.
+- **Status**: Never silent. Encrypted files: with password support for the other archives. AZO: not built yet.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
-- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
+- **What**: ARJ, LHA and LZH, ALZ, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 
