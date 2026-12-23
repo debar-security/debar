@@ -4,6 +4,7 @@ mod unpacked;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
@@ -23,6 +24,10 @@ impl FormatModule for XzFiles {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "xz" }
     }
 
     fn open<'o>(

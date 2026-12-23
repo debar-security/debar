@@ -132,8 +132,17 @@ impl Tables<'_, '_> {
         let directory = as_stored(self.geometry.first_directory_sector.0);
         let mini_fat = as_stored(self.geometry.first_mini_fat_sector.0);
         let mini_stream = self.start_of_the_mini_stream(directory)?;
+        let mut a_sector_is_met_again = false;
         for start in [directory, mini_fat, mini_stream] {
-            self.each_in_a_chain(start, &mut |_, sector| Ok(structure.newly_holds(sector)))?;
+            self.each_in_a_chain(start, &mut |_, sector| {
+                let new = structure.newly_holds(sector);
+                a_sector_is_met_again |= !new && sector < sectors;
+                Ok(new)
+            })?;
+        }
+        if a_sector_is_met_again {
+            each(self.everything_after_the_header());
+            return Ok(Some(()));
         }
         if self.note_what_leads_to_each(directory, &structure, &mut led_to)?
             == Entries::StartWhereNoStreamCan

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::InputError;
 
-use crate::accounts::{ContentOwed, DecodedFrom};
+use crate::accounts::{ContentOwed, ReadFrom};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::limits::{Extent, Limit};
@@ -142,7 +142,7 @@ impl<'o> StreamsBeyondTheReference<'o> {
                         FoundBy::DebarAlone,
                         PartBytes::Decoded {
                             kept: production.finished(),
-                            from: DecodedFrom::BytesOtherPartsHold,
+                            from: ReadFrom::BytesOtherPartsHold,
                             ended: inflation.end(),
                         },
                     ))),

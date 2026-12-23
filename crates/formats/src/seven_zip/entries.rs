@@ -86,7 +86,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if let Some(output) = self.pending.pop_front() {
-            self.awaiting_the_file = matches!(output, ModuleOutput::Part(_));
+            self.awaiting_the_file = output.hands_a_part_on();
             return Ok(Some(output));
         }
         if std::mem::take(&mut self.awaiting_the_file)

@@ -5,10 +5,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{
-    Accounts, AfterTheWindow, BytesInUse, ContentOwed, DecodedFrom, DecodingEnd, Settlement,
-    WhereAPartLies,
-};
+use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
@@ -37,6 +34,8 @@ pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_>;
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
@@ -71,16 +70,6 @@ pub trait FormatModule: Sync {
     ) -> Result<bool, ModuleError> {
         let _ = object;
         Ok(false)
-    }
-
-    fn bytes_in_use(
-        &self,
-        object: &Object<'_>,
-        accounts: &Accounts,
-        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-    ) -> Result<BytesInUse, InputError> {
-        let _ = (object, accounts, each);
-        Ok(BytesInUse::NotStatedByThisFormat)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
@@ -151,6 +140,20 @@ pub enum ModuleOutput<'o> {
     },
 }
 
+impl ModuleOutput<'_> {
+    #[must_use]
+    pub const fn hands_a_part_on(&self) -> bool {
+        matches!(
+            self,
+            Self::Part(_)
+                | Self::Settling {
+                    settlement: Settlement::Part(_),
+                    ..
+                }
+        )
+    }
+}
+
 pub trait TrustJudgement<'o> {
     fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault>;
 }
@@ -180,7 +183,7 @@ pub enum PartBytes<'o> {
     Kept(Rc<dyn ObjectBytes>),
     Decoded {
         kept: Rc<dyn ObjectBytes>,
-        from: DecodedFrom,
+        from: ReadFrom,
         ended: DecodingEnd,
     },
     KeptCopy {
@@ -216,18 +219,17 @@ impl PartBytes<'_> {
     }
 
     #[must_use]
-    pub fn where_they_lie(&mut self) -> WhereAPartLies {
+    pub fn where_they_were_read(&mut self) -> Option<ReadFrom> {
         match self {
-            Self::Window { .. } | Self::KeptCopy { .. } => WhereAPartLies::InItsOwnWindows,
-            Self::Regenerable(producer) => producer
-                .where_it_lies()
-                .map_or(WhereAPartLies::NotSaid, WhereAPartLies::InTheObject),
+            Self::Regenerable(producer) => producer.where_it_lies().map(ReadFrom::TheObject),
             Self::Decoded { from, .. } => {
-                std::mem::replace(from, DecodedFrom::BytesOtherPartsHold).into()
+                Some(std::mem::replace(from, ReadFrom::BytesOtherPartsHold))
             }
-            Self::Produced(_) | Self::HeldElsewhere { .. } | Self::Kept(_) => {
-                WhereAPartLies::NotSaid
-            }
+            Self::Window { .. }
+            | Self::KeptCopy { .. }
+            | Self::Produced(_)
+            | Self::HeldElsewhere { .. }
+            | Self::Kept(_) => None,
         }
     }
 }

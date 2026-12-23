@@ -24,8 +24,8 @@ use std::time::Duration;
 use debar::for_the_crates_own_tests::{ComparisonReportError, write_comparison_report};
 use debar::{EffectiveSettings, GivenSettings};
 use debar_formats::{
-    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
-    executable_icons,
+    AccountsForItself, Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage, executable_icons,
 };
 use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
@@ -408,6 +408,12 @@ impl FormatModule for FactsBeyondOnePerByte {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

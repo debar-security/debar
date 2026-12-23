@@ -1,8 +1,8 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
-    HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage, StoreError,
-    StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
+    AccountsForItself, AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch,
+    FormatModule, HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput,
+    Object, Part, PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage,
+    StoreError, StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -124,6 +124,12 @@ impl FormatModule for TestContainer {
 
     fn stage(&self) -> Stage {
         self.stage
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

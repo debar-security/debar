@@ -13,11 +13,10 @@ mod ole2_document;
 mod ole2_scans;
 
 use debar_formats::{
-    Accounts, AfterTheWindow, BytesInUse, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    OLE2_DOCUMENTS, Object, ObjectWindow, PartSource, Stage,
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
+    Object, PartSource, Stage,
 };
 use debar_image::ObjectKind;
-use debar_platform::input::InputError;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
 use ole2_scans::scanned_by;
@@ -40,6 +39,10 @@ impl FormatModule for Forgetting {
         OLE2_DOCUMENTS.stage()
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        OLE2_DOCUMENTS.accounts_for_itself()
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -50,15 +53,6 @@ impl FormatModule for Forgetting {
             to_the_part: self.the_part,
         }))
     }
-
-    fn bytes_in_use(
-        &self,
-        object: &Object<'_>,
-        accounts: &Accounts,
-        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-    ) -> Result<BytesInUse, InputError> {
-        OLE2_DOCUMENTS.bytes_in_use(object, accounts, each)
-    }
 }
 
 impl<'o> PartSource<'o> for Forgotten<'o> {
@@ -68,10 +62,7 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             let output = self.parts.next(context)?;
-            if !matches!(
-                output,
-                Some(ModuleOutput::Part(_) | ModuleOutput::Settling { .. })
-            ) {
+            if !output.as_ref().is_some_and(ModuleOutput::hands_a_part_on) {
                 return Ok(output);
             }
             match self.to_the_part {
