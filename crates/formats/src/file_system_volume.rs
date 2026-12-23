@@ -1,5 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const BOOT_SECTOR_BYTES: usize = 512;
@@ -15,6 +17,12 @@ const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
 const HFS_BLOCK_SIZE_AT: usize = 20;
+const HFS_FIRST_BLOCK_AT: usize = 28;
+const HFS_SECTOR_BYTES: u64 = 512;
+const WRAPPED_MARK_AT: usize = 124;
+const WRAPPED_START_AT: usize = 126;
+const WRAPPED_BLOCKS_AT: usize = 128;
+const WRAPPER_HEADER_BYTES: usize = 130;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileSystemVolume {
@@ -50,6 +58,43 @@ pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume
     }
     object.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
     Ok(marked_as_hfs_plus(&header).or_else(|| marked_as_hfs(&header)))
+}
+
+pub fn hfs_plus_volume_within(object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
+    match file_system_volume(object)? {
+        Some(FileSystemVolume::HfsPlus) => Ok(Some(ObjectWindow {
+            offset: 0,
+            length: object.length(),
+        })),
+        Some(FileSystemVolume::Hfs) => volume_a_wrapper_holds(object),
+        _ => Ok(None),
+    }
+}
+
+fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
+    let mut header = [0u8; WRAPPER_HEADER_BYTES];
+    if wrapper.length() < HFS_PLUS_HEADER_AT.saturating_add(header.length()) {
+        return Ok(None);
+    }
+    wrapper.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
+    if !holds(&header, WRAPPED_MARK_AT, b"H+") && !holds(&header, WRAPPED_MARK_AT, b"HX") {
+        return Ok(None);
+    }
+    let block_size = u64::from(big_endian_u32(&header, HFS_BLOCK_SIZE_AT));
+    let in_blocks = |at: usize| u64::from(big_endian_u16(&header, at)).saturating_mul(block_size);
+    let held = ObjectWindow {
+        offset: u64::from(big_endian_u16(&header, HFS_FIRST_BLOCK_AT))
+            .saturating_mul(HFS_SECTOR_BYTES)
+            .saturating_add(in_blocks(WRAPPED_START_AT)),
+        length: in_blocks(WRAPPED_BLOCKS_AT),
+    };
+    Ok(Some(ObjectWindow {
+        length: held
+            .length
+            .min(wrapper.length().saturating_sub(held.offset)),
+        ..held
+    })
+    .filter(|held| held.length > 0))
 }
 
 fn marked_by_its_boot_sector(start: &[u8]) -> Option<FileSystemVolume> {

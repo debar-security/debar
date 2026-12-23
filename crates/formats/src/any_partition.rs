@@ -1,10 +1,11 @@
 use debar_image::{FoundBy, ObjectKind};
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_platform::input::InputError;
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
+use crate::file_system_volume::hfs_plus_volume_within;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
     Stage,
@@ -35,9 +36,15 @@ impl FormatModule for PartitionsOfAnyKind {
         partition: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let is_typed_again = context.content_the_reference_passes_over_is_scanned();
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(Box::new(TypedAgain::default()));
+        }
+        let whole = everything_in(&partition);
+        let volume = hfs_plus_volume_within(&partition)?;
+        let is_the_whole = volume == Some(whole);
         Ok(Box::new(TypedAgain {
-            length: is_typed_again.then(|| partition.length()),
+            whole: (!is_the_whole).then_some(whole),
+            volume,
         }))
     }
 }
@@ -54,8 +61,10 @@ impl StatesBytesInUse for PartitionsOfAnyKind {
     }
 }
 
+#[derive(Default)]
 struct TypedAgain {
-    length: Option<u64>,
+    whole: Option<ObjectWindow>,
+    volume: Option<ObjectWindow>,
 }
 
 impl<'o> PartSource<'o> for TypedAgain {
@@ -63,11 +72,19 @@ impl<'o> PartSource<'o> for TypedAgain {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        Ok(self.length.take().map(|length| {
+        let typed_again = self.whole.take().map(|whole| (whole, None));
+        let handed_on = typed_again.or_else(|| {
+            let volume = self.volume.take()?;
+            Some((volume, Some(ObjectKind::HfsPlusPartition)))
+        });
+        Ok(handed_on.map(|(window, kind)| {
             context.content_owed().handed_on_as(Part {
-                bytes: PartBytes::Window { offset: 0, length },
+                bytes: PartBytes::Window {
+                    offset: window.offset,
+                    length: window.length,
+                },
                 role: PartRole::Child {
-                    kind: None,
+                    kind,
                     found_by: FoundBy::DebarAlone,
                 },
             })
