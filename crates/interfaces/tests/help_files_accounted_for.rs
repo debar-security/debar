@@ -420,6 +420,43 @@ fn a_table_of_an_impossible_length_leaves_every_page_to_debar_alone_and_names_wh
     assert_eq!(report.verdict, Verdict::NotWhollyScanned);
 }
 
+fn with_a_table_of(help: &HelpFile, entries: u32, length: usize, first_at: u64) -> Vec<u8> {
+    let written = help.written().unwrap();
+    let mut file = changed(&written, RESET_TABLE, 4, &entries.to_le_bytes());
+    let table = written.system_files[RESET_TABLE].start;
+    file[table + 16..table + 24].copy_from_slice(&u64::try_from(length).unwrap().to_le_bytes());
+    file[table + 40..table + 48].copy_from_slice(&first_at.to_le_bytes());
+    file
+}
+
+#[test]
+fn a_section_of_no_length_leaves_every_page_to_debar_alone() {
+    let first = text("two intervals", 2 * INTERVAL_BYTES);
+    let help = HelpFile::of(&[
+        ("/a.htm", &first),
+        ("/b.htm", &text("a page the table does not list", 900)),
+    ]);
+    let (report, parts) = scanned(Vec::new(), &with_a_table_of(&help, 4, 0, 0));
+    assert_eq!(parts.found_by(FoundBy::TheReference), Vec::<&[u8]>::new());
+    assert!(parts.hold(&first));
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+}
+
+#[test]
+fn a_page_at_the_end_of_a_section_no_byte_of_which_is_reached_frees_no_later_page() {
+    let help = HelpFile::of(&[
+        ("/a.htm", &text("the first interval", INTERVAL_BYTES)),
+        ("/c.htm", &text("the second interval", 900)),
+    ])
+    .with_entry("/b.htm", 1, 2 * INTERVAL_BYTES, 900);
+    let (_, parts) = scanned(
+        Vec::new(),
+        &with_a_table_of(&help, 4, 2 * INTERVAL_BYTES, 1 << 35),
+    );
+    assert_eq!(parts.found_by(FoundBy::TheReference), Vec::<&[u8]>::new());
+    assert!(parts.hold(&text("the second interval", 900)));
+}
+
 #[test]
 fn a_section_that_does_not_decode_is_named() {
     let written = an_ordinary_help_file().written().unwrap();

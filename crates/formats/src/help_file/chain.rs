@@ -22,6 +22,7 @@ pub struct SectionReading<'o> {
 
 struct Decoder<'o> {
     started: Started,
+    starts_at: u64,
     length: u64,
     position: u64,
     frames_asked_for: u64,
@@ -117,12 +118,20 @@ impl<'o> SectionReading<'o> {
                     }
                 },
             };
-            if offset >= decoder.length || decoder.started == Started::WhereNothingIsRead {
-                self.decoder = (offset != decoder.length).then_some(decoder);
+            if offset > decoder.length || decoder.started == Started::WhereNothingIsRead {
+                self.decoder = Some(decoder);
+                return Ok(MemberRead::Nothing);
+            }
+            let without_an_end = decoder.length == decoder.starts_at;
+            if offset == decoder.length && !without_an_end {
                 return Ok(MemberRead::Nothing);
             }
             let declared_end = offset.saturating_add(length);
-            let end = declared_end.min(decoder.length);
+            let end = declared_end.min(if without_an_end {
+                offset.saturating_add(1)
+            } else {
+                decoder.length
+            });
             let asked = Asked {
                 offset,
                 scanned_end: end.min(offset.saturating_add(room)),
@@ -139,7 +148,7 @@ impl<'o> SectionReading<'o> {
                 } => (bytes, read_by, end, whole),
             };
             let reached = emitted_end == asked.scanned_end;
-            if reached && end == declared_end {
+            if reached && (end == declared_end || without_an_end) {
                 decoder.position = end;
                 decoder.frames_asked_for = end
                     .checked_div(FRAME)
@@ -197,6 +206,7 @@ impl<'o> SectionReading<'o> {
         Ok((
             Some(Decoder {
                 started,
+                starts_at: position,
                 length,
                 position,
                 frames_asked_for: 0,
