@@ -1,7 +1,7 @@
-use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::{StoreError, released_unfinished};
+use crate::byte_store::released_unfinished;
+use crate::charged_list::ChargedList;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::limits::Limit;
@@ -18,19 +18,27 @@ const REFERENCE_READ_BYTES: u64 = 8192;
 const COMPRESSED_READ_BYTES: u64 = 16 * 1024;
 const INFLATED_STEP_BYTES: usize = 64 * 1024;
 
-pub struct PowerPointStorages<'o> {
-    read_as_the_reference_reads: Option<Object<'o>>,
-    read_beyond_the_reference: Option<Object<'o>>,
+pub struct StoragesTheReferenceReads<'o> {
+    document: Object<'o>,
     at: u64,
     the_reference_is_at: Option<u64>,
-    stored_beside_what_it_inflates_to: Option<Storage<'o>>,
 }
 
-struct Record {
+pub struct StoragesLeftOut<'o> {
+    document: Object<'o>,
+    next_record: Option<u64>,
+    listed: ChargedList<u32>,
+    read_by_the_reference: ChargedList<u64>,
+    to_inflate: Option<Record>,
+    furthest_end: u64,
+    bytes_that_may_be_read_again: u64,
+}
+
+pub struct Record {
     instance: u16,
-    kind: u16,
-    body: u64,
-    length: u64,
+    pub kind: u16,
+    pub body: u64,
+    pub length: u64,
 }
 
 impl Record {
@@ -39,9 +47,9 @@ impl Record {
     }
 }
 
-pub struct Storage<'o> {
-    pub bytes: PartBytes<'o>,
-    pub found_by: FoundBy,
+pub struct StorageRead<'o> {
+    pub at: u64,
+    pub bytes: Option<PartBytes<'o>>,
 }
 
 enum InflatedAs {
@@ -56,213 +64,227 @@ struct Inflated {
     ended: InflatedAs,
 }
 
-impl<'o> PowerPointStorages<'o> {
-    pub fn of(
-        document: Object<'o>,
-        read_beyond_the_reference: Option<Object<'o>>,
-        context: &ModuleContext,
-    ) -> Result<Self, ModuleError> {
+impl<'o> StoragesTheReferenceReads<'o> {
+    pub fn of(document: Object<'o>, context: &ModuleContext) -> Result<Self, ModuleError> {
         let the_reference_is_at =
             the_reference_keeps_the_storages(&document, most_kept_of_a_file(context))?.then_some(0);
         Ok(Self {
-            read_as_the_reference_reads: Some(document),
-            read_beyond_the_reference,
+            document,
             at: 0,
             the_reference_is_at,
-            stored_beside_what_it_inflates_to: None,
         })
     }
 
-    pub const fn the_reference_never_reads(document: Object<'o>) -> Self {
+    pub fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<StorageRead<'o>>, ModuleError> {
+        while self.the_reference_is_at.is_some() {
+            let at = self.at;
+            let Some(record) = record_at(&self.document, at)? else {
+                return Ok(None);
+            };
+            self.at = record.end();
+            self.move_the_reference_up_to(at)?;
+            if self.the_reference_is_at != Some(at) {
+                continue;
+            }
+            self.the_reference_is_at = Some(record.end());
+            if record.kind != STORAGE {
+                continue;
+            }
+            let most_kept = most_kept_of_a_file(context);
+            let read = storage_inflated(&self.document, &record, most_kept, context)?;
+            if let Some(inflated) = &read.inflated {
+                self.the_reference_is_at = Some(where_the_reference_goes_on(&record, inflated));
+            }
+            return Ok(Some(StorageRead {
+                at,
+                bytes: read.bytes,
+            }));
+        }
+        Ok(None)
+    }
+
+    fn move_the_reference_up_to(&mut self, at: u64) -> Result<(), InputError> {
+        while let Some(reached) = self.the_reference_is_at
+            && reached < at
+        {
+            self.the_reference_is_at = record_at(&self.document, reached)?
+                .filter(|record| record.length > 0)
+                .map(|record| record.end());
+        }
+        Ok(())
+    }
+}
+
+impl<'o> StoragesLeftOut<'o> {
+    pub fn of(
+        document: Object<'o>,
+        listed_highest_first: ChargedList<u32>,
+        read_by_the_reference_highest_first: ChargedList<u64>,
+    ) -> Self {
         Self {
-            read_as_the_reference_reads: None,
-            read_beyond_the_reference: Some(document),
-            at: 0,
-            the_reference_is_at: None,
-            stored_beside_what_it_inflates_to: None,
-        }
-    }
-
-    const fn reads_for(&self) -> FoundBy {
-        match self.the_reference_is_at {
-            Some(_) => FoundBy::TheReference,
-            None => FoundBy::DebarAlone,
-        }
-    }
-
-    fn read_for(&self, found_by: FoundBy) -> Option<&Object<'o>> {
-        match found_by {
-            FoundBy::TheReference => self.read_as_the_reference_reads.as_ref(),
-            FoundBy::DebarAlone => self.read_beyond_the_reference.as_ref(),
+            bytes_that_may_be_read_again: document.length(),
+            document,
+            next_record: Some(0),
+            listed: listed_highest_first,
+            read_by_the_reference: read_by_the_reference_highest_first,
+            to_inflate: None,
+            furthest_end: 0,
         }
     }
 
     pub fn next(
         &mut self,
         context: &mut ModuleContext,
-    ) -> Result<Option<Storage<'o>>, ModuleError> {
+    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         loop {
-            if let Some(storage) = self.stored_beside_what_it_inflates_to.take() {
-                return Ok(Some(storage));
+            if let Some(record) = self.to_inflate.take()
+                && let Some(bytes) = storage_inflated(&self.document, &record, None, context)?.bytes
+            {
+                return Ok(Some(bytes));
             }
-            let working_for = self.reads_for();
-            let Some(document) = self.read_for(working_for).cloned() else {
+            let Some(at) = self.next_place() else {
                 return Ok(None);
             };
-            let record = match record_at(&document, self.at) {
-                Ok(Some(record)) => record,
-                Ok(None) => return Ok(None),
-                Err(error) => {
-                    self.stopped_for_want_of_work(working_for, error.into(), context)?;
-                    continue;
-                }
-            };
-            self.move_the_reference_up_to(self.at)?;
-            let found_by = if self.the_reference_is_at == Some(self.at) {
-                self.the_reference_is_at = Some(record.end());
-                FoundBy::TheReference
-            } else {
-                FoundBy::DebarAlone
-            };
-            self.at = record.end();
-            if record.kind != STORAGE {
-                continue;
+            let record = record_at(&self.document, at)?;
+            if self.next_record == Some(at) {
+                self.next_record = record.as_ref().map(Record::end);
             }
-            if found_by == FoundBy::DebarAlone
-                && record.length > LARGEST_OBJECT_LEFT_UNSCANNED
+            let Some(record) = record.filter(|record| record.kind == STORAGE) else {
+                continue;
+            };
+            if record.length > LARGEST_OBJECT_LEFT_UNSCANNED
                 && let Some(limit) = context.no_place_beyond_the_reference()
             {
-                if self.read_beyond_the_reference.take().is_some() {
-                    context.reached_beyond_the_reference(limit);
-                }
+                context.reached_beyond_the_reference(limit);
+                return Ok(None);
+            }
+            if !self.may_read(at, &record) {
+                context.reached_beyond_the_reference(Limit::ExtraSize);
                 continue;
             }
-            if record.instance != COMPRESSED {
-                self.stored_beside_what_it_inflates_to = self.stored(&record);
+            let stored = (record.instance != COMPRESSED)
+                .then(|| body_of(&self.document, &record))
+                .flatten();
+            if !self.was_read_by_the_reference(at) {
+                self.to_inflate = Some(record);
             }
-            match self.inflated(&record, found_by, context) {
-                Ok(None) => {}
-                Ok(found) => return Ok(found),
-                Err(error) => self.stopped_for_want_of_work(found_by, error, context)?,
+            if let Some(stored) = stored {
+                return Ok(Some(PartBytes::Regenerable(Box::new(stored))));
             }
         }
     }
 
-    fn stopped_for_want_of_work(
-        &mut self,
-        working_for: FoundBy,
-        error: ModuleError,
-        context: &mut ModuleContext,
-    ) -> Result<(), ModuleError> {
-        if working_for == FoundBy::TheReference
-            || !matches!(error, ModuleError::Input(InputError::WorkSpent))
-            || context.scan_stopped()
-        {
+    fn may_read(&mut self, at: u64, record: &Record) -> bool {
+        let end = record.end().min(self.document.length());
+        let read_again = self.furthest_end.min(end).saturating_sub(at);
+        self.furthest_end = self.furthest_end.max(end);
+        let left = self.bytes_that_may_be_read_again.checked_sub(read_again);
+        self.bytes_that_may_be_read_again = left.unwrap_or(0);
+        left.is_some()
+    }
+
+    fn next_place(&mut self) -> Option<u64> {
+        let listed = self.next_listed();
+        let at = match (self.next_record, listed) {
+            (Some(record), Some(listed)) => record.min(listed),
+            (record, listed) => record.or(listed)?,
+        };
+        while self.next_listed().is_some_and(|listed| listed <= at) {
+            self.listed.pop();
+        }
+        Some(at)
+    }
+
+    fn next_listed(&self) -> Option<u64> {
+        self.listed.as_slice().last().map(|at| u64::from(*at))
+    }
+
+    fn was_read_by_the_reference(&mut self, at: u64) -> bool {
+        let read = &mut self.read_by_the_reference;
+        while read.as_slice().last().is_some_and(|read| *read < at) {
+            read.pop();
+        }
+        read.as_slice().last() == Some(&at)
+    }
+}
+
+struct ReadStorage<'o> {
+    bytes: Option<PartBytes<'o>>,
+    inflated: Option<Inflated>,
+}
+
+fn body_of<'o>(document: &Object<'o>, record: &Record) -> Option<Object<'o>> {
+    let present = record
+        .length
+        .min(document.length().saturating_sub(record.body));
+    document.window(record.body, present)
+}
+
+fn storage_inflated<'o>(
+    document: &Object<'o>,
+    record: &Record,
+    most_kept: Option<u64>,
+    context: &mut ModuleContext,
+) -> Result<ReadStorage<'o>, ModuleError> {
+    let nothing = |inflated| ReadStorage {
+        bytes: None,
+        inflated,
+    };
+    let Some(body) = body_of(document, record) else {
+        return Ok(nothing(None));
+    };
+    if body.length() < record.length {
+        name_damage(context);
+    }
+    let (Some(declared), Some(compressed)) = (
+        read_within(&body, 0, INFLATED_LENGTH_BYTES)?,
+        body.onward_from(INFLATED_LENGTH_BYTES),
+    ) else {
+        if record.instance == COMPRESSED {
+            name_damage(context);
+        }
+        return Ok(nothing(None));
+    };
+    let mut production = context.produce()?;
+    let inflated = match inflated(&compressed, most_kept, &mut |fresh| {
+        production.write(fresh).map_err(ModuleError::Store)
+    }) {
+        Ok(inflated) => inflated,
+        Err(error) => {
+            released_unfinished(production);
             return Err(error);
         }
-        context.reached_beyond_the_reference(Limit::AddedScanTime);
-        self.read_beyond_the_reference = None;
-        Ok(())
+    };
+    if let InflatedAs::PastTheMostKept { at } = inflated.ended {
+        released_unfinished(production);
+        let left = context.scan_bytes_left();
+        context.reached(if left.is_some_and(|left| at > left) {
+            Limit::LargestScan
+        } else {
+            Limit::LargestFile
+        });
+        return Ok(nothing(Some(inflated)));
     }
-
-    fn move_the_reference_up_to(&mut self, at: u64) -> Result<(), InputError> {
-        while let (Some(reached), Some(document)) =
-            (self.the_reference_is_at, &self.read_as_the_reference_reads)
-            && reached < at
-        {
-            self.the_reference_is_at = record_at(document, reached)?
-                .filter(|record| record.length > 0)
-                .map(|record| record.end());
-        }
-        Ok(())
+    let declared = u64::from(Fields::of(&declared).u32_at(0));
+    let is_compressed = record.instance == COMPRESSED || production.length() > 0;
+    if is_compressed
+        && (production.length() != declared
+            || inflated.compressed_bytes_used == 0
+            || matches!(inflated.ended, InflatedAs::Damaged))
+    {
+        name_damage(context);
     }
-
-    fn body_of(&self, record: &Record, found_by: FoundBy) -> Option<Object<'o>> {
-        let document = self.read_for(found_by)?;
-        let present = record
-            .length
-            .min(document.length().saturating_sub(record.body));
-        document.window(record.body, present)
+    if production.length() == 0 {
+        released_unfinished(production);
+        return Ok(nothing(Some(inflated)));
     }
-
-    fn stored(&self, record: &Record) -> Option<Storage<'o>> {
-        let body = self.body_of(record, FoundBy::DebarAlone)?;
-        Some(Storage {
-            bytes: PartBytes::Regenerable(Box::new(body)),
-            found_by: FoundBy::DebarAlone,
-        })
-    }
-
-    fn inflated(
-        &mut self,
-        record: &Record,
-        found_by: FoundBy,
-        context: &mut ModuleContext,
-    ) -> Result<Option<Storage<'o>>, ModuleError> {
-        let Some(body) = self.body_of(record, found_by) else {
-            return Ok(None);
-        };
-        if body.length() < record.length {
-            name_damage(context);
-        }
-        let (Some(declared), Some(compressed)) = (
-            read_within(&body, 0, INFLATED_LENGTH_BYTES)?,
-            body.onward_from(INFLATED_LENGTH_BYTES),
-        ) else {
-            if record.instance == COMPRESSED {
-                name_damage(context);
-            }
-            return Ok(None);
-        };
-        let (production, most_kept) = match found_by {
-            FoundBy::TheReference => (context.produce(), most_kept_of_a_file(context)),
-            FoundBy::DebarAlone => (context.produce_beyond_the_reference(), None),
-        };
-        let mut production = match production {
-            Ok(production) => production,
-            Err(refused) => return left_out(found_by, refused, context),
-        };
-        let inflated = match inflated(&compressed, most_kept, &mut |fresh| {
-            production.write(fresh).map_err(ModuleError::Store)
-        }) {
-            Ok(inflated) => inflated,
-            Err(ModuleError::Store(refused)) => {
-                released_unfinished(production);
-                return left_out(found_by, refused, context);
-            }
-            Err(error) => return Err(error),
-        };
-        if found_by == FoundBy::TheReference {
-            self.the_reference_is_at = Some(where_the_reference_goes_on(record, &inflated));
-        }
-        if let InflatedAs::PastTheMostKept { at } = inflated.ended {
-            released_unfinished(production);
-            let left = context.scan_bytes_left();
-            context.reached(if left.is_some_and(|left| at > left) {
-                Limit::LargestScan
-            } else {
-                Limit::LargestFile
-            });
-            return Ok(None);
-        }
-        let declared = u64::from(Fields::of(&declared).u32_at(0));
-        let is_compressed = record.instance == COMPRESSED || production.length() > 0;
-        if is_compressed
-            && (production.length() != declared
-                || inflated.compressed_bytes_used == 0
-                || matches!(inflated.ended, InflatedAs::Damaged))
-        {
-            name_damage(context);
-        }
-        if production.length() == 0 {
-            released_unfinished(production);
-            return Ok(None);
-        }
-        Ok(Some(Storage {
-            bytes: PartBytes::Kept(production.finished()),
-            found_by,
-        }))
-    }
+    Ok(ReadStorage {
+        bytes: Some(PartBytes::Kept(production.finished())),
+        inflated: Some(inflated),
+    })
 }
 
 fn where_the_reference_goes_on(record: &Record, inflated: &Inflated) -> u64 {
@@ -333,20 +355,6 @@ fn inflated(
     })
 }
 
-fn left_out<'o>(
-    found_by: FoundBy,
-    refused: StoreError,
-    context: &mut ModuleContext,
-) -> Result<Option<Storage<'o>>, ModuleError> {
-    match (found_by, refused) {
-        (FoundBy::DebarAlone, StoreError::Refused(limit)) => {
-            context.reached_beyond_the_reference(limit);
-            Ok(None)
-        }
-        (_, refused) => Err(ModuleError::Store(refused)),
-    }
-}
-
 fn most_kept_of_a_file(context: &ModuleContext) -> Option<u64> {
     match (context.largest_file(), context.scan_bytes_left()) {
         (Some(largest), Some(left)) => Some(largest.min(left)),
@@ -398,7 +406,7 @@ fn read_through_by_the_reference(
     Ok((end <= document.length()).then_some(end))
 }
 
-fn record_at(document: &Object<'_>, at: u64) -> Result<Option<Record>, InputError> {
+pub fn record_at(document: &Object<'_>, at: u64) -> Result<Option<Record>, InputError> {
     let Some(header) = read_within(document, at, RECORD_HEADER_BYTES)? else {
         return Ok(None);
     };

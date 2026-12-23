@@ -23,6 +23,8 @@ const SECTOR_BYTES_KEPT: u64 = 4;
 const FIRST_CHAIN_CAPACITY: usize = 4;
 const UNITS_FOR_A_CHAIN_STEP: u64 = 4;
 const UNITS_FOR_A_UNIT_WALKED: u64 = 2;
+const BITMAP_BYTES_CLEARED_IN_A_UNIT: u64 = 256;
+const UNITS_FOR_AN_ENTRY_KEPT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
@@ -106,6 +108,7 @@ pub struct Sectors<'o> {
     difat: RefCell<Chain>,
     mini_stream_start: Cell<Option<Sector>>,
     remembered: RefCell<GrowingRoom>,
+    chains_held: RefCell<GrowingRoom>,
     memory: BoundedMemory,
     reading_refused: Cell<bool>,
     tables_kept: TablesKept,
@@ -124,6 +127,7 @@ impl<'o> Sectors<'o> {
             difat: RefCell::new(Chain::default()),
             mini_stream_start: Cell::new(None),
             remembered: RefCell::new(memory.growing_room()),
+            chains_held: RefCell::new(memory.growing_room()),
             memory: memory.clone(),
             reading_refused: Cell::new(false),
             tables_kept: TablesKept::WhileTheDocumentIsRead,
@@ -164,7 +168,7 @@ impl<'o> Sectors<'o> {
     pub fn a_stream_is_no_longer_read(&self) {
         match self.tables_kept {
             TablesKept::WhileTheDocumentIsRead => {}
-            TablesKept::WhileAStreamIsRead => self.forget_what_is_remembered(),
+            TablesKept::WhileAStreamIsRead => self.forget_the_tables(),
         }
     }
 
@@ -177,6 +181,18 @@ impl<'o> Sectors<'o> {
         self.document
             .work()
             .charge_within_the_budget(UNITS_FOR_A_UNIT_WALKED)
+    }
+
+    pub fn charge_a_bitmap_cleared(&self, bytes: u64) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(bytes.div_ceil(BITMAP_BYTES_CLEARED_IN_A_UNIT))
+    }
+
+    pub fn charge_an_entry_kept(&self) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_AN_ENTRY_KEPT)
     }
 
     pub const fn geometry(&self) -> &Geometry {
@@ -220,20 +236,48 @@ impl<'o> Sectors<'o> {
     }
 
     fn forget_what_is_remembered(&self) {
-        let (Ok(mut fat), Ok(mut tables), Ok(mut chains), Ok(mut difat), Ok(mut remembered)) = (
+        self.forget_the_tables();
+        match self.tables_kept {
+            TablesKept::WhileTheDocumentIsRead => self.forget_the_chains(),
+            TablesKept::WhileAStreamIsRead => {}
+        }
+    }
+
+    pub fn follow_the_mini_stream_to_its_end(&self) -> Result<(), InputError> {
+        let sectors_at_most = self
+            .geometry
+            .document_length
+            .checked_div(self.geometry.sector_bytes())
+            .unwrap_or(0);
+        self.chain_from(ChainOf::MiniStream, sectors_at_most)?;
+        self.chain_from(ChainOf::MiniFat, sectors_at_most)?;
+        Ok(())
+    }
+
+    fn forget_the_tables(&self) {
+        let (Ok(mut fat), Ok(mut tables), Ok(mut remembered)) = (
             self.fat.try_borrow_mut(),
             self.tables.try_borrow_mut(),
-            self.chains.try_borrow_mut(),
-            self.difat.try_borrow_mut(),
             self.remembered.try_borrow_mut(),
         ) else {
             return;
         };
         fat.clear();
         tables.clear();
+        *remembered = self.memory.growing_room();
+    }
+
+    fn forget_the_chains(&self) {
+        let (Ok(mut chains), Ok(mut difat), Ok(mut held)) = (
+            self.chains.try_borrow_mut(),
+            self.difat.try_borrow_mut(),
+            self.chains_held.try_borrow_mut(),
+        ) else {
+            return;
+        };
         *chains = Chains::default();
         *difat = Chain::default();
-        *remembered = self.memory.growing_room();
+        *held = self.memory.growing_room();
     }
 
     pub fn take_reading_refused(&self) -> bool {
@@ -469,7 +513,7 @@ impl<'o> Sectors<'o> {
         let bytes = u64::try_from(more)
             .unwrap_or(u64::MAX)
             .saturating_mul(bytes_each);
-        if !self.remember(bytes) {
+        if !self.chains_held.borrow_mut().grown_by(bytes) {
             return false;
         }
         remembered.reserve_exact(more);

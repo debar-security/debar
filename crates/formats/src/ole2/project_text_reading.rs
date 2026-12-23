@@ -67,6 +67,7 @@ pub fn checked_text(
                 codepage,
             } => {
                 let key = ModuleKey {
+                    chains: Rc::clone(&chains),
                     stream_name,
                     offset,
                     codepage: codepage.0,
@@ -87,6 +88,7 @@ enum Written {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ModuleKey {
+    chains: Rc<[StreamChain]>,
     stream_name: String,
     offset: u32,
     codepage: u16,

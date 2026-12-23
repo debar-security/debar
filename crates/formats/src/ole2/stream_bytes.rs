@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
 use crate::held_bytes::ChargedRoom;
 use crate::object::{Object, ReadApart, ReadingCharged, Regenerable};
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
@@ -22,6 +23,7 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
+    units: Option<ChargedList<i32>>,
     _held: ChargedRoom,
 }
 
@@ -54,6 +56,7 @@ impl<'o> ChainedStream<'o> {
             chain,
             length,
             cursor,
+            units: None,
             _held: held,
         }))
     }
@@ -75,6 +78,7 @@ impl<'o> ChainedStream<'o> {
             chain,
             length,
             cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
+            units: None,
             _held: held,
         }))
     }
@@ -86,15 +90,13 @@ impl<'o> ChainedStream<'o> {
     }
 
     pub fn read_apart(&self) -> Option<Self> {
-        self.read_apart_through(&self.sectors)
-    }
-
-    pub fn read_apart_through(&self, sectors: &Rc<Sectors<'o>>) -> Option<Self> {
+        let sectors = &self.sectors;
         Some(Self {
             sectors: Rc::clone(sectors),
             chain: self.chain,
             length: self.length,
             cursor: RefCell::new(Cursor::reading(sectors, self.chain, self.length)),
+            units: None,
             _held: sectors.room_for(held_beside_a_stream())?,
         })
     }
@@ -106,52 +108,76 @@ fn held_beside_a_stream() -> u64 {
         .saturating_add(COLLECTION_ENTRY_BYTES)
 }
 
-pub struct ClaimedUnits {
-    sectors: Visited,
-    mini_sectors: Visited,
-}
-
-impl ClaimedUnits {
-    pub fn new(charge: &VisitedCharge) -> Self {
-        Self {
-            sectors: Visited::new(charge),
-            mini_sectors: Visited::new(charge),
-        }
-    }
-}
-
-pub struct ClaimedStream<'o> {
+pub struct StreamAlone<'o> {
     pub stream: ChainedStream<'o>,
     pub is_read_whole: bool,
+    pub shares_what_another_holds: bool,
     pub lies_where_the_other_reading_puts_it: bool,
 }
 
+pub enum ReadAlone<'o> {
+    Read(Box<StreamAlone<'o>>),
+    SharesMoreThanMayBeReadAgain,
+    WithoutMemory,
+}
+
+pub struct UnitsRead {
+    followed: Visited,
+    sectors: Visited,
+    mini_sectors: Visited,
+    bytes_that_may_be_read_again: u64,
+}
+
+pub const BITMAPS_OF_THE_UNITS_READ: u64 = 3;
+
+impl UnitsRead {
+    pub fn none_yet(charge: &VisitedCharge, bytes_that_may_be_read_again: u64) -> Self {
+        Self {
+            followed: Visited::new(charge),
+            sectors: Visited::new(charge),
+            mini_sectors: Visited::new(charge),
+            bytes_that_may_be_read_again,
+        }
+    }
+
+    fn may_read(&mut self, unit: i32, in_the_mini_stream: bool, bytes: u64) -> bool {
+        let read = if in_the_mini_stream {
+            &mut self.mini_sectors
+        } else {
+            &mut self.sectors
+        };
+        if read.first_visit(unit) {
+            return true;
+        }
+        let left = self.bytes_that_may_be_read_again.checked_sub(bytes);
+        self.bytes_that_may_be_read_again = left.unwrap_or(0);
+        left.is_some()
+    }
+}
+
 impl<'o> ChainedStream<'o> {
-    pub fn claiming_its_units(
+    pub fn read_alone(
         sectors: &Rc<Sectors<'o>>,
         chain: StreamChain,
-        claimed: &mut ClaimedUnits,
+        units_read: &mut UnitsRead,
         other_reading: Option<&Sectors<'_>>,
-    ) -> Result<Option<ClaimedStream<'o>>, InputError> {
+    ) -> Result<ReadAlone<'o>, InputError> {
+        let before = units_read.bytes_that_may_be_read_again;
+        let cleared = units_read.followed.cleared();
+        sectors.charge_a_bitmap_cleared(cleared)?;
         let declared = u64::from(chain.declared_size);
         let mut cursor = Cursor::reading(sectors, chain, declared);
         let mut other = other_reading.map(|other| (other, Cursor::reading(other, chain, declared)));
         let mut length = 0u64;
         let mut whole = true;
-        while cursor.left > 0 {
-            let units = if cursor.in_the_mini_stream {
-                &mut claimed.mini_sectors
-            } else {
-                &mut claimed.sectors
-            };
-            if !units.first_visit(cursor.current) {
-                whole = false;
-                break;
-            }
+        while cursor.left > 0 && units_read.followed.first_visit(cursor.current) {
+            let number = cursor.current;
             let Some(unit) = cursor.next_unit(sectors)? else {
-                whole = false;
                 break;
             };
+            if !units_read.may_read(number, cursor.in_the_mini_stream, unit.taken) {
+                return Ok(ReadAlone::SharesMoreThanMayBeReadAgain);
+            }
             length = length.saturating_add(unit.taken);
             whole &= unit.lies_whole_in_the_document();
             other = match other {
@@ -163,19 +189,59 @@ impl<'o> ChainedStream<'o> {
             };
         }
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
-            return Ok(None);
+            return Ok(ReadAlone::WithoutMemory);
         };
-        Ok(Some(ClaimedStream {
+        Ok(ReadAlone::Read(Box::new(StreamAlone {
             stream: Self {
                 sectors: Rc::clone(sectors),
                 chain,
                 length,
                 cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
+                units: None,
                 _held: held,
             },
-            is_read_whole: whole,
+            is_read_whole: whole && length >= declared,
+            shares_what_another_holds: units_read.bytes_that_may_be_read_again < before,
             lies_where_the_other_reading_puts_it: other.is_some(),
-        }))
+        })))
+    }
+
+    pub fn knowing_where_its_units_lie(&self) -> Result<Option<Self>, InputError> {
+        let Some(mut knowing) = self.read_apart() else {
+            return Ok(None);
+        };
+        let mut units = ChargedList::within(self.sectors.memory());
+        let mut cursor = Cursor::reading(&self.sectors, self.chain, self.length);
+        loop {
+            let unit = cursor.current;
+            if cursor.next_unit(&self.sectors)?.is_none() {
+                break;
+            }
+            if !self.sectors.kept(&mut units, unit) {
+                return Ok(None);
+            }
+        }
+        knowing.units = Some(units);
+        Ok(Some(knowing))
+    }
+
+    fn cursor_before(&self, offset: u64) -> Cursor {
+        let start = Cursor::reading(&self.sectors, self.chain, self.length);
+        let unit_bytes = start.unit_bytes(&self.sectors);
+        let Some((number, unit)) = self.units.as_ref().and_then(|units| {
+            let number = offset.checked_div(unit_bytes)?;
+            let unit = *units.as_slice().get(usize::try_from(number).ok()?)?;
+            Some((number, unit))
+        }) else {
+            return start;
+        };
+        let before = number.saturating_mul(unit_bytes);
+        Cursor {
+            current: unit,
+            left: self.length.saturating_sub(before),
+            next_stream_offset: before,
+            ..start
+        }
     }
 }
 
@@ -254,11 +320,12 @@ impl ChainedStream<'_> {
             return Err(beyond_the_end);
         }
         let mut cursor = self.cursor.borrow_mut();
-        if cursor
-            .current_unit
-            .is_none_or(|unit| offset < unit.stream_offset)
-        {
-            *cursor = Cursor::reading(&self.sectors, self.chain, self.length);
+        let is_ahead = |unit: Unit| {
+            offset < unit.stream_offset
+                || (self.units.is_some() && offset >= unit.stream_offset.saturating_add(unit.taken))
+        };
+        if cursor.current_unit.is_none_or(is_ahead) {
+            *cursor = self.cursor_before(offset);
         }
         let mut filled = 0usize;
         while filled < into.len() {
@@ -352,6 +419,14 @@ impl Cursor {
             next_stream_offset: 0,
             visited: None,
             current_unit: None,
+        }
+    }
+
+    const fn unit_bytes(&self, sectors: &Sectors<'_>) -> u64 {
+        if self.in_the_mini_stream {
+            sectors.geometry().mini_sector_bytes()
+        } else {
+            sectors.geometry().sector_bytes()
         }
     }
 

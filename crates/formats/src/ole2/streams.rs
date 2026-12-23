@@ -13,15 +13,16 @@ use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
-use crate::ole2::powerpoint_storages::PowerPointStorages;
+use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    carries_the_compressed_stream_mark, child, child_found_by, found_by_debar_alone,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    ProjectStreams, StreamsBesideAProject, StreamsOfOneName, carries_the_compressed_stream_mark,
+    child, found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
-    LeftOutStep, NotLookedFor, ReadByTheReference, StreamsHandedOver, StreamsLeftOut,
+    LeftOutStep, NotLookedFor, ReadByTheReference, StoragesHandedOver, StreamsHandedOver,
+    StreamsLeftOut,
 };
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::HeldAtTheDamage;
@@ -54,8 +55,9 @@ struct Pass<'o> {
 struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
-    sectors_read_apart: Option<Rc<Sectors<'o>>>,
-    storages: Option<Box<PowerPointStorages<'o>>>,
+    storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
+    storages_handed_over: Option<StoragesHandedOver>,
+    a_project_lacks_a_stream: bool,
     scan: FolderScan,
 }
 
@@ -111,8 +113,8 @@ impl<'o> DocumentStreams<'o> {
                     self.phase = Phase::StreamsAsRead(pass);
                 } else {
                     self.report_encryption(pass.findings, context);
-                    self.phase =
-                        self.streams_left_out(pass.findings, StreamsHandedOver::AsRead, context)?;
+                    let read = ReadByTheReference::with(pass.findings, StreamsHandedOver::AsRead);
+                    self.phase = self.streams_left_out(read, context)?;
                 }
             }
             Phase::Folders(mut pass) => {
@@ -125,7 +127,12 @@ impl<'o> DocumentStreams<'o> {
                         StreamsHandedOver::NotAtAll
                     };
                     self.report_encryption(pass.findings, context);
-                    self.phase = self.streams_left_out(pass.findings, handed_over, context)?;
+                    let read = ReadByTheReference {
+                        storages: pass.storages_handed_over,
+                        a_project_lacks_a_stream: pass.a_project_lacks_a_stream,
+                        ..ReadByTheReference::with(pass.findings, handed_over)
+                    };
+                    self.phase = self.streams_left_out(read, context)?;
                 }
             }
             Phase::LeftOut(left) => self.step_through_what_was_left_out(left, context)?,
@@ -165,8 +172,7 @@ impl<'o> DocumentStreams<'o> {
 
     fn streams_left_out(
         &self,
-        findings: Findings,
-        streams: StreamsHandedOver,
+        by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
@@ -175,7 +181,7 @@ impl<'o> DocumentStreams<'o> {
         };
         let left = StreamsLeftOut::of(
             sectors,
-            ReadByTheReference { findings, streams },
+            by_the_reference,
             most_storage_levels(context),
             &beyond,
         );
@@ -217,7 +223,8 @@ impl<'o> DocumentStreams<'o> {
         first.look(context, &mut self.pending)?;
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
-            return self.streams_left_out(first.findings, StreamsHandedOver::NotAtAll, context);
+            let read = ReadByTheReference::with(first.findings, StreamsHandedOver::NotAtAll);
+            return self.streams_left_out(read, context);
         }
         let findings = first.findings;
         drop(first);
@@ -360,33 +367,21 @@ impl<'o> Pass<'o> {
                 break;
             }
         }
-        let sectors_read_apart = if self.findings.project.names_a_macro_stream {
-            self.sectors_read_apart(context)
-        } else {
-            None
-        };
+        let storages_handed_over = context
+            .beyond_the_reference()
+            .map(|beyond| StoragesHandedOver::within(beyond.regenerated_reading()));
         Ok(Phase::Folders(FolderPass {
             sectors: self.sectors,
             findings: self.findings,
-            sectors_read_apart,
             storages: None,
+            storages_handed_over,
+            a_project_lacks_a_stream: false,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.lists_a_workbook(),
                 streams_are_scanned: self.findings.the_reference_scans_the_streams(),
             }),
         }))
-    }
-
-    fn sectors_read_apart(&self, context: &mut ModuleContext) -> Option<Rc<Sectors<'o>>> {
-        let beyond = context.beyond_the_reference()?;
-        let sectors = self
-            .sectors
-            .read_beyond_the_reference(beyond.work(), beyond.regenerated_reading());
-        if sectors.is_none() {
-            context.reached_beyond_the_reference(Limit::ExtraSize);
-        }
-        sectors.map(Rc::new)
     }
 
     fn next_stream_as_read(
@@ -500,13 +495,19 @@ impl<'o> FolderPass<'o> {
                         listing_and_pictures_of(&workbook, context, pending)?;
                     }
                 }
-                FolderOutput::ProjectText { dir, folder } => project_text_of(
-                    &self.sectors,
-                    dir,
-                    &|name| self.scan.streams_named(folder, name),
-                    context,
-                    pending,
-                )?,
+                FolderOutput::ProjectText { dir, folder } => {
+                    let streams = project_text_of(
+                        &self.sectors,
+                        dir,
+                        &StreamsBesideAProject {
+                            named: &|name| Ok(self.scan.streams_named(folder, name)),
+                            of_one_name: StreamsOfOneName::FirstThatConverts,
+                        },
+                        context,
+                        pending,
+                    )?;
+                    self.a_project_lacks_a_stream |= streams == ProjectStreams::SomeMissing;
+                }
             }
             if !pending.is_empty() {
                 return Ok(true);
@@ -523,7 +524,7 @@ impl<'o> FolderPass<'o> {
         &self,
         chain: StreamChain,
         context: &mut ModuleContext,
-    ) -> Result<Option<Box<PowerPointStorages<'o>>>, ModuleError> {
+    ) -> Result<Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>, ModuleError> {
         let Some(stream) = self.measured(chain)? else {
             return Ok(None);
         };
@@ -532,17 +533,9 @@ impl<'o> FolderPass<'o> {
         else {
             return Ok(None);
         };
-        let read_beyond_the_reference = self
-            .sectors_read_apart
-            .as_ref()
-            .and_then(|sectors| stream.read_apart_through(sectors))
-            .and_then(ChainedStream::into_an_object);
         let document = Object::regenerable(Box::new(stream), context.work(), reading_charged);
-        Ok(Some(Box::new(PowerPointStorages::of(
-            document,
-            read_beyond_the_reference,
-            context,
-        )?)))
+        let storages = StoragesTheReferenceReads::of(document, context)?;
+        Ok(Some((chain, Box::new(storages))))
     }
 
     fn next_storage(
@@ -550,14 +543,19 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<bool, ModuleError> {
-        let Some(storages) = &mut self.storages else {
-            return Ok(false);
-        };
-        if let Some(storage) = storages.next(context)? {
-            pending.push_back(child_found_by(storage.found_by, storage.bytes));
-            return Ok(true);
+        while let Some((chain, storages)) = &mut self.storages {
+            let Some(storage) = storages.next(context)? else {
+                self.storages = None;
+                break;
+            };
+            if let Some(handed_over) = &mut self.storages_handed_over {
+                handed_over.note(*chain, storage.at);
+            }
+            if let Some(bytes) = storage.bytes {
+                pending.push_back(child(bytes));
+                return Ok(true);
+            }
         }
-        self.storages = None;
         Ok(false)
     }
 }

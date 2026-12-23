@@ -14,6 +14,7 @@ mod macro_sheet_listing;
 mod normalised_source;
 mod office_art_pictures;
 mod powerpoint_storages;
+mod presentation_directory;
 mod project_text;
 mod project_text_reading;
 mod projects_left_out;

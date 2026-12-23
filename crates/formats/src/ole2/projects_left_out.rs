@@ -10,7 +10,6 @@ use crate::ole2::folders::PROJECT_DIRECTORY_STREAM;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::visited::Visited;
-use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 const MAP_ENTRY_BYTES: u64 = 128;
 
@@ -19,39 +18,40 @@ pub enum StreamsToLookIn<'v> {
     FoldersNotReadWhole(&'v Visited),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Folder(usize);
+
 #[derive(Default)]
 pub struct ProjectsLeftOut {
     waiting: VecDeque<ProjectLeftOut>,
-    streams: BTreeMap<(FolderId, String), Vec<StreamChain>>,
+    streams: BTreeMap<String, Vec<(Folder, StreamChain)>>,
     _held: Option<GrowingRoom>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectLeftOut {
-    pub folder: FolderId,
+    pub folder: Folder,
     pub directory: StreamChain,
 }
 
 #[derive(Default)]
 struct KeptEntry {
     siblings: [Option<EntryIndex>; 2],
-    first_child: Option<EntryIndex>,
     stream: Option<(String, StreamChain)>,
-    folder: Option<FolderId>,
 }
 
 impl KeptEntry {
     fn of(raw: &RawEntry, index: EntryIndex) -> Self {
+        if raw.is_unused() {
+            return Self::default();
+        }
         let entry = raw.entry(index);
-        let holds_others = matches!(entry.entry_type, EntryType::Storage | EntryType::Root);
         Self {
             siblings: [entry.left, entry.right],
-            first_child: entry.child.filter(|_| holds_others),
             stream: raw
                 .whole_name()
                 .filter(|_| entry.entry_type == EntryType::Stream)
                 .map(|name| (name, entry.chain)),
-            folder: None,
         }
     }
 
@@ -64,6 +64,36 @@ impl KeptEntry {
     }
 }
 
+struct EntriesJoined(ChargedList<usize>);
+
+impl EntriesJoined {
+    fn folder_of(&mut self, entry: usize) -> usize {
+        let mut at = entry;
+        while let Some(&joined_to) = self.0.as_slice().get(at)
+            && joined_to != at
+        {
+            let further = self
+                .0
+                .as_slice()
+                .get(joined_to)
+                .copied()
+                .unwrap_or(joined_to);
+            if let Some(shortened) = self.0.get_mut(at) {
+                *shortened = further;
+            }
+            at = further;
+        }
+        at
+    }
+
+    fn join(&mut self, one: usize, other: usize) {
+        let (one, other) = (self.folder_of(one), self.folder_of(other));
+        if let Some(joined) = self.0.get_mut(one.max(other)) {
+            *joined = one.min(other);
+        }
+    }
+}
+
 impl ProjectsLeftOut {
     pub fn found_in(
         sectors: &Sectors<'_>,
@@ -71,22 +101,22 @@ impl ProjectsLeftOut {
         look_in: &StreamsToLookIn<'_>,
     ) -> Result<Self, InputError> {
         let mut names = sectors.memory().growing_room();
-        let Some(mut entries) = kept_entries(sectors, directory, &mut names)? else {
+        let kept = kept_entries(sectors, directory, &mut names)?;
+        let Some((entries, mut folders)) = kept.and_then(|entries| {
+            let folders = joined_by_their_siblings(sectors, &entries)?;
+            Some((entries, folders))
+        }) else {
             sectors.note_reading_refused();
             return Ok(Self::default());
         };
-        if !each_entry_put_in_its_folder(sectors, &mut entries)? {
-            sectors.note_reading_refused();
-            return Ok(Self::default());
-        }
-        let mut waiting = VecDeque::new();
-        let mut streams: BTreeMap<(FolderId, String), Vec<StreamChain>> = BTreeMap::new();
+        let mut waiting = BTreeSet::new();
+        let mut streams: BTreeMap<String, Vec<(Folder, StreamChain)>> = BTreeMap::new();
         let mut not_read_whole = BTreeSet::new();
-        for (index, entry) in (0..).zip(entries.into_items()) {
+        for ((index, entry), place) in (0..).zip(entries.into_items()).zip(0usize..) {
             let Some((name, chain)) = entry.stream else {
                 continue;
             };
-            let folder = entry.folder.unwrap_or(TOP_FOLDER);
+            let folder = Folder(folders.folder_of(place));
             if match look_in {
                 StreamsToLookIn::EveryFolder => true,
                 StreamsToLookIn::FoldersNotReadWhole(read_whole) => !read_whole.holds(index),
@@ -94,16 +124,18 @@ impl ProjectsLeftOut {
                 not_read_whole.insert(folder);
             }
             if name == PROJECT_DIRECTORY_STREAM {
-                waiting.push_back(ProjectLeftOut {
+                waiting.insert(ProjectLeftOut {
                     folder,
                     directory: chain,
                 });
             }
-            streams.entry((folder, name)).or_default().push(chain);
+            streams.entry(name).or_default().push((folder, chain));
         }
-        waiting.retain(|project: &ProjectLeftOut| not_read_whole.contains(&project.folder));
         Ok(Self {
-            waiting,
+            waiting: waiting
+                .into_iter()
+                .filter(|project| not_read_whole.contains(&project.folder))
+                .collect(),
             streams,
             _held: Some(names),
         })
@@ -113,11 +145,27 @@ impl ProjectsLeftOut {
         self.waiting.pop_front()
     }
 
-    pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
-        self.streams
-            .get(&(folder, name.to_owned()))
-            .cloned()
-            .unwrap_or_default()
+    pub fn streams_named(
+        &self,
+        sectors: &Sectors<'_>,
+        folder: Folder,
+        name: &str,
+    ) -> Result<Vec<StreamChain>, InputError> {
+        let everywhere = self.streams.get(name).map_or(&[][..], Vec::as_slice);
+        for _ in everywhere {
+            sectors.charge_an_entry_kept()?;
+        }
+        let within: BTreeSet<StreamChain> = everywhere
+            .iter()
+            .filter(|(holding, _)| *holding == folder)
+            .map(|(_, chain)| *chain)
+            .collect();
+        if within.is_empty() {
+            let anywhere: BTreeSet<StreamChain> =
+                everywhere.iter().map(|(_, chain)| *chain).collect();
+            return Ok(anywhere.into_iter().collect());
+        }
+        Ok(within.into_iter().collect())
     }
 }
 
@@ -128,6 +176,7 @@ fn kept_entries(
 ) -> Result<Option<ChargedList<KeptEntry>>, InputError> {
     let mut entries = ChargedList::within(sectors.memory());
     while let Some(place) = directory.next_place(sectors)? {
+        sectors.charge_an_entry_kept()?;
         let entry = raw_entry(sectors, place.sector, place.slot)?
             .map_or_else(KeptEntry::default, |raw| KeptEntry::of(&raw, place.index));
         if !(names.grown_by(entry.bytes_kept_of_its_name()) && entries.pushed(entry)) {
@@ -137,38 +186,25 @@ fn kept_entries(
     Ok(Some(entries))
 }
 
-fn each_entry_put_in_its_folder(
+fn joined_by_their_siblings(
     sectors: &Sectors<'_>,
-    entries: &mut ChargedList<KeptEntry>,
-) -> Result<bool, InputError> {
-    let mut linked = ChargedList::within(sectors.memory());
-    for storage in 0..entries.len() {
-        let first_child = entries
-            .as_slice()
-            .get(storage)
-            .and_then(|entry| entry.first_child);
-        if !first_child.is_none_or(|child| linked.pushed(child)) {
-            return Ok(false);
+    entries: &ChargedList<KeptEntry>,
+) -> Option<EntriesJoined> {
+    let mut joined = EntriesJoined(ChargedList::within(sectors.memory()));
+    for entry in 0..entries.len() {
+        if !joined.0.pushed(entry) {
+            return None;
         }
-        while let Some(EntryIndex(index)) = linked.pop() {
-            sectors.charge_a_unit_walked()?;
-            let Some(entry) = usize::try_from(index)
-                .ok()
-                .filter(|index| *index > 0)
-                .and_then(|index| entries.get_mut(index))
-            else {
-                continue;
-            };
-            if entry.folder.is_some() {
-                continue;
-            }
-            entry.folder = Some(FolderId(storage));
-            for sibling in entry.siblings.into_iter().flatten() {
-                if !linked.pushed(sibling) {
-                    return Ok(false);
-                }
+    }
+    for (place, entry) in entries.as_slice().iter().enumerate().skip(1) {
+        for EntryIndex(sibling) in entry.siblings.into_iter().flatten() {
+            if let Ok(sibling) = usize::try_from(sibling)
+                && sibling > 0
+                && sibling < entries.len()
+            {
+                joined.join(place, sibling);
             }
         }
     }
-    Ok(true)
+    Some(joined)
 }
