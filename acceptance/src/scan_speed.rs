@@ -38,7 +38,7 @@ struct RunnerRates {
     instructions_per_nanosecond: f64,
 }
 
-pub const CALIBRATIONS: [Calibration; 11] = [
+pub const CALIBRATIONS: [Calibration; 17] = [
     Calibration {
         kind: "system",
         x86_64: RunnerRates {
@@ -158,6 +158,72 @@ pub const CALIBRATIONS: [Calibration; 11] = [
         aarch64: RunnerRates {
             reference_mebibytes_per_second: 0.521,
             instructions_per_nanosecond: 6.02,
+        },
+    },
+    Calibration {
+        kind: "png",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 7.06,
+            instructions_per_nanosecond: 12.1,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 7.11,
+            instructions_per_nanosecond: 8.06,
+        },
+    },
+    Calibration {
+        kind: "jpeg",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 10.8,
+            instructions_per_nanosecond: 14.0,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 11.8,
+            instructions_per_nanosecond: 9.48,
+        },
+    },
+    Calibration {
+        kind: "zip",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.0696,
+            instructions_per_nanosecond: 7.96,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.0747,
+            instructions_per_nanosecond: 7.09,
+        },
+    },
+    Calibration {
+        kind: "rar",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.0915,
+            instructions_per_nanosecond: 7.88,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.0982,
+            instructions_per_nanosecond: 6.94,
+        },
+    },
+    Calibration {
+        kind: "ooxml",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 0.506,
+            instructions_per_nanosecond: 10.3,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 0.516,
+            instructions_per_nanosecond: 7.63,
+        },
+    },
+    Calibration {
+        kind: "ole2-office",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: 1.28,
+            instructions_per_nanosecond: 9.7,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: 1.21,
+            instructions_per_nanosecond: 6.46,
         },
     },
 ];
