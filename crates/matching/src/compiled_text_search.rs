@@ -121,7 +121,7 @@ impl<'a> CompiledTextSearch<'a> {
         for first_match_by in shortcuts {
             match first_match_by(self, from, searched)? {
                 FirstMatch::NoneBefore(start) => from = start,
-                ended => return Ok(ended),
+                known @ FirstMatch::Known(_) => return Ok(known),
             }
         }
         Ok(FirstMatch::NoneBefore(from))
