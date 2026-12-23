@@ -158,10 +158,12 @@ pub fn is_one_byte_repeated(
     while at < within.end() {
         let length = within.end().saturating_sub(at).min(BYTES_LOOKED_AT_ONCE);
         work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
+        work.charge_bytes_within_the_budget(ByteWork::Searched, length)?;
         piece.resize(usize::try_from(length).unwrap_or(0), 0);
         bytes.read_again_at(at, &mut piece)?;
         let first = *repeated.get_or_insert(piece.first().copied().unwrap_or(0));
-        if piece.iter().any(|byte| *byte != first) {
+        let all_but_the_last = piece.len().saturating_sub(1);
+        if piece.first() != Some(&first) || piece.get(1..) != piece.get(..all_but_the_last) {
             return Ok(false);
         }
         at = at.saturating_add(length);
@@ -182,6 +184,7 @@ pub fn are_alike(
     while at < one.length() {
         let length = one.length().saturating_sub(at).min(BYTES_LOOKED_AT_ONCE);
         work.charge_bytes_within_the_budget(ByteWork::Read, length.saturating_mul(2))?;
+        work.charge_bytes_within_the_budget(ByteWork::Searched, length)?;
         let held = usize::try_from(length).unwrap_or(0);
         left.resize(held, 0);
         right.resize(held, 0);
