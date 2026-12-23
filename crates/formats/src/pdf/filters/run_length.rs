@@ -1,3 +1,4 @@
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use std::cmp::Ordering;
@@ -9,16 +10,20 @@ const REPEATS_FROM: u16 = 257;
 
 pub struct RunLength {
     produced: u64,
+    runs_uncharged: usize,
     capacity: Capacity,
     finished: Option<StageOutcome>,
+    work: WorkMeter,
 }
 
 impl RunLength {
-    pub const fn new(limit: Option<u64>) -> Self {
+    pub fn new(limit: Option<u64>, work: &WorkMeter) -> Self {
         Self {
             produced: 0,
+            runs_uncharged: 0,
             capacity: Capacity::new(limit),
             finished: None,
+            work: work.clone(),
         }
     }
 
@@ -41,6 +46,7 @@ impl RunLength {
                 }
                 return at;
             };
+            self.runs_uncharged = self.runs_uncharged.saturating_add(1);
             let body = at.saturating_add(1);
             match run.cmp(&END_OF_DATA) {
                 Ordering::Less => {
@@ -97,7 +103,12 @@ impl Decoder for RunLength {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
-        Ok(self.decoded_within(input, last, output))
+        let consumed = self.decoded_within(input, last, output);
+        self.work
+            .charge_setup_within_the_budget(SetupWork::RunsRepeated {
+                runs: std::mem::take(&mut self.runs_uncharged),
+            })?;
+        Ok(consumed)
     }
 
     fn finished(&self) -> Option<StageOutcome> {

@@ -1,7 +1,9 @@
 use crate::pdf::filters::Prediction;
-use crate::pdf::objects::{Filter, MOST_FILTERS, object_id};
+use crate::pdf::objects::{Filter, MOST_FILTERS};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::syntax::choices::{ALTERNATIVES_TOLD_APART, Choices, told_apart};
 use crate::pdf::syntax::lexer::{EndsInsideAToken, KEY_OF_AN_ATTACHED_FILE, Lexer, Token, Word};
+use crate::pdf::syntax::object_reader::{NumberedObjects, STREAM, WereAllFound};
 
 const FILTER_NAMES: [(&[u8], &[u8], Filter); 10] = [
     (b"FlateDecode", b"Fl", Filter::Flate),
@@ -15,6 +17,12 @@ const FILTER_NAMES: [(&[u8], &[u8], Filter); 10] = [
     (b"JPXDecode", b"JPXDecode", Filter::Jpx),
     (b"Crypt", b"Crypt", Filter::Crypt),
 ];
+
+const ESCAPED_LETTER_OF_THE_KEY: &[u8] = b"#4";
+
+const KEY_OF_THE_FIRST_MEMBER: &[u8] = b"First";
+const KEY_OF_THE_WIDTHS_OF_ROWS: [&[u8]; 6] = [b"/W[", b"/W ", b"/W\r", b"/W\n", b"/W\t", b"/W%"];
+const ESCAPED_LETTERS_OF_THOSE_KEYS: [&[u8]; 6] = [b"#46", b"#57", b"#69", b"#72", b"#73", b"#74"];
 
 const KINDS: [(&[u8], Holds); 4] = [
     (b"EmbeddedFile", Holds::AnEmbeddedFile),
@@ -41,13 +49,6 @@ pub enum Unsettled {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamLength {
-    Given(u64),
-    GivenBy(u32),
-    NotGiven,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilterRead {
     pub filter: Filter,
     pub prediction: Option<Prediction>,
@@ -55,10 +56,12 @@ pub struct FilterRead {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamDictionary {
-    pub length: StreamLength,
     pub filters: Vec<FilterRead>,
     pub holds: Holds,
     pub names_its_own_cipher: bool,
+    pub gives_the_first_member: bool,
+    pub lays_out_rows: bool,
+    pub first_members_at: Vec<u64>,
     pub unsettled: Option<Unsettled>,
 }
 
@@ -85,53 +88,63 @@ struct Parameters {
     changes_codes_early: Option<Value>,
     names_a_cipher: bool,
     held_by: Option<u32>,
+    unread: bool,
 }
 
-pub const CLAIMANTS_TOLD_APART: usize = 8;
+impl Parameters {
+    const UNREAD: Self = Self {
+        predictor: None,
+        colours: None,
+        bits_per_component: None,
+        columns: None,
+        changes_codes_early: None,
+        names_a_cipher: false,
+        held_by: None,
+        unread: true,
+    };
 
-pub struct Claimants {
-    pub starts: Vec<u64>,
-    pub settled_by_a_table: bool,
-}
-
-impl Claimants {
-    pub const fn none() -> Self {
-        Self {
-            starts: Vec::new(),
-            settled_by_a_table: true,
+    const fn held_by(reference: Option<Value>) -> Self {
+        match reference {
+            Some(Value::HeldBy(number)) => Self {
+                held_by: Some(number),
+                unread: false,
+                ..Self::UNREAD
+            },
+            Some(Value::Count(_) | Value::Unread) | None => Self::UNREAD,
         }
     }
 }
 
-#[derive(Default)]
-struct Entries {
-    length: Option<StreamLength>,
-    filters: Option<Vec<Named>>,
-    parameters: Option<Vec<Parameters>>,
-    parameters_by_the_short_key: Option<Vec<Parameters>>,
+#[derive(Debug, Default)]
+pub struct Entries {
+    lengths: Vec<Value>,
+    first_members_at: Vec<Value>,
+    gives_the_first_member: bool,
+    lays_out_rows: bool,
+    filters: Vec<Vec<Named>>,
+    parameters: Vec<Vec<Parameters>>,
     file_named_as_a_filter: Option<Vec<Named>>,
     holds: Holds,
-    disputed: bool,
+    keys_beyond_those_told_apart: bool,
 }
 
-pub fn after_its_opening<T: Searchable + ?Sized>(
+pub struct Counts {
+    pub stated: Vec<u64>,
+    pub are_all_told_apart: bool,
+}
+
+pub fn entries_after_the_opening<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
-    objects_numbered: &dyn Fn(u32) -> Claimants,
-    text: &T,
-) -> Result<StreamDictionary, EndsInsideAToken> {
+) -> Result<Entries, EndsInsideAToken> {
     let mut entries = Entries::default();
     loop {
         match lexer.next()?.ok_or(EndsInsideAToken)? {
-            Token::DictionaryClose => break,
+            Token::DictionaryClose => return Ok(entries),
             Token::Name(key) => entry(&key, lexer, &mut entries)?,
             Token::DictionaryOpen | Token::ArrayOpen => skip_to_the_close(lexer)?,
             Token::ArrayClose | Token::Count(_) | Token::Keyword(_) | Token::Text => {}
         }
     }
-    Ok(entries.resolved(&Referred {
-        objects_numbered,
-        text,
-    }))
 }
 
 fn entry<T: Searchable + ?Sized>(
@@ -140,24 +153,26 @@ fn entry<T: Searchable + ?Sized>(
     entries: &mut Entries,
 ) -> Result<(), EndsInsideAToken> {
     if key.is(b"Length") {
-        let length = match value(lexer)? {
-            Some(Value::Count(count)) => StreamLength::Given(count),
-            Some(Value::HeldBy(id)) => StreamLength::GivenBy(id),
-            Some(Value::Unread) | None => return Ok(()),
-        };
-        entries.disputed |= entries.length.is_some_and(|first| first != length);
-        entries.length = Some(length);
+        if let Some(length) = value(lexer)?.filter(|length| *length != Value::Unread) {
+            entries.keys_beyond_those_told_apart |=
+                told_apart(&mut entries.lengths, length).is_err();
+        }
+    } else if key.is(b"W") {
+        entries.lays_out_rows = true;
+        skip_a_value(lexer)?;
+    } else if key.is(KEY_OF_THE_FIRST_MEMBER) {
+        entries.gives_the_first_member = true;
+        if let Some(first) = value(lexer)?.filter(|first| *first != Value::Unread) {
+            entries.keys_beyond_those_told_apart |=
+                told_apart(&mut entries.first_members_at, first).is_err();
+        }
     } else if key.is(b"Filter") {
         let filters = filters_named(lexer)?;
-        entries.disputed |= entries
-            .filters
-            .as_ref()
-            .is_some_and(|first| *first != filters);
-        entries.filters = Some(filters);
-    } else if key.is(b"DecodeParms") {
-        entries.parameters = Some(every_parameters(lexer)?);
-    } else if key.is(b"DP") {
-        entries.parameters_by_the_short_key = Some(every_parameters(lexer)?);
+        entries.keys_beyond_those_told_apart |= told_apart(&mut entries.filters, filters).is_err();
+    } else if key.is(b"DecodeParms") || key.is(b"DP") {
+        let parameters = every_parameters(lexer)?;
+        entries.keys_beyond_those_told_apart |=
+            told_apart(&mut entries.parameters, parameters).is_err();
     } else if key.is(b"F") {
         let filters = filters_named(lexer)?;
         if filters.iter().all(|named| matches!(named, Named::Known(_))) {
@@ -190,8 +205,8 @@ fn value<T: Searchable + ?Sized>(
     let before = lexer.at();
     match lexer.next()? {
         Some(Token::Count(count)) => {
-            let held_by = rest_of_a_reference(count, lexer)?;
-            Ok(Some(held_by.map_or(Value::Count(count), Value::HeldBy)))
+            let reference = rest_of_a_reference(count, lexer)?;
+            Ok(Some(reference.unwrap_or(Value::Count(count))))
         }
         Some(Token::Keyword(word)) if word.is(b"null") => Ok(None),
         _ => {
@@ -202,7 +217,9 @@ fn value<T: Searchable + ?Sized>(
     }
 }
 
-fn skip_a_value<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> Result<(), EndsInsideAToken> {
+pub fn skip_a_value<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
+) -> Result<(), EndsInsideAToken> {
     let before = lexer.at();
     match lexer.next()? {
         Some(Token::DictionaryClose) => {
@@ -240,16 +257,32 @@ pub fn skip_to_the_close<T: Searchable + ?Sized>(
 fn rest_of_a_reference<T: Searchable + ?Sized>(
     number: u64,
     lexer: &mut Lexer<'_, T>,
-) -> Result<Option<u32>, EndsInsideAToken> {
+) -> Result<Option<Value>, EndsInsideAToken> {
+    Ok(is_the_rest_of_a_reference(lexer)?
+        .then(|| u32::try_from(number).map_or(Value::Unread, Value::HeldBy)))
+}
+
+fn is_the_rest_of_a_reference<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
+) -> Result<bool, EndsInsideAToken> {
     let before = lexer.at();
-    if let Some(Token::Count(generation)) = lexer.next()?
+    if let Some(Token::Count(_)) = lexer.next()?
         && let Some(Token::Keyword(keyword)) = lexer.next()?
         && keyword.is(b"R")
     {
-        return Ok(Some(object_id(number, generation)));
+        return Ok(true);
     }
     lexer.go_back_to(before);
-    Ok(None)
+    Ok(false)
+}
+
+impl Named {
+    const fn by(reference: Option<Value>) -> Self {
+        match reference {
+            Some(Value::HeldBy(number)) => Self::By(number),
+            Some(Value::Count(_) | Value::Unread) | None => Self::Unknown,
+        }
+    }
 }
 
 fn filter_named(name: &Word) -> Named {
@@ -267,15 +300,13 @@ fn filters_named<T: Searchable + ?Sized>(
     match lexer.next()? {
         Some(Token::Name(name)) => filters.push(filter_named(&name)),
         Some(Token::Count(number)) => {
-            filters.push(rest_of_a_reference(number, lexer)?.map_or(Named::Unknown, Named::By));
+            filters.push(Named::by(rest_of_a_reference(number, lexer)?));
         }
         Some(Token::ArrayOpen) => loop {
             let named = match lexer.next()?.ok_or(EndsInsideAToken)? {
                 Token::ArrayClose => break,
                 Token::Name(name) => filter_named(&name),
-                Token::Count(number) => {
-                    rest_of_a_reference(number, lexer)?.map_or(Named::Unknown, Named::By)
-                }
+                Token::Count(number) => Named::by(rest_of_a_reference(number, lexer)?),
                 Token::Keyword(word) if word.is(b"null") => continue,
                 token => {
                     skip_the_rest_of(Some(token), lexer)?;
@@ -308,10 +339,7 @@ fn every_parameters<T: Searchable + ?Sized>(
             let parameters = match lexer.next()?.ok_or(EndsInsideAToken)? {
                 Token::ArrayClose => break,
                 Token::DictionaryOpen => parameters_after_their_opening(lexer)?,
-                Token::Count(number) => Parameters {
-                    held_by: rest_of_a_reference(number, lexer)?,
-                    ..Parameters::default()
-                },
+                Token::Count(number) => Parameters::held_by(rest_of_a_reference(number, lexer)?),
                 token => {
                     skip_the_rest_of(Some(token), lexer)?;
                     Parameters::default()
@@ -322,10 +350,9 @@ fn every_parameters<T: Searchable + ?Sized>(
             }
         },
         Some(Token::DictionaryOpen) => every.push(parameters_after_their_opening(lexer)?),
-        Some(Token::Count(number)) => every.push(Parameters {
-            held_by: rest_of_a_reference(number, lexer)?,
-            ..Parameters::default()
-        }),
+        Some(Token::Count(number)) => {
+            every.push(Parameters::held_by(rest_of_a_reference(number, lexer)?));
+        }
         _ => {
             lexer.go_back_to(before);
             skip_a_value(lexer)?;
@@ -371,119 +398,108 @@ fn parameters_after_their_opening<T: Searchable + ?Sized>(
     }
 }
 
-struct Referred<'r, T: Searchable + ?Sized> {
-    objects_numbered: &'r dyn Fn(u32) -> Claimants,
-    text: &'r T,
+fn parameters_alone<'t>(
+    lexer: &mut Lexer<'t, dyn Searchable + 't>,
+) -> Result<Option<Parameters>, EndsInsideAToken> {
+    Ok(match lexer.next()? {
+        Some(Token::DictionaryOpen) => Some(parameters_after_their_opening(lexer)?),
+        Some(Token::Keyword(word)) if word.is(b"null") => Some(Parameters::default()),
+        Some(Token::Count(_) | Token::ArrayOpen) => Some(Parameters::UNREAD),
+        _ => None,
+    })
 }
 
-enum Held<V> {
-    Agreed(V),
-    Disputed(V),
+fn filters_alone<'t>(
+    lexer: &mut Lexer<'t, dyn Searchable + 't>,
+) -> Result<Option<Vec<Named>>, EndsInsideAToken> {
+    let before = lexer.at();
+    let names_filters = match lexer.next()? {
+        Some(Token::Name(_) | Token::ArrayOpen | Token::Count(_)) => true,
+        Some(Token::Keyword(word)) => word.is(b"null"),
+        _ => false,
+    };
+    if !names_filters {
+        return Ok(None);
+    }
+    lexer.go_back_to(before);
+    filters_named(lexer).map(Some)
 }
 
-impl<T: Searchable + ?Sized> Referred<'_, T> {
-    const READ_OF_AN_OBJECT: u64 = 1024;
-
-    fn held<V: PartialEq>(
-        &self,
-        id: u32,
-        read: impl Fn(&mut Lexer<'_, T>) -> Option<V>,
-    ) -> Option<Held<V>> {
-        let claimants = (self.objects_numbered)(id);
-        let mut values = claimants.starts.iter().map(|at| {
-            let end = at.saturating_add(Self::READ_OF_AN_OBJECT);
-            read(&mut Lexer::within(self.text, *at, end))
-        });
-        let first = values.next()?;
-        let agreed = claimants.settled_by_a_table
-            || claimants.starts.len() < CLAIMANTS_TOLD_APART && values.all(|other| other == first);
-        first.map(|value| {
-            if agreed {
-                Held::Agreed(value)
-            } else {
-                Held::Disputed(value)
-            }
-        })
-    }
-
-    fn filters(&self, id: u32) -> Option<Held<Vec<Named>>> {
-        self.held(id, |lexer| filters_named(lexer).ok())
-    }
-
-    fn parameters(&self, id: u32) -> Option<Held<Parameters>> {
-        self.held(id, |lexer| match lexer.next() {
-            Ok(Some(Token::DictionaryOpen)) => parameters_after_their_opening(lexer).ok(),
-            Ok(Some(Token::Keyword(word))) if word.is(b"null") => Some(Parameters::default()),
-            _ => None,
-        })
-    }
-
-    fn count(&self, id: u32) -> Option<Held<u64>> {
-        self.held(id, count_alone)
-    }
-}
-
-fn count_alone<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> Option<u64> {
-    match value(lexer) {
+pub fn count_held_at<T: Searchable + ?Sized>(text: &T, start: u64) -> Option<u64> {
+    match value(&mut Lexer::within(text, start, text.length())) {
         Ok(Some(Value::Count(count))) => Some(count),
         Ok(Some(Value::HeldBy(_) | Value::Unread) | None) | Err(EndsInsideAToken) => None,
     }
 }
 
-pub fn count_held_at<T: Searchable + ?Sized>(text: &T, start: u64) -> Option<u64> {
-    count_alone(&mut Lexer::within(text, start, text.length()))
-}
+type ReadAlone<V> =
+    for<'l, 't> fn(&'l mut Lexer<'t, dyn Searchable + 't>) -> Result<Option<V>, EndsInsideAToken>;
 
-#[derive(Default)]
-struct Settling {
+struct Resolving<'r> {
+    numbered: &'r dyn NumberedObjects,
+    choices: &'r mut Choices,
     unsettled: Option<Unsettled>,
 }
 
-impl Settling {
+impl Resolving<'_> {
     fn not_built(&mut self) {
         self.unsettled = Some(Unsettled::NotBuilt);
     }
 
-    fn agreed<V>(&mut self, held: Option<Held<V>>) -> Option<V> {
-        match held {
-            Some(Held::Agreed(value)) => Some(value),
-            Some(Held::Disputed(value)) => {
-                self.unsettled.get_or_insert(Unsettled::Damaged);
-                Some(value)
-            }
-            None => {
-                self.not_built();
-                None
-            }
+    fn held_by<V: PartialEq + Default>(&mut self, number: u32, read: ReadAlone<V>) -> V {
+        let mut told_apart_values = Vec::new();
+        let mut one_is_no_such_value = false;
+        let mut each_is_told_apart = true;
+        let were_all_found = self
+            .numbered
+            .each_value(number, &mut |text, start| match read(&mut Lexer::within(
+                text,
+                start,
+                text.length(),
+            )) {
+                Ok(Some(value)) => {
+                    each_is_told_apart &= told_apart(&mut told_apart_values, value).is_ok();
+                }
+                Ok(None) | Err(EndsInsideAToken) => one_is_no_such_value = true,
+            });
+        if told_apart_values.is_empty() {
+            self.not_built();
+            return V::default();
         }
+        if one_is_no_such_value {
+            each_is_told_apart &= told_apart(&mut told_apart_values, V::default()).is_ok();
+        }
+        if !each_is_told_apart || were_all_found == WereAllFound::No {
+            self.unsettled.get_or_insert(Unsettled::Damaged);
+        }
+        self.choices.one_of(told_apart_values).unwrap_or_default()
     }
 
-    fn number<T: Searchable + ?Sized>(
-        &mut self,
-        value: Option<Value>,
-        otherwise: u64,
-        referred: &Referred<'_, T>,
-    ) -> u64 {
-        match value {
+    fn number(&mut self, given: Option<Value>, otherwise: u64) -> u64 {
+        let given = match given {
+            Some(Value::HeldBy(number)) => self.held_by(number, |lexer| {
+                Ok(match value(lexer)? {
+                    Some(Value::Unread) => None,
+                    readable => Some(readable),
+                })
+            }),
+            given => given,
+        };
+        match given {
             None => otherwise,
             Some(Value::Count(count)) => count,
-            Some(Value::HeldBy(id)) => self.agreed(referred.count(id)).unwrap_or(otherwise),
-            Some(Value::Unread) => {
+            Some(Value::HeldBy(_) | Value::Unread) => {
                 self.not_built();
                 otherwise
             }
         }
     }
 
-    fn filters<T: Searchable + ?Sized>(
-        &mut self,
-        named: Vec<Named>,
-        referred: &Referred<'_, T>,
-    ) -> Vec<Filter> {
+    fn filters(&mut self, named: Vec<Named>) -> Vec<Filter> {
         let mut filters = Vec::with_capacity(named.len());
         for named in named {
             let held = match named {
-                Named::By(id) => self.agreed(referred.filters(id)).unwrap_or_default(),
+                Named::By(number) => self.held_by(number, filters_alone),
                 Named::Known(_) | Named::Unknown => vec![named],
             };
             for named in held {
@@ -496,93 +512,163 @@ impl Settling {
         filters
     }
 
-    fn prediction<T: Searchable + ?Sized>(
-        &mut self,
-        filter: Filter,
-        parameters: &Parameters,
-        referred: &Referred<'_, T>,
-    ) -> Option<Prediction> {
+    fn parameters(&mut self, given: Parameters) -> Parameters {
+        let read = match given.held_by {
+            Some(number) => self.held_by(number, parameters_alone),
+            None => given,
+        };
+        if read.unread {
+            self.not_built();
+        }
+        read
+    }
+
+    fn prediction(&mut self, filter: Filter, parameters: &Parameters) -> Option<Prediction> {
         let otherwise = Prediction::default();
         let prediction = Prediction {
-            predictor: self.number(parameters.predictor, otherwise.predictor, referred),
-            colours: self.number(parameters.colours, otherwise.colours, referred),
-            bits_per_component: self.number(
-                parameters.bits_per_component,
-                otherwise.bits_per_component,
-                referred,
-            ),
-            columns: self.number(parameters.columns, otherwise.columns, referred),
+            predictor: self.number(parameters.predictor, otherwise.predictor),
+            colours: self.number(parameters.colours, otherwise.colours),
+            bits_per_component: self
+                .number(parameters.bits_per_component, otherwise.bits_per_component),
+            columns: self.number(parameters.columns, otherwise.columns),
         };
         let codes_lengthen_late =
-            filter == Filter::Lzw && self.number(parameters.changes_codes_early, 1, referred) == 0;
+            filter == Filter::Lzw && self.number(parameters.changes_codes_early, 1) == 0;
         if codes_lengthen_late || !prediction.can_be_undone() {
             self.not_built();
             return None;
         }
         prediction.changes_the_data().then_some(prediction)
     }
-}
 
-impl Entries {
-    fn resolved<T: Searchable + ?Sized>(self, referred: &Referred<'_, T>) -> StreamDictionary {
-        let mut settling = Settling {
-            unsettled: self.disputed.then_some(Unsettled::Damaged),
-        };
+    fn first_members_at(&mut self, entries: &Entries) -> Vec<u64> {
+        let counts = counts_of(&entries.first_members_at, self.numbered);
+        if !counts.are_all_told_apart {
+            self.unsettled.get_or_insert(Unsettled::Damaged);
+        }
+        counts.stated
+    }
+
+    fn dictionary(&mut self, entries: &Entries) -> StreamDictionary {
         let named = self
-            .filters
+            .choices
+            .one_of(entries.filters.clone())
             .filter(|filters| !filters.is_empty())
-            .or(self.file_named_as_a_filter)
+            .or_else(|| entries.file_named_as_a_filter.clone())
             .unwrap_or_default();
-        let filters = settling.filters(named, referred);
+        let filters = self.filters(named);
         let names_its_own_cipher = filters.contains(&Filter::Crypt);
-        let given = self
-            .parameters
-            .or(self.parameters_by_the_short_key)
-            .unwrap_or_default();
+        let given = if filters.is_empty() {
+            Vec::new()
+        } else {
+            self.choices
+                .one_of(entries.parameters.clone())
+                .unwrap_or_default()
+        };
         let mut read = Vec::with_capacity(filters.len());
         for (position, filter) in filters.into_iter().enumerate() {
             let given = given.get(position).copied().unwrap_or_default();
-            let takes_parameters = matches!(filter, Filter::Flate | Filter::Lzw);
-            let parameters = match given.held_by {
-                Some(id) if takes_parameters || filter == Filter::Crypt => {
-                    settling.agreed(referred.parameters(id))
+            match filter {
+                Filter::Crypt => {
+                    if self.parameters(given).names_a_cipher {
+                        self.not_built();
+                    }
                 }
-                Some(_) | None => Some(given),
-            };
-            if filter == Filter::Crypt {
-                if parameters.is_none_or(|parameters| parameters.names_a_cipher) {
-                    settling.not_built();
+                Filter::Flate | Filter::Lzw => {
+                    let parameters = self.parameters(given);
+                    let prediction = self.prediction(filter, &parameters);
+                    read.push(FilterRead { filter, prediction });
                 }
-                continue;
+                _ => read.push(FilterRead {
+                    filter,
+                    prediction: None,
+                }),
             }
-            let prediction = parameters
-                .filter(|_| takes_parameters)
-                .and_then(|parameters| settling.prediction(filter, &parameters, referred));
-            read.push(FilterRead { filter, prediction });
         }
         StreamDictionary {
-            length: self.length.unwrap_or(StreamLength::NotGiven),
             filters: read,
-            holds: self.holds,
+            holds: entries.holds,
             names_its_own_cipher,
-            unsettled: settling.unsettled,
+            gives_the_first_member: entries.gives_the_first_member,
+            lays_out_rows: entries.lays_out_rows,
+            first_members_at: self.first_members_at(entries),
+            unsettled: self.unsettled,
         }
     }
 }
 
-pub fn attached_files<T: Searchable + ?Sized>(
-    text: &T,
-    start: u64,
-    end: u64,
+fn counts_of(values: &[Value], numbered: &dyn NumberedObjects) -> Counts {
+    let mut stated = Vec::new();
+    let mut are_all_told_apart = true;
+    for value in values {
+        match value {
+            Value::Count(count) => are_all_told_apart &= told_apart(&mut stated, *count).is_ok(),
+            Value::HeldBy(number) => numbered.each_count(*number, &mut |count| {
+                are_all_told_apart &= told_apart(&mut stated, count).is_ok();
+            }),
+            Value::Unread => {}
+        }
+    }
+    Counts {
+        stated,
+        are_all_told_apart,
+    }
+}
+
+impl Entries {
+    pub fn lengths(&self, numbered: &dyn NumberedObjects) -> Counts {
+        counts_of(&self.lengths, numbered)
+    }
+
+    pub fn read_by_each_claimant(&self, numbered: &dyn NumberedObjects) -> Vec<StreamDictionary> {
+        let lengths_disagree = self.lengths.len() > 1;
+        let mut choices = Choices::default();
+        let mut dictionaries = Vec::new();
+        let mut combinations = 0usize;
+        loop {
+            let mut resolving = Resolving {
+                numbered,
+                choices: &mut choices,
+                unsettled: (lengths_disagree || self.keys_beyond_those_told_apart)
+                    .then_some(Unsettled::Damaged),
+            };
+            let dictionary = resolving.dictionary(self);
+            combinations = combinations.saturating_add(1);
+            let mut each_is_told_apart = told_apart(&mut dictionaries, dictionary).is_ok();
+            if !choices.next_combination() {
+                return dictionaries;
+            }
+            each_is_told_apart &= combinations < ALTERNATIVES_TOLD_APART;
+            if !each_is_told_apart {
+                for dictionary in &mut dictionaries {
+                    dictionary.unsettled.get_or_insert(Unsettled::Damaged);
+                }
+                return dictionaries;
+            }
+        }
+    }
+}
+
+pub fn attached_files<T: Searchable + ?Sized>(text: &T, start: u64, each: &mut dyn FnMut(u32)) {
+    let _ = files_attached_in_a_value(&mut Lexer::within(text, start, text.length()), each);
+}
+
+fn files_attached_in_a_value<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
     each: &mut dyn FnMut(u32),
-) {
-    let mut lexer = Lexer::within(text, start, end);
-    while let Ok(Some(token)) = lexer.next() {
-        let Token::Name(key) = token else {
-            continue;
-        };
-        if key.is(KEY_OF_AN_ATTACHED_FILE) && references_in_a_value(&mut lexer, each).is_err() {
-            return;
+) -> Result<(), EndsInsideAToken> {
+    let mut open = 0u64;
+    loop {
+        match lexer.next()?.ok_or(EndsInsideAToken)? {
+            Token::DictionaryOpen | Token::ArrayOpen => open = open.saturating_add(1),
+            Token::DictionaryClose | Token::ArrayClose => open = open.saturating_sub(1),
+            Token::Name(key) if key.is(KEY_OF_AN_ATTACHED_FILE) => {
+                references_in_a_value(lexer, each)?;
+            }
+            Token::Name(_) | Token::Count(_) | Token::Keyword(_) | Token::Text => {}
+        }
+        if open == 0 {
+            return Ok(());
         }
     }
 }
@@ -602,8 +688,8 @@ fn references_in_a_value<T: Searchable + ?Sized>(
             }
             Token::DictionaryClose | Token::ArrayClose => open = open.saturating_sub(1),
             Token::Count(number) => {
-                if let Some(id) = rest_of_a_reference(number, lexer)? {
-                    each(id);
+                if is_the_rest_of_a_reference(lexer)? {
+                    each(lowest_bits_of(number));
                 }
             }
             Token::Name(_) | Token::Keyword(_) | Token::Text => {}
@@ -612,4 +698,70 @@ fn references_in_a_value<T: Searchable + ?Sized>(
             return Ok(());
         }
     }
+}
+
+pub fn objects_referred_to<T: Searchable + ?Sized>(
+    text: &T,
+    start: u64,
+    each: &mut dyn FnMut(u32),
+) {
+    if !begins_a_stream(&mut Lexer::within(text, start, text.length())) {
+        let _ = references_in_a_value(&mut Lexer::within(text, start, text.length()), each);
+    }
+}
+
+fn begins_a_stream<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> bool {
+    let ends =
+        matches!(lexer.next(), Ok(Some(Token::DictionaryOpen))) && skip_to_the_close(lexer).is_ok();
+    lexer.skip_white_space_and_comments();
+    ends && lexer.takes(STREAM)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberAt {
+    pub number: u32,
+    pub at: u64,
+}
+
+pub fn each_member_listed<T: Searchable + ?Sized>(
+    text: &T,
+    first: u64,
+    take: &mut dyn FnMut(MemberAt) -> bool,
+) -> bool {
+    let mut listed = Lexer::within(text, 0, text.length());
+    while let Ok(Some(Token::Count(number))) = listed.next()
+        && let Ok(Some(Token::Count(offset))) = listed.next()
+    {
+        let at = first.saturating_add(offset);
+        if at < text.length()
+            && !take(MemberAt {
+                number: lowest_bits_of(number),
+                at,
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn lowest_bits_of(number: u64) -> u32 {
+    let [first, second, third, fourth, ..] = number.to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
+}
+
+pub fn may_hold_members_or_rows<T: Searchable + ?Sized>(text: &T) -> bool {
+    holds_one_of(text, &[KEY_OF_THE_FIRST_MEMBER])
+        || holds_one_of(text, &KEY_OF_THE_WIDTHS_OF_ROWS)
+        || holds_one_of(text, &ESCAPED_LETTERS_OF_THOSE_KEYS)
+}
+
+pub fn may_name_an_attached_file<T: Searchable + ?Sized>(text: &T) -> bool {
+    holds_one_of(text, &[KEY_OF_AN_ATTACHED_FILE, ESCAPED_LETTER_OF_THE_KEY])
+}
+
+fn holds_one_of<T: Searchable + ?Sized>(text: &T, sought: &[&[u8]]) -> bool {
+    sought
+        .iter()
+        .any(|sought| text.find(sought, 0, text.length()).is_some())
 }

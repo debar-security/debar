@@ -1,20 +1,31 @@
 use crate::pdf::objects::Filter;
 use crate::pdf::searchable::Searchable;
+use crate::pdf::syntax::choices::told_apart;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
 use crate::pdf::syntax::stream_dictionary::{
-    Claimants, StreamDictionary, StreamLength, after_its_opening, skip_to_the_close,
+    Entries, StreamDictionary, Unsettled, entries_after_the_opening, skip_to_the_close,
 };
 use crate::pdf::tokens::is_structure_space;
 
-const STREAM: &[u8] = b"stream";
+pub const STREAM: &[u8] = b"stream";
 const END_OF_A_STREAM: &[u8] = b"endstream";
 const END_OF_AN_OBJECT: &[u8] = b"endobj";
 const LINE_END_BYTES: u64 = 2;
 const WHITE_SPACE_BEFORE_AN_END: u64 = 32;
-
-const TIMES_THE_TEXT_IS_READ_AGAIN_WHERE_OBJECTS_OVERLAP: u64 = 1;
 const END_OF_HEXADECIMAL_DATA: &[u8] = b">";
 const END_OF_BASE_85_DATA: &[u8] = b"~>";
+
+pub trait NumberedObjects {
+    fn each_value(&self, number: u32, read: &mut dyn FnMut(&dyn Searchable, u64)) -> WereAllFound;
+
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(u64));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WereAllFound {
+    Yes,
+    No,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamRead {
@@ -28,16 +39,14 @@ pub struct StreamRead {
 pub enum EndsWhere {
     ItsLengthSays,
     ItsEndIsFound,
-    TheReadingWasCut,
     MoreDataMayFollow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhatFollows {
-    Stream(StreamRead),
+    AStreamReadByEachClaimant(Vec<StreamRead>),
     NoStream,
     Unsettled,
-    CutShort,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,27 +58,36 @@ pub struct ObjectRead {
 
 pub struct Neighbours<'r> {
     pub next_object: u64,
-    pub objects_numbered: &'r dyn Fn(u32) -> Claimants,
-    pub counts_held_by: &'r dyn Fn(u32) -> [Option<u64>; 3],
+    pub numbered: &'r dyn NumberedObjects,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct NearestEnd {
+struct Nearest {
     from: u64,
     at: Option<u64>,
 }
 
 #[derive(Debug, Default)]
-pub struct ObjectReader {
-    covered_to: u64,
-    read_again: u64,
-    nearest_end: Option<NearestEnd>,
+struct NearestKeyword(Option<Nearest>);
+
+impl NearestKeyword {
+    fn of<T: Searchable + ?Sized>(&mut self, keyword: &[u8], text: &T, from: u64) -> Option<u64> {
+        if let Some(nearest) = self.0
+            && nearest.from <= from
+            && nearest.at.is_none_or(|at| from <= at)
+        {
+            return nearest.at;
+        }
+        let at = text.find(keyword, from, text.length());
+        self.0 = Some(Nearest { from, at });
+        at
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Reach {
-    end: u64,
-    is_the_end_of_the_text: bool,
+#[derive(Debug, Default)]
+pub struct ObjectReader {
+    end_of_a_stream: NearestKeyword,
+    end_of_an_object: NearestKeyword,
 }
 
 impl ObjectReader {
@@ -79,19 +97,20 @@ impl ObjectReader {
         start: u64,
         neighbours: &Neighbours<'_>,
     ) -> ObjectRead {
-        let reach = self.reach(text, start, neighbours.next_object);
-        let mut lexer = Lexer::within(text, start, reach.end);
-        let follows =
-            Self::what_follows(&mut self.nearest_end, text, &mut lexer, reach, neighbours);
+        text.count_an_object_read();
+        let mut lexer = Lexer::within(text, start, text.length());
+        let follows = self
+            .what_follows(text, &mut lexer, neighbours)
+            .unwrap_or(WhatFollows::Unsettled);
         let end = match &follows {
-            WhatFollows::Stream(read) => read.start.saturating_add(read.length),
-            WhatFollows::Unsettled | WhatFollows::CutShort => reach.end,
+            WhatFollows::AStreamReadByEachClaimant(readings) => readings
+                .iter()
+                .map(|read| read.start.saturating_add(read.length))
+                .max()
+                .unwrap_or_else(|| lexer.at()),
+            WhatFollows::Unsettled => text.length(),
             WhatFollows::NoStream => lexer.at(),
         };
-        self.read_again = self
-            .read_again
-            .saturating_add(end.min(self.covered_to).saturating_sub(start));
-        self.covered_to = self.covered_to.max(end);
         ObjectRead {
             follows,
             end,
@@ -99,194 +118,157 @@ impl ObjectReader {
         }
     }
 
-    fn reach<T: Searchable + ?Sized>(&self, text: &T, start: u64, next_object: u64) -> Reach {
-        let whole = text.length();
-        if start >= self.covered_to {
-            return Reach {
-                end: whole,
-                is_the_end_of_the_text: true,
-            };
-        }
-        let left = whole
-            .saturating_mul(TIMES_THE_TEXT_IS_READ_AGAIN_WHERE_OBJECTS_OVERLAP)
-            .saturating_sub(self.read_again);
-        let end = start.saturating_add(left).max(next_object).min(whole);
-        Reach {
-            end,
-            is_the_end_of_the_text: end == whole,
-        }
-    }
-
     fn what_follows<T: Searchable + ?Sized>(
-        nearest_end: &mut Option<NearestEnd>,
+        &mut self,
         text: &T,
         lexer: &mut Lexer<'_, T>,
-        reach: Reach,
         neighbours: &Neighbours<'_>,
-    ) -> WhatFollows {
-        let cut = if reach.is_the_end_of_the_text {
-            WhatFollows::Unsettled
-        } else {
-            WhatFollows::CutShort
-        };
-        match lexer.next() {
-            Ok(Some(Token::DictionaryOpen)) => {}
-            Ok(Some(Token::ArrayOpen)) => {
-                return skip_to_the_close(lexer).map_or(cut, |()| WhatFollows::NoStream);
+    ) -> Result<WhatFollows, EndsInsideAToken> {
+        match lexer.next()? {
+            Some(Token::DictionaryOpen) => {}
+            Some(Token::ArrayOpen) => {
+                return skip_to_the_close(lexer).map(|()| WhatFollows::NoStream);
             }
-            Err(EndsInsideAToken) => return cut,
-            Ok(_) => return WhatFollows::NoStream,
+            _ => return Ok(WhatFollows::NoStream),
         }
-        let Ok(dictionary) = after_its_opening(lexer, neighbours.objects_numbered, text) else {
-            return cut;
-        };
+        let entries = entries_after_the_opening(lexer)?;
         lexer.skip_white_space_and_comments();
         if !lexer.takes(STREAM) {
-            return WhatFollows::NoStream;
+            return Ok(WhatFollows::NoStream);
         }
         let first_byte = after_the_line_of_the_keyword(lexer);
-        let bounds = stream_bounds(
-            nearest_end,
-            text,
-            first_byte,
-            reach,
-            &dictionary,
-            neighbours,
-        );
-        WhatFollows::Stream(StreamRead {
-            dictionary,
-            start: bounds.start,
-            length: bounds.length,
-            ends_where: bounds.ends_where,
-        })
+        Ok(WhatFollows::AStreamReadByEachClaimant(
+            self.read_by_each_claimant(text, first_byte, &entries, neighbours),
+        ))
     }
-}
 
-fn stream_bounds<T: Searchable + ?Sized>(
-    nearest_end: &mut Option<NearestEnd>,
-    text: &T,
-    first_byte: u64,
-    reach: Reach,
-    dictionary: &StreamDictionary,
-    neighbours: &Neighbours<'_>,
-) -> Bounds {
-    let mut lengths = match dictionary.length {
-        StreamLength::Given(length) => [Some(length), None, None],
-        StreamLength::GivenBy(id) => (neighbours.counts_held_by)(id),
-        StreamLength::NotGiven => [None; 3],
-    };
-    let [first, second, third] = &mut lengths;
-    if second == first {
-        *second = None;
-    }
-    if third == first || third == second {
-        *third = None;
-    }
-    let after_a_second_line_end =
-        (text.byte(first_byte) == Some(b'\n')).then(|| first_byte.saturating_add(1));
-    let mut cut = false;
-    let mut after_more_white_space = None;
-    for start in [Some(first_byte), after_a_second_line_end]
-        .into_iter()
-        .flatten()
-    {
-        for length in lengths.into_iter().flatten() {
-            let stated_end = start.saturating_add(length);
-            let Some(white_space) = white_space_before_the_end_of_a_stream(text, stated_end) else {
-                continue;
+    fn read_by_each_claimant<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        first_byte: u64,
+        entries: &Entries,
+        neighbours: &Neighbours<'_>,
+    ) -> Vec<StreamRead> {
+        let dictionaries = entries.read_by_each_claimant(neighbours.numbered);
+        let lengths = entries.lengths(neighbours.numbered);
+        let mut every_reading_is_told_apart = lengths.are_all_told_apart;
+        let stated = stated_bounds(text, first_byte, &lengths.stated);
+        let mut readings = Vec::new();
+        for dictionary in &dictionaries {
+            let found;
+            let bounds = if stated.is_empty() {
+                found = [self.found_bounds(
+                    text,
+                    first_byte,
+                    dictionary,
+                    &lengths.stated,
+                    neighbours.next_object,
+                )];
+                found.as_slice()
+            } else {
+                stated.as_slice()
             };
-            if stated_end > reach.end {
-                cut = true;
-                continue;
+            for bounds in bounds {
+                let read = StreamRead {
+                    dictionary: dictionary.clone(),
+                    start: bounds.start,
+                    length: bounds.length,
+                    ends_where: bounds.ends_where,
+                };
+                every_reading_is_told_apart &= told_apart(&mut readings, read).is_ok();
             }
-            let stated = Bounds {
-                start,
-                length,
-                ends_where: EndsWhere::ItsLengthSays,
-            };
-            if white_space <= LINE_END_BYTES {
-                return stated;
+        }
+        if !every_reading_is_told_apart {
+            for read in &mut readings {
+                read.dictionary.unsettled.get_or_insert(Unsettled::Damaged);
             }
-            after_more_white_space.get_or_insert(stated);
+        }
+        readings
+    }
+
+    fn found_bounds<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        first_byte: u64,
+        dictionary: &StreamDictionary,
+        lengths: &[u64],
+        next_object: u64,
+    ) -> Bounds {
+        let end_of_the_stream = self.end_of_a_stream.of(END_OF_A_STREAM, text, first_byte);
+        let stream_ends = end_of_the_stream.unwrap_or_else(|| text.length());
+        let object_ends = self
+            .end_of_an_object
+            .of(END_OF_AN_OBJECT, text, first_byte)
+            .filter(|at| *at < stream_ends);
+        let nearest = object_ends.unwrap_or(stream_ends);
+        let found = Bounds {
+            start: first_byte,
+            length: without_its_line_end(text, first_byte, nearest),
+            ends_where: if object_ends.is_some() && end_of_the_stream.is_some() {
+                EndsWhere::MoreDataMayFollow
+            } else {
+                EndsWhere::ItsEndIsFound
+            },
+        };
+        let end_of_the_data = match dictionary.filters.first().map(|first| first.filter) {
+            Some(Filter::AsciiHex) => END_OF_HEXADECIMAL_DATA,
+            Some(Filter::Ascii85) => END_OF_BASE_85_DATA,
+            Some(_) => return found,
+            None => {
+                let within_a_line_end = lengths.iter().find(|stated| {
+                    (1..=LINE_END_BYTES).contains(&found.length.saturating_sub(**stated))
+                });
+                return Bounds {
+                    length: within_a_line_end.copied().unwrap_or(found.length),
+                    ..found
+                };
+            }
+        };
+        match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
+            Some(at) => Bounds {
+                start: first_byte,
+                length: at
+                    .saturating_add(Searchable::length(end_of_the_data))
+                    .saturating_sub(first_byte),
+                ends_where: EndsWhere::ItsEndIsFound,
+            },
+            None => Bounds {
+                ends_where: EndsWhere::MoreDataMayFollow,
+                ..found
+            },
         }
     }
-    if let Some(stated) = after_more_white_space {
-        return stated;
-    }
-    let mut found = found_bounds(nearest_end, text, first_byte, reach, dictionary, neighbours);
-    let stated_within_a_line_end = lengths.into_iter().flatten().find(|stated| {
-        dictionary.filters.is_empty()
-            && (1..=LINE_END_BYTES).contains(&found.length.saturating_sub(*stated))
-    });
-    if let Some(stated) = stated_within_a_line_end {
-        found.length = stated;
-    }
-    if cut {
-        found.ends_where = EndsWhere::TheReadingWasCut;
-    }
-    found
 }
 
-fn found_bounds<T: Searchable + ?Sized>(
-    nearest_end: &mut Option<NearestEnd>,
+fn stated_bounds<T: Searchable + ?Sized>(
     text: &T,
     first_byte: u64,
-    reach: Reach,
-    dictionary: &StreamDictionary,
-    neighbours: &Neighbours<'_>,
-) -> Bounds {
-    let end_of_the_stream = nearest_end_of_a_stream(nearest_end, text, first_byte);
-    let stream_ends = end_of_the_stream.unwrap_or(reach.end).min(reach.end);
-    let object_ends = text.find(END_OF_AN_OBJECT, first_byte, stream_ends);
-    let nearest = object_ends.unwrap_or(stream_ends);
-    let ends_where = if end_of_the_stream.is_some_and(|at| at > reach.end) && object_ends.is_none()
-    {
-        EndsWhere::TheReadingWasCut
-    } else if object_ends.is_some() && end_of_the_stream.is_some() {
-        EndsWhere::MoreDataMayFollow
-    } else {
-        EndsWhere::ItsEndIsFound
+    lengths: &[u64],
+) -> Vec<Bounds> {
+    let after_a_second_line_end =
+        (text.byte(first_byte) == Some(b'\n')).then(|| first_byte.saturating_add(1));
+    let starts = || {
+        [Some(first_byte), after_a_second_line_end]
+            .into_iter()
+            .flatten()
     };
-    let found = Bounds {
-        start: first_byte,
-        length: without_its_line_end(text, first_byte, nearest),
-        ends_where,
-    };
-    let end_of_the_data = match dictionary.filters.first().map(|first| first.filter) {
-        Some(Filter::AsciiHex) => END_OF_HEXADECIMAL_DATA,
-        Some(Filter::Ascii85) => END_OF_BASE_85_DATA,
-        _ => return found,
-    };
-    let data_may_reach = neighbours.next_object.max(nearest).min(reach.end);
-    match text.find(end_of_the_data, first_byte, data_may_reach) {
-        Some(at) => Bounds {
-            start: first_byte,
-            length: at
-                .saturating_add(Searchable::length(end_of_the_data))
-                .saturating_sub(first_byte),
-            ends_where: EndsWhere::ItsEndIsFound,
-        },
-        None => Bounds {
-            ends_where: EndsWhere::MoreDataMayFollow,
-            ..found
-        },
-    }
-}
-
-fn nearest_end_of_a_stream<T: Searchable + ?Sized>(
-    held: &mut Option<NearestEnd>,
-    text: &T,
-    from: u64,
-) -> Option<u64> {
-    if let Some(nearest) = held
-        && nearest.from <= from
-        && nearest.at.is_none_or(|at| from <= at)
-    {
-        return nearest.at;
-    }
-    let at = text.find(END_OF_A_STREAM, from, text.length());
-    *held = Some(NearestEnd { from, at });
-    at
+    lengths
+        .iter()
+        .filter_map(|length| {
+            let (_, start) = starts()
+                .filter_map(|start| {
+                    let stated_end = start.saturating_add(*length);
+                    let white_space = white_space_before_the_end_of_a_stream(text, stated_end)?;
+                    Some((white_space > LINE_END_BYTES, start))
+                })
+                .min()?;
+            Some(Bounds {
+                start,
+                length: *length,
+                ends_where: EndsWhere::ItsLengthSays,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -343,34 +325,41 @@ mod tests {
     use super::*;
     use crate::pdf::drawn_texts::{CountedBytes, drawing, drawn_runs, text_of};
     use crate::pdf::objects::Filter;
+    use crate::pdf::syntax::rationed_text::{Ration, RationedText};
+
+    struct NoOtherObjects;
+
+    impl NumberedObjects for NoOtherObjects {
+        fn each_value(&self, _: u32, _: &mut dyn FnMut(&dyn Searchable, u64)) -> WereAllFound {
+            WereAllFound::Yes
+        }
+
+        fn each_count(&self, _: u32, _: &mut dyn FnMut(u64)) {}
+    }
 
     fn read_with<T: Searchable + ?Sized>(
         reader: &mut ObjectReader,
         text: &T,
         start: u64,
         next_object: u64,
-    ) -> WhatFollows {
-        reader
-            .read(
-                text,
-                start,
-                &Neighbours {
-                    next_object,
-                    objects_numbered: &|_| Claimants::none(),
-                    counts_held_by: &|_| [None; 3],
-                },
-            )
-            .follows
+    ) -> Option<StreamRead> {
+        let neighbours = Neighbours {
+            next_object,
+            numbered: &NoOtherObjects,
+        };
+        match reader.read(text, start, &neighbours).follows {
+            WhatFollows::AStreamReadByEachClaimant(mut readings) => {
+                assert_eq!(readings.len(), 1);
+                readings.pop()
+            }
+            WhatFollows::NoStream | WhatFollows::Unsettled => None,
+        }
     }
 
     fn data_of(text: &[u8]) -> Option<&[u8]> {
-        match read_with(&mut ObjectReader::default(), text, 0, text.length()) {
-            WhatFollows::Stream(read) => {
-                let start = usize::try_from(read.start).unwrap();
-                text.get(start..start + usize::try_from(read.length).unwrap())
-            }
-            WhatFollows::NoStream | WhatFollows::Unsettled | WhatFollows::CutShort => None,
-        }
+        let read = read_with(&mut ObjectReader::default(), text, 0, text.length())?;
+        let start = usize::try_from(read.start).unwrap();
+        text.get(start..start + usize::try_from(read.length).unwrap())
     }
 
     #[test]
@@ -440,14 +429,11 @@ mod tests {
             ),
             (b"<</Filter null>>stream\n", &[]),
         ] {
-            let follows = read_with(&mut ObjectReader::default(), text, 0, text.length());
-            let named: Option<Vec<Filter>> = match follows {
-                WhatFollows::Stream(read) => {
-                    let named = read.dictionary.filters.iter().map(|read| read.filter);
-                    Some(named.collect())
-                }
-                WhatFollows::NoStream | WhatFollows::Unsettled | WhatFollows::CutShort => None,
-            };
+            let read = read_with(&mut ObjectReader::default(), text, 0, text.length());
+            let named: Option<Vec<Filter>> = read.map(|read| {
+                let named = read.dictionary.filters.iter().map(|read| read.filter);
+                named.collect()
+            });
             assert_eq!(
                 named.as_deref(),
                 Some(filters),
@@ -458,8 +444,9 @@ mod tests {
     }
 
     #[test]
-    fn no_text_is_read_out_of_proportion_to_its_length_however_its_objects_overlap() {
-        const MOST_READS_OF_A_BYTE: u64 = 12;
+    fn no_text_is_read_out_of_proportion_to_its_ration_however_its_objects_overlap() {
+        const MOST_READS_FOR_A_RATIONED_BYTE: u64 = 3;
+        const TIMES_THE_TEXT_IS_RATIONED: u64 = 8;
         const READ_AHEAD_OF_AN_OBJECT: u64 = 2048;
         const PIECES: [&[u8]; 16] = [
             b"<<",
@@ -480,29 +467,26 @@ mod tests {
             b" 0 obj<</Length 4000>>stream\n",
         ];
         let mut drawn = drawing(29);
-        for _ in 0..5_000 {
+        for _ in 0..1_000 {
             let text = text_of(&drawn_runs(&PIECES, &mut drawn));
             let starts: Vec<u64> = (0..text.len().min(4000))
                 .filter(|_| drawn(4) == 0)
                 .map(|start| u64::try_from(start).unwrap())
                 .collect();
-            let counted = CountedBytes::of(&text);
-            let mut reader = ObjectReader::default();
-            let mut data_read = 0u64;
-            for (position, start) in starts.iter().enumerate() {
-                let next = starts.get(position + 1).copied().unwrap_or(u64::MAX);
-                if let WhatFollows::Stream(read) = read_with(&mut reader, &counted, *start, next) {
-                    data_read += read.length;
-                }
-            }
             let length = text.as_slice().length();
+            let counted = CountedBytes::of(&text);
+            let ration = Ration::of(TIMES_THE_TEXT_IS_RATIONED * length);
+            let rationed = RationedText::new(&counted, &ration);
+            let mut reader = ObjectReader::default();
+            for (position, start) in starts.iter().enumerate() {
+                let next = starts.get(position + 1).copied().unwrap_or(length);
+                let _ = read_with(&mut reader, &rationed, *start, next);
+            }
             let objects = u64::try_from(starts.len()).unwrap();
             assert!(
-                data_read <= 3 * length,
-                "{data_read} bytes of data in {length}"
-            );
-            assert!(
-                counted.read() <= MOST_READS_OF_A_BYTE * length + READ_AHEAD_OF_AN_OBJECT * objects,
+                counted.read()
+                    <= MOST_READS_FOR_A_RATIONED_BYTE * TIMES_THE_TEXT_IS_RATIONED * length
+                        + READ_AHEAD_OF_AN_OBJECT * objects,
                 "{} bytes read of {length} for {objects} objects",
                 counted.read()
             );

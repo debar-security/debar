@@ -12,6 +12,7 @@ mod filters;
 mod javascript;
 mod names;
 mod object_dictionary;
+mod object_members;
 mod object_streams;
 mod objects;
 mod objects_by_the_format;

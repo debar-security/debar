@@ -15,8 +15,9 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, Mark, ObjectTable, find_objects};
-use crate::pdf::objects_by_the_format::ObjectsByTheFormat;
-use crate::pdf::reading_by_the_format::{ReadByTheReference, is_read_by_the_format_too};
+use crate::pdf::reading_by_the_format::{
+    ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
+};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
@@ -43,8 +44,8 @@ pub struct OpenDocument<'o> {
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
     read_by_the_reference: Option<ReadByTheReference>,
-    to_be_read_by_the_format: Option<usize>,
-    by_the_format: ObjectsByTheFormat<'o>,
+    by_the_format: ReadingByTheFormat<'o>,
+    read_by_the_format_until: Option<Until>,
 }
 
 enum Waiting<'o> {
@@ -158,8 +159,8 @@ fn open<'o>(
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
         read_by_the_reference: None,
-        to_be_read_by_the_format: None,
-        by_the_format: ObjectsByTheFormat::default(),
+        by_the_format: ReadingByTheFormat::default(),
+        read_by_the_format_until: None,
     }))
 }
 
@@ -170,6 +171,39 @@ impl<'o> OpenDocument<'o> {
 
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
         self.name_refused_walk_state(context);
+        if self.read_by_the_format_until.is_none() {
+            let until = match self.next_output_by_the_reference(context)? {
+                Next::Output(output) => return Ok(Next::Output(output)),
+                Next::Stopped => Until::TheObjectAt(self.start_of_the_object_last_taken()),
+                Next::Ended => Until::TheEnd,
+            };
+            self.read_by_the_format_until = Some(until);
+        }
+        let until = self.read_by_the_format_until.unwrap_or(Until::TheEnd);
+        if !self.still_encrypted() && is_read_by_the_format_too(context) {
+            let part = self.extraction().next_part_by_the_format(until, context)?;
+            if let Some(part) = part {
+                return Ok(Next::Output(ModuleOutput::Part(part)));
+            }
+        }
+        Ok(match until {
+            Until::TheObjectAt(_) => Next::Stopped,
+            Until::TheEnd => Next::Ended,
+        })
+    }
+
+    fn start_of_the_object_last_taken(&self) -> u64 {
+        self.next
+            .checked_sub(1)
+            .and_then(|last| self.table.get(last))
+            .filter(|object| object.home == Home::Document)
+            .map_or(u64::MAX, |object| object.start)
+    }
+
+    fn next_output_by_the_reference(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Next<'o>, ModuleError> {
         match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
             Waiting::Nothing => {}
             Waiting::ForTheObject(page_text) => {
@@ -192,34 +226,19 @@ impl<'o> OpenDocument<'o> {
             }
         }
         loop {
-            if let Some(index) = self.to_be_read_by_the_format.take() {
-                let by_the_reference = self.read_by_the_reference.take();
-                let stream =
-                    self.extraction()
-                        .read_by_the_format(index, by_the_reference, context)?;
-                if let Some(stream) = stream {
-                    return Ok(Next::Output(ModuleOutput::Part(stream)));
-                }
-            }
             if self.next >= self.table.len() {
-                let missed = if self.still_encrypted()
-                    || self.refused_walk_state_named
-                    || !is_read_by_the_format_too(context)
-                {
-                    None
-                } else {
-                    self.extraction()
-                        .next_object_the_reference_misses(context)?
-                };
-                return Ok(missed.map_or(Next::Ended, |missed| {
-                    Next::Output(ModuleOutput::Part(missed))
-                }));
+                return Ok(Next::Ended);
             }
             let index = self.next;
             self.next = self.next.saturating_add(1);
             self.read_by_the_reference = None;
-            self.to_be_read_by_the_format = self.read_by_the_format_too(index, context);
             let extracted = self.extraction().extract(index, context);
+            if let Some(read) = self.read_by_the_reference.take()
+                && !self.still_encrypted()
+                && is_read_by_the_format_too(context)
+            {
+                self.by_the_format.remember(index, read, context);
+            }
             self.name_refused_walk_state(context);
             self.document.take_failure()?;
             match extracted? {
@@ -227,24 +246,10 @@ impl<'o> OpenDocument<'o> {
                     self.waiting = Waiting::ForTheObject(page_text);
                     return Ok(Next::Output(child(bytes)));
                 }
-                Extracted::Refused => {
-                    if self.read_by_the_reference.is_some_and(|read| read.damaged) {
-                        context.reached_silently(Limit::DamagedStructure);
-                    }
-                    return Ok(Next::Stopped);
-                }
+                Extracted::Refused => return Ok(Next::Stopped),
                 Extracted::Nothing => {}
             }
         }
-    }
-
-    fn read_by_the_format_too(&self, index: usize, context: &ModuleContext) -> Option<usize> {
-        let in_the_document = self
-            .table
-            .get(index)
-            .is_some_and(|object| object.home == Home::Document);
-        (in_the_document && !self.still_encrypted() && is_read_by_the_format_too(context))
-            .then_some(index)
     }
 
     fn extraction(&mut self) -> Extraction<'_, 'o> {

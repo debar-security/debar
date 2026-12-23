@@ -1,13 +1,22 @@
-mod cross_references;
+mod choices;
 mod lexer;
+mod listed_objects;
 mod object_heads;
 mod object_reader;
+mod rationed_text;
 mod stream_dictionary;
 
-pub use cross_references::{CrossReferences, NoRoomForTheEntries, TableAt, table_named_at};
-pub use lexer::KEY_OF_AN_ATTACHED_FILE;
-pub use object_heads::{Head, HeadsSearchedFor, NoRoomForTheHeads, ObjectHeads};
-pub use object_reader::{EndsWhere, Neighbours, ObjectRead, ObjectReader, StreamRead, WhatFollows};
+pub use listed_objects::{
+    ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,
+};
+pub use object_heads::{Head, ObjectHeads};
+pub use object_reader::{
+    EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead, WereAllFound,
+    WhatFollows,
+};
+pub use rationed_text::{Ration, RationedText};
 pub use stream_dictionary::{
-    Claimants, FilterRead, Holds, StreamDictionary, Unsettled, attached_files, count_held_at,
+    FilterRead, Holds, MemberAt, StreamDictionary, Unsettled, attached_files, count_held_at,
+    each_member_listed, lowest_bits_of, may_hold_members_or_rows, may_name_an_attached_file,
+    objects_referred_to,
 };

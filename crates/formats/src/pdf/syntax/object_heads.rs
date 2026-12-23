@@ -1,125 +1,74 @@
+use std::cell::OnceCell;
+
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::objects::object_id;
 use crate::pdf::searchable::Searchable;
-use crate::pdf::syntax::cross_references::{CrossReferences, Place};
-use crate::pdf::syntax::stream_dictionary::{CLAIMANTS_TOLD_APART, Claimants};
+use crate::pdf::syntax::stream_dictionary::lowest_bits_of;
 use crate::pdf::tokens::{is_digit, is_structure_space};
 
 const BEFORE_THE_J_OF_OBJ: &[u8] = b"ob";
-const BEFORE_THE_X_OF_STARTXREF: &[u8] = b"start";
-const AFTER_THE_X_OF_STARTXREF: &[u8] = b"ref";
-const ENDS_OF_THE_KEYWORDS: [[u8; 2]; 2] = [*b"bj", *b"tx"];
+const BEFORE_THE_M_OF_STREAM: &[u8] = b"strea";
+const BEFORE_THE_M_OF_ENDSTREAM: &[u8] = b"endstrea";
+const VERTICAL_TAB: u8 = 0x0b;
+const ENDS_OF_THE_KEYWORDS: [[u8; 2]; 2] = [*b"bj", *b"am"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub start: u64,
-    pub id: u32,
-    pub listed: bool,
-}
-
-pub struct HeadsSearchedFor {
-    heads: ChargedList<Head>,
-    last_startxref_ends: Option<u64>,
+    pub number: u32,
+    pub generation: u8,
 }
 
 pub struct ObjectHeads {
     heads: ChargedList<Head>,
-    by_number: ChargedList<u32>,
-    tables: CrossReferences,
+    keywords_of_streams: ChargedList<u64>,
+    by_number: OnceCell<Option<ChargedList<u32>>>,
+    memory: BoundedMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoRoomForTheHeads;
 
-impl HeadsSearchedFor {
+impl ObjectHeads {
     pub fn found_in(
         text: &DocumentBytes<'_>,
         memory: &BoundedMemory,
     ) -> Result<Self, NoRoomForTheHeads> {
         let mut heads = ChargedList::within(memory);
-        let mut last_startxref_ends = None;
+        let mut keywords_of_streams = ChargedList::within(memory);
         let mut from = 0;
         while let Some(at) = text.find_either(ENDS_OF_THE_KEYWORDS, from, Searchable::length(text))
         {
             from = at.saturating_add(1);
-            if let Some(keyword_at) = follows(text, at, BEFORE_THE_J_OF_OBJ)
-                && text.byte(at) == Some(b'j')
+            let last = text.byte(at);
+            let had_room = if last == Some(b'j')
+                && let Some(keyword_at) = follows(text, at, BEFORE_THE_J_OF_OBJ)
             {
-                let head = number_before(text, keyword_at).map(|id| Head {
-                    start: from,
-                    id,
-                    listed: false,
-                });
-                if head.is_some_and(|head| !heads.pushed(head)) {
-                    return Err(NoRoomForTheHeads);
-                }
-            } else if follows(text, at, BEFORE_THE_X_OF_STARTXREF).is_some()
-                && holds_at(text, from, AFTER_THE_X_OF_STARTXREF)
+                numbers_before(text, keyword_at).is_none_or(|(number, generation)| {
+                    heads.pushed(Head {
+                        start: from,
+                        number,
+                        generation,
+                    })
+                })
+            } else if last == Some(b'm')
+                && let Some(keyword_at) = follows(text, at, BEFORE_THE_M_OF_STREAM)
+                && begins_data_after_a_dictionary(text, keyword_at, from)
             {
-                last_startxref_ends =
-                    Some(from.saturating_add(Searchable::length(AFTER_THE_X_OF_STARTXREF)));
+                keywords_of_streams.pushed(keyword_at)
+            } else {
+                true
+            };
+            if !had_room {
+                return Err(NoRoomForTheHeads);
             }
         }
         Ok(Self {
             heads,
-            last_startxref_ends,
-        })
-    }
-
-    pub const fn last_startxref_ends(&self) -> Option<u64> {
-        self.last_startxref_ends
-    }
-}
-
-impl ObjectHeads {
-    pub fn listed_or_searched_for(
-        searched: HeadsSearchedFor,
-        tables: CrossReferences,
-        memory: &BoundedMemory,
-    ) -> Result<Self, NoRoomForTheHeads> {
-        let mut heads = searched.heads;
-        let found_by_the_search = heads.len();
-        for (id, start) in tables.starts() {
-            let searched = heads
-                .as_slice()
-                .get(..found_by_the_search)
-                .unwrap_or_default();
-            let at = searched.partition_point(|head| head.start < start);
-            if let Some(head) = heads.get_mut(at)
-                && at < found_by_the_search
-                && head.start == start
-            {
-                head.listed = true;
-            } else if !heads.pushed(Head {
-                start,
-                id,
-                listed: true,
-            }) {
-                return Err(NoRoomForTheHeads);
-            }
-        }
-        if heads.len() > found_by_the_search {
-            heads.sort_by_key(|head| head.start);
-        }
-        let mut by_number = ChargedList::within(memory);
-        for index in 0..heads.len() {
-            if !u32::try_from(index).is_ok_and(|index| by_number.pushed(index)) {
-                return Err(NoRoomForTheHeads);
-            }
-        }
-        let id_of = |index: &u32| {
-            usize::try_from(*index)
-                .ok()
-                .and_then(|index| heads.as_slice().get(index))
-                .map(|head| head.id)
-        };
-        by_number.sort_by_key(id_of);
-        Ok(Self {
-            heads,
-            by_number,
-            tables,
+            keywords_of_streams,
+            by_number: OnceCell::new(),
+            memory: memory.clone(),
         })
     }
 
@@ -127,90 +76,142 @@ impl ObjectHeads {
         self.heads.as_slice()
     }
 
-    pub fn is_listed(&self, start: u64) -> bool {
-        self.at_or_after(start)
-            .is_some_and(|head| head.start == start && head.listed)
+    pub fn a_stream_begins_within(&self, from: u64, end: u64) -> bool {
+        let keywords = self.keywords_of_streams.as_slice();
+        keywords
+            .get(keywords.partition_point(|at| *at < from))
+            .is_some_and(|at| *at < end)
     }
 
-    pub fn next_after(&self, start: u64) -> Option<u64> {
-        self.at_or_after(start.saturating_add(1))
-            .map(|head| head.start)
-    }
-
-    fn at_or_after(&self, start: u64) -> Option<&Head> {
+    pub fn next_after(&self, start: u64) -> Option<&Head> {
         let heads = self.heads.as_slice();
-        heads.get(heads.partition_point(|head| head.start < start))
+        heads.get(heads.partition_point(|head| head.start <= start))
     }
 
-    pub fn numbered(&self, id: u32) -> Claimants {
-        match self.tables.place_of(id) {
-            Some(Place::InTheDocument { start }) => Claimants {
-                starts: vec![start],
-                settled_by_a_table: true,
-            },
-            Some(Place::Elsewhere) => Claimants {
-                starts: Vec::new(),
-                settled_by_a_table: true,
-            },
-            None => Claimants {
-                starts: self.last_first(id),
-                settled_by_a_table: false,
-            },
-        }
-    }
-
-    fn last_first(&self, id: u32) -> Vec<u64> {
-        let numbered = self.by_number.as_slice();
-        let head = |index: &u32| {
-            usize::try_from(*index)
-                .ok()
-                .and_then(|index| self.heads.as_slice().get(index))
-        };
-        let end = numbered.partition_point(|index| head(index).is_some_and(|head| head.id <= id));
-        numbered
-            .get(..end)
+    pub fn numbered(&self, number: u32) -> Result<impl Iterator<Item = &Head>, NoRoomForTheHeads> {
+        let by_number = self
+            .by_number
+            .get_or_init(|| self.in_the_order_of_their_numbers())
+            .as_ref()
+            .ok_or(NoRoomForTheHeads)?
+            .as_slice();
+        let first = by_number
+            .partition_point(|index| self.head(*index).is_some_and(|head| head.number < number));
+        Ok(by_number
+            .get(first..)
             .unwrap_or_default()
             .iter()
-            .rev()
-            .filter_map(head)
-            .take_while(|head| head.id == id)
-            .take(CLAIMANTS_TOLD_APART)
-            .map(|head| head.start)
-            .collect()
+            .map_while(|index| self.head(*index))
+            .take_while(move |head| head.number == number))
+    }
+
+    fn head(&self, index: u32) -> Option<&Head> {
+        self.heads.as_slice().get(usize::try_from(index).ok()?)
+    }
+
+    fn in_the_order_of_their_numbers(&self) -> Option<ChargedList<u32>> {
+        let mut by_number = ChargedList::within(&self.memory);
+        for index in 0..self.heads.len() {
+            if !by_number.pushed(u32::try_from(index).ok()?) {
+                return None;
+            }
+        }
+        by_number.sort_by_key(|index| self.head(*index).map(|head| head.number));
+        Some(by_number)
     }
 }
 
 fn follows<T: Searchable + ?Sized>(text: &T, at: u64, before: &[u8]) -> Option<u64> {
     let starts = at.checked_sub(Searchable::length(before))?;
-    holds_at(text, starts, before).then_some(starts)
-}
-
-fn holds_at<T: Searchable + ?Sized>(text: &T, at: u64, wanted: &[u8]) -> bool {
-    (at..)
-        .zip(wanted)
+    (starts..)
+        .zip(before)
         .all(|(at, byte)| text.byte(at) == Some(*byte))
+        .then_some(starts)
 }
 
-fn number_before<T: Searchable + ?Sized>(text: &T, keyword_at: u64) -> Option<u32> {
-    let generation_ends = white_space_back(text, keyword_at)?;
-    let (generation_starts, generation) = digits_back(text, generation_ends)?;
-    let number_ends = white_space_back(text, generation_starts)?;
-    let (number_starts, number) = digits_back(text, number_ends)?;
-    let stands_alone = number_starts
-        .checked_sub(1)
-        .and_then(|before| text.byte(before))
-        .is_none_or(|before| !before.is_ascii_alphanumeric() && before != b'.');
-    stands_alone.then(|| object_id(number, generation))
+fn begins_data_after_a_dictionary<T: Searchable + ?Sized>(
+    text: &T,
+    keyword_at: u64,
+    keyword_ends: u64,
+) -> bool {
+    follows(
+        text,
+        keyword_ends.saturating_sub(1),
+        BEFORE_THE_M_OF_ENDSTREAM,
+    )
+    .is_none()
+        && separated_before(text, keyword_at, |ends| {
+            ends.checked_sub(1)
+                .and_then(|last| text.byte(last))
+                .filter(|last| *last == b'>')
+        })
+        .is_some()
 }
 
-fn white_space_back<T: Searchable + ?Sized>(text: &T, end: u64) -> Option<u64> {
+const fn separates_numbers(byte: u8) -> bool {
+    is_structure_space(byte) || byte == VERTICAL_TAB
+}
+
+fn numbers_before<T: Searchable + ?Sized>(text: &T, keyword_at: u64) -> Option<(u32, u8)> {
+    separated_before(text, keyword_at, |ends| {
+        let (starts, generation) = digits_back(text, ends)?;
+        let unsigned = starts
+            .checked_sub(1)
+            .filter(|before| matches!(text.byte(*before), Some(b'-' | b'+')))
+            .unwrap_or(starts);
+        let number = separated_before(text, unsigned, |ends| {
+            (ends < unsigned)
+                .then(|| digits_back(text, ends))
+                .flatten()
+                .map(|(_, number)| number)
+        })?;
+        let [lowest, ..] = generation.to_le_bytes();
+        Some((lowest_bits_of(number), lowest))
+    })
+}
+
+fn separated_before<T: Searchable + ?Sized, R>(
+    text: &T,
+    end: u64,
+    read: impl Fn(u64) -> Option<R>,
+) -> Option<R> {
     let mut at = end;
+    let mut after_a_line = false;
     while let Some(before) = at.checked_sub(1)
-        && text.byte(before).is_some_and(is_structure_space)
+        && let Some(byte) = text.byte(before).filter(|byte| separates_numbers(*byte))
     {
+        after_a_line |= matches!(byte, b'\r' | b'\n');
         at = before;
     }
-    (at < end).then_some(at)
+    if let Some(found) = read(at) {
+        return Some(found);
+    }
+    if !after_a_line {
+        return None;
+    }
+    let mut line_starts = at;
+    while let Some(before) = line_starts.checked_sub(1)
+        && text
+            .byte(before)
+            .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
+    {
+        line_starts = before;
+    }
+    let mut from = line_starts;
+    while let Some(comment) = text.find_byte(b'%', from, at) {
+        let mut ends = comment;
+        while let Some(before) = ends.checked_sub(1)
+            && ends > line_starts
+            && text.byte(before).is_some_and(separates_numbers)
+        {
+            ends = before;
+        }
+        if let Some(found) = read(ends) {
+            return Some(found);
+        }
+        from = comment.saturating_add(1);
+    }
+    None
 }
 
 fn digits_back<T: Searchable + ?Sized>(text: &T, end: u64) -> Option<(u64, u64)> {
@@ -221,8 +222,8 @@ fn digits_back<T: Searchable + ?Sized>(text: &T, end: u64) -> Option<(u64, u64)>
         && let Some(digit) = text.byte(before).filter(|byte| is_digit(*byte))
     {
         let value = u64::from(digit.saturating_sub(b'0'));
-        number = number.saturating_add(value.saturating_mul(unit));
-        unit = unit.saturating_mul(10);
+        number = number.wrapping_add(value.wrapping_mul(unit));
+        unit = unit.wrapping_mul(10);
         at = before;
     }
     (at < end).then_some((at, number))

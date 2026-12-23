@@ -1,3 +1,4 @@
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::pdf::filters::{Decoder, StageOutcome, step_full};
@@ -8,6 +9,10 @@ const DIFFERENCES_BY_TIFF: u64 = 2;
 const FIRST_OF_PNG: u64 = 10;
 const LAST_OF_PNG: u64 = 15;
 const BITS_OF_A_BYTE: u64 = 8;
+const LEFT: u8 = 1;
+const UP: u8 = 2;
+const AVERAGE: u8 = 3;
+const NEAREST: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prediction {
@@ -71,10 +76,11 @@ pub struct Predictor {
     each_row_names_its_own: bool,
     above: Vec<u8>,
     finished: Option<StageOutcome>,
+    work: WorkMeter,
 }
 
 impl Predictor {
-    pub fn undoing(prediction: Prediction) -> Self {
+    pub fn undoing(prediction: Prediction, work: &WorkMeter) -> Self {
         let row_bytes = prediction.row_bytes().unwrap_or(1);
         Self {
             pixel_bytes: prediction.pixel_bytes(),
@@ -82,37 +88,45 @@ impl Predictor {
             each_row_names_its_own: prediction.predictor >= FIRST_OF_PNG,
             above: vec![0; row_bytes],
             finished: None,
+            work: work.clone(),
         }
     }
 
     fn undo(&mut self, kind: u8, row: &[u8], output: &mut Vec<u8>) {
         let row_from = output.len();
-        for (position, byte) in row.iter().enumerate() {
+        output.extend_from_slice(row);
+        let made = output.get_mut(row_from..).unwrap_or_default();
+        match kind {
+            UP => {
+                for (byte, up) in made.iter_mut().zip(&self.above) {
+                    *byte = byte.wrapping_add(*up);
+                }
+            }
+            LEFT | AVERAGE | NEAREST => self.undo_from_the_left(kind, made),
+            _ => {}
+        }
+        if let Some(held) = self.above.get_mut(..made.len()) {
+            held.copy_from_slice(made);
+        }
+    }
+
+    fn undo_from_the_left(&self, kind: u8, made: &mut [u8]) {
+        for position in 0..made.len() {
             let left_at = position.checked_sub(self.pixel_bytes);
-            let left = left_at
-                .and_then(|at| output.get(row_from.saturating_add(at)))
-                .copied()
-                .unwrap_or(0);
+            let left = left_at.and_then(|at| made.get(at)).copied().unwrap_or(0);
             let up = self.above.get(position).copied().unwrap_or(0);
             let up_left = left_at
                 .and_then(|at| self.above.get(at))
                 .copied()
                 .unwrap_or(0);
             let predicted = match kind {
-                1 => left,
-                2 => up,
-                3 => left.midpoint(up),
-                4 => nearest_of(left, up, up_left),
-                _ => 0,
+                AVERAGE => left.midpoint(up),
+                NEAREST => nearest_of(left, up, up_left),
+                _ => left,
             };
-            output.push(byte.wrapping_add(predicted));
-        }
-        for (held, made) in self
-            .above
-            .iter_mut()
-            .zip(output.get(row_from..).unwrap_or_default())
-        {
-            *held = *made;
+            if let Some(byte) = made.get_mut(position) {
+                *byte = byte.wrapping_add(predicted);
+            }
         }
     }
 }
@@ -131,6 +145,42 @@ fn nearest_of(left: u8, up: u8, up_left: u8) -> u8 {
     }
 }
 
+struct Undone {
+    rows: usize,
+    consumed: usize,
+}
+
+impl Predictor {
+    fn rows_undone(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> Undone {
+        let named = usize::from(self.each_row_names_its_own);
+        let wanted = self.row_bytes.saturating_add(named);
+        let mut undone = Undone {
+            rows: 0,
+            consumed: 0,
+        };
+        while !step_full(output) {
+            let left = input.get(undone.consumed..).unwrap_or_default();
+            if left.len() < wanted && !last {
+                break;
+            }
+            if left.is_empty() {
+                self.finished = Some(StageOutcome::Decoded);
+                break;
+            }
+            let stored = left.get(..wanted).unwrap_or(left);
+            let kind = if self.each_row_names_its_own {
+                stored.first().copied().unwrap_or(0)
+            } else {
+                LEFT
+            };
+            self.undo(kind, stored.get(named..).unwrap_or_default(), output);
+            undone.rows = undone.rows.saturating_add(1);
+            undone.consumed = undone.consumed.saturating_add(stored.len());
+        }
+        undone
+    }
+}
+
 impl Decoder for Predictor {
     fn decode(
         &mut self,
@@ -138,28 +188,13 @@ impl Decoder for Predictor {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
-        let named = usize::from(self.each_row_names_its_own);
-        let mut at = 0usize;
-        while !step_full(output) {
-            let left = input.get(at..).unwrap_or_default();
-            let wanted = self.row_bytes.saturating_add(named);
-            if left.len() < wanted && !last {
-                return Ok(at);
-            }
-            if left.is_empty() {
-                self.finished = Some(StageOutcome::Decoded);
-                return Ok(at);
-            }
-            let stored = left.get(..wanted).unwrap_or(left);
-            let kind = if self.each_row_names_its_own {
-                stored.first().copied().unwrap_or(0)
-            } else {
-                1
-            };
-            self.undo(kind, stored.get(named..).unwrap_or_default(), output);
-            at = at.saturating_add(stored.len());
-        }
-        Ok(at)
+        let undone = self.rows_undone(input, last, output);
+        self.work
+            .charge_setup_within_the_budget(SetupWork::PredictionsUndone {
+                rows: undone.rows,
+                bytes: undone.consumed,
+            })?;
+        Ok(undone.consumed)
     }
 
     fn finished(&self) -> Option<StageOutcome> {
@@ -174,7 +209,7 @@ mod tests {
     use super::*;
 
     fn undone(prediction: Prediction, stored: &[u8]) -> Vec<u8> {
-        let mut predictor = Predictor::undoing(prediction);
+        let mut predictor = Predictor::undoing(prediction, &WorkMeter::unlimited());
         let mut output = Vec::new();
         assert_eq!(
             predictor.decode(stored, true, &mut output).unwrap(),

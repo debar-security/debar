@@ -76,6 +76,10 @@ const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS: u64 = 16;
+const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 36_000;
+const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
+const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
+const INSTRUCTIONS_FOR_A_REPEATED_RUN: u64 = 60;
 const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
 const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
@@ -203,6 +207,14 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    PdfFilterStarted,
+    PredictionsUndone {
+        rows: usize,
+        bytes: usize,
+    },
+    RunsRepeated {
+        runs: usize,
     },
     LinksRead {
         bytes: u64,
@@ -352,6 +364,17 @@ impl SetupWork {
             Self::Ciphered { bytes } => {
                 parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
             }
+            Self::PdfFilterStarted => parts_for_instructions(INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED),
+            Self::PredictionsUndone { rows, bytes } => parts_for_instructions(
+                as_count(rows)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_PREDICTED_ROW)
+                    .saturating_add(
+                        as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_PREDICTED_BYTE),
+                    ),
+            ),
+            Self::RunsRepeated { runs } => parts_for_instructions(
+                as_count(runs).saturating_mul(INSTRUCTIONS_FOR_A_REPEATED_RUN),
+            ),
             Self::LinksRead { bytes, tags } => parts_for_instructions(
                 bytes
                     .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)

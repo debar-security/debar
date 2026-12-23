@@ -934,7 +934,11 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
     what_cannot_be_read_of_a_stream_is_named(REQUIREMENT);
     more_filters_than_are_kept_are_named(REQUIREMENT);
     a_limit_on_one_stream_leaves_the_document_scanned(REQUIREMENT);
-    an_object_is_the_one_a_table_lists_or_any_a_search_finds(REQUIREMENT);
+    a_number_given_twice_is_read_as_each_object_that_has_it(REQUIREMENT);
+    what_no_object_read_accounts_for_is_named(REQUIREMENT);
+    a_dictionary_that_disagrees_with_itself_is_read_each_way(REQUIREMENT);
+    an_object_is_read_as_the_number_a_table_gives_it(REQUIREMENT);
+    a_file_is_attached_however_it_is_referred_to(REQUIREMENT);
     an_attached_file_is_scanned_whatever_it_claims_to_be(REQUIREMENT);
     a_prediction_is_read_from_every_value_the_format_allows(REQUIREMENT);
     base_85_data_runs_to_its_own_end(REQUIREMENT);
@@ -1093,7 +1097,7 @@ fn attached_and_beside(attached: &[u8], beside: &[(u32, &[u8])]) -> Vec<u8> {
     with_a_table(&objects)
 }
 
-fn attachments_a_table_or_the_whole_search_finds(file: &[u8]) -> Vec<(Vec<u8>, &'static str)> {
+fn attachments_of_which_any_object_may_be_meant(file: &[u8]) -> Vec<(Vec<u8>, &'static str)> {
     let flated = zlib(file);
     let typed = |keys: &str| {
         attachment(
@@ -1130,6 +1134,30 @@ fn attachments_a_table_or_the_whole_search_finds(file: &[u8]) -> Vec<(Vec<u8>, &
             "an object of the filter's number in a string",
         ),
         (
+            attached_and_beside(
+                &by_reference,
+                &[(6, &numbered(6, b"null")), (0, b"6 0 obj /FlateDecode endobj\n")],
+            ),
+            "a later object of the filter's number, where the table lists another",
+        ),
+        (
+            attached_and_beside(
+                &by_reference,
+                &[
+                    (6, &filter),
+                    (0, b"16777222 0 obj /ASCIIHexDecode endobj\n"),
+                ],
+            ),
+            "an object whose number ends in the bits of the filter's",
+        ),
+        (
+            attached_and_beside(
+                &by_reference,
+                &[(0, b"8 0 obj << /Length 27 >> stream\n6 0 obj /FlateDecode endobj\nendstream endobj\n")],
+            ),
+            "an object in the data of another",
+        ),
+        (
             attached_and_beside(&whole, &[(0, b"99 0 obj\n")]),
             "an object before it that never ends",
         ),
@@ -1144,6 +1172,18 @@ fn attachments_a_table_or_the_whole_search_finds(file: &[u8]) -> Vec<(Vec<u8>, &
         (
             attached_and_beside(&head("@5 %a\n0 obj "), &[]),
             "a comment in its head",
+        ),
+        (
+            attached_and_beside(&head("@5\x0b0\x0bobj "), &[]),
+            "vertical tabs in its head",
+        ),
+        (
+            attached_and_beside(&head("@5 % 3 (\n0 % 9\nobj% <<\n"), &[]),
+            "comments all through its head",
+        ),
+        (
+            attached_and_beside(&head("endobj@5 0 obj"), &[]),
+            "a keyword its head is glued to",
         ),
         (
             attached_and_beside(&head("@5\x000\x00obj "), &[]),
@@ -1209,11 +1249,11 @@ fn attachments_of_a_cross_reference_stream(file: &[u8]) -> Vec<u8> {
     document
 }
 
-fn an_object_is_the_one_a_table_lists_or_any_a_search_finds(requirement: &str) {
+fn a_number_given_twice_is_read_as_each_object_that_has_it(requirement: &str) {
     let (directory, compiled) = databases("pdf-objects-listed");
     let input = directory.join("listed.pdf");
     let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
-    let mut documents = attachments_a_table_or_the_whole_search_finds(&file);
+    let mut documents = attachments_of_which_any_object_may_be_meant(&file);
     documents.push((
         attachments_of_a_cross_reference_stream(&file),
         "a later object of the filter's number a cross-reference stream does not list",
@@ -1231,24 +1271,260 @@ fn an_object_is_the_one_a_table_lists_or_any_a_search_finds(requirement: &str) {
             "{requirement}: {case}"
         );
     }
-    let typed = attachment(
-        &format!("{APPLICATION_TYPE} /Filter 3 0 R"),
+    more_objects_of_one_number_than_are_read_are_named(requirement, &input, &compiled);
+}
+
+fn more_objects_of_one_number_than_are_read_are_named(
+    requirement: &str,
+    input: &Path,
+    compiled: &CompiledImage,
+) {
+    const READ_BY_EACH: usize = 16;
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let attached = attachment(
+        &format!("{APPLICATION_TYPE} {FLATE} /DecodeParms << /Columns 3 0 R >>"),
         "",
         ON_ITS_OWN_LINE,
-        &zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9))),
+        &quiet,
     );
-    let undecided = pdf(&[
-        b"<< /Type /Catalog >>",
-        &typed,
-        b"/FlateDecode",
-        b"3 0 obj /ASCIIHexDecode",
-    ]);
-    write_file(&input, &undecided).unwrap();
+    for (claimants, verdict) in [(READ_BY_EACH, "clean"), (READ_BY_EACH + 1, "incomplete")] {
+        let mut document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        for claimant in 0..claimants {
+            write!(document, "3 0 obj\n{}\nendobj\n", 100 + claimant).unwrap();
+        }
+        write_file(input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[], input).unwrap();
+        let limits: Vec<&Value> = scanned["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| &finding["limit"])
+            .collect();
+        assert_eq!(
+            limits.contains(&&serde_json::json!("damaged-structure")),
+            verdict == "incomplete",
+            "{requirement}: {claimants} objects of one number: {scanned}"
+        );
+    }
+}
+
+fn what_no_object_read_accounts_for_is_named(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-of-no-object");
+    let input = directory.join("no-object.pdf");
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let attached = attachment(
+        &format!("{APPLICATION_TYPE} {FLATE}"),
+        "",
+        ON_ITS_OWN_LINE,
+        &quiet,
+    );
+    for (head, verdict, case) in [
+        ("5 0 obj\n", "clean", "the head the format defines"),
+        ("5 0 OBJ\n", "incomplete", "a keyword of another case"),
+        ("5 0 ob\n", "incomplete", "a keyword cut short"),
+        ("5 0 obj\nnull ", "incomplete", "another value before it"),
+    ] {
+        let mut document = pdf(&[b"<< /Type /Catalog >>"]);
+        document.extend_from_slice(head.as_bytes());
+        document.extend_from_slice(&attached);
+        document.extend_from_slice(b"\nendobj\n");
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+        assert_eq!(
+            scanned["verdict"], verdict,
+            "{requirement}: {case}: {scanned}"
+        );
+    }
+}
+
+fn a_dictionary_that_disagrees_with_itself_is_read_each_way(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-of-two-keys");
+    let input = directory.join("two-keys.pdf");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    let hexed = hex(&file);
+    let predicted = zlib(&[&[0u8][..], &file].concat());
+    let row = file.len();
+    let predictor = format!("<< /Predictor 12 /Columns {row} >>");
+    for (keys, last_keys, data, case) in [
+        (
+            "/Filter null",
+            String::from(FLATE),
+            &flated,
+            "a filter beside none",
+        ),
+        (
+            FLATE,
+            String::from("/Filter null"),
+            &flated,
+            "none beside a filter",
+        ),
+        (
+            "/Filter /ASCIIHexDecode",
+            String::from("/Filter /RunLengthDecode"),
+            &hexed,
+            "two filters",
+        ),
+        (
+            "/Filter /RunLengthDecode",
+            String::from("/Filter /ASCIIHexDecode"),
+            &hexed,
+            "two filters, the other way round",
+        ),
+        (
+            FLATE,
+            format!("/DecodeParms null /DP {predictor}"),
+            &predicted,
+            "parameters by the short key beside none",
+        ),
+        (
+            "/Filter null",
+            String::from("/F /FlateDecode"),
+            &flated,
+            "a filter by the short key beside none",
+        ),
+        (
+            FLATE,
+            format!("/DecodeParms {predictor} /DecodeParms null"),
+            &predicted,
+            "no parameters after some",
+        ),
+    ] {
+        let attached = attachment(
+            &format!("{APPLICATION_TYPE} {keys}"),
+            &last_keys,
+            ON_ITS_OWN_LINE,
+            data,
+        );
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[EVERY_MATCH], &input).unwrap();
+        assert_eq!(
+            scanned["detections"][0]["name"], "Test.Stream.UNOFFICIAL",
+            "{requirement}: {case}: {scanned}"
+        );
+    }
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let attached = attachment(
+        &format!("{APPLICATION_TYPE} {FLATE} /Length 3"),
+        "",
+        ON_ITS_OWN_LINE,
+        &quiet,
+    );
+    write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached])).unwrap();
     let scanned = native_scan(&compiled.image, &[], &input).unwrap();
     assert_eq!(
         scanned["findings"][0]["limit"], "damaged-structure",
-        "{requirement}: two objects of one number and no table: {scanned}"
+        "{requirement}: two lengths that disagree: {scanned}"
     );
+}
+
+fn an_object_is_read_as_the_number_a_table_gives_it(requirement: &str) {
+    let (directory, compiled) = databases("pdf-objects-numbered-by-a-table");
+    let input = directory.join("numbered.pdf");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let attached = numbered(
+        5,
+        &attachment(
+            &format!("{APPLICATION_TYPE} /Filter 6 0 R"),
+            "",
+            ON_ITS_OWN_LINE,
+            &zlib(&file),
+        ),
+    );
+    let catalog = numbered(1, b"<< /Type /Catalog >>");
+    let decoy = b"6 0 obj null endobj\n";
+    let by_a_table = with_a_table(&[
+        (1, &catalog),
+        (0, decoy),
+        (6, b"@90 0 obj /FlateDecode endobj\n"),
+        (5, &attached),
+    ]);
+    let mut by_a_stream = pdf(&[b"<< /Type /Catalog >>"]);
+    by_a_stream.extend_from_slice(decoy);
+    let filter_at = by_a_stream.len();
+    by_a_stream.extend_from_slice(b"90 0 obj /FlateDecode endobj\n");
+    by_a_stream.extend_from_slice(&attached[1..]);
+    let row = [&[1][..], &u32::try_from(filter_at).unwrap().to_be_bytes()].concat();
+    by_a_stream.extend_from_slice(b"91 0 obj\n");
+    by_a_stream.extend_from_slice(&stream("/Type /XRef /W [1 4 0] /Index [6 1]", &row));
+    by_a_stream.extend_from_slice(b"\nendobj\n");
+    for (document, case) in [
+        (by_a_table, "listed by a table"),
+        (by_a_stream, "listed by a stream"),
+    ] {
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[EVERY_MATCH], &input).unwrap();
+        assert_eq!(
+            scanned["detections"][0]["name"], "Test.Stream.UNOFFICIAL",
+            "{requirement}: {case}: {scanned}"
+        );
+    }
+}
+
+fn a_file_is_attached_however_it_is_referred_to(requirement: &str) {
+    let (directory, compiled) = databases("pdf-attachments-by-reference");
+    let input = directory.join("by-reference.pdf");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let attached = numbered(
+        5,
+        &stream(
+            &format!("/Type /XObject /Subtype /Image {FLATE}"),
+            &zlib(&file),
+        ),
+    );
+    let in_an_object_stream = |held: &str| {
+        numbered(
+            8,
+            &stream(
+                &format!("/Type/ObjStm /N 1 /First 4 {FLATE}"),
+                &zlib(format!("4 0 {held}").as_bytes()),
+            ),
+        )
+    };
+    let plain = |held: &str| numbered(4, held.as_bytes());
+    let seven = |held: &str| numbered(7, held.as_bytes());
+    for (named_by, beside, case) in [
+        (
+            in_an_object_stream("<< /Type /Filespec /EF << /F 5 0 R >> >>"),
+            Vec::new(),
+            "in an object stream",
+        ),
+        (
+            in_an_object_stream("<< /Type /Filespec /E#46 7 0 R >>"),
+            seven("<< /F 5 0 R >>"),
+            "in an object stream, by one more reference",
+        ),
+        (
+            plain("<< /Type /Filespec /EF 7 0 R >>"),
+            seven("<< /F 5 0 R >>"),
+            "by its files' reference",
+        ),
+        (
+            plain("<< /Type /Filespec /EF << /F 7 0 R >> >>"),
+            seven("5 0 R"),
+            "by a reference to a reference",
+        ),
+        (
+            plain("<< /Type /Filespec /EF << /F 5 3 R >> >>"),
+            Vec::new(),
+            "by another generation",
+        ),
+        (
+            plain("<< /Type /Filespec /EF 7 0 R >>"),
+            [seven("<< /F 5 0 R >>"), seven("null")].concat(),
+            "by one of two objects of a number",
+        ),
+    ] {
+        let catalog = numbered(1, b"<< /Type /Catalog >>");
+        let document = with_a_table(&[(1, &catalog), (4, &named_by), (7, &beside), (5, &attached)]);
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[EVERY_MATCH], &input).unwrap();
+        assert_eq!(
+            scanned["detections"][0]["name"], "Test.Stream.UNOFFICIAL",
+            "{requirement}: {case}: {scanned}"
+        );
+    }
 }
 
 fn an_attached_file_is_scanned_whatever_it_claims_to_be(requirement: &str) {

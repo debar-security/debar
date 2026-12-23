@@ -10,7 +10,7 @@ mod run_length;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
@@ -215,6 +215,7 @@ impl<'a> Chain<'a> {
                 pending: PendingInput::new(),
                 upstream_finished: false,
                 produced: 0,
+                is_paid_for: false,
                 report: Rc::clone(&place.report),
                 retry_input,
                 replayed: false,
@@ -234,6 +235,7 @@ struct FilterStage<'a> {
     pending: PendingInput,
     upstream_finished: bool,
     produced: u64,
+    is_paid_for: bool,
     report: Rc<Cell<StageReport>>,
     retry_input: Option<RetryInput>,
     replayed: bool,
@@ -371,6 +373,12 @@ fn skippable(left: u64, available: usize) -> usize {
 
 impl Pull for FilterStage<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        if !self.is_paid_for {
+            self.is_paid_for = true;
+            self.chain
+                .work
+                .charge_setup_within_the_budget(SetupWork::PdfFilterStarted)?;
+        }
         let mut decoded_in_this_step = Vec::with_capacity(MOST_OUTPUT_PER_STEP);
         loop {
             if let Some(outcome) = self.decoder.finished() {
@@ -497,7 +505,7 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
             return Box::new(ascii85::Ascii85::passing_over(is_structure_space));
         }
         Decoding::Prediction(prediction) => {
-            return Box::new(predictor::Predictor::undoing(prediction));
+            return Box::new(predictor::Predictor::undoing(prediction, work));
         }
         Decoding::AsTheReferenceDoes(filter) | Decoding::AsTheFormatDefines(filter) => filter,
     };
@@ -506,7 +514,7 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
         Filter::Ascii85 => Box::new(ascii85::Ascii85::passing_over(is_c_space)),
         Filter::Flate => Box::new(flate::flate(limit, work)),
         Filter::Lzw => Box::new(lzw::lzw(limit)),
-        Filter::RunLength => Box::new(run_length::RunLength::new(limit)),
+        Filter::RunLength => Box::new(run_length::RunLength::new(limit, work)),
         Filter::Fax | Filter::Dct | Filter::Jpx => Box::new(Settled(StageOutcome::Untouched)),
         Filter::Crypt => Box::new(Settled(StageOutcome::Failed)),
     }
