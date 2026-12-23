@@ -190,28 +190,25 @@ fn resources_of(parsed: Parsed) -> Option<ProgramResources> {
         })
 }
 
-pub struct ProgramWithDataAfterIt {
-    pub data_at: u64,
+pub struct ProgramWithResources {
+    pub ends_at: u64,
     pub resources: Option<ProgramResources>,
 }
 
-pub fn program_with_data_after_it(
+pub fn program_with_resources(
     object: &dyn ObjectBytes,
-) -> Result<Option<ProgramWithDataAfterIt>, InputError> {
+) -> Result<Option<ProgramWithResources>, InputError> {
     let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
         return Ok(None);
     };
-    let data_at = parsed
+    let ends_at = parsed
         .sections
         .iter()
         .map(|section| u64::from(section.start).saturating_add(u64::from(section.length)))
         .max()
         .unwrap_or(0);
-    if data_at >= object.length() {
-        return Ok(None);
-    }
-    Ok(Some(ProgramWithDataAfterIt {
-        data_at,
+    Ok(Some(ProgramWithResources {
+        ends_at,
         resources: resources_of(parsed),
     }))
 }
