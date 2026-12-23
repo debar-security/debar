@@ -455,14 +455,14 @@ fn a_machine_without_ipv6_leaves_out_one_test_that_exists_and_ci_leaves_out_none
 fn every_job_ci_shares_out_runs_every_share() {
     let workflow = read(WORKFLOW);
     let (_, jobs) = workflow.split_once("\njobs:\n").unwrap();
-    let shared: Vec<&str> = jobs
+    let jobs_in_parts: Vec<&str> = jobs
         .split("\n\n")
         .filter(|job| job.contains("matrix.part"))
         .collect();
 
-    assert_eq!(shared.len(), 3);
-    for sharing in shared {
-        let shares = shares_of(sharing);
+    assert_eq!(jobs_in_parts.len(), 3);
+    for job in jobs_in_parts {
+        let shares = shares_of(job);
         let expected: Vec<String> = (1..=shares.len())
             .map(|number| format!("{number}/{}", shares.len()))
             .collect();
