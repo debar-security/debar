@@ -3,6 +3,7 @@ use debar_platform::input::InputError;
 use crate::apple_disk_image::list_characters::ListCharacters;
 use crate::apple_disk_image::property_list::{
     IllFormed, Placed, PropertyList, Token, piece_of, piece_showing_the_next_node,
+    piece_showing_the_next_start,
 };
 use crate::object::Object;
 
@@ -199,10 +200,13 @@ impl<'o> DataInTheList<'o> {
         };
         let ends_with = piece_of(ended_by.ends_at);
         let is_ended = matches!(ended_by.token, Token::End { .. });
-        let shown_with = if is_ended && ends_with <= met.shown_with {
-            piece_showing_the_next_node(self.list.characters().clone())?.max(ends_with)
-        } else {
+        let following = self.list.characters().clone();
+        let shown_with = if !is_ended {
             ends_with
+        } else if ends_with <= met.shown_with {
+            piece_showing_the_next_node(following)?.max(ends_with)
+        } else {
+            piece_showing_the_next_start(following)?.max(ends_with)
         };
         Ok(fault.leaves_readable(ended_by.ends_at, shown_with))
     }

@@ -145,14 +145,19 @@ impl<'o> Adc<'o> {
 
     fn copy_earlier(&mut self, back: usize, left: usize, room: &mut [u8]) -> usize {
         let copied = left.min(room.len());
-        for slot in room.iter_mut().take(copied) {
-            let from = Self::place(self.written)
-                .wrapping_add(HISTORY_BYTES)
-                .wrapping_sub(back)
-                % HISTORY_BYTES;
-            *slot = self.history.byte(from).unwrap_or(0);
-            self.remember(std::slice::from_ref(slot));
+        let room = room.get_mut(..copied).unwrap_or_default();
+        let from = Self::place(self.written)
+            .wrapping_add(HISTORY_BYTES)
+            .wrapping_sub(back)
+            % HISTORY_BYTES;
+        self.recall(from, room.get_mut(..back.min(copied)).unwrap_or_default());
+        let mut repeated = back;
+        while repeated < copied {
+            let more = repeated.min(copied.saturating_sub(repeated));
+            room.copy_within(..more, repeated);
+            repeated = repeated.saturating_add(more);
         }
+        self.remember(room);
         self.phrase = match left.saturating_sub(copied) {
             0 => Phrase::None,
             left => Phrase::Earlier { back, left },
@@ -164,13 +169,55 @@ impl<'o> Adc<'o> {
         usize::try_from(written % 0x1_0000).unwrap_or(0)
     }
 
-    fn remember(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            let place = Self::place(self.written);
-            if let Some(slot) = self.history.byte_mut(place) {
-                *slot = *byte;
+    fn recall(&self, from: usize, into: &mut [u8]) {
+        let up_to_the_end = into.len().min(HISTORY_BYTES.saturating_sub(from));
+        let (before, after) = into.split_at_mut(up_to_the_end);
+        for (from, part) in [(from, before), (0, after)] {
+            if let Some(earlier) = self.history.bytes(from..from.saturating_add(part.len())) {
+                part.copy_from_slice(earlier);
             }
-            self.written = self.written.saturating_add(1);
         }
+    }
+
+    fn remember(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let place = Self::place(self.written);
+            let up_to_the_end = rest.len().min(HISTORY_BYTES.saturating_sub(place));
+            let (now, following) = rest.split_at(up_to_the_end);
+            if let Some(slots) = self
+                .history
+                .bytes_mut(place..place.saturating_add(now.len()))
+            {
+                slots.copy_from_slice(now);
+            }
+            self.written = self.written.saturating_add(now.length());
+            rest = following;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn each_phrase_is_charged_and_goes_back_over_what_was_written() {
+        let work = WorkMeter::unlimited();
+        let packed = [&[0x81, b'a', b'b'][..], &[0x00, 0x01].repeat(1000)].concat();
+        let mut decoder = Adc::new(
+            Object::held(packed, work.clone()),
+            &DecoderMemory::of_its_own(u64::MAX),
+        )
+        .unwrap();
+        let mut unpacked = vec![0u8; 4000];
+        let filled = decoder.fill(&mut unpacked).unwrap();
+        assert_eq!(filled.written, 3002);
+        assert!(unpacked.starts_with(&b"ab".repeat(1501)));
+        assert!(work.spent() >= 1001 * UNITS_FOR_A_PHRASE);
     }
 }

@@ -23,7 +23,7 @@ mod xz_files;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
 use debar_scan::Verdict;
-use one_format_scans::Scanned;
+use one_format_scans::{MARK, Scanned};
 use written_disk_images::{holding, scanned, sum_of, text, whole, with_its_list, written, zlib};
 
 const DAMAGED: &str = "DamagedStructure";
@@ -385,4 +385,167 @@ fn a_block_without_data_leaves_its_sectors_as_zeros() {
         .followed_by(Holding::Stored, 3, text(2, 3))
         .followed_by(Holding::Zlib, 2, Vec::new());
     assert!(names_damage(&one(last)));
+}
+
+fn hfs_plus_volume(sectors: usize) -> Vec<u8> {
+    let mut volume = vec![0u8; sectors * SECTOR];
+    volume[1024..1028].copy_from_slice(b"H+\0\x04");
+    volume[1064..1068].copy_from_slice(&4096u32.to_be_bytes());
+    volume
+}
+
+fn cut_into_tables(disk: &[u8], sectors: &[usize]) -> DiskImage {
+    let mut rest = disk;
+    let mut partitions = Vec::new();
+    for (name, count) in sectors.iter().enumerate() {
+        let (now, following) = rest.split_at(count * SECTOR);
+        rest = following;
+        partitions.push(
+            Partition::named(&format!("table {name}"))
+                .followed_by(Holding::Zlib, *count, zlib(now))
+                .terminated(),
+        );
+    }
+    DiskImage::of(partitions)
+}
+
+fn names_a_volume(seen: &Scanned) -> bool {
+    !is_clean(seen) && !seen.named().is_empty()
+}
+
+#[test]
+fn a_volume_that_lies_across_the_tables_of_an_image_is_named_as_in_one_table() {
+    let disk = hfs_plus_volume(16);
+    for cut in [&[16][..], &[2, 14], &[1, 15], &[3, 13], &[1, 1, 14]] {
+        let seen = whole(&cut_into_tables(&disk, cut));
+        assert!(names_a_volume(&seen), "{cut:?}: {:?}", seen.named());
+        assert_eq!(seen.named().len(), 1, "{cut:?}: {:?}", seen.named());
+    }
+}
+
+fn master_boot_record(kind: u8, first: u32, sectors: u32) -> Vec<u8> {
+    let mut sector = vec![0u8; SECTOR];
+    sector[450] = kind;
+    sector[454..458].copy_from_slice(&first.to_le_bytes());
+    sector[458..462].copy_from_slice(&sectors.to_le_bytes());
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    sector
+}
+
+fn apple_partition_map(first: u32, sectors: u32) -> Vec<u8> {
+    let mut disk = vec![0u8; 3 * SECTOR];
+    disk[..4].copy_from_slice(b"ER\x02\0");
+    for (at, first, sectors) in [(1, 1u32, 2u32), (2, first, sectors)] {
+        let entry = &mut disk[at * SECTOR..];
+        entry[..2].copy_from_slice(b"PM");
+        entry[4..8].copy_from_slice(&2u32.to_be_bytes());
+        entry[8..12].copy_from_slice(&first.to_be_bytes());
+        entry[12..16].copy_from_slice(&sectors.to_be_bytes());
+    }
+    disk
+}
+
+fn guid_partition_table(first: u64, sectors: u64) -> Vec<u8> {
+    let mut disk = master_boot_record(0xee, 1, 100);
+    disk.resize(3 * SECTOR, 0);
+    let header = &mut disk[SECTOR..];
+    header[..8].copy_from_slice(b"EFI PART");
+    header[72..80].copy_from_slice(&2u64.to_le_bytes());
+    header[80..84].copy_from_slice(&4u32.to_le_bytes());
+    header[84..88].copy_from_slice(&128u32.to_le_bytes());
+    let entry = &mut disk[2 * SECTOR..];
+    entry[..16].fill(7);
+    entry[32..40].copy_from_slice(&first.to_le_bytes());
+    entry[40..48].copy_from_slice(&(first + sectors - 1).to_le_bytes());
+    disk
+}
+
+#[test]
+fn a_partition_that_starts_inside_a_table_brings_the_whole_disk() {
+    for (what, map) in [
+        ("boot record", master_boot_record(0xaf, 5, 8)),
+        ("extended partition", master_boot_record(0x05, 4, 9)),
+        ("apple", apple_partition_map(5, 8)),
+        ("guid", guid_partition_table(5, 8)),
+        ("guid without a boot record", {
+            let mut disk = guid_partition_table(5, 8);
+            disk[..SECTOR].fill(0);
+            disk
+        }),
+        ("guid of empty entries", {
+            let mut disk = guid_partition_table(4, 9);
+            disk[SECTOR + 80..SECTOR + 84].fill(0xff);
+            disk[SECTOR + 84..SECTOR + 88].fill(0);
+            disk
+        }),
+        ("guid without its table", master_boot_record(0xee, 1, 12)),
+    ] {
+        let mut disk = map;
+        disk.resize(4 * SECTOR, 0);
+        disk.extend_from_slice(&text(1, 9));
+        let seen = whole(&cut_into_tables(&disk, &[4, 9]));
+        assert_eq!(seen.times_holding(&disk), 1, "{what}: {:?}", seen.named());
+    }
+}
+
+#[test]
+fn a_disk_whose_partitions_are_its_tables_is_not_handed_on_again() {
+    for (what, map) in [
+        ("boot record", master_boot_record(0xaf, 4, 9)),
+        ("apple", apple_partition_map(4, 9)),
+        ("guid", guid_partition_table(4, 9)),
+    ] {
+        let mut disk = map;
+        let map_ends_at = disk.len() / SECTOR;
+        disk.resize(4 * SECTOR, 0);
+        disk.extend_from_slice(&text(1, 9));
+        let cut: &[usize] = if what == "apple" {
+            &[1, 2, 1, 9]
+        } else {
+            &[map_ends_at, 4 - map_ends_at, 9]
+        };
+        let seen = whole(&cut_into_tables(&disk, cut));
+        assert_eq!(seen.times_holding(&text(1, 9)), 1, "{what}");
+        assert!(is_clean(&seen), "{what}: {:?}", seen.named());
+    }
+}
+
+#[test]
+fn tables_that_lie_over_one_another_on_the_disk_are_named() {
+    let mut image = DiskImage::of(vec![
+        holding(1, Holding::Zlib, 4),
+        holding(2, Holding::Stored, 4),
+    ]);
+    image.partitions[1].first_sector = Some(3);
+    let seen = whole(&image);
+    assert!(names_damage(&seen), "{:?}", seen.named());
+    image.partitions[1].first_sector = Some(u64::MAX / 512);
+    let seen = whole(&image);
+    assert!(names_damage(&seen), "{:?}", seen.named());
+    image.partitions[1].first_sector = Some(9);
+    let seen = whole(&image);
+    assert!(is_clean(&seen), "{:?}", seen.named());
+}
+
+#[test]
+fn bytes_behind_the_blocks_of_a_table_are_scanned_with_it() {
+    let image = DiskImage::of(vec![holding(1, Holding::Zlib, 4)]);
+    let behind = b"bytes that no block of the table is";
+    let table = apple_disk_image::block_table(
+        &image.partitions[0],
+        0,
+        &[
+            MARK.len()..MARK.len() + image.partitions[0].runs[0].packed.len(),
+            0..0,
+        ],
+        0,
+        0,
+    );
+    let longer = [&table[..], behind].concat();
+    let file = with_its_list(&image, |_| {
+        apple_disk_image::property_list(&[("one", &longer)], &[]).into_bytes()
+    });
+    let seen = scanned(&file);
+    assert_eq!(seen.times_holding(behind), 1, "{:?}", seen.named());
+    assert_ne!(seen.times_holding(&text(1, 4)), 0);
 }
