@@ -13,15 +13,15 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 5] = [
     ),
     (
         "apple_disk_image.rs",
+        "a resource of an image that was handed on before",
+    ),
+    (
+        "apple_disk_image.rs",
         "a block table whose runs hold no bytes",
     ),
     (
         "apple_disk_image.rs",
         "a resource of an image's property list that is empty",
-    ),
-    (
-        "apple_disk_image.rs",
-        "a resource of an image that was handed on before",
     ),
     (
         "ole2/stream_decoding.rs",
