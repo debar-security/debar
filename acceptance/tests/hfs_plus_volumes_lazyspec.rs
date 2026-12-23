@@ -162,6 +162,20 @@ fn behind_a_mark(contents: &[u8]) -> Vec<u8> {
     [&[0xff], contents].concat()
 }
 
+fn in_an_hfs_volume(ordinary: &[u8]) -> Vec<u8> {
+    let mut wrapped = vec![0; 8 * BLOCK];
+    wrapped[HEADER_AT..HEADER_AT + 2].copy_from_slice(b"BD");
+    wrapped[HEADER_AT + 14..HEADER_AT + 16].copy_from_slice(&[0, 3]);
+    let block = u32::try_from(BLOCK).unwrap().to_be_bytes();
+    wrapped[HEADER_AT + 20..HEADER_AT + 24].copy_from_slice(&block);
+    wrapped[HEADER_AT + 28..HEADER_AT + 30].copy_from_slice(&[0, 8]);
+    wrapped[HEADER_AT + 124..HEADER_AT + 128].copy_from_slice(b"H+\0\x07");
+    let blocks = u16::try_from(ordinary.len() / BLOCK).unwrap().to_be_bytes();
+    wrapped[HEADER_AT + 128..HEADER_AT + 130].copy_from_slice(&blocks);
+    wrapped.extend_from_slice(ordinary);
+    wrapped
+}
+
 #[test]
 fn the_files_of_an_hfs_volume_are_scanned_as_objects_of_their_own() {
     const REQUIREMENT: &str = "The Files Of An HFS+ Volume Are Scanned As Objects Of Their Own";
@@ -327,16 +341,7 @@ fn what_the_reference_scanner_passes_over_in_an_hfs_volume_is_scanned_too() {
 
     let packed = Packed::InTheAttribute(zlib(&first));
     let ordinary = volume(vec![compressed("a", 3, &first, packed)]);
-    let mut wrapped = vec![0; 8 * BLOCK];
-    wrapped[HEADER_AT..HEADER_AT + 2].copy_from_slice(b"BD");
-    wrapped[HEADER_AT + 14..HEADER_AT + 16].copy_from_slice(&[0, 3]);
-    let block = u32::try_from(BLOCK).unwrap().to_be_bytes();
-    wrapped[HEADER_AT + 20..HEADER_AT + 24].copy_from_slice(&block);
-    wrapped[HEADER_AT + 28..HEADER_AT + 30].copy_from_slice(&[0, 8]);
-    wrapped[HEADER_AT + 124..HEADER_AT + 128].copy_from_slice(b"H+\0\x07");
-    let blocks = u16::try_from(ordinary.len() / BLOCK).unwrap().to_be_bytes();
-    wrapped[HEADER_AT + 128..HEADER_AT + 130].copy_from_slice(&blocks);
-    wrapped.extend_from_slice(&ordinary);
+    let wrapped = in_an_hfs_volume(&ordinary);
     assert_eq!(
         bench.members(&wrapped),
         Vec::<String>::new(),
@@ -378,6 +383,7 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
         (volume(vec![without_its_attribute]), "damaged-structure"),
         (lost_leaf, "damaged-structure"),
         (hfs_plus_volume(&claimed_by_nobody).bytes, "bytes-in-use"),
+        (in_an_hfs_volume(&whole.bytes), "hfs-volume"),
     ];
     for (case, (bytes, name)) in cases.into_iter().enumerate() {
         let seen = bench.scanned(&bytes);

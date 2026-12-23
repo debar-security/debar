@@ -34,4 +34,5 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 
 - `undecoded-compression` is named for a file compressed by a method Debar does not know, and `damaged-structure` for a volume, a file or an attribute that is damaged or not all there.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
+- The HFS volume around a wrapped HFS+ one is not opened itself, and is named `hfs-volume`.
 - A volume that is whole, with nothing detected, is `clean`.

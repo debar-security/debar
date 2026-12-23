@@ -4,11 +4,11 @@
 use std::alloc::System;
 use std::sync::OnceLock;
 
-#[path = "../../../acceptance/src/hfs_plus_volume.rs"]
-#[allow(dead_code, clippy::unwrap_used, clippy::must_use_candidate)]
-mod hfs_plus_volume;
-
 use cap::Cap;
+use debar_fuzz::hfs_plus_volume::{
+    File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
+    hfs_plus_volume,
+};
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
@@ -18,10 +18,6 @@ use debar_image::{
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
     ScanSettings, ScanTime, scan_with_modules,
-};
-use hfs_plus_volume::{
-    File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
-    hfs_plus_volume,
 };
 
 #[global_allocator]
@@ -152,10 +148,10 @@ fn volumes() -> &'static [Vec<u8>] {
 }
 
 fn written_over(chosen: u8, mut patches: &[u8]) -> Vec<u8> {
-    let volumes = volumes();
+    let whole = volumes();
     let mut volume = usize::from(chosen)
-        .checked_rem(volumes.len())
-        .and_then(|index| volumes.get(index))
+        .checked_rem(whole.len())
+        .and_then(|index| whole.get(index))
         .cloned()
         .unwrap_or_default();
     while let Some(([first, second, length], rest)) = patches.split_first_chunk() {

@@ -2,6 +2,8 @@
 
 #[path = "../../acceptance/src/held_bytes_losses.rs"]
 mod held_bytes_losses;
+#[path = "../../acceptance/src/hfs_plus_volume.rs"]
+pub mod hfs_plus_volume;
 mod ole2_workbook_from_fuzz_input;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;

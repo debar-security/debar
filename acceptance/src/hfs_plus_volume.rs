@@ -1,5 +1,3 @@
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
-
 use std::ops::Range;
 
 pub const BLOCK: usize = 4096;
@@ -16,6 +14,8 @@ const COMPRESSED: u8 = 0x20;
 const LARGEST_NODE_HEADER: usize = 14;
 const COMPRESSION_ATTRIBUTE: &str = "com.apple.decmpfs";
 const COMPRESSION_IN_A_FORK_AT: usize = 256;
+const BITS_IN_A_BLOCK: usize = 8 * BLOCK;
+const MAP_OF_NODES_BYTES: usize = NODE - LARGEST_NODE_HEADER - 106 - 128 - 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -98,10 +98,10 @@ pub enum Packed {
 #[must_use]
 pub fn chunks_between_offsets(chunks: &[Vec<u8>]) -> Vec<u8> {
     let mut fork = Vec::new();
-    let mut at = (chunks.len() + 1) * 4;
+    let mut at = chunks.len().saturating_add(1).saturating_mul(4);
     fork.extend(word_from_the_little_end(at));
     for chunk in chunks {
-        at += chunk.len();
+        at = at.saturating_add(chunk.len());
         fork.extend(word_from_the_little_end(at));
     }
     fork.extend(chunks.concat());
@@ -111,15 +111,15 @@ pub fn chunks_between_offsets(chunks: &[Vec<u8>]) -> Vec<u8> {
 #[must_use]
 pub fn chunks_in_a_resource(chunks: &[Vec<u8>]) -> Vec<u8> {
     let mut table = word_from_the_little_end(chunks.len()).to_vec();
-    let mut at = 4 + chunks.len() * 8;
+    let mut at = chunks.len().saturating_mul(8).saturating_add(4);
     for chunk in chunks {
         table.extend(word_from_the_little_end(at));
         table.extend(word_from_the_little_end(chunk.len()));
-        at += chunk.len();
+        at = at.saturating_add(chunk.len());
     }
     table.extend(chunks.concat());
-    let data_bytes = table.len() + 4;
-    let map_at = COMPRESSION_IN_A_FORK_AT + data_bytes;
+    let data_bytes = table.len().saturating_add(4);
+    let map_at = COMPRESSION_IN_A_FORK_AT.saturating_add(data_bytes);
     let mut fork = Vec::new();
     for word in [COMPRESSION_IN_A_FORK_AT, map_at, data_bytes, 50] {
         fork.extend(word_of(word));
@@ -183,7 +183,7 @@ impl Blocks {
         let pieces = pieces.clamp(1, blocks);
         let each = blocks.div_ceil(pieces);
         let mut extents = Vec::new();
-        for piece in contents.chunks(each * BLOCK) {
+        for piece in contents.chunks(each.saturating_mul(BLOCK)) {
             if !extents.is_empty() {
                 self.allocated.push(false);
                 self.bytes.extend([0; BLOCK]);
@@ -191,15 +191,17 @@ impl Blocks {
             let first = self.allocated.len();
             let blocks = piece.len().div_ceil(BLOCK);
             self.bytes.extend(piece);
-            self.allocated.resize(first + blocks, true);
-            self.bytes.resize(self.allocated.len() * BLOCK, 0);
+            self.allocated.resize(first.saturating_add(blocks), true);
+            self.bytes
+                .resize(self.allocated.len().saturating_mul(BLOCK), 0);
             extents.push(Extent { first, blocks });
         }
         if let Some(last) = extents.last_mut() {
-            last.blocks += behind_the_end;
+            last.blocks = last.blocks.saturating_add(behind_the_end);
             self.allocated
-                .resize(self.allocated.len() + behind_the_end, true);
-            self.bytes.resize(self.allocated.len() * BLOCK, 0);
+                .resize(self.allocated.len().saturating_add(behind_the_end), true);
+            self.bytes
+                .resize(self.allocated.len().saturating_mul(BLOCK), 0);
         }
         extents
     }
@@ -216,11 +218,19 @@ impl Record {
         let mut bytes = half_of(self.key.len()).to_vec();
         bytes.extend(&self.key);
         bytes.extend(&self.body);
-        if bytes.len() % 2 == 1 {
+        if !bytes.len().is_multiple_of(2) {
             bytes.push(0);
         }
         bytes
     }
+}
+
+fn bitmap_of(allocated: &[bool], blocks: usize) -> Vec<u8> {
+    let mut bitmap = vec![0u8; blocks.saturating_mul(BLOCK)];
+    for (block, _) in allocated.iter().enumerate().filter(|(_, is_so)| **is_so) {
+        marked(&mut bitmap, block);
+    }
+    bitmap
 }
 
 #[must_use]
@@ -270,24 +280,20 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     let catalog_placed = blocks.placed(&catalog_file, 1, 0);
     let attributes_placed = blocks.placed(&attributes_file, 1, 0);
     let before_the_bitmap = blocks.allocated.len();
-    let bitmap_blocks = (before_the_bitmap + 8).div_ceil(8 * BLOCK);
-    let all = before_the_bitmap + bitmap_blocks + 1;
+    let bitmap_blocks = before_the_bitmap
+        .saturating_add(8)
+        .div_ceil(BITS_IN_A_BLOCK);
+    let all = before_the_bitmap
+        .saturating_add(bitmap_blocks)
+        .saturating_add(1);
     blocks.allocated.resize(all, true);
-    let mut bitmap = vec![0u8; bitmap_blocks * BLOCK];
-    for (block, _) in blocks
-        .allocated
-        .iter()
-        .enumerate()
-        .filter(|(_, allocated)| **allocated)
-    {
-        bitmap[block / 8] |= 0x80 >> (block % 8);
-    }
+    let bitmap = bitmap_of(&blocks.allocated, bitmap_blocks);
     blocks.bytes.extend(&bitmap);
     let allocation_placed = vec![Extent {
         first: before_the_bitmap,
         blocks: bitmap_blocks,
     }];
-    blocks.bytes.resize(all * BLOCK, 0);
+    blocks.bytes.resize(all.saturating_mul(BLOCK), 0);
     let mut header = Vec::from(*b"H+\0\x04");
     header.resize(32, 0);
     header.extend(word_of(volume.files.len()));
@@ -295,7 +301,7 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     header.extend(word_of(BLOCK));
     header.extend(word_of(all));
     header.resize(64, 0);
-    header.extend(word_of(volume.files.len() + 16));
+    header.extend(word_of(volume.files.len().saturating_add(16)));
     header.resize(112, 0);
     header.extend(fork_of(bitmap.len(), &allocation_placed));
     header.extend(fork_of(extents_file.len(), &extents_placed));
@@ -303,14 +309,22 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     header.extend(fork_of(attributes_file.len(), &attributes_placed));
     header.resize(HEADER_BYTES, 0);
     let mut bytes = blocks.bytes;
-    let spare_at = bytes.len() - SPARE_HEADER_FROM_THE_END;
-    bytes[..HEADER_AT].copy_from_slice(&volume.boot_blocks);
-    bytes[HEADER_AT..HEADER_AT + HEADER_BYTES].copy_from_slice(&header);
-    bytes[spare_at..spare_at + HEADER_BYTES].copy_from_slice(&header);
+    let spare_at = bytes.len().saturating_sub(SPARE_HEADER_FROM_THE_END);
+    for (at, written) in [
+        (0, &volume.boot_blocks),
+        (HEADER_AT, &header),
+        (spare_at, &header),
+    ] {
+        for (byte, new) in bytes.iter_mut().skip(at).zip(written) {
+            *byte = *new;
+        }
+    }
     bytes.extend(&volume.behind_the_volume);
     let place = |extents: &[Extent], length: usize| {
-        let start = extents.first().map_or(0, |extent| extent.first * BLOCK);
-        start..start + length
+        let start = extents
+            .first()
+            .map_or(0, |extent| extent.first.saturating_mul(BLOCK));
+        start..start.saturating_add(length)
     };
     Written {
         extents: place(&extents_placed, extents_file.len()),
@@ -319,6 +333,22 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
         allocation: place(&allocation_placed, bitmap.len()),
         bytes,
     }
+}
+
+fn blocks_of(extents: &[Extent]) -> usize {
+    extents
+        .iter()
+        .fold(0, |blocks, extent| blocks.saturating_add(extent.blocks))
+}
+
+fn marked(bitmap: &mut [u8], bit: usize) {
+    if let Some(byte) = bitmap.get_mut(bit / 8) {
+        *byte |= 0x80u8.checked_shr(narrow(bit % 8)).unwrap_or(0);
+    }
+}
+
+fn narrow(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
 }
 
 fn units(name: &str) -> Vec<u16> {
@@ -390,11 +420,7 @@ fn attribute_records(
         key.extend(counted_name(name));
         Record {
             key,
-            order: (
-                number,
-                units(name),
-                u32::try_from(first_block).unwrap_or(u32::MAX),
-            ),
+            order: (number, units(name), narrow(first_block)),
             body,
         }
     };
@@ -417,7 +443,7 @@ fn attribute_records(
                     body.extend(extent_record(group));
                     records.push(record(passed, body));
                 }
-                passed += group.iter().map(|extent| extent.blocks).sum::<usize>();
+                passed = passed.saturating_add(blocks_of(group));
             }
             records
         }
@@ -434,15 +460,11 @@ fn further_extents(number: u32, kind: u8, extents: &[Extent]) -> Vec<Record> {
             key.extend(word_of(passed));
             records.push(Record {
                 key,
-                order: (
-                    number,
-                    vec![u16::from(kind)],
-                    u32::try_from(passed).unwrap_or(u32::MAX),
-                ),
+                order: (number, vec![u16::from(kind)], narrow(passed)),
                 body: extent_record(group),
             });
         }
-        passed += group.iter().map(|extent| extent.blocks).sum::<usize>();
+        passed = passed.saturating_add(blocks_of(group));
     }
     records
 }
@@ -453,9 +475,12 @@ fn fork_of(length: usize, extents: &[Extent]) -> Vec<u8> {
         .to_be_bytes()
         .to_vec();
     bytes.extend([0; 4]);
-    bytes.extend(word_of(extents.iter().map(|extent| extent.blocks).sum()));
+    bytes.extend(word_of(blocks_of(extents)));
     bytes.extend(extent_record(
-        &extents[..extents.len().min(EXTENTS_IN_A_RECORD)],
+        extents
+            .chunks(EXTENTS_IN_A_RECORD)
+            .next()
+            .unwrap_or_default(),
     ));
     bytes
 }
@@ -466,7 +491,7 @@ fn extent_record(extents: &[Extent]) -> Vec<u8> {
         bytes.extend(word_of(extent.first));
         bytes.extend(word_of(extent.blocks));
     }
-    bytes.resize(EXTENTS_IN_A_RECORD * 8, 0);
+    bytes.resize(EXTENTS_IN_A_RECORD.saturating_mul(8), 0);
     bytes
 }
 
@@ -475,53 +500,52 @@ fn tree(mut records: Vec<Record>, longest_key: u16) -> Vec<u8> {
     let count = records.len();
     let mut nodes: Vec<Vec<u8>> = vec![Vec::new()];
     let mut level: Vec<(Vec<u8>, usize)> = Vec::new();
-    let leaves = grouped(records.iter().map(Record::written).collect());
+    let mut keys: Vec<Vec<u8>> = records.iter().map(|record| record.key.clone()).collect();
+    let mut entries: Vec<Vec<u8>> = records.iter().map(Record::written).collect();
     let first_leaf = usize::from(count > 0);
-    let mut next = 0;
-    for (index, group) in leaves.iter().enumerate() {
-        let number = nodes.len();
-        let before = if index == 0 { 0 } else { number - 1 };
-        let after = if index + 1 == leaves.len() {
-            0
-        } else {
-            number + 1
-        };
-        nodes.push(node(after, before, 0xff, 1, group));
-        level.push((records[next].key.clone(), number));
-        next += group.len();
-    }
-    let last_leaf = nodes.len() - 1;
-    let mut depth = u8::from(count > 0);
-    while level.len() > 1 {
-        depth += 1;
-        let pointers = level
+    let mut last_leaf = 0;
+    let mut depth = 0u8;
+    while !entries.is_empty() && (depth == 0 || level.len() > 1) {
+        depth = depth.saturating_add(1);
+        let kind = if depth == 1 { 0xff } else { 0 };
+        let first = nodes.len();
+        let groups = grouped(entries);
+        level.clear();
+        let mut keys_left = keys.into_iter();
+        for (number, group) in (first..).zip(&groups) {
+            let before = if number == first {
+                0
+            } else {
+                number.saturating_sub(1)
+            };
+            let is_the_last = nodes.len().saturating_add(1) == first.saturating_add(groups.len());
+            let after = if is_the_last {
+                0
+            } else {
+                number.saturating_add(1)
+            };
+            nodes.push(node(after, before, kind, depth, group));
+            level.extend(keys_left.next().map(|key| (key, number)));
+            for _ in group.iter().skip(1) {
+                keys_left.next();
+            }
+        }
+        if depth == 1 {
+            last_leaf = nodes.len().saturating_sub(1);
+        }
+        entries = level
             .iter()
             .map(|(key, number)| {
                 let mut bytes = half_of(key.len()).to_vec();
                 bytes.extend(key);
-                if bytes.len() % 2 == 1 {
+                if !bytes.len().is_multiple_of(2) {
                     bytes.push(0);
                 }
                 bytes.extend(word_of(*number));
                 bytes
             })
             .collect();
-        let mut above = Vec::new();
-        let mut next = 0;
-        let groups = grouped(pointers);
-        for (index, group) in groups.iter().enumerate() {
-            let number = nodes.len();
-            let before = if index == 0 { 0 } else { number - 1 };
-            let after = if index + 1 == groups.len() {
-                0
-            } else {
-                number + 1
-            };
-            nodes.push(node(after, before, 0, depth, group));
-            above.push((level[next].0.clone(), number));
-            next += group.len();
-        }
-        level = above;
+        keys = level.iter().map(|(key, _)| key.clone()).collect();
     }
     let root = level.first().map_or(0, |(_, number)| *number);
     let mut header = u16::from(depth).to_be_bytes().to_vec();
@@ -533,11 +557,13 @@ fn tree(mut records: Vec<Record>, longest_key: u16) -> Vec<u8> {
     header.extend(word_of(nodes.len()));
     header.extend(word_of(0));
     header.resize(106, 0);
-    let mut map = vec![0u8; NODE - LARGEST_NODE_HEADER - 106 - 128 - 8];
+    let mut map = vec![0u8; MAP_OF_NODES_BYTES];
     for number in 0..nodes.len() {
-        map[number / 8] |= 0x80 >> (number % 8);
+        marked(&mut map, number);
     }
-    nodes[0] = node(0, 0, 1, 0, &[header, vec![0; 128], map]);
+    if let Some(first) = nodes.first_mut() {
+        *first = node(0, 0, 1, 0, &[header, vec![0; 128], map]);
+    }
     nodes.concat()
 }
 
@@ -545,10 +571,10 @@ fn grouped(records: Vec<Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
     let mut groups: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut room = 0;
     for record in records {
-        let needed = record.len() + 2;
+        let needed = record.len().saturating_add(2);
         if groups.is_empty() || needed > room {
             groups.push(Vec::new());
-            room = NODE - LARGEST_NODE_HEADER - 4;
+            room = NODE.saturating_sub(LARGEST_NODE_HEADER.saturating_add(4));
         }
         room = room.saturating_sub(needed);
         if let Some(group) = groups.last_mut() {
@@ -572,18 +598,21 @@ fn node(after: usize, before: usize, kind: u8, height: u8, records: &[Vec<u8>]) 
     offsets.push(half_of(bytes.len()));
     offsets.reverse();
     let offsets = offsets.concat();
-    assert!(bytes.len() + offsets.len() <= NODE, "a record fits a node");
-    bytes.resize(NODE - offsets.len(), 0);
+    assert!(
+        bytes.len().saturating_add(offsets.len()) <= NODE,
+        "a record fits a node"
+    );
+    bytes.resize(NODE.saturating_sub(offsets.len()), 0);
     bytes.extend(offsets);
     bytes
 }
 
 fn word_of(number: usize) -> [u8; 4] {
-    u32::try_from(number).unwrap_or(u32::MAX).to_be_bytes()
+    narrow(number).to_be_bytes()
 }
 
 fn word_from_the_little_end(number: usize) -> [u8; 4] {
-    u32::try_from(number).unwrap_or(u32::MAX).to_le_bytes()
+    narrow(number).to_le_bytes()
 }
 
 fn half_of(number: usize) -> [u8; 2] {
