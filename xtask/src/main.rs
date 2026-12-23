@@ -281,7 +281,7 @@ fn main() -> ExitCode {
             run_fuzz_targets(&root, seconds, Some(shard))
         }
         [task, options @ ..] if task == "cost-search" => {
-            let asked = CostSearch::from_arguments(options)?;
+            let asked = CostSearch::from_arguments(options, std::env::var_os("CI").is_some())?;
             Ok(cost_search::run(&root, &asked, &pinned_databases(&root)?)?)
         }
         [task] if task == "release-check" => check_release(&root),

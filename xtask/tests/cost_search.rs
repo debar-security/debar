@@ -4,8 +4,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use xtask::cost_search::{
-    CostSearch, Counted, Ended, Outcome, Printed, Ran, can_confirm, formats_to_search,
-    instructions_in_a_profile, judged, read_lines, told_in_public, waited_for,
+    CostSearch, CostSearchError, Counted, Ended, Outcome, Printed, Ran, Replayed, can_confirm,
+    counted_at_growing_scales, formats_to_search, instructions_in_a_profile, judged, last_line_of,
+    read_lines, told_in_public, waited_for,
 };
 
 const SEARCHED: &str = r#"{"searched":{"tries":120,"behaviours":7,"kinds_opened":["Pdf","Text"],"counted_in":"Instructions","blind_because":null}}"#;
@@ -22,7 +23,7 @@ fn asked(arguments: &[&str]) -> Option<CostSearch> {
         .iter()
         .map(|argument| (*argument).to_owned())
         .collect();
-    CostSearch::from_arguments(&arguments).ok()
+    CostSearch::from_arguments(&arguments, false).ok()
 }
 
 fn printed(lines: &[&str]) -> Printed {
@@ -112,21 +113,109 @@ fn no_seeds_and_no_format_searched_are_failures() {
     assert!(judged(&[]).is_err());
 }
 
-#[test]
-fn a_finding_by_processor_time_counts_only_once_callgrind_confirms_it() {
+fn counted_in_processor_time_then(counted: &Counted) -> Outcome {
     let mut outcome = outcome(&[FOUND, TIMED]);
-    let mut counted = |counted| {
-        outcome.findings[0].counted = counted;
-        outcome.is_clean()
+    for found in &mut outcome.findings {
+        found.counted = counted.clone();
+    }
+    outcome
+}
+
+#[test]
+fn a_finding_by_processor_time_is_settled_only_by_callgrind() {
+    let within = counted_in_processor_time_then(&Counted::AgainByCallgrind {
+        tenths_of_the_charge: 19,
+    });
+    let past = counted_in_processor_time_then(&Counted::AgainByCallgrind {
+        tenths_of_the_charge: 41,
+    });
+    let not_counted = outcome(&[FOUND, TIMED]);
+
+    assert!(within.is_clean());
+    assert!(past.has_a_finding() && !past.is_clean());
+    assert!(not_counted.could_not_be_searched() && !not_counted.is_clean());
+}
+
+const FOUND_AT: u64 = 4096;
+
+fn charged_as_it_costs(scale: u64) -> Replayed {
+    Replayed {
+        instructions: scale.saturating_mul(35),
+        units: scale,
+        instructions_a_unit_stands_for: 35,
+    }
+}
+
+#[test]
+fn a_finding_callgrind_never_counts_leaves_its_format_not_clean() {
+    let counted =
+        counted_at_growing_scales(FOUND_AT, |_| Err(CostSearchError("signal: 11".to_owned())));
+
+    let outcome = counted_in_processor_time_then(&counted);
+    assert!(outcome.could_not_be_searched());
+    assert!(judged(&[outcome]).is_err());
+}
+
+#[test]
+fn a_finding_callgrind_counts_only_at_small_scales_leaves_its_format_not_clean() {
+    let mut counted_at = 0;
+    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+        if scale > FOUND_AT >> 4 {
+            return Err(CostSearchError("it ran past 180 seconds".to_owned()));
+        }
+        counted_at = scale;
+        Ok(charged_as_it_costs(scale))
+    });
+
+    assert!(counted_at > 0);
+    let outcome = counted_in_processor_time_then(&counted);
+    assert!(outcome.could_not_be_searched());
+    assert!(judged(&[outcome]).is_err());
+}
+
+#[test]
+fn a_finding_counted_within_twice_its_charge_at_the_largest_scale_is_none() {
+    let mut largest = 0;
+    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+        largest = largest.max(scale);
+        Ok(charged_as_it_costs(scale))
+    });
+
+    assert_eq!(largest, FOUND_AT >> 1);
+    assert!(counted_in_processor_time_then(&counted).is_clean());
+}
+
+#[test]
+fn a_cost_that_grows_with_the_square_is_found_at_the_scale_where_it_shows() {
+    let counted = counted_at_growing_scales(FOUND_AT, |scale| {
+        Ok(Replayed {
+            instructions: scale.saturating_mul(scale) >> 3,
+            ..charged_as_it_costs(scale)
+        })
+    });
+
+    assert!(counted_in_processor_time_then(&counted).has_a_finding());
+}
+
+#[test]
+fn a_searcher_that_fails_is_recorded_with_the_last_thing_it_said() {
+    assert_eq!(
+        last_line_of("thread panicked\nat the end\n\n"),
+        Some("at the end")
+    );
+    assert_eq!(last_line_of("\n"), None);
+}
+
+#[test]
+fn a_search_in_ci_keeps_a_public_log_without_being_asked_to() {
+    let public_log = |runs_in_ci| {
+        CostSearch::from_arguments(&[], runs_in_ci)
+            .unwrap()
+            .public_log
     };
 
-    assert!(counted(Counted::InProcessorTimeOnly));
-    assert!(counted(Counted::AgainByCallgrind {
-        tenths_of_the_charge: 19
-    }));
-    assert!(!counted(Counted::AgainByCallgrind {
-        tenths_of_the_charge: 41
-    }));
+    assert!(public_log(true));
+    assert!(!public_log(false));
 }
 
 #[test]
@@ -145,10 +234,17 @@ fn a_machine_that_can_confirm_no_finding_is_refused() {
 }
 
 #[test]
-fn a_public_log_tells_how_many_formats_are_not_clean_and_nothing_of_them() {
-    let outcomes = [outcome(&[SEARCHED]), outcome(&[FOUND, SEARCHED])];
+fn a_public_log_counts_formats_not_searched_and_with_a_finding_and_tells_nothing_of_them() {
+    let outcomes = [
+        outcome(&[SEARCHED]),
+        outcome(&[FOUND, SEARCHED]),
+        outcome(&[BLIND]),
+    ];
 
-    assert_eq!(told_in_public(&outcomes), "1 of 2 formats are not clean");
+    assert_eq!(
+        told_in_public(&outcomes),
+        "of 3 formats, 1 could not be searched and 1 have a finding"
+    );
     let failure = judged(&outcomes).unwrap_err().0;
     assert!(!failure.contains("pdf") && !failure.contains("2048"));
     assert!(!outcomes[1].to_string().contains("secret"));

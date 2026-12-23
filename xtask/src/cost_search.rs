@@ -106,7 +106,7 @@ impl Printed {
 }
 
 impl CostSearch {
-    pub fn from_arguments(arguments: &[String]) -> Result<Self, CostSearchError> {
+    pub fn from_arguments(arguments: &[String], runs_in_ci: bool) -> Result<Self, CostSearchError> {
         let refused = || CostSearchError(format!("usage: cargo xtask {USAGE}"));
         let mut asked = Self {
             seconds_a_format: DEFAULT_SECONDS_A_FORMAT,
@@ -114,7 +114,7 @@ impl CostSearch {
             random_seed: 0,
             formats: Vec::new(),
             official_signatures: false,
-            public_log: false,
+            public_log: runs_in_ci,
         };
         let mut rest = arguments.iter();
         while let Some(option) = rest.next() {
@@ -182,7 +182,26 @@ impl Outcome {
 
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        matches!(self.ended, Ended::Searched { .. }) && !self.findings.iter().any(Found::counts)
+        !self.has_a_finding() && !self.could_not_be_searched()
+    }
+
+    #[must_use]
+    pub fn has_a_finding(&self) -> bool {
+        self.ended == Ended::HeldByATry
+            || self
+                .findings
+                .iter()
+                .any(|found| found.verdict() == Verdict::Found)
+    }
+
+    #[must_use]
+    pub fn could_not_be_searched(&self) -> bool {
+        matches!(self.ended, Ended::CouldNotBeSearched { .. })
+            || (!self.has_a_finding()
+                && self
+                    .findings
+                    .iter()
+                    .any(|found| found.verdict() == Verdict::NotSettled))
     }
 }
 
@@ -227,15 +246,25 @@ impl Found {
     }
 
     #[must_use]
-    pub fn counts(&self) -> bool {
+    pub fn verdict(&self) -> Verdict {
         match self.counted {
-            Counted::InInstructions => true,
+            Counted::InInstructions => Verdict::Found,
             Counted::AgainByCallgrind {
                 tenths_of_the_charge,
-            } => tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE,
-            Counted::InProcessorTimeOnly | Counted::NotAgainByCallgrind { .. } => false,
+            } if tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE => Verdict::Found,
+            Counted::AgainByCallgrind { .. } => Verdict::WithinTheCharge,
+            Counted::InProcessorTimeOnly | Counted::NotAgainByCallgrind { .. } => {
+                Verdict::NotSettled
+            }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Found,
+    WithinTheCharge,
+    NotSettled,
 }
 
 fn tenths(times: f64) -> u64 {
@@ -281,10 +310,10 @@ impl fmt::Display for Outcome {
             write!(
                 formatter,
                 "\n  {} {} bytes, {} times the charge{}",
-                if found.counts() {
-                    "FOUND"
-                } else {
-                    "not confirmed:"
+                match found.verdict() {
+                    Verdict::Found => "FOUND",
+                    Verdict::WithinTheCharge => "within the charge:",
+                    Verdict::NotSettled => "NOT SETTLED:",
                 },
                 found.file_bytes,
                 written_in_tenths(found.tenths_of_the_charge),
@@ -318,11 +347,13 @@ pub fn instructions_in_a_profile(profile: &str) -> Option<u64> {
 
 #[must_use]
 pub fn told_in_public(outcomes: &[Outcome]) -> String {
-    let not_clean = outcomes
-        .iter()
-        .filter(|outcome| !outcome.is_clean())
-        .count();
-    format!("{not_clean} of {} formats are not clean", outcomes.len())
+    let count = |which: fn(&Outcome) -> bool| outcomes.iter().filter(|one| which(one)).count();
+    format!(
+        "of {} formats, {} could not be searched and {} have a finding",
+        outcomes.len(),
+        count(Outcome::could_not_be_searched),
+        count(Outcome::has_a_finding)
+    )
 }
 
 pub fn judged(outcomes: &[Outcome]) -> Result<(), CostSearchError> {
@@ -500,6 +531,11 @@ fn printed_within(allowed: Duration, command: &mut Command) -> Result<String, Co
     Ok(printed)
 }
 
+#[must_use]
+pub fn last_line_of(said: &str) -> Option<&str> {
+    said.lines().map(str::trim).rfind(|line| !line.is_empty())
+}
+
 pub fn read_lines(from: impl Read) -> Printed {
     let mut printed = Printed::default();
     for line in BufReader::new(from).lines().map_while(Result::ok) {
@@ -559,13 +595,28 @@ impl Searcher<'_> {
             Err(error) => return could_not(error),
         };
         match self.keep(format, &printed, &ran) {
-            Ok(()) => Outcome::from_printed(format, &printed, ran),
+            Ok(()) => Outcome::from_printed(format, &printed, self.with_its_last_line(format, ran)),
             Err(error) => could_not(error),
         }
     }
 
+    fn with_its_last_line(&self, format: &str, ran: Ran) -> Ran {
+        let Ran::Failed(reason) = ran else {
+            return ran;
+        };
+        let said = std::fs::read_to_string(self.messages_of(format)).unwrap_or_default();
+        Ran::Failed(match last_line_of(&said) {
+            Some(last) => format!("{reason}: {last}"),
+            None => reason,
+        })
+    }
+
+    fn messages_of(&self, format: &str) -> PathBuf {
+        self.results.join(format!("{format}.stderr"))
+    }
+
     fn search(&self, format: &str) -> Result<(Printed, Ran), CostSearchError> {
-        let messages = self.results.join(format!("{format}.stderr"));
+        let messages = self.messages_of(format);
         let messages =
             File::create(&messages).map_err(|error| failed(&messages.display(), &error))?;
         let mut searching = Command::new(self.root.join(SEARCHER))
@@ -623,40 +674,14 @@ impl Searcher<'_> {
             if found.counted != Counted::InProcessorTimeOnly {
                 continue;
             }
-            found.counted = match self.tenths_by_callgrind(found) {
-                Ok(tenths_of_the_charge) => Counted::AgainByCallgrind {
-                    tenths_of_the_charge,
-                },
-                Err(error) => Counted::NotAgainByCallgrind { reason: error.0 },
-            };
-            if found.counts() {
+            let printed = &found.printed;
+            found.counted = counted_at_growing_scales(found.scale, |scale| {
+                self.under_callgrind(printed, scale)
+            });
+            if found.verdict() == Verdict::Found {
                 return;
             }
         }
-    }
-
-    fn tenths_by_callgrind(&self, found: &Found) -> Result<u64, CostSearchError> {
-        let mut last = Err(CostSearchError("it was never counted".to_owned()));
-        for scaled_down in SCALED_DOWN_FOR_CALLGRIND {
-            let scale = found.scale.checked_div(scaled_down).unwrap_or(0).max(1);
-            match self.tenths_a_doubling_adds(found, scale) {
-                Ok(tenths) if tenths > TENTHS_ALLOWED_OF_THE_CHARGE => return Ok(tenths),
-                Ok(tenths) => last = Ok(tenths),
-                Err(error) => return last.or(Err(error)),
-            }
-        }
-        last
-    }
-
-    fn tenths_a_doubling_adds(&self, found: &Found, scale: u64) -> Result<u64, CostSearchError> {
-        let one = self.under_callgrind(&found.printed, scale)?;
-        let twice = self.under_callgrind(&found.printed, scale.saturating_mul(2))?;
-        let instructions = twice.instructions.saturating_sub(one.instructions);
-        let units = twice.units.saturating_sub(one.units).max(1);
-        Ok(instructions
-            .saturating_mul(10)
-            .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
-            .unwrap_or(u64::MAX))
     }
 
     fn under_callgrind(&self, finding: &str, scale: u64) -> Result<Replayed, CostSearchError> {
@@ -695,8 +720,51 @@ impl Searcher<'_> {
     }
 }
 
-struct Replayed {
-    instructions: u64,
-    units: u64,
-    instructions_a_unit_stands_for: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replayed {
+    pub instructions: u64,
+    pub units: u64,
+    pub instructions_a_unit_stands_for: u64,
+}
+
+pub fn counted_at_growing_scales(
+    found_at: u64,
+    mut count: impl FnMut(u64) -> Result<Replayed, CostSearchError>,
+) -> Counted {
+    let mut at_the_largest = Counted::NotAgainByCallgrind {
+        reason: "it was never counted".to_owned(),
+    };
+    for scaled_down in SCALED_DOWN_FOR_CALLGRIND {
+        let scale = found_at.checked_div(scaled_down).unwrap_or(0).max(1);
+        match tenths_a_doubling_adds(scale, &mut count) {
+            Ok(tenths_of_the_charge) => {
+                at_the_largest = Counted::AgainByCallgrind {
+                    tenths_of_the_charge,
+                };
+                if tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE {
+                    break;
+                }
+            }
+            Err(error) => {
+                return Counted::NotAgainByCallgrind {
+                    reason: format!("at a scale of {scale}: {error}"),
+                };
+            }
+        }
+    }
+    at_the_largest
+}
+
+fn tenths_a_doubling_adds(
+    scale: u64,
+    count: &mut impl FnMut(u64) -> Result<Replayed, CostSearchError>,
+) -> Result<u64, CostSearchError> {
+    let one = count(scale)?;
+    let twice = count(scale.saturating_mul(2))?;
+    let instructions = twice.instructions.saturating_sub(one.instructions);
+    let units = twice.units.saturating_sub(one.units).max(1);
+    Ok(instructions
+        .saturating_mul(10)
+        .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
+        .unwrap_or(u64::MAX))
 }

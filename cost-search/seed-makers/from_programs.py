@@ -3,7 +3,7 @@
 
 usage: python3 -I cost-search/seed-makers/from_programs.py DIRECTORY
 
-Needs macOS (textutil, sips, clang, bsdtar, uuencode, zip), xz and qpdf.
+Needs macOS (textutil, sips, clang, bsdtar, zip), xz and qpdf.
 """
 import os, sys, struct, zlib, subprocess, shutil, lzma, gzip, io, zipfile, time, binascii, base64, wave, tempfile
 from email.message import EmailMessage
@@ -515,7 +515,9 @@ def mail():
         mm.set_content(f'Body of message {n}.\nFrom the second line on.\n')
         box += b'From user%d@example.com Tue Dec  1 10:00:00 2026\n' % n + mm.as_bytes().replace(b'\nFrom ', b'\n>From ') + b'\n'
     put('mail', 'three_messages.mbox', box)
-    u = subprocess.run(['uuencode', 'data.bin', 'data.bin'], input=lcg(90), capture_output=True).stdout
+    data = lcg(90)
+    lines = [binascii.b2a_uu(data[at:at + 45]) for at in range(0, len(data), 45)]
+    u = b'begin 644 data.bin\n' + b''.join(lines) + b'`\nend\n'
     put('mail', 'uuencoded_body.eml', b'From: a@example.com\nTo: b@example.org\nSubject: uuencoded file\nDate: ' + DATE.encode() + b'\nContent-Type: text/plain\n\nThe file follows.\n\n' + u + b'\nThanks.\n')
     bounce = ("From: MAILER-DAEMON@example.org\nTo: alice@example.com\nSubject: Undelivered Mail Returned to Sender\nDate: " + DATE + "\nMIME-Version: 1.0\nContent-Type: multipart/report; report-type=delivery-status; boundary=\"==bounce==\"\n\n--==bounce==\nContent-Type: text/plain; charset=us-ascii\n\nThis is the mail system. Your message could not be delivered to <nobody@example.net>: user unknown.\n\n--==bounce==\nContent-Type: message/delivery-status\n\nReporting-MTA: dns; mail.example.org\n\nFinal-Recipient: rfc822; nobody@example.net\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550 5.1.1 user unknown\n\n--==bounce==\nContent-Type: text/rfc822-headers\n\nFrom: alice@example.com\nTo: nobody@example.net\nSubject: hello\n\n--==bounce==--\n")
     put('mail', 'bounce_delivery_status_report.eml', bounce)
