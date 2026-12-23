@@ -87,7 +87,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
 
 - Reading scanned content, producing decoded content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
-- Content a decoder produces counts one unit for each 256 bytes, and content a digest takes in one unit for each 256 bytes.
+- Content a decoder produces counts at least one unit for each 256 bytes, kept or not, and content a digest takes in one unit for each 256 bytes.
 - A PDF stream's filter counts one unit for each 256 bytes it reads, even when it produces nothing.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
@@ -101,7 +101,10 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
 - Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
+- Cabinets whose content is decoded and not kept: of the last byte of a folder of MSZIP or LZX content, or of LZX matches, of files each before the one listed ahead of it, of MSZIP blocks without a mark, and of files of two MSZIP or two LZX folders in turn.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
+- RAR archives of literals in RAR 2.0, RAR 3.x (also of the longest codes) and RAR5, of RAR 2.0 four-channel audio, and of repeats of no match in RAR 3.x and RAR5.
+- RAR 3.x archives of a block passed through eight audio, picture, delta, x86 or Itanium filters, of filters behind one never released, and of filters of empty blocks; RAR5 archives of filters never reached, or of a solid entry with a larger window than the one before it.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
 - It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded RAR 3.x or 7z content, BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.

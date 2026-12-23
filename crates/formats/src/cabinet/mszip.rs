@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Decoded as DecodedWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -73,6 +73,7 @@ pub struct MszipFrames<'o> {
     window: DecoderHistory,
     window_position: usize,
     flushed: usize,
+    decoded: DecodedWork,
     fixed: Option<Rc<Codes>>,
     work: WorkMeter,
 }
@@ -101,7 +102,11 @@ impl FolderFrames for MszipFrames<'_> {
         }
         self.window_position = 0;
         self.flushed = 0;
-        let frame = match self.inflate() {
+        self.decoded = DecodedWork::default();
+        let inflated = self.inflate();
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::Mszip(self.decoded))?;
+        let frame = match inflated {
             Ok(()) => Frame::Decoded {
                 length: self.flushed,
             },
@@ -117,11 +122,6 @@ impl FolderFrames for MszipFrames<'_> {
                 Frame::LastBeforeTheInputFailed
             }
         };
-        if let Frame::Decoded { length } = frame {
-            self.input.cabinet().charge_decoded(length)?;
-        } else {
-            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
-        }
         Ok(frame)
     }
 }
@@ -131,7 +131,9 @@ impl<'o> MszipFrames<'o> {
         Self {
             work: cabinet.work(),
             fixed: None,
-            input: DecoderInput::new(cabinet, blocks),
+            input: DecoderInput::new(cabinet, blocks, |bytes| DecodingWork::BytesTakenByMszip {
+                bytes,
+            }),
             failed: false,
             repaired: false,
             bit_buffer: 0,
@@ -140,6 +142,7 @@ impl<'o> MszipFrames<'o> {
             window,
             window_position: 0,
             flushed: 0,
+            decoded: DecodedWork::default(),
         }
     }
 
@@ -236,6 +239,7 @@ impl<'o> MszipFrames<'o> {
     fn coded_block(&mut self, codes: &Codes) -> Step<()> {
         loop {
             let symbol = self.symbol(&codes.literal, SYMBOL_LOOKAHEAD_BITS)?;
+            self.decoded.symbols = self.decoded.symbols.saturating_add(1);
             if symbol < END_OF_BLOCK {
                 self.put(u8::try_from(symbol).unwrap_or(0))?;
                 continue;
@@ -256,16 +260,8 @@ impl<'o> MszipFrames<'o> {
                 return Err(Halt::Malformed);
             };
             let distance = usize::try_from(base.saturating_add(self.bits(*extra)?)).unwrap_or(0);
-            let mut from = self
-                .window_position
-                .wrapping_add(FRAME_BYTES)
-                .wrapping_sub(distance)
-                % FRAME_BYTES;
-            for _ in 0..length {
-                let byte = self.window.byte(from).unwrap_or(0);
-                self.put(byte)?;
-                from = from.saturating_add(1) % FRAME_BYTES;
-            }
+            self.decoded.symbols = self.decoded.symbols.saturating_add(1);
+            self.copy_match(usize::try_from(length).unwrap_or(0), distance)?;
         }
     }
 
@@ -319,11 +315,32 @@ impl<'o> MszipFrames<'o> {
         })
     }
 
+    fn copy_match(&mut self, length: usize, distance: usize) -> Step<()> {
+        let mut left = length;
+        while left > 0 {
+            let run = left.min(FRAME_BYTES.saturating_sub(self.window_position));
+            self.window
+                .copy_from_behind(FRAME_BYTES, self.window_position, distance, run)
+                .ok_or(Halt::Malformed)?;
+            self.moved_on(run)?;
+            left = left.saturating_sub(run);
+        }
+        Ok(())
+    }
+
     fn put(&mut self, byte: u8) -> Step<()> {
         if let Some(slot) = self.window.byte_mut(self.window_position) {
             *slot = byte;
         }
-        self.window_position = self.window_position.saturating_add(1);
+        self.moved_on(1)
+    }
+
+    fn moved_on(&mut self, count: usize) -> Step<()> {
+        self.window_position = self.window_position.saturating_add(count);
+        self.decoded.bytes = self
+            .decoded
+            .bytes
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         if self.window_position == FRAME_BYTES {
             self.flush(FRAME_BYTES)?;
             self.window_position = 0;

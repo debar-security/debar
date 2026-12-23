@@ -25,7 +25,7 @@ use debar_formats::{
 
 const PENDING_FAULT: StoreFault = StoreFault::BoundExceeded { kept_bound: 0 };
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{Decoded, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use rar_archive::{Archive, Entry, Format};
 use rar5_archive_from_fuzz_input::{RAR5_SETTINGS_BYTES, rar5_archive_from};
@@ -941,10 +941,19 @@ fn held_across_the_margin_walked(
     (stream, walked, spent)
 }
 
-fn work_of_walking_filters(visits: u64) -> u64 {
-    let walking = WorkMeter::unlimited();
-    walking.charge_bytes(debar_matching::ByteWork::Decoded, visits);
-    walking.spent()
+fn work_of_filters_each_visited(visits: u64, filters: u64) -> u64 {
+    let work = WorkMeter::unlimited();
+    for _ in 0..filters {
+        work.charge_decoding(DecodingWork::RarFilterRead { bytes: 0 });
+    }
+    work.charge_decoding(DecodingWork::Rar(Decoded {
+        symbols: filters,
+        bytes: 0,
+    }));
+    work.charge_decoding(DecodingWork::RarFiltersWalked {
+        filters: visits.saturating_mul(filters),
+    });
+    work.spent()
 }
 
 const FILTERS_WAITING_BEHIND: usize = 1000;
@@ -962,7 +971,8 @@ fn a_release_held_by_an_incomplete_block_walks_the_waiting_filters_again_only_on
     }
     let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
     assert!(
-        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        more_spent - fewer_spent
+            < work_of_filters_each_visited(VISITS_A_WAITING_FILTER_NEEDS, filters),
         "{fewer_spent} then {more_spent}"
     );
 }
@@ -980,7 +990,8 @@ fn a_release_held_behind_a_waiting_filter_walks_again_only_once_that_filter_can_
     }
     let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
     assert!(
-        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        more_spent - fewer_spent
+            < work_of_filters_each_visited(VISITS_A_WAITING_FILTER_NEEDS, filters),
         "{fewer_spent} then {more_spent}"
     );
 }

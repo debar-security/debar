@@ -185,6 +185,54 @@ impl DecoderHistory {
         self.written.get_mut(range)
     }
 
+    pub fn copy_from_behind(
+        &mut self,
+        ring: usize,
+        to: usize,
+        distance: usize,
+        length: usize,
+    ) -> Option<()> {
+        let mut to = to.checked_rem(ring)?;
+        let behind = distance.checked_rem(ring)?;
+        let mut left = length;
+        while left > 0 {
+            let from = to
+                .checked_add(ring.checked_sub(behind)?)?
+                .checked_rem(ring)?;
+            let run = left.min(ring.checked_sub(from.max(to))?);
+            self.copy_forward(from, to, run)?;
+            to = to.checked_add(run)?.checked_rem(ring)?;
+            left = left.checked_sub(run)?;
+        }
+        Some(())
+    }
+
+    fn copy_forward(&mut self, from: usize, to: usize, length: usize) -> Option<()> {
+        let end = to.checked_add(length)?;
+        let written_before = self.written.len();
+        self.written_up_to(end)?;
+        if from >= to {
+            let source_end = from.checked_add(length)?;
+            let written_end = source_end.min(written_before).max(from);
+            let copied = written_end.checked_sub(from)?;
+            if copied > 0 && from != to {
+                self.written.copy_within(from..written_end, to);
+            }
+            if from != to {
+                self.written.get_mut(to.checked_add(copied)?..end)?.fill(0);
+            }
+            return Some(());
+        }
+        let mut filled = to;
+        while filled < end {
+            let chunk = filled.checked_sub(from)?.min(end.checked_sub(filled)?);
+            self.written
+                .copy_within(from..from.checked_add(chunk)?, filled);
+            filled = filled.checked_add(chunk)?;
+        }
+        Some(())
+    }
+
     fn written_up_to(&mut self, end: usize) -> Option<()> {
         if end > self.length {
             return None;
@@ -198,6 +246,8 @@ impl DecoderHistory {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::arithmetic_side_effects)]
+
     use super::{DecoderHistory, DecoderHistoryHeld};
 
     #[test]
@@ -220,5 +270,62 @@ mod tests {
         assert!(history.bytes_mut(60..65).is_none());
         assert_eq!(history.bytes_mut(60..64).map(|bytes| bytes.len()), Some(4));
         assert_eq!(held.bytes(), 64);
+    }
+
+    const RING: usize = 16;
+
+    fn history_of(written: usize) -> DecoderHistory {
+        let Ok(mut history) = DecoderHistory::held_alone(RING) else {
+            panic!("a history of its own holds any length");
+        };
+        for at in 0..written {
+            if let Some(slot) = history.byte_mut(at) {
+                *slot = u8::try_from(at + 1).unwrap_or(0);
+            }
+        }
+        history
+    }
+
+    fn copied_byte_by_byte(
+        history: &mut DecoderHistory,
+        to: usize,
+        distance: usize,
+        length: usize,
+    ) {
+        for step in 0..length {
+            let from = (to + step + RING - distance) % RING;
+            let byte = history.byte(from).unwrap_or(0);
+            if let Some(slot) = history.byte_mut((to + step) % RING) {
+                *slot = byte;
+            }
+        }
+    }
+
+    fn held(history: &DecoderHistory) -> Vec<Option<u8>> {
+        (0..RING).map(|at| history.byte(at)).collect()
+    }
+
+    #[test]
+    fn a_copy_from_behind_gives_what_copying_byte_by_byte_gives() {
+        for written in [0, 5, RING] {
+            for to in 0..RING {
+                for distance in 0..=RING {
+                    for length in 0..=2 * RING + 3 {
+                        let mut copied = history_of(written);
+                        let mut by_bytes = history_of(written);
+                        assert_eq!(
+                            copied.copy_from_behind(RING, to, distance, length),
+                            Some(())
+                        );
+                        copied_byte_by_byte(&mut by_bytes, to, distance, length);
+                        assert_eq!(
+                            held(&copied),
+                            held(&by_bytes),
+                            "{length} bytes to {to} from {distance} behind, {written} written"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

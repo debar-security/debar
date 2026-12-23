@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{DecodingWork, RarFilter, WorkMeter};
 
 use crate::module::ModuleError;
 use crate::rar::declared_size::DeclaredSize;
@@ -339,10 +339,10 @@ impl<'s> EntryOutput<'s> {
     }
 
     fn charge_a_walk_over(&self, filters: usize) -> Result<(), ModuleError> {
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
-            u64::try_from(filters).unwrap_or(u64::MAX),
-        )?;
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::RarFiltersWalked {
+                filters: u64::try_from(filters).unwrap_or(u64::MAX),
+            })?;
         Ok(())
     }
 
@@ -401,7 +401,15 @@ impl<'s> EntryOutput<'s> {
             FilteredBlock::Transformed(_) if !self.declared.filtered_blocks_written() => {}
             FilteredBlock::Transformed(kind) => {
                 self.work
-                    .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
+                    .charge_decoding_within_the_budget(DecodingWork::RarFiltered {
+                        by: match kind {
+                            FilterKind::Delta { .. } => RarFilter::Delta,
+                            FilterKind::X86Calls
+                            | FilterKind::X86CallsAndJumps
+                            | FilterKind::ArmCalls => RarFilter::Code,
+                        },
+                        bytes: length,
+                    })?;
                 let first = at.position_of(start);
                 let source =
                     |offset_in_the_block: u64| window.byte(first.wrapping_add(offset_in_the_block));

@@ -4,6 +4,8 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "costly_archives.rs"]
+mod costly_archives;
 #[path = "rar15_compression.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar15_compression;
@@ -250,6 +252,121 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "RAR",
         input: "RAR5 empty blocks, each with its tables",
         build: rar5_of_empty_blocks_with_tables,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of MSZIP content",
+        build: costly_archives::cabinet_of_the_last_byte_of_mszip_content,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of LZX content",
+        build: costly_archives::cabinet_of_the_last_byte_of_lzx_content,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of LZX matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_lzx_matches,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files each before the one listed ahead of it",
+        build: costly_archives::cabinet_of_files_each_before_the_last,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP blocks without a mark",
+        build: costly_archives::cabinet_of_mszip_blocks_without_a_mark,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files of two MSZIP folders in turn",
+        build: || costly_archives::cabinet_of_files_of_two_folders_in_turn(Compression::Mszip),
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files of two LZX folders in turn",
+        build: costly_archives::cabinet_of_files_of_two_lzx_folders_in_turn,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 literals",
+        build: costly_archives::rar20_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 four-channel audio",
+        build: costly_archives::rar20_of_audio,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals",
+        build: costly_archives::rar3_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals of the longest codes",
+        build: costly_archives::rar3_of_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x repeats of no match",
+        build: costly_archives::rar3_of_repeats_of_no_match,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight audio filters",
+        build: costly_archives::rar3_audio_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight picture filters",
+        build: costly_archives::rar3_picture_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight delta filters",
+        build: costly_archives::rar3_delta_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight filters of x86 calls",
+        build: costly_archives::rar3_calls_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight filters of Itanium branches",
+        build: costly_archives::rar3_itanium_branches_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x filters behind one never released",
+        build: costly_archives::rar3_of_filters_behind_one_never_released,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x filters of empty blocks",
+        build: costly_archives::rar3_of_filters_of_empty_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 literals",
+        build: costly_archives::rar5_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of no match",
+        build: costly_archives::rar5_of_repeats_of_no_match,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 filters never reached",
+        build: costly_archives::rar5_of_filters_never_reached,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a solid RAR5 entry with a larger window",
+        build: costly_archives::rar5_solid_with_a_larger_window,
     },
     CostlyInput {
         format: "bzip2",

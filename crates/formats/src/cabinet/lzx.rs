@@ -1,4 +1,4 @@
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Decoded as DecodedWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -105,6 +105,7 @@ pub struct LzxFrames<'o> {
     frame_start: usize,
     frames_decoded: u64,
     produced: u64,
+    decoded: DecodedWork,
     repeated: [usize; REPEATED_OFFSETS],
     main_lengths: Vec<u8>,
     length_lengths: Vec<u8>,
@@ -120,7 +121,11 @@ impl FolderFrames for LzxFrames<'_> {
         if self.ending != Ending::Going {
             return Ok(Frame::NoMore);
         }
-        match self.decoded_frame() {
+        self.decoded = DecodedWork::default();
+        let decoded = self.decoded_frame();
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::Lzx(self.decoded))?;
+        match decoded {
             Ok(0) => Ok(Frame::NoMore),
             Ok(length) => Ok(Frame::Decoded { length }),
             Err(Halt::Input(error)) => Err(error),
@@ -155,7 +160,9 @@ impl<'o> LzxFrames<'o> {
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
         Self {
             work: cabinet.work(),
-            input: DecoderInput::new(cabinet, blocks),
+            input: DecoderInput::new(cabinet, blocks, |bytes| DecodingWork::BytesTakenByLzx {
+                bytes,
+            }),
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -169,6 +176,7 @@ impl<'o> LzxFrames<'o> {
             frame_start: 0,
             frames_decoded: 0,
             produced: 0,
+            decoded: DecodedWork::default(),
             repeated: [1; REPEATED_OFFSETS],
             main_lengths: vec![0; MAIN_TREE_SYMBOLS + LENGTHS_PAST_THE_TREE],
             length_lengths: vec![0; LENGTH_TREE_SYMBOLS + LENGTHS_PAST_THE_TREE],
@@ -227,6 +235,7 @@ impl<'o> LzxFrames<'o> {
             self.ensure(WORD_BITS)?;
         }
         self.skip(self.bits_left & (WORD_BITS - 1));
+        self.count_bytes(frame_size);
         self.frame.clear();
         let held_start = self.held_at(self.frame_start);
         self.frame.extend_from_slice(
@@ -425,6 +434,7 @@ impl<'o> LzxFrames<'o> {
         let mut produced = 0usize;
         while produced < run {
             let symbol = usize::from(self.symbol(&codes.main)?);
+            self.decoded.symbols = self.decoded.symbols.saturating_add(1);
             if symbol < LITERALS {
                 self.put(u8::try_from(symbol).map_err(|_| Halt::Malformed)?)?;
                 produced = produced.saturating_add(1);
@@ -435,6 +445,7 @@ impl<'o> LzxFrames<'o> {
             if length == LONGEST_LENGTH_HEADER {
                 let code = codes.length.as_ref().ok_or(Halt::Malformed)?;
                 length = length.saturating_add(usize::from(self.symbol(code)?));
+                self.decoded.symbols = self.decoded.symbols.saturating_add(1);
             }
             length = length.saturating_add(SHORTEST_MATCH);
             let offset = self.offset(element / LENGTH_HEADERS, kind, codes)?;
@@ -466,6 +477,7 @@ impl<'o> LzxFrames<'o> {
                     .saturating_sub(OFFSET_FORMAT_SHIFT);
                 let added = match (kind, codes.aligned.as_ref()) {
                     (BlockKind::Aligned, Some(aligned)) if extra >= ALIGNED_OFFSET_BITS => {
+                        self.decoded.symbols = self.decoded.symbols.saturating_add(1);
                         let verbatim = self.count(extra.saturating_sub(ALIGNED_OFFSET_BITS))?
                             << ALIGNED_OFFSET_BITS;
                         verbatim.saturating_add(usize::from(self.symbol(aligned)?))
@@ -485,29 +497,16 @@ impl<'o> LzxFrames<'o> {
             return Err(Halt::Malformed);
         }
         let frame_start_total = usize::try_from(self.produced).unwrap_or(usize::MAX);
-        let from = if offset > self.window_position {
-            let behind_the_start = offset.saturating_sub(self.window_position);
-            if offset > frame_start_total || behind_the_start > self.window_size {
-                return Err(Halt::Malformed);
-            }
-            self.window_size
-                .checked_sub(offset.saturating_sub(self.window_position))
-                .ok_or(Halt::Malformed)?
-        } else {
-            self.window_position.saturating_sub(offset)
-        };
-        let mut source = from;
-        for _ in 0..length {
-            let byte = self
-                .window
-                .byte(self.held_at(source))
-                .ok_or(Halt::Malformed)?;
-            self.put(byte)?;
-            source = source.saturating_add(1);
-            if source == self.window_size {
-                source = 0;
-            }
+        if offset > self.window_position
+            && (offset > frame_start_total
+                || offset.saturating_sub(self.window_position) > self.window_size)
+        {
+            return Err(Halt::Malformed);
         }
+        self.window
+            .copy_from_behind(self.window_size, self.window_position, offset, length)
+            .ok_or(Halt::Malformed)?;
+        self.moved_on(length);
         Ok(())
     }
 
@@ -516,15 +515,23 @@ impl<'o> LzxFrames<'o> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        self.input
-            .cabinet()
-            .charge_decoded(1)
-            .map_err(Halt::Input)?;
         let held_at = self.held_at(self.window_position);
         let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;
-        self.window_position = self.window_position.saturating_add(1);
+        self.moved_on(1);
         Ok(())
+    }
+
+    fn moved_on(&mut self, count: usize) {
+        self.window_position = self.window_position.saturating_add(count);
+        self.count_bytes(count);
+    }
+
+    fn count_bytes(&mut self, count: usize) {
+        self.decoded.bytes = self
+            .decoded
+            .bytes
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
     }
 
     fn symbol(&mut self, code: &LzxCode) -> Step<u16> {
@@ -601,8 +608,6 @@ fn less_by(previous: u8, delta: u16) -> Step<u8> {
 }
 
 const MAIN_TREE_SLOTS: usize = (MAIN_TREE_SYMBOLS - LITERALS) / LENGTH_HEADERS;
-pub const LZX_STARTING_WORK: usize =
-    MAIN_TREE_SYMBOLS + LENGTH_TREE_SYMBOLS + 2 * LENGTHS_PAST_THE_TREE + MAIN_TREE_SLOTS;
 
 fn extra_bits(slot: usize) -> u32 {
     u32::try_from(slot.saturating_sub(2) / 2)

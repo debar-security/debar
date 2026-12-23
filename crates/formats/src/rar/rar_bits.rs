@@ -1,3 +1,4 @@
+use debar_matching::{Decoded, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::compressed_bits::CompressedBytes;
@@ -7,6 +8,8 @@ const HELD_BITS: u32 = 64;
 const BYTE_BITS: u32 = 8;
 const BYTES_BITS_U64: u64 = 8;
 pub const PEEKED_BITS: u32 = 16;
+const SYMBOLS_CHARGED_TOGETHER: u64 = 64;
+const BYTES_CHARGED_TOGETHER: u64 = 4096;
 
 pub struct PackedBits<'o> {
     bytes: CompressedBytes<'o>,
@@ -14,10 +17,46 @@ pub struct PackedBits<'o> {
     held_count: u32,
     consumed: u64,
     bits_in_the_data: u64,
+    decoding: UnchargedDecoding,
+}
+
+struct UnchargedDecoding {
+    work: WorkMeter,
+    decoded: Decoded,
+}
+
+impl UnchargedDecoding {
+    #[inline]
+    fn add(&mut self, symbols: u64, bytes: u64) -> Result<(), InputError> {
+        self.decoded.symbols = self.decoded.symbols.saturating_add(symbols);
+        self.decoded.bytes = self.decoded.bytes.saturating_add(bytes);
+        if self.decoded.symbols >= SYMBOLS_CHARGED_TOGETHER
+            || self.decoded.bytes >= BYTES_CHARGED_TOGETHER
+        {
+            return self.charge();
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self) -> Result<(), InputError> {
+        let decoded = std::mem::take(&mut self.decoded);
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::Rar(decoded))
+    }
+}
+
+impl Drop for UnchargedDecoding {
+    fn drop(&mut self) {
+        self.work.charge_decoding(DecodingWork::Rar(self.decoded));
+    }
 }
 
 impl<'o> PackedBits<'o> {
     pub fn new(packed: Object<'o>) -> Self {
+        let decoding = UnchargedDecoding {
+            work: packed.work(),
+            decoded: Decoded::default(),
+        };
         let bits_in_the_data = packed.length().saturating_mul(u64::from(BYTE_BITS));
         Self {
             bytes: CompressedBytes::new(packed),
@@ -25,11 +64,20 @@ impl<'o> PackedBits<'o> {
             held_count: 0,
             consumed: 0,
             bits_in_the_data,
+            decoding,
         }
     }
 
     pub const fn consumed(&self) -> u64 {
         self.consumed
+    }
+
+    pub fn note_symbols_decoded(&mut self, symbols: u64) -> Result<(), InputError> {
+        self.decoding.add(symbols, 0)
+    }
+
+    pub fn note_bytes_copied(&mut self, bytes: u64) -> Result<(), InputError> {
+        self.decoding.add(0, bytes)
     }
 
     pub const fn beyond_the_data(&self) -> bool {

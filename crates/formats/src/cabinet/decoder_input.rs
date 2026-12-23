@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -25,10 +26,15 @@ pub struct DecoderInput<'o> {
     used: usize,
     ended: bool,
     data_taken_past_its_end: bool,
+    work_taking: fn(u64) -> DecodingWork,
 }
 
 impl<'o> DecoderInput<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
+    pub fn new(
+        cabinet: Object<'o>,
+        blocks: DataBlocks,
+        work_taking: fn(u64) -> DecodingWork,
+    ) -> Self {
         Self {
             cabinet,
             blocks,
@@ -36,11 +42,8 @@ impl<'o> DecoderInput<'o> {
             used: 0,
             ended: false,
             data_taken_past_its_end: false,
+            work_taking,
         }
-    }
-
-    pub const fn cabinet(&self) -> &Object<'o> {
-        &self.cabinet
     }
 
     pub const fn read_up_to(&self) -> u64 {
@@ -91,6 +94,8 @@ impl<'o> DecoderInput<'o> {
             self.held.clear();
             return Err(InputHalt::Failed);
         }
+        let taken = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
+        self.cabinet.charge_decoding((self.work_taking)(taken))?;
         if self.held.is_empty() {
             if self.ended {
                 return Err(InputHalt::Failed);

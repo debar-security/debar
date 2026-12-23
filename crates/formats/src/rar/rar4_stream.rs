@@ -1,6 +1,7 @@
 use crate::decoder_history::DecoderHistory;
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_releases::Releases;
 
@@ -61,15 +62,12 @@ impl Rar4Stream {
         &mut self,
         length: u32,
         distance: u32,
-        packed: &Object<'_>,
+        bits: &mut PackedBits<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(length).unwrap_or(usize::MAX))?;
-        let mask = self.window.mask();
-        for _ in 0..length {
-            let from = self.position.wrapping_sub(u64::from(distance)) & mask;
-            let byte = self.window.byte(from);
-            self.put(byte);
-        }
+        bits.note_bytes_copied(u64::from(length))?;
+        self.window
+            .copy_from_behind(self.position, u64::from(distance), u64::from(length));
+        self.position = self.position.wrapping_add(u64::from(length)) & self.window.mask();
         Ok(())
     }
 
