@@ -259,3 +259,54 @@ fn an_ill_formed_property_list_is_named_and_its_tables_are_read() {
     assert_eq!(seen.times_holding(&text(1, 5)), 1);
     assert_eq!(seen.times_holding(&text(2, 5)), 1);
 }
+
+fn with_its_list(image: &DiskImage, changed: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut image = image.clone();
+    image.before_the_first_run = MARK.to_vec();
+    let written = apple_disk_image::apple_disk_image(&image);
+    let list = changed(std::str::from_utf8(&written.bytes[written.property_list.clone()]).unwrap());
+    let mut trailer = written.bytes[written.property_list.end..].to_vec();
+    trailer[224..232].copy_from_slice(&u64::try_from(list.len()).unwrap().to_be_bytes());
+    [
+        &written.bytes[..written.property_list.start],
+        list.as_bytes(),
+        &trailer,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_letter_written_as_a_reference_led_by_zeros_is_that_letter() {
+    let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
+    for reference in ["&#0000000000000000000098;", "&#x000000000000000000062;"] {
+        let seen = scanned(&with_its_list(&image, |list| {
+            list.replacen("bWlza", &format!("{reference}Wlza"), 1)
+        }));
+        assert_eq!(seen.times_holding(&text(1, 5)), 1, "{reference}");
+        assert_eq!(seen.named(), Vec::<String>::new(), "{reference}");
+    }
+}
+
+#[test]
+fn a_table_whose_element_has_the_last_of_many_prefixes_is_read() {
+    let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
+    let declared: String = (0..40).map(|n| format!(" xmlns:p{n}=\"u\"")).collect();
+    let seen = scanned(&with_its_list(&image, |list| {
+        list.replacen("<plist", &format!("<plist{declared}"), 1)
+            .replacen("<data>", "<p39:data>", 1)
+            .replacen("</data>", "</p39:data>", 1)
+    }));
+    assert_eq!(seen.times_holding(&text(1, 5)), 1);
+    assert_eq!(seen.named(), Vec::<String>::new());
+}
+
+#[test]
+fn a_property_list_of_nothing_but_references_is_read_to_its_end() {
+    let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
+    let seen = scanned(&with_its_list(&image, |list| {
+        let references = "&#98;".repeat(400_000);
+        list.replacen("<dict>", &format!("<dict><string>{references}</string>"), 1)
+    }));
+    assert_eq!(seen.times_holding(&text(1, 5)), 1);
+    assert_eq!(seen.named(), Vec::<String>::new());
+}

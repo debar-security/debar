@@ -113,6 +113,7 @@ fn an_archive_rebuilt_from_its_parts_is_opened_as_that_archive() {
         ("7z", "SevenZip"),
         ("rar", "Rar"),
         ("ole2", "Ole2"),
+        ("apple_disk_image", "AppleDiskImage"),
     ] {
         let seeds = seeds();
         let image = image();

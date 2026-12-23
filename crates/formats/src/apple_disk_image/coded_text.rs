@@ -1,12 +1,11 @@
 use debar_platform::input::InputError;
 
 use crate::apple_disk_image::list_characters::ListCharacters;
-use crate::apple_disk_image::property_list::character_named;
+use crate::apple_disk_image::property_list::{ReferredTo, goes_on_a_name};
 
 const BITS_IN_A_LETTER: u32 = 6;
 const LETTERS_IN_A_GROUP: usize = 4;
 const BYTES_IN_A_GROUP: usize = 3;
-const LONGEST_REFERENCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadAs {
@@ -92,6 +91,10 @@ impl<'o> CodedText<'o> {
     }
 
     fn next_group_of_four(&mut self) -> Result<(), InputError> {
+        if let Some(letters) = self.four_plain_letters() {
+            self.hold(&letters, LETTERS_IN_A_GROUP);
+            return Ok(());
+        }
         let mut group = [None; LETTERS_IN_A_GROUP];
         for (count, slot) in group.iter_mut().enumerate() {
             *slot = match self.next_letter()? {
@@ -125,6 +128,10 @@ impl<'o> CodedText<'o> {
     }
 
     fn next_group_however_it_ends(&mut self) -> Result<(), InputError> {
+        if let Some(letters) = self.four_plain_letters() {
+            self.hold(&letters, LETTERS_IN_A_GROUP);
+            return Ok(());
+        }
         let mut group = [0; LETTERS_IN_A_GROUP];
         let mut count = 0usize;
         for slot in &mut group {
@@ -140,6 +147,16 @@ impl<'o> CodedText<'o> {
         }
         self.hold(&group, count);
         Ok(())
+    }
+
+    fn four_plain_letters(&mut self) -> Option<[u32; LETTERS_IN_A_GROUP]> {
+        let ahead = self.text.plain_bytes::<LETTERS_IN_A_GROUP>()?;
+        let mut letters = [0u32; LETTERS_IN_A_GROUP];
+        for (letter, byte) in letters.iter_mut().zip(ahead) {
+            *letter = letter_value(byte)?;
+        }
+        self.text.pass_plain_bytes(LETTERS_IN_A_GROUP);
+        Some(letters)
     }
 
     fn some_letters_are_passed_over(&mut self) {
@@ -195,7 +212,7 @@ impl<'o> CodedText<'o> {
                     continue;
                 }
                 ascii => {
-                    self.text.next()?;
+                    self.text.pass_the_one_peeked();
                     ascii
                 }
             };
@@ -246,21 +263,17 @@ impl<'o> CodedText<'o> {
     fn referred_to(&mut self) -> Result<Option<u8>, InputError> {
         let mut ahead = self.text.clone();
         ahead.next()?;
-        let mut name = [0u8; LONGEST_REFERENCE];
-        let mut length = 0usize;
+        let mut name = ReferredTo::EMPTY;
         while let Some(next) = ahead.next()? {
             if next.ascii == b';' {
                 let end = ahead.at();
                 while self.text.at() < end && self.text.next()?.is_some() {}
-                return Ok(Some(
-                    character_named(name.get(..length).unwrap_or_default()).unwrap_or(b' '),
-                ));
+                return Ok(Some(name.character().unwrap_or(b' ')));
             }
-            let Some(slot) = name.get_mut(length) else {
+            if next.ascii != b'#' && !goes_on_a_name(next.ascii) {
                 break;
-            };
-            *slot = next.ascii;
-            length = length.saturating_add(1);
+            }
+            name.push(next.ascii);
         }
         self.text.next()?;
         Ok(None)

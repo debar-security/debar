@@ -12,6 +12,76 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/apple_disk_image/listed_data.rs",
+        name: "DEEPEST_ELEMENT_THE_REFERENCE_READS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "DEEPEST_ELEMENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/trailer.rs",
+        name: "LONGEST_PROPERTY_LIST",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/unpacked_by_the_reference.rs",
+        name: "MOST_SECTORS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SORTED_BY_INSERTION",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SPLIT_AT_ITS_MIDDLE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SPLIT_AT_A_MEDIAN_OF_THREE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "LONGEST_NAME_KEPT",
+        basis: Basis::Format {
+            fact: "of the names and values a property list is read for, the longest is `WINDOWS-125`, the start of an encoding's name, and a longer one is told apart by its length",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "MOST_ATTRIBUTES_COMPARED",
+        basis: Basis::Security {
+            risk: "each attribute of an element is compared with those before it, so a setting would let one tag of a scanned file spend work that grows with the square of its length; past it a repeated attribute is not noticed and the list is read on",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "MOST_PREFIXES_KEPT",
+        basis: Basis::Security {
+            risk: "each element's prefix is looked for among those declared, so a setting would let a scanned file set the work of every tag in it; while so many are declared every prefix counts as declared, so no element is passed over",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/html/links.rs",
         name: "MOST_SHOWN_BYTES",
         basis: Basis::Observed {

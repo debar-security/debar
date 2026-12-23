@@ -65,9 +65,13 @@ fn out(format: &str, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
+};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
+use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
@@ -87,6 +91,63 @@ const TEXT: &[u8] = b"Quarterly notes\n\nThe team met on Monday to review the pl
 const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4,delta,120.00\n";
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
+
+fn disk_images() {
+    let in_sectors = |text: &[u8]| {
+        let mut contents = text.repeat(9);
+        contents.resize(contents.len().next_multiple_of(SECTOR), 0);
+        contents
+    };
+    let (notes, records, source) = (in_sectors(TEXT), in_sectors(CSV), in_sectors(C_SOURCE));
+    let zlib = |contents: &[u8]| {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, contents).unwrap();
+        encoder.finish().unwrap()
+    };
+    let sectors = |contents: &[u8]| contents.len() / SECTOR;
+    let ordinary = Partition::named("whole disk (Apple_HFS : 0)")
+        .followed_by(Holding::Zlib, sectors(&notes), zlib(&notes))
+        .followed_by(Holding::Zeros, 8, Vec::new())
+        .followed_by(Holding::Zlib, sectors(&records), zlib(&records))
+        .followed_by(Holding::Ignored, 4, Vec::new())
+        .followed_by(Holding::Stored, sectors(&source), source.clone())
+        .terminated();
+    let every_method = [
+        (Holding::Adc, &notes, adc_run(&notes)),
+        (
+            Holding::Bzip2,
+            &records,
+            acceptance::bzip2_files::bzip2_file(&records),
+        ),
+        (
+            Holding::Lzfse,
+            &source,
+            lzfse_stream(&source, &[BlockKind::PackedWeights], source.len()),
+        ),
+        (
+            Holding::Lzma,
+            &notes,
+            compressed_xz_file(&notes, Check::Crc32).unwrap(),
+        ),
+    ]
+    .into_iter()
+    .map(|(holding, contents, packed)| {
+        Partition::named("one method")
+            .followed_by(holding, sectors(contents), packed)
+            .terminated()
+    })
+    .collect();
+    let mut with_a_licence = DiskImage::of(vec![ordinary.clone()]);
+    with_a_licence.other_resources = vec![("TEXT".to_owned(), TEXT.to_vec())];
+    for (name, image) in [
+        ("one_partition.dmg", DiskImage::of(vec![ordinary])),
+        ("every_method.dmg", DiskImage::of(every_method)),
+        ("with_a_licence.dmg", with_a_licence),
+    ] {
+        out("apple_disk_image", name, &apple_disk_image(&image).bytes);
+    }
+}
 
 fn archives() {
     out(
@@ -643,6 +704,7 @@ fn executables_from_builders() {
 
 fn main() {
     archives();
+    disk_images();
     ole2();
     rtf();
     pdf_encrypted();

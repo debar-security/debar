@@ -17,7 +17,6 @@ const PIECE_BYTES: usize = 16 * 1024;
 const LZFSE_STATE_BYTES: u64 = 1024 * 1024;
 const ADC_STATE_BYTES: u64 = 0x1_0000;
 const LZMA_STATE_BESIDE_ITS_OUTPUT: u64 = 1024 * 1024;
-const LARGEST_LZMA_STATE: u64 = 64 * 1024 * 1024;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +39,7 @@ pub struct ImageOfRuns<'o> {
     reading: RefCell<Option<Reading<'o>>>,
     lies: Cell<Option<Box<WhereItLies>>>,
     most_state: u64,
+    largest_decoder: u64,
 }
 
 struct Reading<'o> {
@@ -70,6 +70,7 @@ pub fn image_of_the_runs<'o>(
             reading: RefCell::new(None),
             lies: Cell::new(None),
             most_state: 0,
+            largest_decoder: beyond.decoder_memory().room_left(),
         },
         damaged: false,
         undecoded: false,
@@ -115,7 +116,10 @@ pub fn image_of_the_runs<'o>(
             Err(limit) => return Ok(Err(limit)),
         };
         measured.damaged |= decoding != Decoding::Ended;
-        measured.image.most_state = measured.image.most_state.max(state_of(&in_its_place.run));
+        measured.image.most_state = measured
+            .image
+            .most_state
+            .max(measured.image.state_of(&in_its_place.run));
         if !measured.image.runs.pushed(Placed {
             length,
             ..in_its_place
@@ -158,31 +162,31 @@ fn length_decoded(
     }
 }
 
-fn state_of(run: &Run) -> u64 {
-    match run.holding {
-        Holding::Adc => ADC_STATE_BYTES,
-        Holding::Lzfse => LZFSE_STATE_BYTES,
-        Holding::Lzma => run
-            .bytes_declared()
-            .saturating_add(LZMA_STATE_BESIDE_ITS_OUTPUT)
-            .min(LARGEST_LZMA_STATE),
-        Holding::Zeros
-        | Holding::Stored
-        | Holding::Zlib
-        | Holding::Bzip2
-        | Holding::Nothing
-        | Holding::Unknown => 0,
-    }
-}
-
 impl<'o> ImageOfRuns<'o> {
+    fn state_of(&self, run: &Run) -> u64 {
+        match run.holding {
+            Holding::Adc => ADC_STATE_BYTES,
+            Holding::Lzfse => LZFSE_STATE_BYTES,
+            Holding::Lzma => run
+                .bytes_declared()
+                .saturating_add(LZMA_STATE_BESIDE_ITS_OUTPUT)
+                .min(self.largest_decoder),
+            Holding::Zeros
+            | Holding::Stored
+            | Holding::Zlib
+            | Holding::Bzip2
+            | Holding::Nothing
+            | Holding::Unknown => 0,
+        }
+    }
+
     fn decoder_of(&self, run: &Run) -> Option<RunDecoder<'o>> {
         let held = if run.holding.holds_data() {
             self.image.window(run.offset, run.length)?
         } else {
             self.image.window(0, 0)?
         };
-        RunDecoder::of(run, held, &DecoderMemory::of_its_own(state_of(run)))
+        RunDecoder::of(run, held, &DecoderMemory::of_its_own(self.state_of(run)))
             .ok()
             .flatten()
     }

@@ -269,9 +269,10 @@ impl<'o> PropertyList<'o> {
                 self.fault_in_this_token = true;
             }
         }
-        let name_is_whole = tag
-            .prefix
-            .is_none_or(|prefix| self.prefixes.iter().any(|declared| declared.hash == prefix));
+        let name_is_whole = self.prefixes.len() >= MOST_PREFIXES_KEPT
+            || tag
+                .prefix
+                .is_none_or(|prefix| self.prefixes.iter().any(|declared| declared.hash == prefix));
         Ok(Token::Start {
             name: tag.name,
             depth,
@@ -536,18 +537,32 @@ impl<'o> PropertyList<'o> {
     }
 
     fn text(&mut self, starts_at: u64) -> Result<Token, InputError> {
-        if self
-            .characters
-            .peeked()?
-            .is_some_and(|first| first.ascii == b'&')
-        {
-            return self.reference_alone();
-        }
         let mut value = ShortName::EMPTY;
         let mut unread_from = starts_at;
+        let starts_with_a_reference = self
+            .characters
+            .peeked()?
+            .is_some_and(|first| first.ascii == b'&');
+        if starts_with_a_reference {
+            let Some(referred) = self.character_referred_to()? else {
+                return self.reference_to_an_entity();
+            };
+            value.push(referred);
+            unread_from = self.characters.at();
+        }
         let mut fault_at = None;
         let mut brackets = 0u32;
-        while let Some(next) = self.characters.peeked()? {
+        loop {
+            if !self.open.is_empty() && value.length >= LONGEST_NAME_KEPT {
+                let passed = self.characters.pass_plain_text(is_plain_in_text);
+                if passed > 0 {
+                    value.length = value.length.saturating_add(passed);
+                    brackets = 0;
+                }
+            }
+            let Some(next) = self.characters.peeked()? else {
+                break;
+            };
             match next.ascii {
                 b'<' => {
                     if !next.is_allowed {
@@ -569,7 +584,7 @@ impl<'o> PropertyList<'o> {
                 }
                 _ => {}
             }
-            self.characters.next()?;
+            self.characters.pass_the_one_peeked();
             let ends_a_section = next.ascii == b'>' && brackets >= 2;
             brackets = if next.ascii == b']' {
                 brackets.saturating_add(1)
@@ -620,26 +635,7 @@ impl<'o> PropertyList<'o> {
         self.is_ill_formed(unread_from, piece.saturating_add(u64::from(waits)));
     }
 
-    fn reference_alone(&mut self) -> Result<Token, InputError> {
-        if let Some(referred) = self.character_referred_to()? {
-            let mut value = ShortName::EMPTY;
-            value.push(referred);
-            let starts_at = self.characters.at();
-            let goes_on = self
-                .characters
-                .peeked()?
-                .is_some_and(|next| next.ascii != b'<');
-            if !goes_on {
-                return Ok(Token::Text { value });
-            }
-            if let Token::Text { value: rest } = self.text(starts_at)? {
-                for byte in rest.bytes.iter().take(rest.length) {
-                    value.push(*byte);
-                }
-                value.length = value.length.max(rest.length.saturating_add(1));
-            }
-            return Ok(Token::Text { value });
-        }
+    fn reference_to_an_entity(&mut self) -> Result<Token, InputError> {
         self.characters.next()?;
         self.name()?;
         self.next_is(b';')?;
@@ -650,7 +646,7 @@ impl<'o> PropertyList<'o> {
         let starts_at = self.characters.at();
         let mut ahead = self.characters.clone();
         ahead.next()?;
-        let mut name = ShortName::EMPTY;
+        let mut name = ReferredTo::EMPTY;
         let ended = loop {
             match ahead.next()? {
                 Some(next) if next.ascii == b';' => break true,
@@ -660,13 +656,13 @@ impl<'o> PropertyList<'o> {
                 None | Some(_) => break false,
             }
         };
-        let referred = if ended { referred_to(&name) } else { None };
+        let referred = if ended { name.character() } else { None };
         if ended && let Some(referred) = referred {
             let end = ahead.at();
             while self.characters.at() < end && self.characters.next()?.is_some() {}
             return Ok(Some(referred));
         }
-        let is_a_name = ended && name.length > 0 && name.bytes.first() != Some(&b'#');
+        let is_a_name = ended && name.is_a_name();
         if !(is_a_name && self.entities_may_be_declared) && self.ill_formed.is_none() {
             let shown_in_piece = self
                 .where_a_semicolon_follows()?
@@ -786,11 +782,38 @@ pub fn piece_showing_the_next_node(mut following: ListCharacters<'_>) -> Result<
     )
 }
 
-fn referred_to(name: &ShortName) -> Option<u8> {
-    character_named(name.bytes.get(..name.length)?)
+#[derive(Debug, Clone, Copy)]
+pub struct ReferredTo {
+    name: ShortName,
+    starts_with_zeros: bool,
 }
 
-pub fn character_named(name: &[u8]) -> Option<u8> {
+impl ReferredTo {
+    pub const EMPTY: Self = Self {
+        name: ShortName::EMPTY,
+        starts_with_zeros: false,
+    };
+
+    pub fn push(&mut self, byte: u8) {
+        if byte == b'0' && (self.name.is(b"#") || self.name.is(b"#x")) {
+            self.starts_with_zeros = true;
+        } else if byte == b'x' && self.starts_with_zeros {
+            self.name.length = LONGEST_NAME_KEPT.saturating_add(1);
+        } else {
+            self.name.push(byte);
+        }
+    }
+
+    fn is_a_name(&self) -> bool {
+        self.name.length > 0 && !self.name.starts_with(b"#")
+    }
+
+    pub fn character(&self) -> Option<u8> {
+        character_named(self.name.bytes.get(..self.name.length)?)
+    }
+}
+
+fn character_named(name: &[u8]) -> Option<u8> {
     match name {
         b"amp" => Some(b'&'),
         b"lt" => Some(b'<'),
@@ -814,6 +837,11 @@ fn character_numbered(digits: &[u8], radix: u32) -> Option<u8> {
     is_allowed.then(|| u8::try_from(number).unwrap_or(NOT_ASCII).min(NOT_ASCII))
 }
 
+const fn is_plain_in_text(byte: u8) -> bool {
+    matches!(byte, b' '..=b'~' | b'\t' | b'\n' | b'\r')
+        && !matches!(byte, b'<' | b'&' | b']' | b'>')
+}
+
 pub const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
@@ -822,7 +850,7 @@ const fn starts_a_name(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || matches!(byte, b'_' | b':' | NOT_ASCII)
 }
 
-const fn goes_on_a_name(byte: u8) -> bool {
+pub const fn goes_on_a_name(byte: u8) -> bool {
     starts_a_name(byte) || byte.is_ascii_digit() || matches!(byte, b'-' | b'.')
 }
 
