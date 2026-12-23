@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::szdd_file::{
@@ -18,7 +19,10 @@ use acceptance::{
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-const FILE_TYPES: &str = "0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD\n";
+const FILE_TYPES: &str = "\
+0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
 Test.Spaces:0:0:20202020204d454d424552424f4459
@@ -97,6 +101,28 @@ fn text_holding(body: &[u8], repeated: usize) -> Vec<u8> {
     text
 }
 
+fn far_copies(length: usize) -> Vec<u8> {
+    let mut state = 1u32;
+    let mut contents: Vec<u8> = Vec::new();
+    while contents.len() < length {
+        if contents.len() >= 4_000 && contents.len() % 100 < 90 {
+            contents.push(contents[contents.len() - 4_000]);
+        } else {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            contents.push(state.to_le_bytes()[2]);
+        }
+    }
+    contents
+}
+
+fn gzip_named(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::GzBuilder::new()
+        .filename(name)
+        .write(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn sha256(bytes: &[u8]) -> String {
     lowercase_hex(&Sha256::digest(bytes))
 }
@@ -138,6 +164,15 @@ fn an_szdd_file_that_keeps_no_letter_of_its_name_has_its_content_scanned_as_one_
     let zeros_first = [b"\0\0\0\0\0".as_slice(), &member].concat();
     let long = text_holding(b"MEMBERBODY", 300);
     let packed = data_of(&tokens_with_copies(&long));
+    let longer_than_the_decoder_keeps = far_copies(60_000);
+    let one_from_before = data_of(
+        &[
+            literals(b"abc"),
+            vec![Token::Copy { back: 4, length: 3 }],
+            literals(&member),
+        ]
+        .concat(),
+    );
     let cut_in_a_copy = [data_of(&literals(&member)), vec![0]].concat();
     for (case, file, content) in [
         (
@@ -148,6 +183,16 @@ fn an_szdd_file_that_keeps_no_letter_of_its_name_has_its_content_scanned_as_one_
                 &after_five_bytes_from_before_the_start(&member),
             ),
             zeros_first.as_slice(),
+        ),
+        (
+            "a copy from one byte before the start",
+            szdd_file(NO_LETTER, 16, &one_from_before),
+            b"abc\0abMEMBERBODY".as_slice(),
+        ),
+        (
+            "copies as far back as they reach, over many pieces",
+            compressed(NO_LETTER, &longer_than_the_decoder_keeps),
+            &longer_than_the_decoder_keeps,
         ),
         (
             "declared one byte into the second step",
@@ -198,6 +243,11 @@ fn an_szdd_file_is_unpacked_in_native_mode_as_its_format_defines() {
     );
     let zeros_first = [b"\0\0\0\0\0".as_slice(), &member].concat();
     let spaces_first = [b"     ".as_slice(), &member].concat();
+    let one_from_before = szdd_file(
+        NO_LETTER,
+        6,
+        &data_of(&[literals(b"abc"), vec![Token::Copy { back: 4, length: 3 }]].concat()),
+    );
     let declared_shorter = szdd_file(NO_LETTER, 100, &data_of(&tokens_with_copies(&contents)));
 
     for (case, file, proved, every) in [
@@ -224,6 +274,12 @@ fn an_szdd_file_is_unpacked_in_native_mode_as_its_format_defines() {
             &from_before,
             vec![sha256(&zeros_first)],
             vec![sha256(&zeros_first), sha256(&spaces_first)],
+        ),
+        (
+            "a copy from one byte before the start",
+            &one_from_before,
+            vec![sha256(b"abc\0ab")],
+            vec![sha256(b"abc\0ab"), sha256(b"abc ab")],
         ),
         (
             "declared shorter than it is",
@@ -253,6 +309,7 @@ fn an_szdd_file_is_unpacked_in_native_mode_as_its_format_defines() {
     for (setting, limit) in [
         ("--limits.extra-files=0", "extra-files"),
         ("--limits.extra-size=1KiB", "extra-size"),
+        ("--limits.added-scan-time=0ms", "added-scan-time"),
     ] {
         let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
@@ -283,6 +340,12 @@ fn an_szdd_file_whose_data_does_not_end_with_its_content_is_named_as_damaged() {
                 "filled up with zeros",
                 [whole.as_slice(), &[0; 700]].concat(),
                 vec![],
+            ),
+            ("nothing packed", szdd_file(letter, 0, &[]), vec![]),
+            (
+                "zeros and then other bytes, each a whole piece",
+                [whole.as_slice(), &[0; 4096], &[1; 4096]].concat(),
+                vec!["damaged-structure"],
             ),
             (
                 "header cut short",
@@ -335,6 +398,34 @@ fn an_szdd_file_whose_data_does_not_end_with_its_content_is_named_as_damaged() {
                 "{REQUIREMENT}: {case}, letter {letter}"
             );
         }
+        let named_with_spaces = gzip_named("my      file.txt", &harmless);
+        let spaces_at = 12;
+        let spaces_from_before = data_of(
+            &[
+                literals(&named_with_spaces[..spaces_at]),
+                vec![Token::Copy {
+                    back: 100,
+                    length: 6,
+                }],
+                tokens_with_copies(&named_with_spaces[spaces_at + 6..]),
+            ]
+            .concat(),
+        );
+        let seen = scanned(
+            &directory,
+            &compiled.image,
+            &szdd_file(letter, length_of(&named_with_spaces), &spaces_from_before),
+            &[],
+        );
+        let damaged_in_the_other_reading = if letter == NO_LETTER {
+            vec!["damaged-structure"]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            seen.limits_named, damaged_in_the_other_reading,
+            "{REQUIREMENT}: letter {letter}"
+        );
         let holding = [
             compressed(letter, &text_holding(b"MEMBERBODY", 200)).as_slice(),
             b"followed by something",

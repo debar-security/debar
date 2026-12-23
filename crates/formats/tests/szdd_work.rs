@@ -12,7 +12,7 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, Object, ProducedBytesHeld,
-    Production, Room, SZDD_FILES, StoreError, StoreFault,
+    Production, Room, SZDD_FILES, StoreError, StoreFault, WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -32,6 +32,14 @@ const UNITS_FOR_A_GROUP_AND_ITS_PIECE: u64 = 256;
 struct Counted;
 
 struct Length(u64);
+
+struct BeyondTheReference(WorkMeter);
+
+impl WorkBeyondTheReference for BeyondTheReference {
+    fn meter(&self) -> WorkMeter {
+        self.0.clone()
+    }
+}
 
 impl ByteStore for Counted {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
@@ -81,8 +89,16 @@ impl ObjectBytes for Length {
 }
 
 fn opened(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleError> {
+    opened_with(file, work, None)
+}
+
+fn opened_with(
+    file: Vec<u8>,
+    work: &WorkMeter,
+    beyond: Option<&BeyondTheReference>,
+) -> Result<usize, ModuleError> {
     let held = ProducedBytesHeld::default();
-    let mut context = ModuleContext::new(
+    let context = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
                 scan_time_spent: false,
@@ -113,6 +129,13 @@ fn opened(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleError> {
         &BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&Counted);
+    let mut context = match beyond {
+        Some(beyond) => context
+            .keeping_bytes_beyond_the_reference_in(&Counted)
+            .reading_beyond_the_reference_within(BoundedMemory::default())
+            .metering_work_beyond_the_reference_by(beyond),
+        None => context,
+    };
     let mut readings = SZDD_FILES.open(Object::held(file, work.clone()), &mut context)?;
     let mut handed_on = 0usize;
     while readings.next(&mut context)?.is_some() {
@@ -177,6 +200,16 @@ fn unpacking_an_szdd_file_costs_work_in_step_with_its_length_and_memory_that_doe
                 "{case}"
             );
             let most = u64::try_from(tokens.saturating_mul(MOST_UNITS_FOR_A_TOKEN))?;
+            let fewest_for_a_token = match case {
+                "literals" => 1,
+                "copies" => 4,
+                _ => 0,
+            };
+            assert!(
+                work.spent() >= u64::try_from(tokens.saturating_mul(fewest_for_a_token))?,
+                "{case}: {} units for {tokens} tokens",
+                work.spent()
+            );
             assert!(
                 work.spent() <= most,
                 "{case}: {} units for {tokens} tokens",
@@ -211,5 +244,28 @@ fn unpacking_an_szdd_file_stops_within_one_piece_of_where_its_work_runs_out() {
                 work.spent()
             );
         }
+    }
+}
+
+#[test]
+fn what_only_debar_unpacks_is_paid_for_beyond_the_references_work() {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let packed = data_of(&vec![Token::Literal(b'x'); FEWEST_TOKENS]);
+    let declared = u32::try_from(FEWEST_TOKENS).unwrap_or(u32::MAX);
+    for (letter, paid_beyond) in [(NO_LETTER, false), (b'e', true)] {
+        let work = WorkMeter::unlimited();
+        let beyond = BeyondTheReference(WorkMeter::unlimited());
+        let handed_on = opened_with(szdd_file(letter, declared, &packed), &work, Some(&beyond));
+
+        assert!(matches!(handed_on, Ok(1)), "letter {letter}");
+        let unpacking = u64::try_from(FEWEST_TOKENS).unwrap_or(u64::MAX);
+        assert_eq!(
+            beyond.0.spent() >= unpacking,
+            paid_beyond,
+            "letter {letter}"
+        );
+        assert_eq!(work.spent() >= unpacking, !paid_beyond, "letter {letter}");
     }
 }

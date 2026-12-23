@@ -26,7 +26,8 @@ What a scan finds inside a file packed by COMPRESS.EXE, as setup disks and drive
 
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where the header is cut short, the data ends before the declared length, a copy runs past it, or other bytes follow the data.
 - What was unpacked before the damage is scanned.
-- One byte repeated to the end of the file, such as the zeros that fill a disk's last sector, is not damage.
+- One byte repeated to the end of the file, such as the zeros that fill a disk's last sector, is not damage of the SZDD file itself.
+- The content is scanned as each of the two readings above gives it, and what is damaged in either is named: a gzip file inside, whole as the format defines it, is named `damaged-structure` where the other reading breaks it.
 - A method other than `A` and `B` names `undecoded-compression`.
 - A file that only starts with the letters `SZDD`, without the rest of the mark, names nothing.
 
