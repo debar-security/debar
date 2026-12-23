@@ -10,6 +10,7 @@ use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -74,6 +75,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) naming: Naming,
+    pub(crate) reading_of_other_parts: Option<ReadingId>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -83,6 +85,7 @@ pub(crate) struct PlaceInTheTree {
     pub(crate) parent_depth: u32,
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
+    reading_of_other_parts: Option<ReadingId>,
 }
 
 impl PlaceInTheTree {
@@ -102,6 +105,7 @@ pub(crate) struct FoundChild<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
+    pub(crate) reading_of_other_parts: Option<ReadingId>,
 }
 
 impl<'o> Layer<'o> {
@@ -130,6 +134,7 @@ impl<'o> Layer<'o> {
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
             naming: Naming::NothingYet,
+            reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
@@ -209,6 +214,7 @@ impl<'o> Layers<'o> {
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
+        child.reading_of_other_parts = place.reading_of_other_parts;
         child.place = Some(place);
         self.nested.push(child);
     }
@@ -254,6 +260,7 @@ impl<'o> Layers<'o> {
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
+            reading_of_other_parts: current.reading_of_other_parts,
         }
     }
 

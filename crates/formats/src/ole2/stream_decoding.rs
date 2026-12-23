@@ -384,7 +384,7 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         bytes,
         role: PartRole::Child {
             kind: match role {
-                PartRole::Child { kind, .. } => kind,
+                PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
                 PartRole::View { matched_as } => Some(matched_as),
                 PartRole::NormalisedChild => None,
             },
