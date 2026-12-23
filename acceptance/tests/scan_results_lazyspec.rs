@@ -3161,6 +3161,14 @@ fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
             "xxencoded",
             "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
         ),
+        (
+            "in-base64-with-no-mode",
+            format!("begin words.txt\n{}", "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4)),
+        ),
+        (
+            "as-html-writes-it-with-no-mode",
+            "begin words.txt\n%=V&lt;9&gt;,`\n`\nend\n".to_owned(),
+        ),
     ] {
         only_what_is_named_is_left(
             requirement,

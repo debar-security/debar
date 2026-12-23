@@ -29,6 +29,8 @@ const DATA_IN_BASE64: &[u8] = b"-base64";
 const FULL_LINE: u64 = 45;
 const VALUES_OF_A_CHARACTER: u8 = 64;
 const FEWEST_BASE64_CHARACTERS_OF_A_BYTE: u64 = 2;
+const CHARACTERS_A_DECODER_READS_AS_A_LINE: u64 = 254;
+const CHARACTERS_LEFT_OF_BASE64_A_DECODER_DROPS: u8 = 3;
 const BASE64_CHARACTERS_DECODED_TOGETHER: u64 = 4;
 const CHECKSUM_AND_PADDING_CHARACTERS: u64 = 2;
 
@@ -154,7 +156,6 @@ impl<'o> EncodedDataInAText<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Encoding {
     Uuencoding,
-    UuencodingWithAnEncodedName,
     Base64,
 }
 
@@ -348,7 +349,7 @@ impl Reading<'_, '_> {
             return Ok(false);
         };
         if prefix.starts_the_text {
-            return self.a_decoder_finds_data(encoding);
+            return self.a_decoder_finds_data(encoding, mark_at);
         }
         if !self.names_a_file()? || !self.next_line()? {
             return Ok(false);
@@ -363,9 +364,7 @@ impl Reading<'_, '_> {
         self.at = self.at.saturating_add(prefixed);
         let encoded = match encoding {
             Encoding::Base64 => self.bytes_a_base64_line_holds()?,
-            Encoding::Uuencoding | Encoding::UuencodingWithAnEncodedName => {
-                self.bytes_a_uuencoded_line_holds()?
-            }
+            Encoding::Uuencoding => self.bytes_a_uuencoded_line_holds()?,
         };
         Ok(encoded.is_some_and(|bytes| bytes >= FULL_LINE))
     }
@@ -374,36 +373,43 @@ impl Reading<'_, '_> {
         if !self.takes(UUENCODED_LINE_START)? {
             return Ok(None);
         }
-        let name_is_encoded = self.takes(ENCODED_NAME)?;
+        let name_was_encoded = self.takes(ENCODED_NAME)?;
         let in_base64 = self.takes(DATA_IN_BASE64)?;
-        let name_is_encoded = name_is_encoded || self.takes(ENCODED_NAME)?;
+        if !name_was_encoded {
+            self.takes(ENCODED_NAME)?;
+        }
         if self.peek()? != Some(b' ') {
             return Ok(None);
         }
-        Ok(Some(match (in_base64, name_is_encoded) {
-            (true, _) => Encoding::Base64,
-            (false, true) => Encoding::UuencodingWithAnEncodedName,
-            (false, false) => Encoding::Uuencoding,
+        Ok(Some(if in_base64 {
+            Encoding::Base64
+        } else {
+            Encoding::Uuencoding
         }))
     }
 
-    fn a_decoder_finds_data(&mut self, encoding: Encoding) -> Result<bool, InputError> {
+    fn a_decoder_finds_data(
+        &mut self,
+        encoding: Encoding,
+        mark_at: u64,
+    ) -> Result<bool, InputError> {
         let has_a_mode_and_a_name = self.has_a_mode_and_a_name()?;
         if !self.next_line()? {
             return Ok(false);
         }
-        match encoding {
-            Encoding::Base64 => Ok(has_a_mode_and_a_name && self.a_base64_line_is_decoded()?),
-            Encoding::UuencodingWithAnEncodedName => {
-                Ok(has_a_mode_and_a_name && self.a_line_holds_bytes_by_its_first_character()?)
-            }
-            Encoding::Uuencoding => {
-                if has_a_mode_and_a_name && self.a_line_holds_bytes_by_its_first_character()? {
-                    return Ok(true);
-                }
-                self.decodable_lines_follow()
-            }
+        let lines_at = self.at;
+        let decoded_by_its_header = has_a_mode_and_a_name
+            && match encoding {
+                Encoding::Base64 => self.a_base64_line_is_decoded()?,
+                Encoding::Uuencoding => self.a_line_holds_bytes_by_its_first_character()?,
+            };
+        if decoded_by_its_header {
+            return Ok(true);
         }
+        let read_with_the_mark =
+            CHARACTERS_A_DECODER_READS_AS_A_LINE.saturating_mul(self.characters.bytes_each());
+        self.at = lines_at.min(mark_at.saturating_add(read_with_the_mark));
+        self.decodable_lines_follow()
     }
 
     fn has_a_mode_and_a_name(&mut self) -> Result<bool, InputError> {
@@ -429,6 +435,11 @@ impl Reading<'_, '_> {
         let characters = encoded.saturating_add(
             self.pass_while(|character| is_base64(character) || character == b'=')?,
         );
+        for _ in 0..CHARACTERS_LEFT_OF_BASE64_A_DECODER_DROPS {
+            if !self.line_ends_here()? {
+                self.step();
+            }
+        }
         self.pass_while(is_blank)?;
         Ok(encoded >= FEWEST_BASE64_CHARACTERS_OF_A_BYTE
             && characters >= BASE64_CHARACTERS_DECODED_TOGETHER
@@ -437,23 +448,25 @@ impl Reading<'_, '_> {
 
     fn decodable_lines_follow(&mut self) -> Result<bool, InputError> {
         let mut lines = DecodableLines::default();
-        let mut within_a_line = false;
         while let Some(character) = self.peek()? {
             if ends_a_line(character) {
                 self.next_line()?;
                 self.also_worked_on(CHARACTERS_A_LINE_CHECKED_COSTS)?;
-                within_a_line = false;
                 if lines.are_shown_once_the_line_ends() {
                     return Ok(true);
                 }
             } else {
+                if lines.characters_in_the_line() >= CHARACTERS_A_DECODER_READS_AS_A_LINE
+                    && lines.are_shown_once_the_line_ends()
+                {
+                    return Ok(true);
+                }
                 lines.take(character);
                 self.also_worked_on(CHARACTERS_A_CHARACTER_CHECKED_COSTS)?;
-                within_a_line = true;
                 self.step();
             }
         }
-        Ok(within_a_line && lines.are_shown_once_the_line_ends())
+        Ok(lines.are_shown_once_the_line_ends())
     }
 
     fn names_a_file(&mut self) -> Result<bool, InputError> {
@@ -608,11 +621,12 @@ mod tests {
             b"begin-base64 644 words.txt\nZW5\n",
             b"begin-base64 644 words.txt\n====\n",
             b"begin-base64 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
-            b"begin-encoded words.txt\n%=V]R9',`\n`\nend\n",
+            b"begin-encoded 644 YQ==\n",
             b"begin644 words.txt\n%=V]R9',`\n`\nend\n",
             b"> begin 644 words.txt\n> this is not encoded\n",
             b"begin 644 \nthis is not encoded\n",
             b"begin-base64 644 words.txt\nZW5jb2Rl and words\n",
+            b"begin-base64 644 words.txt\nZW5j:-))\n",
             b"begin-hex 644 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
             b"begin with an easy program.\nyou should be able to write\na program\n",
             b"begin foo!; bar! end\n",
@@ -637,6 +651,7 @@ mod tests {
             (true, format!("begin 644 a\n{line}#\n")),
             (true, format!("begin 644 a\n{line}##\n")),
             (true, format!("begin 0100644 a\n{line}\n")),
+            (true, format!("begin 644 a\r\n{line}\r\n")),
             (true, format!("begin-base64 644 a\n{base64}\n")),
             (true, format!("begin-base64 644 a\n{base64} \t\n")),
             (true, format!("begin-base64 644 a\n{base64}ZQ==\n")),
@@ -657,6 +672,8 @@ mod tests {
         }
     }
 
+    const SHORT_LINE: &str = "%=V]R9',`";
+
     fn starts_uuencoded(text: &[u8]) -> bool {
         let object = Object::held(text.to_vec(), WorkMeter::unlimited());
         EncodedDataInAText::new(object)
@@ -674,6 +691,7 @@ mod tests {
             "begin  644\t a",
             "begin 644a",
             "begin +644 a",
+            "begin -644 a",
             "begin 644 a name with spaces",
             "begin-encoded 644 YQ==",
         ] {
@@ -697,6 +715,7 @@ mod tests {
             "begin-base64 644 a\nZQ==\n",
             "begin-base64 644 a\n\nZW5j\n",
             "begin-base64 644 a\nZW4=ZW4=\n",
+            "begin-base64 644 a\nZW5j:-)\n",
             "begin-base64-encoded 644 YQ==\nZW5jb2Rl \n",
             "begin-encoded-base64 644 YQ==\nZW5jb2Rl\n",
         ] {
@@ -714,6 +733,23 @@ mod tests {
             "%=V]R9',\n`\nend\n".to_owned(),
             "%=V]R9',`x\n`\nend\n".to_owned(),
             "%=V]R9',`tail\n`\nend\n".to_owned(),
+            "%=V&lt;9',`\n`\nend\n".to_owned(),
+            "%&AMP;V]R9&gt;,`\n`\nend\n".to_owned(),
+            format!("%=V]R9',`{}\n`\nend\n", "t".repeat(52)),
+            "%=V]R9',\x7f\nend\n".to_owned(),
+            "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4),
+            "Here it is.\nZW5jb2Rl\nZCB3b3Jk\ncywg\nZW5jbw== \n".to_owned(),
+            "A".repeat(763),
+            "ZW4=\nend\n".to_owned(),
+            format!("{xx}+\nend\n"),
+            format!("{}`\nend\n", full.replace('<', "&lt;")),
+            format!("{}`\nend\n", full.replace('<', "&LT;")),
+            format!("{}{}", full.replace('<', "&lt;"), full.repeat(3)),
+            "ZW5jb2Rl\n\n".repeat(4),
+            "ZW5jb2Rl\n\nZQ==\nend\n".to_owned(),
+            "%=V]R9'\n`\nend\n".to_owned(),
+            "\"=V\n \nend\n".to_owned(),
+            format!("{}\nend\n", "]".repeat(82)),
             "%=V]R9',`\0 and a tail of any length\n`\nend\n".to_owned(),
             "$=V]R9'\n`\nend\n".to_owned(),
             "~=V]R9\nend\n%=V]R9',`\nend\n".to_owned(),
@@ -727,7 +763,14 @@ mod tests {
             format!("{}x\n`\nend\n", full.trim_end()),
             format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}\nno line\n`\nend\n"),
         ] {
-            for header in ["begin a.exe", "begin 644", "begin rw- a.exe", "begin 999 a"] {
+            for header in [
+                "begin a.exe",
+                "begin 644",
+                "begin rw- a.exe",
+                "begin 999 a",
+                "begin-base64 a.exe",
+                "begin-encoded a.exe",
+            ] {
                 let text = format!("{header}\n{lines}");
                 assert!(starts_uuencoded(text.as_bytes()), "{text:?}");
             }
@@ -741,14 +784,32 @@ mod tests {
             format!("%=V]R9',`{}\n`\nend\n", "t".repeat(53)),
             format!("{}x\n`\nend\n", full.trim_end().repeat(2)),
             format!("h{}\n`\nend\n", "A".repeat(20)),
+            "ZW5jb2Rl\n".repeat(3),
+            "ZW5jb2Rl\nnot base64\n".repeat(4),
+            "ZW5=b2Rl\n".repeat(4),
+            "ZW5j===\n".repeat(4),
+            "A".repeat(762),
+            "`\n".repeat(4),
+            full.replace('<', "&quot;").repeat(4),
             "#=V\n`\nend\n".to_owned(),
-            "%=V]R9'\n`\nend\n".to_owned(),
+            "%=V]R9\n`\nend\n".to_owned(),
+            format!("{}\nend\n", "]".repeat(81)),
+            "ZW5jb2Rl\nend\n".to_owned(),
+            "ZQ==\n\nnot base64\nend\n".to_owned(),
             "%=V]R9',`\nnot a line\n`\nend\n".to_owned(),
             format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}not a line\nend\n"),
             format!("{}not a line\n`\nend\n", full.repeat(3)),
         ] {
             let text = format!("begin work\n{lines}");
             assert!(!starts_uuencoded(text.as_bytes()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_header_goes_on_as_a_line_where_uudeview_starts_another() {
+        for (name, shown) in [(245, false), (246, true), (247, false)] {
+            let text = format!("begin 9 {}{SHORT_LINE}\n`\nend\n", "n".repeat(name));
+            assert_eq!(starts_uuencoded(text.as_bytes()), shown, "{name}");
         }
     }
 
@@ -879,7 +940,7 @@ mod tests {
             (uuencoded, "A text.\n", "begin 644 a", "\n"),
             (uuencoded, "A text.\n", ">", "begin 644 a\n>"),
             (uuencoded, "A text.\n", "begin 644 a\n", ""),
-            (uuencoded, "begin work\n", "word\n", ""),
+            (uuencoded, "begin work\n", "some words\n", ""),
         ] {
             let of = |times: usize| {
                 let text = format!("{first}{}{last}", repeated.repeat(times));

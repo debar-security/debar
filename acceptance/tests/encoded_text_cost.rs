@@ -83,8 +83,17 @@ fn reading_what_follows_a_mark_of_encoded_data_is_charged_what_it_costs() {
         ("brackets after a notice", filled_with(NOTICE, "(")),
         ("scripts of no length", filled_with("", "#@~^AAAAAA= ")),
         ("a file of words", filled_with("begin a\n", "some words\n")),
-        ("a file of one line", filled_with("begin a\n", "A")),
-        ("a file of short lines", filled_with("begin a\n", "M\n")),
+        ("a file of one line", filled_with("begin a\n", "!")),
+        ("a file of short lines", filled_with("begin a\n", "?\n")),
+        (
+            "a file of lines cut in base64",
+            filled_with("begin a\n", "A\nA\nA\n?\n"),
+        ),
+        (
+            "a file of lines in base64",
+            filled_with("begin a\n", &format!("{}?", "A".repeat(253))),
+        ),
+        ("a file of references", filled_with("begin a\n", "&lt;")),
         ("a file of blank lines", filled_with("begin a\n", "\n")),
     ] {
         for (characters, contents) in [("bytes", text.clone().into()), ("UTF-16", in_utf_16(&text))]
