@@ -5,6 +5,8 @@ use regex_automata::util::syntax;
 use regex_automata::{MatchKind, hybrid, meta};
 use regex_syntax::hir::{Hir, HirKind, Repetition};
 
+use crate::expression_text::expression_text;
+
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
 const LARGEST_COMPILED_EXPRESSION: usize = 16 * 1024 * 1024;
@@ -78,7 +80,7 @@ pub fn build(hir: &Hir) -> Result<BuiltExpression, ExpressionNotCompiled> {
         _ => CompiledExpression::FromText,
     };
     Ok(BuiltExpression {
-        text: hir.to_string(),
+        text: expression_text(hir),
         compiled,
     })
 }
@@ -137,7 +139,7 @@ pub struct BuiltSearch {
 pub fn build_search(hir: &Hir) -> Result<BuiltSearch, ExpressionNotCompiled> {
     let nfa = nfa_of(hir, false)?;
     Ok(BuiltSearch {
-        text: hir.to_string(),
+        text: expression_text(hir),
         automaton: dense_automaton(&nfa, false),
     })
 }
@@ -164,7 +166,7 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
         ),
     };
     Ok(BuiltNameSearch {
-        text: hir.to_string(),
+        text: expression_text(hir),
         states: nfa.states().len(),
         automaton,
     })
