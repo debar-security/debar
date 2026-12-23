@@ -15,6 +15,7 @@ const NAME_LENGTH_AT: usize = 19;
 const ENTRY_AT: usize = 20;
 const WRITER_USE_LENGTH_AT: usize = 36;
 const ALIGNED_TO: usize = 4;
+const DIRECTORY: u8 = 2;
 const DELETED: u8 = 4;
 const PARENT: u8 = 8;
 const UNITS_FOR_AN_IDENTIFIER: u64 = 16;
@@ -32,6 +33,7 @@ pub struct FileIdentifier {
     pub entry: AllocationDescriptor,
     pub was_deleted: bool,
     pub is_the_parent: bool,
+    pub is_a_directory: bool,
 }
 
 impl DirectoryListing {
@@ -152,5 +154,6 @@ fn identifier_in(whole: &[u8]) -> FileIdentifier {
         entry: AllocationDescriptor::long_at(whole, ENTRY_AT),
         was_deleted: characteristics & DELETED != 0,
         is_the_parent: characteristics & PARENT != 0,
+        is_a_directory: characteristics & DIRECTORY != 0,
     }
 }

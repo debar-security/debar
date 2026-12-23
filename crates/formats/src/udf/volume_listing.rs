@@ -12,14 +12,16 @@ use crate::object::Object;
 use crate::udf::descriptor_tags::{
     FILE_SET, INDIRECT_ENTRY, Standing, Tag, is_unrecorded, units_to_check,
 };
-use crate::udf::directory_listing::DirectoryListing;
+use crate::udf::directory_listing::{DirectoryListing, FileIdentifier};
 use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
 use crate::udf::extents::{Extents, ReadHere, RunsOfExtents};
 use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Place};
 use crate::udf::partition_maps::{MapsRead, TableWanted, VolumeDigest};
 use crate::udf::partitions::Partitions;
+use crate::udf::readings::{NthReading, Reading};
 use crate::udf::volume_descriptors::{
-    AnchorStanding, Sequence, SequenceStanding, SequencesFound, StoredSequence, VolumeDescribed,
+    AnchorStanding, Sequence, SequenceStanding, SequencesFound, StatedByASequence, StoredSequence,
+    VolumeDescribed,
 };
 
 const ROOT_AT: usize = 400;
@@ -33,6 +35,7 @@ pub struct UdfListing {
     volume: Volume,
     sequences_left: ChargedList<StoredSequence>,
     sequence: Option<Sequence>,
+    stated_first: Option<StatedByASequence>,
     volumes_left: ChargedList<VolumeToRead>,
     volumes_read: BTreeSet<VolumeDigest>,
     room_for_volumes_read: GrowingRoom,
@@ -47,7 +50,7 @@ pub struct UdfListing {
 #[derive(Clone, Copy)]
 struct VolumeToRead {
     described: VolumeDescribed,
-    partition_taken: usize,
+    reading: NthReading,
     table: TableWanted,
 }
 
@@ -55,6 +58,7 @@ struct VolumeBeingRead {
     partitions: Partitions,
     file_sets_read: StretchesRead,
     entries_read: StretchesRead,
+    directories_among_them: StretchesRead,
     file_sets: ChargedList<EntryToRead>,
     entries: ChargedList<EntryToRead>,
     directory: Option<DirectoryListing>,
@@ -66,6 +70,14 @@ struct VolumeBeingRead {
 struct EntryToRead {
     at: AllocationDescriptor,
     missing: Missing,
+    said_to_be: SaidToBe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaidToBe {
+    ADirectory,
+    NoDirectory,
+    Anything,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +101,7 @@ impl UdfListing {
             volume,
             sequences_left: found.sequences,
             sequence: None,
+            stated_first: None,
             volumes_left: ChargedList::within(memory),
             volumes_read: BTreeSet::new(),
             room_for_volumes_read: memory.growing_room(),
@@ -97,7 +110,9 @@ impl UdfListing {
             found: VecDeque::new(),
             memory: memory.clone(),
             left: LeftUnread {
-                something_was_damaged: found.standing != AnchorStanding::Sound || names_no_sequence,
+                something_was_damaged: found.standing != AnchorStanding::Sound
+                    || found.one_belongs_elsewhere
+                    || names_no_sequence,
                 something_is_not_built: false,
                 for_want_of_room: !found.had_room,
             },
@@ -150,10 +165,13 @@ impl UdfListing {
             SequenceStanding::NoRoom => self.left.for_want_of_room = true,
         }
         self.left.something_was_damaged |= sequence.volumes.as_slice().is_empty();
+        let stated = sequence.stated(object)?;
+        let first = *self.stated_first.get_or_insert(stated);
+        self.left.something_was_damaged |= stated.states_two_things_otherwise_than(&first);
         for described in sequence.volumes.as_slice() {
             self.left.for_want_of_room |= !self.volumes_left.pushed(VolumeToRead {
                 described: *described,
-                partition_taken: 0,
+                reading: NthReading::default(),
                 table: TableWanted::TheLastOne,
             });
         }
@@ -172,7 +190,7 @@ impl UdfListing {
         let mapped = MapsRead {
             sequence,
             described: &next.described,
-            partition_taken: next.partition_taken,
+            reading: Reading::of(next.reading),
             volume: &self.volume,
             object,
             memory: &self.memory,
@@ -182,11 +200,11 @@ impl UdfListing {
         let Some(mapped) = mapped else {
             return Ok(None);
         };
-        if mapped.another_partition_may_be_meant && next.table == TableWanted::TheLastOne {
-            self.left.for_want_of_room |= !self.volumes_left.pushed(VolumeToRead {
-                partition_taken: next.partition_taken.saturating_add(1),
-                ..next
-            });
+        if let Some(reading) = mapped.left_to_another_reading
+            && next.table == TableWanted::TheLastOne
+        {
+            self.left.for_want_of_room |=
+                !self.volumes_left.pushed(VolumeToRead { reading, ..next });
         }
         if self.volumes_read.contains(&mapped.told_apart) {
             return Ok(None);
@@ -200,6 +218,7 @@ impl UdfListing {
             partitions: mapped.partitions,
             file_sets_read: StretchesRead::within(&self.memory),
             entries_read: StretchesRead::within(&self.memory),
+            directories_among_them: StretchesRead::within(&self.memory),
             file_sets: ChargedList::within(&self.memory),
             entries: ChargedList::within(&self.memory),
             directory: None,
@@ -212,6 +231,7 @@ impl UdfListing {
         self.left.for_want_of_room |= !read.file_sets.pushed(EntryToRead {
             at: next.described.file_sets,
             missing: Missing::Damage,
+            said_to_be: SaidToBe::Anything,
         });
         Ok(Some(read))
     }
@@ -223,16 +243,10 @@ impl UdfListing {
     ) -> Result<bool, InputError> {
         if let Some(mut directory) = read.directory.take() {
             if let Some(identifier) = directory.next(&self.volume, object, &mut self.left)? {
-                if !identifier.is_the_parent {
-                    self.add(
-                        read,
-                        identifier.entry,
-                        if identifier.was_deleted {
-                            Missing::Expected
-                        } else {
-                            Missing::Damage
-                        },
-                    );
+                if identifier.is_the_parent {
+                    self.add_if_named(read, Some(identifier.entry), SaidToBe::Anything);
+                } else {
+                    self.add(read, EntryToRead::named_by(&identifier));
                 }
                 read.directory = Some(directory);
             }
@@ -249,17 +263,29 @@ impl UdfListing {
         Ok(false)
     }
 
-    fn add(&mut self, read: &mut VolumeBeingRead, at: AllocationDescriptor, missing: Missing) {
-        if at.length > 0 {
-            self.left.for_want_of_room |= !read.entries.pushed(EntryToRead { at, missing });
-        } else if missing == Missing::Damage {
+    fn add(&mut self, read: &mut VolumeBeingRead, entry: EntryToRead) {
+        if entry.at.length > 0 {
+            self.left.for_want_of_room |= !read.entries.pushed(entry);
+        } else if entry.missing == Missing::Damage {
             self.left.something_was_damaged = true;
         }
     }
 
-    fn add_if_named(&mut self, read: &mut VolumeBeingRead, at: Option<AllocationDescriptor>) {
+    fn add_if_named(
+        &mut self,
+        read: &mut VolumeBeingRead,
+        at: Option<AllocationDescriptor>,
+        said_to_be: SaidToBe,
+    ) {
         if let Some(at) = at.filter(|at| at.length > 0) {
-            self.add(read, at, Missing::Damage);
+            self.add(
+                read,
+                EntryToRead {
+                    at,
+                    missing: Missing::Damage,
+                    said_to_be,
+                },
+            );
         }
     }
 
@@ -347,18 +373,23 @@ impl UdfListing {
         self.note_the_one_that_stands_there(wanted, tag, &mut read.file_sets_read);
         self.add(
             read,
-            AllocationDescriptor::long_at(&stored, ROOT_AT),
-            Missing::Damage,
+            EntryToRead {
+                at: AllocationDescriptor::long_at(&stored, ROOT_AT),
+                missing: Missing::Damage,
+                said_to_be: SaidToBe::ADirectory,
+            },
         );
         self.add_if_named(
             read,
             Some(AllocationDescriptor::long_at(&stored, SYSTEM_STREAMS_AT)),
+            SaidToBe::ADirectory,
         );
         let more = AllocationDescriptor::long_at(&stored, NEXT_FILE_SETS_AT);
         for next in [
             (more.length > 0).then_some(EntryToRead {
                 at: more,
                 missing: Missing::Damage,
+                said_to_be: SaidToBe::Anything,
             }),
             wanted.after_blocks(1, block_bytes),
         ]
@@ -377,6 +408,14 @@ impl UdfListing {
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let block_bytes = read.partitions.block_bytes();
+        let key = wanted.at.place.key();
+        if read.entries_read.end_of_the_one_holding(key).is_some() {
+            let is_a_directory = read
+                .directories_among_them
+                .end_of_the_one_holding(key)
+                .is_some();
+            self.left.something_was_damaged |= wanted.said_to_be.contradicts(is_a_directory);
+        }
         let Some(wanted) = wanted.past_those_read(&read.entries_read, block_bytes) else {
             return Ok(());
         };
@@ -387,6 +426,15 @@ impl UdfListing {
         let mut wanted = wanted;
         if let Some(entry) = FileEntry::of(tag.identifier, &stored) {
             self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
+            self.left.something_was_damaged |=
+                wanted.said_to_be.contradicts(entry.is_a_directory());
+            if entry.is_a_directory() {
+                let key = wanted.at.place.key();
+                self.left.for_want_of_room |= read
+                    .directories_among_them
+                    .next_in(key, key.saturating_add(1))
+                    == NextToRead::NoRoomToNoteIt;
+            }
             self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
             if entry.is_followed_by_a_later_one {
                 wanted = wanted.with_the_block_after_it(block_bytes);
@@ -395,8 +443,11 @@ impl UdfListing {
             self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.add(
                 read,
-                AllocationDescriptor::long_at(&stored, NEXT_ENTRY_AT),
-                Missing::Damage,
+                EntryToRead {
+                    at: AllocationDescriptor::long_at(&stored, NEXT_ENTRY_AT),
+                    missing: Missing::Damage,
+                    said_to_be: SaidToBe::Anything,
+                },
             );
         } else {
             return self.note_what_stands_instead(wanted, &stored, read, object);
@@ -415,8 +466,8 @@ impl UdfListing {
         read: &mut VolumeBeingRead,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        self.add_if_named(read, Some(entry.attributes));
-        self.add_if_named(read, entry.streams);
+        self.add_if_named(read, Some(entry.attributes), SaidToBe::Anything);
+        self.add_if_named(read, entry.streams, SaidToBe::ADirectory);
         let contents = contents_of_an_entry(
             &ContentOf {
                 entry,
@@ -466,7 +517,36 @@ impl UdfListing {
     }
 }
 
+impl SaidToBe {
+    const fn contradicts(self, is_a_directory: bool) -> bool {
+        match self {
+            Self::ADirectory => !is_a_directory,
+            Self::NoDirectory => is_a_directory,
+            Self::Anything => false,
+        }
+    }
+}
+
 impl EntryToRead {
+    const fn named_by(identifier: &FileIdentifier) -> Self {
+        if identifier.was_deleted {
+            return Self {
+                at: identifier.entry,
+                missing: Missing::Expected,
+                said_to_be: SaidToBe::Anything,
+            };
+        }
+        Self {
+            at: identifier.entry,
+            missing: Missing::Damage,
+            said_to_be: if identifier.is_a_directory {
+                SaidToBe::ADirectory
+            } else {
+                SaidToBe::NoDirectory
+            },
+        }
+    }
+
     fn with_the_block_after_it(self, block_bytes: u64) -> Self {
         let two_blocks = u32::try_from(block_bytes.saturating_mul(2)).unwrap_or(u32::MAX);
         Self {
@@ -503,6 +583,7 @@ impl EntryToRead {
                 ..self.at
             },
             missing: Missing::TheEnd,
+            said_to_be: SaidToBe::Anything,
         })
     }
 }

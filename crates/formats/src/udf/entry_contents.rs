@@ -95,6 +95,8 @@ impl Gathered<'_, '_> {
 
     fn add_what_the_entry_holds(&mut self, memory: &BoundedMemory) -> Result<(), InputError> {
         let entry = self.of.entry;
+        self.left.something_was_damaged |=
+            entry.content_length < u64::try_from(entry.descriptors_length).unwrap_or(u64::MAX);
         let mut entry_itself = Extents::within(memory);
         let end = entry
             .descriptors_at
@@ -171,17 +173,30 @@ impl Gathered<'_, '_> {
         }
     }
 
+    fn name_what_follows_the_last(&mut self, rest: Option<&[u8]>) -> Result<(), InputError> {
+        let rest = rest.unwrap_or_default();
+        self.object
+            .work()
+            .charge_within_the_budget(units_to_check(rest.len()))?;
+        self.left.something_was_damaged |= rest.iter().any(|byte| *byte != 0);
+        Ok(())
+    }
+
     fn add_a_list(&mut self, descriptors: &[u8]) -> Result<AfterAList, InputError> {
         let form = self.of.entry.form;
         let Some(bytes) = form.descriptor_bytes() else {
             return Ok(AfterAList::Ended);
         };
-        for stored in descriptors.chunks_exact(bytes) {
+        for (stored, end) in descriptors
+            .chunks_exact(bytes)
+            .zip((bytes..).step_by(bytes))
+        {
             self.object
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_DESCRIPTOR)?;
             let descriptor = form.descriptor_of(stored, self.of.lies_in.partition);
             if descriptor.length == 0 {
+                self.name_what_follows_the_last(descriptors.get(end..))?;
                 return Ok(AfterAList::Ended);
             }
             let wanted = self
@@ -189,15 +204,19 @@ impl Gathered<'_, '_> {
                 .entry
                 .content_length
                 .saturating_sub(self.contents.length());
+            let block_bytes = self.partitions.block_bytes();
+            let stated = u64::from(descriptor.length);
+            self.left.something_was_damaged |= descriptor.recorded == Recorded::AsStored
+                && stated > wanted
+                && (wanted == 0 || stated != wanted.next_multiple_of(block_bytes));
             self.left.something_was_damaged |= wanted > 0
                 && descriptor.recorded != Recorded::MoreDescriptors
-                && self
-                    .contents
-                    .length()
-                    .checked_rem(self.partitions.block_bytes())
-                    != Some(0);
+                && self.contents.length().checked_rem(block_bytes) != Some(0);
             match descriptor.recorded {
-                Recorded::MoreDescriptors => return Ok(AfterAList::GoesOnAt(descriptor)),
+                Recorded::MoreDescriptors => {
+                    self.name_what_follows_the_last(descriptors.get(end..))?;
+                    return Ok(AfterAList::GoesOnAt(descriptor));
+                }
                 Recorded::AsStored if wanted > 0 => {
                     self.add(descriptor.place, u64::from(descriptor.length).min(wanted))?;
                 }

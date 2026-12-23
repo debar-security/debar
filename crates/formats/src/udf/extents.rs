@@ -1,10 +1,13 @@
 use debar_platform::input::InputError;
+use sha2::{Digest as _, Sha256};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::volume::Volume;
 use crate::object::Object;
 use crate::strided_bytes::{Run, RunsInOrder};
+
+const UNITS_TO_TELL_AN_EXTENT_APART: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -19,7 +22,7 @@ pub struct Extent {
     pub length: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PlacedExtent {
     position: u64,
     extent: Extent,
@@ -81,6 +84,29 @@ impl Extent {
 }
 
 impl Extents {
+    pub fn are_those_of(&self, other: &Self) -> bool {
+        self.in_order.as_slice() == other.in_order.as_slice()
+    }
+
+    pub fn units_to_tell_apart(&self) -> u64 {
+        u64::try_from(self.in_order.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(UNITS_TO_TELL_AN_EXTENT_APART)
+    }
+
+    pub fn tell_apart(&self, told_apart: &mut Sha256) {
+        for placed in self.in_order.as_slice() {
+            let (kind, address) = match placed.extent.content {
+                Content::StoredAt(address) => (0u8, address),
+                Content::Unwritten => (1, 0),
+                Content::Missing => (2, 0),
+            };
+            told_apart.update([kind]);
+            told_apart.update(address.to_le_bytes());
+            told_apart.update(placed.extent.length.to_le_bytes());
+        }
+    }
+
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             in_order: ChargedList::within(memory),

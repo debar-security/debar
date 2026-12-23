@@ -6,6 +6,7 @@ mod file_entries;
 mod files_of_an_image;
 mod partition_maps;
 mod partitions;
+mod readings;
 pub mod recognition;
 mod reference_reading;
 pub mod volume_descriptors;

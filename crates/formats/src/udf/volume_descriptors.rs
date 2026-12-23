@@ -1,4 +1,5 @@
 use debar_platform::input::InputError;
+use sha2::{Digest as _, Sha256};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
@@ -31,6 +32,8 @@ const MAPS_AT: usize = 440;
 const MAPS_FROM_THE_DESCRIPTOR: u64 = 440;
 const UNITS_FOR_A_DESCRIPTOR: u64 = 16;
 const UNITS_FOR_ONE_COMPARED: u64 = 2;
+const UNITS_FOR_ONE_TOLD_APART: u64 = 32;
+const BYTES_TOLD_APART_FOR_A_UNIT: usize = 2;
 
 pub struct Sequence {
     pub sector_bytes: u64,
@@ -58,6 +61,27 @@ pub struct VolumeDescribed {
     pub file_sets: AllocationDescriptor,
     pub descriptor_at: u64,
     pub maps_length: usize,
+    maps: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatedByASequence {
+    pub sector_bytes: u64,
+    pub of_the_partitions: [u8; 32],
+    pub of_the_file_sets: [u8; 32],
+    pub of_the_maps: [u8; 32],
+}
+
+impl StatedByASequence {
+    pub fn states_two_things_otherwise_than(&self, other: &Self) -> bool {
+        let stated_otherwise = [
+            self.of_the_partitions != other.of_the_partitions,
+            self.of_the_file_sets != other.of_the_file_sets,
+            self.of_the_maps != other.of_the_maps,
+        ];
+        self.sector_bytes == other.sector_bytes
+            && stated_otherwise.into_iter().filter(|is| *is).count() > 1
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +94,7 @@ pub struct StoredSequence {
 pub struct SequencesFound {
     pub sequences: ChargedList<StoredSequence>,
     pub standing: AnchorStanding,
+    pub one_belongs_elsewhere: bool,
     pub had_room: bool,
 }
 
@@ -90,6 +115,7 @@ impl SequencesFound {
         let mut found = Self {
             sequences: ChargedList::within(memory),
             standing: AnchorStanding::None,
+            one_belongs_elsewhere: false,
             had_room: true,
         };
         let of_the_session = session_starts_at_sector
@@ -123,6 +149,12 @@ impl SequencesFound {
                 if tag.is(ANCHOR) && tag.belongs_at(sector) {
                     found.standing = AnchorStanding::Sound;
                     found.add_those_of(&anchor, sector_bytes);
+                } else if tag.is(ANCHOR) {
+                    found.one_belongs_elsewhere |= !SECTOR_SIZES.into_iter().any(|size| {
+                        address
+                            .checked_div(size)
+                            .is_some_and(|sector| tag.belongs_at(sector))
+                    });
                 }
             }
         }
@@ -188,6 +220,33 @@ impl Sequence {
         Ok(sequence)
     }
 
+    pub fn stated(&self, object: &Object<'_>) -> Result<StatedByASequence, InputError> {
+        let things = self.partitions.len().saturating_add(self.volumes.len());
+        object.work().charge_within_the_budget(
+            u64::try_from(things)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(UNITS_FOR_ONE_TOLD_APART),
+        )?;
+        let mut of_the_partitions = Sha256::new();
+        for partition in self.partitions.as_slice() {
+            of_the_partitions.update(partition.number.to_le_bytes());
+            of_the_partitions.update(partition.starts_at_sector.to_le_bytes());
+        }
+        let mut of_the_file_sets = Sha256::new();
+        let mut of_the_maps = Sha256::new();
+        for volume in self.volumes.as_slice() {
+            of_the_file_sets.update(volume.file_sets.place.key().to_le_bytes());
+            of_the_maps.update(volume.block_bytes.to_le_bytes());
+            of_the_maps.update(volume.maps);
+        }
+        Ok(StatedByASequence {
+            sector_bytes: self.sector_bytes,
+            of_the_partitions: of_the_partitions.finalize().into(),
+            of_the_file_sets: of_the_file_sets.finalize().into(),
+            of_the_maps: of_the_maps.finalize().into(),
+        })
+    }
+
     pub fn partitions_numbered(&self, number: u16) -> &[PartitionDescribed] {
         let partitions = self.partitions.as_slice();
         let from = partitions.partition_point(|partition| partition.number < number);
@@ -241,7 +300,7 @@ impl Sequence {
                     number: fields.u16_at(PARTITION_NUMBER_AT),
                     starts_at_sector: fields.u32_at(PARTITION_START_AT),
                 }),
-                LOGICAL_VOLUME => self.add_a_volume(sector, at),
+                LOGICAL_VOLUME => self.add_a_volume(sector, at, object)?,
                 _ => {}
             }
             at = at.saturating_add(self.sector_bytes);
@@ -268,7 +327,12 @@ impl Sequence {
         }
     }
 
-    fn add_a_volume(&mut self, stored: &[u8], descriptor_at: u64) {
+    fn add_a_volume(
+        &mut self,
+        stored: &[u8],
+        descriptor_at: u64,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
         let fields = Fields::of(stored);
         let maps_length = usize::try_from(fields.u32_at(MAPS_LENGTH_AT)).unwrap_or(usize::MAX);
         let block_bytes = u64::from(fields.u32_at(BLOCK_BYTES_AT));
@@ -277,15 +341,26 @@ impl Sequence {
             || maps_length > stored.len().saturating_sub(MAPS_AT)
         {
             self.something_was_damaged();
-            return;
+            return Ok(());
         }
+        if block_bytes != self.sector_bytes {
+            self.something_was_damaged();
+        }
+        let maps = stored
+            .get(MAPS_AT..MAPS_AT.saturating_add(maps_length))
+            .unwrap_or_default();
+        object.work().charge_within_the_budget(
+            u64::try_from(maps.len().div_ceil(BYTES_TOLD_APART_FOR_A_UNIT)).unwrap_or(u64::MAX),
+        )?;
         let there_was_room = self.volumes.pushed(VolumeDescribed {
             block_bytes,
             file_sets: AllocationDescriptor::long_at(stored, FILE_SETS_AT),
             descriptor_at,
             maps_length,
+            maps: Sha256::digest(maps).into(),
         });
         self.note_the_room(there_was_room);
+        Ok(())
     }
 }
 

@@ -13,6 +13,7 @@ use crate::udf::file_entries::{FileEntry, Form, Place, VIRTUAL_TABLE};
 use crate::udf::partitions::{
     Mapping, Partition, Partitions, SparedPacket, SparedPackets, VirtualTable,
 };
+use crate::udf::readings::{NthReading, Reading, Thing};
 use crate::udf::volume_descriptors::{Sequence, VolumeDescribed};
 
 const STATED_LENGTH_AT: usize = 1;
@@ -47,6 +48,7 @@ const BEFORE_IN_THE_HEADER: usize = 132;
 const HEADER_BYTES_READ: usize = 136;
 const ENTRY_BYTES: u64 = 4;
 const NO_TABLE_BEFORE: u32 = u32::MAX;
+const NO_MIRROR: u32 = u32::MAX;
 const BLOCKS_FROM_THE_END_A_TABLE_MAY_LIE_AT: [u64; 10] =
     [0, 1, 2, 3, 150, 151, 152, 153, 154, 155];
 const UNITS_FOR_A_SPARED_PACKET: u64 = 8;
@@ -60,7 +62,7 @@ pub struct PartitionsMapped {
     pub partitions: Partitions,
     pub table_before: Option<u32>,
     pub told_apart: VolumeDigest,
-    pub another_partition_may_be_meant: bool,
+    pub left_to_another_reading: Option<NthReading>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +74,7 @@ pub enum TableWanted {
 pub struct MapsRead<'r, 'o> {
     pub sequence: &'r Sequence,
     pub described: &'r VolumeDescribed,
-    pub partition_taken: usize,
+    pub reading: Reading,
     pub volume: &'r Volume,
     pub object: &'r Object<'o>,
     pub memory: &'r BoundedMemory,
@@ -85,10 +87,10 @@ struct FileFound {
     is_read_by_every_system: bool,
 }
 
-struct MapRead {
-    partition: Partition,
-    number_of_several: Option<u16>,
-    another_may_be_meant: bool,
+struct MapStored<'m> {
+    nth: usize,
+    stored: &'m [u8],
+    every_map: &'m [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +105,7 @@ struct TableFound {
     before: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct TablePlace {
     lies_at: u32,
     before: u32,
@@ -129,8 +131,7 @@ impl MapsRead<'_, '_> {
         told_apart.update(self.described.block_bytes.to_le_bytes());
         told_apart.update(self.described.file_sets.place.key().to_le_bytes());
         told_apart.update(&*maps);
-        let mut number_of_several = None;
-        let mut another_partition_may_be_meant = false;
+        let mut nth = 0usize;
         let mut left: &[u8] = maps;
         while !left.is_empty() {
             self.object
@@ -155,39 +156,50 @@ impl MapsRead<'_, '_> {
                     break;
                 }
             };
-            let Some(read) = self.partition_of(map, maps, wanted, &mut table)? else {
+            let map = MapStored {
+                nth,
+                stored: map,
+                every_map: maps,
+            };
+            nth = nth.saturating_add(1);
+            let Some(partition) = self.partition_of(&map, wanted, &mut table)? else {
                 return Ok(None);
             };
-            let partition = read.partition;
-            another_partition_may_be_meant |= read.another_may_be_meant;
-            if let Some(number) = read.number_of_several {
-                self.left.something_was_damaged |=
-                    *number_of_several.get_or_insert(number) != number;
-            }
             told_apart.update(partition.starts_at.to_le_bytes());
+            if let Mapping::InAMetadataFile(metadata) = &partition.mapping {
+                self.object
+                    .work()
+                    .charge_within_the_budget(metadata.units_to_tell_apart())?;
+                metadata.tell_apart(&mut told_apart);
+            }
             if !partitions.pushed(partition) {
                 self.left.for_want_of_room = true;
                 break;
             }
         }
         told_apart.update(table.map_or(0, |table| table.lies_at).to_le_bytes());
+        let left = self.reading.left();
+        self.left.something_was_damaged |= left.some_can_only_be_named;
         Ok(Some(PartitionsMapped {
             partitions,
             table_before: table
                 .map(|table: TablePlace| table.before)
                 .filter(|before| *before != NO_TABLE_BEFORE),
             told_apart: told_apart.finalize().into(),
-            another_partition_may_be_meant,
+            left_to_another_reading: left.to_another_one,
         }))
     }
 
     fn partition_of(
         &mut self,
-        map: &[u8],
-        every_map: &[u8],
+        &MapStored {
+            nth,
+            stored: map,
+            every_map,
+        }: &MapStored<'_>,
         wanted: TableWanted,
         table: &mut Option<TablePlace>,
-    ) -> Result<Option<MapRead>, InputError> {
+    ) -> Result<Option<Partition>, InputError> {
         let fields = Fields::of(map);
         let is_named = map.first() == Some(&BY_NAME);
         let number = fields.u16_at(if is_named {
@@ -196,19 +208,16 @@ impl MapsRead<'_, '_> {
             NUMBER_AT
         });
         let numbered = self.sequence.partitions_numbered(number);
-        let Some(described) = numbered.get(self.partition_taken).or(numbered.last()) else {
+        let taken = self
+            .reading
+            .taken(Thing::Partition { number }, numbered.iter());
+        let Some(described) = taken else {
             self.left.something_was_damaged = true;
-            return Ok(Some(MapRead {
-                partition: Partition {
-                    starts_at: 0,
-                    mapping: Mapping::Unreadable,
-                },
-                number_of_several: None,
-                another_may_be_meant: false,
+            return Ok(Some(Partition {
+                starts_at: 0,
+                mapping: Mapping::Unreadable,
             }));
         };
-        let number_of_several = (numbered.len() > 1).then_some(number);
-        let another_may_be_meant = numbered.len() > self.partition_taken.saturating_add(1);
         let starts_at =
             u64::from(described.starts_at_sector).saturating_mul(self.sequence.sector_bytes);
         let name = map.get(NAME).unwrap_or_default();
@@ -218,12 +227,20 @@ impl MapsRead<'_, '_> {
             Mapping::WithSparedPackets(self.spared_packets(map)?)
         } else if name.starts_with(VIRTUAL) {
             let revision = fields.u16_at(REVISION_AT);
-            match (self.virtual_table(starts_at, revision, wanted)?, wanted) {
+            let tables = self.virtual_tables(starts_at, revision, wanted)?;
+            let taken = self.reading.taken(
+                Thing::VirtualTableIn { partition: number },
+                tables.into_iter(),
+            );
+            match (taken, wanted) {
                 (Some((lies_at, found)), TableWanted::TheLastOne | TableWanted::At(_)) => {
-                    *table = Some(TablePlace {
+                    let place = TablePlace {
                         lies_at,
                         before: found.before,
-                    });
+                    };
+                    let of_another_map = table.replace(place);
+                    self.left.something_was_damaged |=
+                        of_another_map.is_some_and(|other| other != place);
                     Mapping::ByAVirtualTable(found.table)
                 }
                 (None, TableWanted::At(_)) => {
@@ -246,23 +263,21 @@ impl MapsRead<'_, '_> {
                 Some(sparable) => Mapping::WithSparedPackets(self.spared_packets(sparable)?),
                 None => Mapping::InOrder,
             };
-            self.metadata_file(
+            let files = self.metadata_files(
                 map,
                 Partition {
                     starts_at,
                     mapping: beneath,
                 },
-            )?
-            .map_or(Mapping::Unreadable, Mapping::InAMetadataFile)
+            )?;
+            self.reading
+                .taken(Thing::MetadataFileOfAMap { nth }, files.into_iter())
+                .map_or(Mapping::Unreadable, Mapping::InAMetadataFile)
         } else {
             self.left.something_is_not_built = true;
             Mapping::Unreadable
         };
-        Ok(Some(MapRead {
-            partition: Partition { starts_at, mapping },
-            number_of_several,
-            another_may_be_meant,
-        }))
+        Ok(Some(Partition { starts_at, mapping }))
     }
 
     fn spared_packets(&mut self, map: &[u8]) -> Result<SparedPackets, InputError> {
@@ -371,28 +386,43 @@ impl MapsRead<'_, '_> {
         Ok(spared)
     }
 
-    fn metadata_file(
+    fn metadata_files(
         &mut self,
         map: &[u8],
         beneath: Partition,
-    ) -> Result<Option<Extents>, InputError> {
+    ) -> Result<Vec<Extents>, InputError> {
         let mut only = Partitions::within(self.memory, self.described.block_bytes);
         self.left.for_want_of_room |= !only.pushed(beneath);
-        let mut not_read_by_every_system = None;
+        let mut every_system_reads: Vec<Extents> = Vec::new();
+        let mut others: Vec<Extents> = Vec::new();
         for at in METADATA_FILES_AT {
             let block = Fields::of(map).u32_at(at);
-            if let Some(found) = self.file_at(block, &only)? {
-                if found.is_read_by_every_system
-                    && found.entry.form == Form::Short
-                    && !found.entry.is_followed_by_a_later_one
-                {
-                    return Ok(Some(found.contents));
-                }
-                not_read_by_every_system.get_or_insert(found.contents);
+            if block == NO_MIRROR && at != METADATA_FILES_AT[0] {
+                continue;
             }
-            self.left.something_was_damaged = true;
+            let Some(found) = self.file_at(block, &only)? else {
+                self.left.something_was_damaged = true;
+                continue;
+            };
+            let is_as_it_ought_to_be = found.is_read_by_every_system
+                && found.entry.form == Form::Short
+                && !found.entry.is_followed_by_a_later_one;
+            self.left.something_was_damaged |= !is_as_it_ought_to_be;
+            if every_system_reads
+                .iter()
+                .chain(&others)
+                .any(|known| known.are_those_of(&found.contents))
+            {
+                continue;
+            }
+            if is_as_it_ought_to_be {
+                every_system_reads.push(found.contents);
+            } else {
+                others.push(found.contents);
+            }
         }
-        Ok(not_read_by_every_system)
+        every_system_reads.append(&mut others);
+        Ok(every_system_reads)
     }
 
     fn file_at(&mut self, block: u32, only: &Partitions) -> Result<Option<FileFound>, InputError> {
@@ -432,12 +462,12 @@ impl MapsRead<'_, '_> {
         }))
     }
 
-    fn virtual_table(
+    fn virtual_tables(
         &mut self,
         starts_at: u64,
         revision: u16,
         wanted: TableWanted,
-    ) -> Result<Option<(u32, TableFound)>, InputError> {
+    ) -> Result<Vec<(u32, TableFound)>, InputError> {
         let block_bytes = self.described.block_bytes;
         let candidates = match wanted {
             TableWanted::At(block) => std::array::from_fn(|nth| (nth == 0).then_some(block)),
@@ -460,35 +490,47 @@ impl MapsRead<'_, '_> {
             mapping: Mapping::InOrder,
         });
         let has_a_header = revision >= SECOND_REVISION;
-        let mut not_read_by_every_system = None;
+        let mut every_system_reads = Vec::new();
+        let mut others = Vec::new();
         for block in candidates.into_iter().flatten() {
             let Some(found) = self.file_at(block, &only)? else {
                 continue;
             };
-            let is_of_the_kind_stated = (found.entry.kind == VIRTUAL_TABLE) == has_a_header;
-            let is_the_one_meant = found.is_read_by_every_system && is_of_the_kind_stated;
+            let is_stated_to_be_a_table = found.entry.kind == VIRTUAL_TABLE;
             let as_stated = self.shape_of_a_table_in(&found.contents, has_a_header)?;
+            let is_the_one_meant = found.is_read_by_every_system
+                && is_stated_to_be_a_table == has_a_header
+                && as_stated.is_some();
             let shape = match as_stated {
                 Some(shape) => Some(shape),
                 None => self.shape_of_a_table_in(&found.contents, !has_a_header)?,
             };
-            if let Some(shape) = shape {
-                let table = TableFound {
-                    before: shape.before,
-                    table: VirtualTable {
-                        table: found.contents,
-                        first_entry_at: shape.first_entry_at,
-                        entries: shape.entries,
-                    },
-                };
-                if is_the_one_meant && as_stated.is_some() {
-                    return Ok(Some((block, table)));
+            if !is_the_one_meant {
+                let is_a_table = is_stated_to_be_a_table || (!has_a_header && as_stated.is_some());
+                if !is_a_table && !every_system_reads.is_empty() {
+                    continue;
                 }
-                not_read_by_every_system.get_or_insert((block, table));
+                self.left.something_was_damaged = true;
             }
-            self.left.something_was_damaged = true;
+            let Some(shape) = shape else {
+                continue;
+            };
+            let table = TableFound {
+                before: shape.before,
+                table: VirtualTable {
+                    table: found.contents,
+                    first_entry_at: shape.first_entry_at,
+                    entries: shape.entries,
+                },
+            };
+            if is_the_one_meant {
+                every_system_reads.push((block, table));
+            } else {
+                others.push((block, table));
+            }
         }
-        Ok(not_read_by_every_system)
+        every_system_reads.append(&mut others);
+        Ok(every_system_reads)
     }
 
     fn shape_of_a_table_in(

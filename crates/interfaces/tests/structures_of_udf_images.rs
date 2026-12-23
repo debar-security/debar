@@ -79,6 +79,8 @@ impl Disc {
 
     fn with_two_only_in_a_directory_no_name_leads_to() -> Self {
         let mut disc = Self::of(&[file("one"), UdfNode::directory("inner", vec![file("two")])]);
+        let name = disc.name_of(ENTRY_OF_TWO);
+        disc.0[name + 18] = 0;
         disc.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
         disc
     }
