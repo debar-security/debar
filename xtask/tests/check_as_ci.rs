@@ -292,10 +292,18 @@ fn it_passes_when_every_command_passes() {
     )));
     for command in commands_the_script_runs() {
         let arguments = command.split_once(' ').map_or("", |(_, rest)| rest);
+        let token = if ["xtask check", "xtask tests"]
+            .iter()
+            .any(|audited| command.contains(audited))
+        {
+            "a-token"
+        } else {
+            "no token"
+        };
         assert!(
             checkout
                 .commands_run()
-                .contains(&format!("{arguments} [a-token]")),
+                .contains(&format!("{arguments} [{token}]")),
             "{command}"
         );
     }
@@ -479,7 +487,7 @@ fn a_closed_output_leaves_the_next_free_to_start() {
         .status()
         .unwrap();
 
-    assert!(!status.success());
+    assert!(matches!(status.code(), Some(1 | 2 | 130)), "{status:?}");
     assert!(!checkout.lock().exists());
 }
 

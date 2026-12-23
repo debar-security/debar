@@ -59,6 +59,8 @@ if arguments[0] == "api":
             record(["issue", "comment", "5"], body, "comment")
             answer_with({{"id": 77}})
         sys.exit("unexpected " + path)
+    if path == "repos/o/r/issues/6":
+        answer_with({{"state": "closed"}})
     if path == "repos/o/r/issues/5":
         print(scenario["state_after_the_comment"])
         sys.exit("state" in scenario["refused"])
@@ -170,7 +172,7 @@ class NightFuzzingIssues(unittest.TestCase):
             ("a comment on an issue found open", [], [{"user": bot, "body": body}], ["b"]),
             ("a comment on an issue not found open", [], [{"user": bot, "body": body.replace("<!-- night-fuzzing-run: 7 a -->", "")}], ["a", "b"]),
             ("another person's words", [], [{"user": {"login": "somebody"}, "body": body}], ["a", "b"]),
-            ("an entry without words", [{"user": bot, "body": None}], [], ["a", "b"]),
+            ("an entry without words", [{"user": bot, "body": None}, {"user": bot, "body": body}], [{"user": bot, "body": None, "issue_url": "issues/5"}], ["b"]),
             ("another run", [{"user": bot, "body": body.replace("run: 7 a", "run: 77 a")}], [], ["a", "b"]),
             ("nothing", [], [], ["a", "b"]),
         ]:
@@ -179,6 +181,25 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertEqual([call["arguments"][:2] for call in calls], [["issue", "create"]] * len(targets), name)
             for call, target in zip(calls, targets, strict=True):
                 self.assertIn(f"`{target}`", call["body"], name)
+
+    def test_a_comment_the_first_run_could_not_mark_is_marked_and_not_made_again(self):
+        _, first = self.report(["crashes-a"])
+        known = [{"number": 5, "body": first[0]["body"], "labels": LABELLED}]
+        _, unmarked = self.report(["crashes-a"], known, refused=["mark"])
+        bot = {"login": "github-actions[bot]"}
+        comment = {"user": bot, "id": 77, "issue_url": "https://api.github.com/repos/o/r/issues/5", "body": unmarked[0]["body"]}
+        on_a_closed_issue = {**comment, "id": 66, "issue_url": "https://api.github.com/repos/o/r/issues/6"}
+        for name, made_before, state, expected in [
+            ("its issue is open", [comment], "open", ["mark 77"]),
+            ("its issue is closed", [comment], "closed", ["comment 5", "create --repo"]),
+            ("its issue is closed and another is open", [on_a_closed_issue], "open", ["comment 5", "mark 77"]),
+            ("another run's comment", [{**comment, "body": comment["body"].replace(": 7 a", ": 77 a")}], "open", ["comment 5", "mark 77"]),
+            ("another person's comment", [{**comment, "user": {"login": "somebody"}}], "open", ["comment 5", "mark 77"]),
+        ]:
+            done, calls = self.report(["crashes-a"], known, attempt=2, comments=made_before, state_after_the_comment=state)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([" ".join(call["arguments"][1:3]) for call in calls], expected, name)
+            self.assertIn("<!-- night-fuzzing-run: 7 a -->", calls[-1]["body"], name)
 
     def test_a_report_run_again_fails_when_it_cannot_tell_what_was_delivered(self):
         since = "since=2026-12-20T01:23:00Z&per_page=100"
@@ -230,6 +251,9 @@ class NightFuzzingIssues(unittest.TestCase):
             made = [" ".join([call["arguments"][1], "labelled" if "--label" in call["arguments"] else ""]).strip() if call["arguments"][1] == "create" else " ".join(call["arguments"][1:3]) for call in calls]
             self.assertEqual(made, expected, refused)
             self.assertIn("`b`", calls[-1]["body"])
+            for call in calls:
+                if call["arguments"][1] == "create":
+                    self.assertIn("<!-- night-fuzzing-run: 7 ", call["body"])
 
     def test_it_fails_rather_than_guess_when_github_does_not_answer(self):
         for path in ["repos/o/r/actions/runs/7/artifacts?per_page=100", "repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"]:

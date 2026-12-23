@@ -135,10 +135,12 @@ export DEBAR_PINNED_DATABASES="$own/pinned-databases"
 rm -rf "$DEBAR_PINNED_DATABASES".downloading.*
 export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
 left_to_ci="the other architecture, the same image on both, CodeQL"
+token="${GH_TOKEN-}"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
-    unset GH_TOKEN
+    token=
     left_to_ci="$left_to_ci, what the workflow audit asks GitHub (no GH_TOKEN it accepts)"
 fi
+unset GH_TOKEN
 unset NEXTEST_PROFILE
 if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1; then
     export NEXTEST_PROFILE=without-ipv6
@@ -149,9 +151,11 @@ failed=
 step databases crates/clamav-signatures/fetch-pinned-databases || failed="$failed databases"
 [ -z "$failed" ] || rm -rf "$DEBAR_PINNED_DATABASES"
 step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$failed dashboard"
+[ -z "$token" ] || export GH_TOKEN="$token"
 step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"
 step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
 step tests-2 ./in-toolchain cargo xtask tests --shard 2/2 || failed="$failed tests-2"
+unset GH_TOKEN
 
 starting=yes
 beside_others miri ./in-toolchain cargo xtask miri &

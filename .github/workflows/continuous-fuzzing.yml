@@ -81,15 +81,22 @@ jobs:
             reported="$({
               gh api --paginate "repos/$REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&since=$since&per_page=100" \
                 && gh api --paginate "repos/$REPOSITORY/issues/comments?since=$since&per_page=100"
-            } | jq --slurp 'add // [] | map(select(.user.login == "github-actions[bot]") | .body // "")')"
+            } | jq --slurp 'add // [] | map(select(.user.login == "github-actions[bot]") | .body //= "")')"
           fi
           incomplete=0
+          mark_unless_closed() {
+            state="$(gh api "repos/$REPOSITORY/issues/$1" --jq .state)" || { state=unknown; incomplete=1; }
+            if [ "$state" = open ]; then
+              gh api -X PATCH "repos/$REPOSITORY/issues/comments/$2" -F body=@delivered.md --silent || incomplete=1
+            fi
+            [ "$state" != closed ]
+          }
           if [ -z "$found" ] && [ "$BATCH" != success ]; then
             found=no-target
           fi
           for target in $found; do
             this_report="<!-- night-fuzzing-run: $RUN $target -->"
-            if [ "$(jq --arg report "$this_report" 'any(contains($report))' <<< "$reported")" = true ]; then
+            if [ "$(jq --arg report "$this_report" 'any(.body | contains($report))' <<< "$reported")" = true ]; then
               continue
             fi
             if [ "$target" = no-target ]; then
@@ -100,24 +107,25 @@ jobs:
               what="found an input that fails the fuzz target \`$target\`"
             fi
             marker="<!-- night-fuzzing: $target -->"
-            printf '%s\n\n%s\n\n%s\n' \
+            unmarked="<!-- night-fuzzing-comment: $RUN $target -->"
+            printf '%s\n\n%s\n\n%s\n%s\n' \
               "The night's fuzzing of main at $COMMIT $what: $RUN_PAGE" \
               "The run's log and artifacts hold the details. If they show a weakness in Debar, keep how to reproduce it out of this issue and handle it as SECURITY.md says. Close this once main holds the fix; a later find opens a new issue." \
-              "$marker" > report.md
+              "$marker" "$unmarked" > report.md
             { cat report.md; echo "$this_report"; } > delivered.md
+            read -r known comment <<< "$(jq --raw-output --arg unmarked "$unmarked" \
+              'map(select(.issue_url and (.body | contains($unmarked))))[-1] // empty | "\(.issue_url | split("/")[-1]) \(.id)"' <<< "$reported")"
+            if [ -n "$comment" ] && mark_unless_closed "$known" "$comment"; then
+              continue
+            fi
             known="$(jq --raw-output --arg marker "$marker" \
               'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
-            delivered=
             if [ -n "$known" ] \
-              && comment="$(gh api "repos/$REPOSITORY/issues/$known/comments" -F body=@report.md --jq .id)"; then
-              state="$(gh api "repos/$REPOSITORY/issues/$known" --jq .state)" || { state=unknown; incomplete=1; }
-              if [ "$state" = open ]; then
-                gh api -X PATCH "repos/$REPOSITORY/issues/comments/$comment" -F body=@delivered.md --silent || incomplete=1
-              fi
-              [ "$state" = closed ] || delivered=yes
+              && comment="$(gh api "repos/$REPOSITORY/issues/$known/comments" -F body=@report.md --jq .id)" \
+              && mark_unless_closed "$known" "$comment"; then
+              continue
             fi
-            if [ -z "$delivered" ] \
-              && ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file delivered.md --label bug --label "$GOAL_LABEL"; then
+            if ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file delivered.md --label bug --label "$GOAL_LABEL"; then
               incomplete=1
               gh issue create --repo "$REPOSITORY" --title "$title" --body-file delivered.md || true
             fi
