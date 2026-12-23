@@ -2537,9 +2537,133 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
+    a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
+    Ok(())
+}
+
+const DISK_IMAGE_LENGTH: usize = 160 * 512;
+const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
+const SECTOR: usize = 2_048;
+const DMG_TRAILER: usize = 512;
+const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
+
+fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = vec![0u8; DISK_IMAGE_LENGTH];
+    for (at, mark) in marks {
+        for (byte, marked) in image.iter_mut().skip(*at).zip(*mark) {
+            *byte = *marked;
+        }
+    }
+    image
+}
+
+fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
+    let begins = [b"\0BEA01\x01".as_slice(), &[0; 8]].concat();
+    let describes = [b"\0".as_slice(), descriptors, b"\x01"].concat();
+    disk_image(&[
+        (from, &begins),
+        (from.wrapping_add(SECTOR), &describes),
+        (from.wrapping_add(2 * SECTOR), b"\0TEA01\x01"),
+    ])
+}
+
+fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disk-images")?;
+    let iso_9660 = disk_image(&[
+        (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
+        (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
+    ]);
+    let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
+    let hfs_plus = |mark: &[u8]| {
+        disk_image(&[
+            (HFS_PLUS_VOLUME_HEADER, mark),
+            (HFS_PLUS_VOLUME_HEADER + 40, b"\0\0\x10\0"),
+        ])
+    };
+    let boot_sector = |at: usize, mark: &[u8]| {
+        disk_image(&[(0, b"\xeb\x76\x90"), (at, mark), (510, b"\x55\xaa")])
+    };
+    for (name, contents, named) in [
+        (
+            "udf-2",
+            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR),
+            Some("udf-image"),
+        ),
+        (
+            "udf-3",
+            udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
+            Some("udf-image"),
+        ),
+        ("iso-9660", iso_9660, Some("iso-9660-image")),
+        ("dmg", dmg, Some("dmg-image")),
+        (
+            "hfs-plus",
+            hfs_plus(b"H+\0\x04\x80\0"),
+            Some("hfs-plus-partition"),
+        ),
+        (
+            "hfs-plus-case-sensitive",
+            hfs_plus(b"HX\0\x05\x80\0"),
+            Some("hfs-plus-partition"),
+        ),
+        (
+            "apfs",
+            disk_image(&[(32, b"NXSB\0\x10\0\0")]),
+            Some("apfs-volume"),
+        ),
+        ("exfat", boot_sector(3, b"EXFAT   "), Some("exfat-volume")),
+        ("ntfs", boot_sector(3, b"NTFS    "), Some("ntfs-volume")),
+        ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
+        ("fat-16", boot_sector(54, b"FAT16   "), Some("fat-volume")),
+        ("fat-32", boot_sector(82, b"FAT32   "), Some("fat-volume")),
+        ("zeros", disk_image(&[]), None),
+        (
+            "apfs-mark-without-a-block-size",
+            disk_image(&[(32, b"NXSB")]),
+            None,
+        ),
+        (
+            "hfs-plus-mark-without-a-block-size",
+            disk_image(&[(HFS_PLUS_VOLUME_HEADER, b"H+\0\x04")]),
+            None,
+        ),
+        (
+            "exfat-mark-without-a-boot-signature",
+            disk_image(&[(3, b"EXFAT   ")]),
+            None,
+        ),
+        (
+            "udf-mark-past-its-place",
+            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR + SECTOR),
+            None,
+        ),
+    ] {
+        let file = directory.join(name);
+        write_file(&file, &contents)?;
+        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
+        let record = records.first().ok_or("no record")?;
+        let findings: Vec<&str> = record["findings"]
+            .as_array()
+            .ok_or("no findings")?
+            .iter()
+            .filter_map(|finding| finding["what"].as_str())
+            .collect();
+        assert_eq!(
+            findings,
+            named.into_iter().collect::<Vec<_>>(),
+            "{requirement}: {name}: {record}"
+        );
+        let (verdict, code) = match named {
+            Some(_) => ("incomplete", 2),
+            None => ("clean", 0),
+        };
+        assert_eq!(record["verdict"], verdict, "{requirement}: {name}");
+        assert_eq!(exit, Some(code), "{requirement}: {name}");
+    }
     Ok(())
 }
 
@@ -2991,6 +3115,13 @@ fn pdf_naming_its_flate_filter_twice(stream: &[u8]) -> Vec<u8> {
     pdf_with_a_stream(
         "/Filter /FlateDecode /Type /XObject /Filter /FlateDecode",
         stream,
+    )
+}
+
+fn pdf_naming_a_second_filter_key(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream(
+        "/Filter /ASCIIHexDecode /Type /XObject /Filter /FlateDecode",
+        format!("{}>", lowercase_hex(stream)).as_bytes(),
     )
 }
 
@@ -3641,6 +3772,11 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             whole,
         },
         DamagedAndWhole {
+            name: "ole2-compressed-stream-failing-its-check",
+            damaged: ole2_document_holding_compressed(&with_its_last_byte_flipped(zlib.clone()))?,
+            whole: ole2_document_holding_compressed(&cut_short_by(zlib, ZLIB_CHECK_BYTES))?,
+        },
+        DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-records-are-cut-short",
             damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir.clone(), 3))),
             whole: whole_project.clone(),
@@ -3668,6 +3804,24 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let files = scratch_directory("scan-results-encrypted-pdf")?;
+    let path = files.join("encrypted.pdf");
+    let stored_as_encrypted = pdf_with_a_flate_stream(b"what no reader can inflate");
+    let trailer = b"trailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n0\n%%EOF\n";
+    write_file(&path, &[stored_as_encrypted.as_slice(), trailer].concat())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
 fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     Ok(vec![
@@ -3690,6 +3844,11 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             whole: pdf_with_a_flate_stream(b""),
         },
         DamagedAndWhole {
+            name: "pdf-whose-flate-stream-holds-white-space",
+            damaged: pdf_with_a_flate_stream(b"\0 \0x"),
+            whole: pdf_with_a_flate_stream(b"\0 \0"),
+        },
+        DamagedAndWhole {
             name: "pdf-naming-its-flate-filter-twice",
             damaged: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
                 &contents,
@@ -3699,6 +3858,11 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
                 &contents,
                 LAST_EMPTY_BLOCK,
             )?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-second-filter-key-names-another-filter",
+            damaged: pdf_naming_a_second_filter_key(&zlib_refused_at_its_first_block()),
+            whole: pdf_naming_a_second_filter_key(&zlib_stream(&contents)?),
         },
         DamagedAndWhole {
             name: "pdf-whose-flate-stream-ends-before-its-data",
@@ -3861,6 +4025,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
 -> Checked<()> {
     const REQUIREMENT: &str = "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure";
     let official = acceptance::official_image()?;
+    an_encrypted_pdf_names_its_encryption_and_no_damage(REQUIREMENT)?;
     let files = scratch_directory("scan-results-damaged-structure")?;
     let mut damaged = Vec::new();
     let mut whole = Vec::new();

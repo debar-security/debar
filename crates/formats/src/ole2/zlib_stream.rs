@@ -160,7 +160,7 @@ impl<'o> Stream<'o> {
                 Inflated::WorkSpent => return Err(InputError::WorkSpent),
                 Inflated::Corrupt => {
                     self.ended = true;
-                    self.failed = !self.decoder.made_everything_before_failing();
+                    self.failed = true;
                 }
             }
         }
@@ -265,7 +265,7 @@ mod tests {
         *wrong_checksum.last_mut().unwrap() ^= 1;
         for (stream, whole, case) in [
             (&finished[..], true, "finished"),
-            (&wrong_checksum, true, "failing its checksum"),
+            (&wrong_checksum, false, "failing its checksum"),
             (
                 &finished[..finished.len() - CHECKSUM_BYTES],
                 true,
