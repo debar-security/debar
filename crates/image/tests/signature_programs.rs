@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD,
-    MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand, PointerNumbering, PrefixClass,
-    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    Argument, ArgumentRange, Arithmetic, Comparison, DetectsOnlyWith, DivisionOverflow, Fact,
+    FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator,
+    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
+    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -799,6 +801,22 @@ fn image_holding(program: SignatureProgram) -> Vec<u8> {
     builder.set_program_rules(rules());
     builder.add_signature_program(program).unwrap();
     builder.finish().unwrap()
+}
+
+#[test]
+fn only_a_program_from_an_unsigned_file_needs_unsigned_programs_turned_on() {
+    for (from_signed_container, needed) in [
+        (true, BTreeSet::new()),
+        (false, BTreeSet::from([DetectsOnlyWith::UnsignedPrograms])),
+    ] {
+        let image = image_holding(SignatureProgram {
+            from_signed_container,
+            ..returning_operand(Operand::Zero)
+        });
+        let opened = Image::open(&image).unwrap();
+        assert_eq!(opened.holds_a_signature(), Ok(true));
+        assert_eq!(opened.needed_by_every_signature(), Ok(needed));
+    }
 }
 
 #[test]

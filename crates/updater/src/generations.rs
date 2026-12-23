@@ -443,20 +443,6 @@ pub(crate) struct FinishedGeneration {
 }
 
 impl FinishedGeneration {
-    #[cfg(test)]
-    pub(crate) fn leaving_out(signatures_left_out: Vec<SignaturesLeftOut>) -> Self {
-        Self {
-            generation: Generation {
-                folder: PathBuf::new(),
-                name: String::new(),
-            },
-            compiled: Compiled {
-                confinement: CompileConfinement::Confined,
-                signatures_left_out,
-            },
-        }
-    }
-
     pub(crate) fn name(&self) -> &str {
         &self.generation.name
     }

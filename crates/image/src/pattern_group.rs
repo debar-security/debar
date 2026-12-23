@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -1434,14 +1436,20 @@ impl<'m> PatternGroup<'m> {
         self.signatures.len()
     }
 
-    pub fn holds_a_detection(&self) -> Result<bool, GroupMalformed> {
+    pub fn each_detection(
+        &self,
+        mut visit: impl FnMut(Category) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, GroupMalformed> {
         for index in 0..self.signatures.len() {
             let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
-            if matches!(self.signature(id)?.outcome, RecordedOutcome::Detection(_)) {
-                return Ok(true);
+            let signature = self.signature(id)?;
+            if matches!(signature.outcome, RecordedOutcome::Detection(_))
+                && visit(signature.category).is_break()
+            {
+                return Ok(ControlFlow::Break(()));
             }
         }
-        Ok(false)
+        Ok(ControlFlow::Continue(()))
     }
 
     pub fn signature_finds_a_type(&self, id: PatternSignatureId) -> Result<bool, GroupMalformed> {
