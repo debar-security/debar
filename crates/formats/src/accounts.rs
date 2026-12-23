@@ -14,6 +14,7 @@ use crate::module::{ModuleOutput, ObjectWindow, Part};
 use crate::object::Object;
 
 const UNITS_FOR_A_WINDOW: u64 = 4;
+const UNITS_FOR_A_RUN: u64 = 128;
 
 #[derive(Clone)]
 pub struct Accounts(Rc<AccountOfOneObject>);
@@ -273,6 +274,9 @@ impl AccountOfOneRun {
             offset: 0,
             length: self.length,
         };
+        self.accounts
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_RUN)?;
         let mut scanned_or_free = self.scanned_or_free.borrow_mut();
         let ended = scanned_or_free
             .each_gap_in(whole, self.accounts.work(), &mut |_| AfterTheWindow::Stop)?;
