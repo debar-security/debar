@@ -1,0 +1,433 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+use debar_formats::{
+    AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
+    ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage,
+};
+use debar_image::{
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+};
+use debar_scan::{
+    FinishedObject, FormatModules, Matching, ObjectObserver, ScanSettings, scan_with_modules,
+};
+
+const GENERIC: SignatureGroup = SignatureGroup(0);
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+const DISK_MARK: &[u8] = b"DISKMARK";
+const ARCHIVE_MARK: &[u8] = b"ARCHIVEMARK";
+const TYPED_AS_A_DISK: &[u8] = b"\x01disk";
+const TYPED_AS_AN_EXECUTABLE: &[u8] = b"MZ\x01";
+const TYPED_AS_BINARY_DATA: &[u8] = b"\x00\x00\x00\x00data";
+const OWN_BODY: &[u8] = b"OWNBODY";
+const DISK: ObjectKind = ObjectKind::AppleDiskImage;
+const REFINED: ObjectKind = ObjectKind::Iso9660;
+
+fn exact(text: &[u8]) -> Pattern {
+    Pattern {
+        before: None,
+        elements: text
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    }
+}
+
+fn add(builder: &mut ImageBuilder, group: SignatureGroup, body: &[u8], outcome: PatternOutcome) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(body),
+            outcome,
+        })
+        .unwrap();
+}
+
+fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
+    builder.describe_object_kind(
+        kind,
+        KindDescription {
+            format_name: format!("{kind:?}"),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                priority: u32::from(kind.code()),
+                always_replaces: found.is_some(),
+                left_for_the_full_scan: true,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: true,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: found,
+            executable: false,
+        },
+    );
+}
+
+fn image(modules: &[Opened]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, TYPED_AS_A_DISK, DISK);
+    builder.add_type_magic(
+        MagicTable::Files,
+        0,
+        TYPED_AS_AN_EXECUTABLE,
+        ObjectKind::WindowsExecutable,
+    );
+    for kind in [
+        ObjectKind::Text,
+        ObjectKind::BinaryData,
+        ObjectKind::WindowsExecutable,
+        ObjectKind::Rar,
+        REFINED,
+    ] {
+        describe(&mut builder, kind, None);
+    }
+    describe(
+        &mut builder,
+        DISK,
+        Some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
+    );
+    describe(
+        &mut builder,
+        ObjectKind::RarSelfExtracting,
+        Some(FoundAtAnOffset::Embedded {
+            object: EmbeddedObject {
+                scanned_as: ObjectKind::Rar,
+                starts_before_the_match: 0,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
+            },
+            hosts: Hosts::Any,
+        }),
+    );
+    for (mark, found) in [
+        (DISK_MARK, DISK),
+        (ARCHIVE_MARK, ObjectKind::RarSelfExtracting),
+    ] {
+        add(
+            &mut builder,
+            RECOGNITION,
+            mark,
+            PatternOutcome::TypeFound(TypeFinding {
+                found,
+                required: None,
+            }),
+        );
+    }
+    for body in modules
+        .iter()
+        .map(|module| module.hands_on)
+        .chain([std::str::from_utf8(OWN_BODY).unwrap()])
+    {
+        add(
+            &mut builder,
+            GENERIC,
+            body.as_bytes(),
+            PatternOutcome::Detection {
+                name: body,
+                indicator: Indicator::Strong,
+            },
+        );
+    }
+    builder.finish().unwrap()
+}
+
+#[derive(Debug, Clone)]
+struct Opened {
+    kinds: Vec<ObjectKind>,
+    stage: Stage,
+    hands_on: &'static str,
+    header: HeaderCheck,
+    refined: Option<ObjectKind>,
+}
+
+impl Opened {
+    fn of(kind: ObjectKind, stage: Stage, hands_on: &'static str) -> Self {
+        Self {
+            kinds: vec![kind],
+            stage,
+            hands_on,
+            header: HeaderCheck::NotNeeded,
+            refined: None,
+        }
+    }
+
+    const fn whose_header(mut self, header: HeaderCheck) -> Self {
+        self.header = header;
+        self
+    }
+
+    const fn refined_to(mut self, kind: ObjectKind) -> Self {
+        self.refined = Some(kind);
+        self
+    }
+}
+
+impl FormatModule for Opened {
+    fn kinds(&self) -> &[ObjectKind] {
+        &self.kinds
+    }
+
+    fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(OnePart(Some(self.hands_on))))
+    }
+
+    fn header_check(
+        &self,
+        _from: &Object<'_>,
+        _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        Ok(self.header)
+    }
+
+    fn refined_kind(
+        &self,
+        _object: &Object<'_>,
+        _typed_as: ObjectKind,
+        _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<Option<ObjectKind>, ModuleError> {
+        Ok(self.refined)
+    }
+}
+
+struct OnePart(Option<&'static str>);
+
+impl<'o> PartSource<'o> for OnePart {
+    fn next(&mut self, _: &mut ModuleContext) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.0.take().map(|text| {
+            ModuleOutput::Part(Part {
+                bytes: PartBytes::Produced(text.as_bytes().to_vec()),
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
+            })
+        }))
+    }
+}
+
+#[derive(Default)]
+struct KindOfTheFile(Option<ObjectKind>);
+
+impl ObjectObserver for KindOfTheFile {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.depth == 0 {
+            self.0 = object.kind;
+        }
+    }
+}
+
+struct Seen {
+    kind: ObjectKind,
+    in_order: Vec<String>,
+}
+
+fn scanned_matching(matching: Matching, object: &[u8], modules: &[Opened]) -> Seen {
+    let image = image(modules);
+    let modules: Vec<&dyn FormatModule> = modules
+        .iter()
+        .map(|module| -> &dyn FormatModule { module })
+        .collect();
+    let mut kind = KindOfTheFile::default();
+    let report = scan_with_modules(
+        &Image::open(&image).unwrap(),
+        &object,
+        &ScanSettings {
+            matching,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(&modules),
+        &mut kind,
+    );
+    Seen {
+        kind: kind.0.unwrap(),
+        in_order: report
+            .reported
+            .into_iter()
+            .map(|reported| reported.name)
+            .collect(),
+    }
+}
+
+fn scanned(object: &[u8], modules: &[Opened]) -> Seen {
+    scanned_matching(Matching::EveryMatch, object, modules)
+}
+
+fn of(parts: &[&[u8]]) -> Vec<u8> {
+    parts.join(b" .. ".as_slice())
+}
+
+fn at_each_stage(kind: ObjectKind) -> Vec<Opened> {
+    vec![
+        Opened::of(kind, Stage::AfterOwnBytes, "AFTERBODY"),
+        Opened::of(kind, Stage::WhereItsMarkIsFound, "WHEREBODY"),
+        Opened::of(kind, Stage::BeforeOwnBytes, "BEFOREBODY"),
+    ]
+}
+
+#[test]
+fn an_object_without_its_mark_is_opened_before_and_after_its_own_bytes_only() {
+    let seen = scanned(&of(&[TYPED_AS_A_DISK, OWN_BODY]), &at_each_stage(DISK));
+
+    assert_eq!(seen.kind, DISK);
+    assert_eq!(seen.in_order, ["BEFOREBODY", "OWNBODY", "AFTERBODY"]);
+}
+
+#[test]
+fn an_object_retyped_at_a_mark_is_opened_before_own_bytes_modules_first_and_never_by_later_ones() {
+    let object = of(&[TYPED_AS_BINARY_DATA, OWN_BODY, DISK_MARK]);
+
+    let seen = scanned(&object, &at_each_stage(DISK));
+
+    assert_eq!(seen.kind, DISK);
+    assert_eq!(seen.in_order, ["OWNBODY", "BEFOREBODY", "WHEREBODY"]);
+}
+
+#[test]
+fn the_modules_of_the_kind_an_object_is_typed_as_first_still_run_after_it_is_retyped() {
+    let mut modules = at_each_stage(DISK);
+    modules.push(Opened::of(
+        ObjectKind::WindowsExecutable,
+        Stage::AfterOwnBytes,
+        "EXECUTABLEBODY",
+    ));
+
+    let seen = scanned(&of(&[TYPED_AS_AN_EXECUTABLE, DISK_MARK]), &modules);
+
+    assert_eq!(seen.kind, DISK);
+    assert_eq!(seen.in_order, ["BEFOREBODY", "WHEREBODY", "EXECUTABLEBODY"]);
+}
+
+#[test]
+fn a_header_that_is_not_needed_or_holds_lets_the_mark_retype_the_object() {
+    let object = of(&[TYPED_AS_BINARY_DATA, DISK_MARK]);
+    for header in [
+        HeaderCheck::NotNeeded,
+        HeaderCheck::Holds { length: 1 },
+        HeaderCheck::HoldsToTheEnd,
+    ] {
+        let modules = at_each_stage(DISK).into_iter();
+        let modules: Vec<_> = modules.map(|module| module.whose_header(header)).collect();
+
+        let seen = scanned(&object, &modules);
+
+        assert_eq!(seen.kind, DISK, "{header:?}");
+        assert_eq!(seen.in_order, ["BEFOREBODY", "WHEREBODY"], "{header:?}");
+    }
+}
+
+#[test]
+fn a_mark_whose_header_fails_is_passed_over_and_the_finds_behind_it_are_not() {
+    let modules = [
+        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").whose_header(HeaderCheck::Fails),
+        Opened::of(DISK, Stage::BeforeOwnBytes, "BEFOREBODY"),
+        Opened::of(ObjectKind::Rar, Stage::BeforeOwnBytes, "ARCHIVEBODY"),
+        Opened::of(ObjectKind::BinaryData, Stage::AfterOwnBytes, "DATABODY"),
+    ];
+
+    let seen = scanned(
+        &of(&[TYPED_AS_BINARY_DATA, DISK_MARK, ARCHIVE_MARK]),
+        &modules,
+    );
+
+    assert_eq!(seen.kind, ObjectKind::BinaryData);
+    assert_eq!(seen.in_order, ["ARCHIVEBODY", "DATABODY"]);
+}
+
+#[test]
+fn an_object_is_opened_among_the_other_finds_in_the_order_of_their_offsets() {
+    let modules = [
+        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY"),
+        Opened::of(ObjectKind::Rar, Stage::BeforeOwnBytes, "ARCHIVEBODY"),
+    ];
+    let disk_first = of(&[TYPED_AS_BINARY_DATA, DISK_MARK, ARCHIVE_MARK]);
+    let archive_first = of(&[TYPED_AS_BINARY_DATA, ARCHIVE_MARK, DISK_MARK]);
+
+    assert_eq!(
+        scanned(&disk_first, &modules).in_order,
+        ["WHEREBODY", "ARCHIVEBODY"]
+    );
+    assert_eq!(
+        scanned(&archive_first, &modules).in_order,
+        ["ARCHIVEBODY", "WHEREBODY"]
+    );
+    assert_eq!(
+        scanned_matching(Matching::FirstMatch, &disk_first, &modules).in_order,
+        ["WHEREBODY"]
+    );
+}
+
+#[test]
+fn an_object_typed_from_its_first_bytes_is_opened_once_where_its_mark_is_found() {
+    let modules = [Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY")];
+
+    let seen = scanned(&of(&[TYPED_AS_A_DISK, OWN_BODY, DISK_MARK]), &modules);
+
+    assert_eq!(seen.kind, DISK);
+    assert_eq!(seen.in_order, ["OWNBODY", "WHEREBODY"]);
+}
+
+fn refining_and_refined() -> Vec<Opened> {
+    let mut modules = at_each_stage(REFINED);
+    modules.push(Opened::of(DISK, Stage::WhereItsMarkIsFound, "MARKEDBODY").refined_to(REFINED));
+    modules.push(Opened::of(DISK, Stage::BeforeOwnBytes, "MARKEDBEFOREBODY"));
+    modules
+}
+
+#[test]
+fn a_mark_retypes_the_object_to_the_kind_the_marked_one_is_refined_to() {
+    let seen = scanned(
+        &of(&[TYPED_AS_BINARY_DATA, DISK_MARK]),
+        &refining_and_refined(),
+    );
+
+    assert_eq!(seen.kind, REFINED);
+    assert_eq!(seen.in_order, ["BEFOREBODY", "WHEREBODY"]);
+}
+
+#[test]
+fn an_object_refined_to_the_kind_it_has_is_not_opened_again_before_its_own_bytes() {
+    let seen = scanned(
+        &of(&[TYPED_AS_A_DISK, OWN_BODY, DISK_MARK]),
+        &refining_and_refined(),
+    );
+
+    assert_eq!(seen.kind, REFINED);
+    assert_eq!(
+        seen.in_order,
+        ["BEFOREBODY", "OWNBODY", "WHEREBODY", "AFTERBODY"]
+    );
+}

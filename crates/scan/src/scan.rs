@@ -3269,7 +3269,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::RetypesTheObject => {
-                    if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
+                    if description.acts_in(current_kind)
+                        && self.retyped_where_its_mark_is_found(found.kind)? == Flow::Abort
                     {
                         return Ok(Flow::Abort);
                     }
@@ -3554,6 +3555,57 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .shared_work()
             }
         }
+    }
+
+    fn retyped_where_its_mark_is_found(&mut self, marked: ObjectKind) -> Result<Flow, ScanFailure> {
+        let kind = match self.kind_its_header_confirms(marked)? {
+            Stepped::On(kind) => kind,
+            Stepped::Ended(flow) => return Ok(flow),
+        };
+        let was_refined_to_the_kind_it_has = kind != marked && self.current().kind == Some(kind);
+        if !was_refined_to_the_kind_it_has && self.retype(kind)? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        if self.current().trusted_by_its_signature {
+            return Ok(Flow::Continue);
+        }
+        self.run_modules(kind, Stage::WhereItsMarkIsFound)
+    }
+
+    fn kind_its_header_confirms(
+        &mut self,
+        marked: ObjectKind,
+    ) -> Result<Stepped<ObjectKind>, ScanFailure> {
+        let host_kind = self.current_kind();
+        let bytes = self.current().bytes.clone();
+        let modules = self.modules;
+        let mut tested = Ok(Flow::Continue);
+        let mut each_entry =
+            |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
+        let confirmed = modules
+            .header_check(marked, &bytes, &mut each_entry)
+            .and_then(|check| match check {
+                HeaderCheck::Fails => Ok(None),
+                HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd | HeaderCheck::Holds { .. } => {
+                    modules
+                        .refined_kind(marked, &bytes, &mut each_entry)
+                        .map(|refined| Some(refined.unwrap_or(marked)))
+                }
+            });
+        if tested? == Flow::Abort {
+            return Ok(Stepped::Ended(Flow::Abort));
+        }
+        Ok(match confirmed {
+            Ok(Some(kind)) => Stepped::On(kind),
+            Ok(None) | Err(ModuleError::Damaged { .. }) => Stepped::Ended(Flow::Continue),
+            Err(ModuleError::Input(error)) => return Err(error.into()),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                Stepped::Ended(self.limit_reached(limit)?)
+            }
+        })
     }
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
