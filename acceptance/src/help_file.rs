@@ -61,6 +61,7 @@ pub struct HelpFile {
     pub in_the_unused_space_of_each_chunk: Vec<u8>,
     pub after_the_compressed_data: Vec<u8>,
     pub after_the_file: Vec<u8>,
+    pub encoded: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +92,7 @@ impl Default for HelpFile {
             in_the_unused_space_of_each_chunk: Vec::new(),
             after_the_compressed_data: Vec::new(),
             after_the_file: Vec::new(),
+            encoded: None,
         }
     }
 }
@@ -144,6 +146,9 @@ impl HelpFile {
     }
 
     fn frames(&self) -> Option<Vec<Vec<u8>>> {
+        if let Some(encoded) = &self.encoded {
+            return Some(vec![encoded.clone()]);
+        }
         let mut whole = self.compressed.clone();
         whole.resize(whole.len().next_multiple_of(FRAME_BYTES), 0);
         if !self.each_interval_begins_anew {

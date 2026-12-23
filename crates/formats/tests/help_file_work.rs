@@ -337,8 +337,8 @@ fn a_section_is_paid_for_by_what_its_decoding_costs() -> Result<(), Box<dyn std:
             "copied bytes",
             &text(SECTION_BYTES),
             LzxBlocks::Uncompressed,
-            1,
             2,
+            3,
         ),
         (
             "bytes of no pattern",

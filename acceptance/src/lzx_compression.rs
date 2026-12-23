@@ -107,6 +107,93 @@ pub fn lzx_copying_from_a_loaded_offset(
     Some(encoder.out.bytes)
 }
 
+#[derive(Debug, Clone)]
+pub enum LzxToken {
+    Literal(u8),
+    Match { length: usize, offset: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzxCodes {
+    ByHowOftenTheyAreUsed,
+    AsLongAsTheyCanBe,
+}
+
+#[derive(Debug, Clone)]
+pub enum LzxBlock {
+    Copied(Vec<u8>),
+    Coded {
+        tokens: Vec<LzxToken>,
+        length: usize,
+        aligned: bool,
+        codes: LzxCodes,
+    },
+}
+
+#[must_use]
+pub fn lzx_of_blocks(window_bits: u32, blocks: &[LzxBlock]) -> Option<Vec<u8>> {
+    let mut encoder = Encoder::new(LzxSettings {
+        window_bits,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: None,
+    });
+    encoder.out.bits(0, 1);
+    for block in blocks {
+        match block {
+            LzxBlock::Copied(raw) => {
+                encoder.header(UNCOMPRESSED_BLOCK, raw.len());
+                encoder.uncompressed(raw, [REPEATED_OFFSETS_AT_START; REPEATED_OFFSETS]);
+            }
+            LzxBlock::Coded {
+                tokens,
+                length,
+                aligned,
+                codes,
+            } => {
+                let kind = if *aligned {
+                    ALIGNED_BLOCK
+                } else {
+                    VERBATIM_BLOCK
+                };
+                encoder.header(kind, *length);
+                encoder.codes = *codes;
+                let tokens: Vec<Coded> = tokens.iter().map(new_offsets_only).collect();
+                encoder.tokens_block(&tokens, *aligned)?;
+            }
+        }
+    }
+    encoder.out.align();
+    Some(encoder.out.bytes)
+}
+
+fn new_offsets_only(token: &LzxToken) -> Coded {
+    match token {
+        LzxToken::Literal(byte) => Coded::Literal(*byte),
+        LzxToken::Match { length, offset } => Coded::Match {
+            length: *length,
+            offset: *offset,
+            slot: slot_of(offset.wrapping_add(2)),
+        },
+    }
+}
+
+fn as_long_as_they_can_be(lengths: &[u32]) -> Vec<u32> {
+    let used = u64::try_from(lengths.iter().filter(|length| **length > 0).count()).unwrap_or(0);
+    let room = 1u64.wrapping_shl(MAIN_LONGEST).saturating_sub(used);
+    let mut fills_the_room = (1..=MAIN_LONGEST)
+        .filter(|length| room.wrapping_shr(MAIN_LONGEST.wrapping_sub(*length)) & 1 == 1);
+    lengths
+        .iter()
+        .map(|length| {
+            if *length > 0 {
+                MAIN_LONGEST
+            } else {
+                fills_the_room.next().unwrap_or(0)
+            }
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> Option<LzxCoded> {
     let mut encoder = Encoder::new(settings);
@@ -211,6 +298,7 @@ struct Encoder {
     repeated: [usize; REPEATED_OFFSETS],
     used: LzxCodingUsed,
     settings: LzxSettings,
+    codes: LzxCodes,
 }
 
 impl Encoder {
@@ -222,6 +310,7 @@ impl Encoder {
             repeated: [1; REPEATED_OFFSETS],
             used: LzxCodingUsed::default(),
             settings,
+            codes: LzxCodes::ByHowOftenTheyAreUsed,
         }
     }
 
@@ -287,6 +376,10 @@ impl Encoder {
         }
         let main_lengths =
             sparse_code_lengths(&main, self.previous_main.len(), MAIN_LONGEST, false);
+        let main_lengths = match self.codes {
+            LzxCodes::ByHowOftenTheyAreUsed => main_lengths,
+            LzxCodes::AsLongAsTheyCanBe => as_long_as_they_can_be(&main_lengths),
+        };
         let length_lengths = sparse_code_lengths(&lengths, LENGTH_SYMBOLS, MAIN_LONGEST, true);
         let aligned_codes = if aligned {
             let aligned_lengths = code_lengths(&aligned_values, ALIGNED_SYMBOLS, ALIGNED_LONGEST);

@@ -242,7 +242,7 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 OLE2 documents account for themselves this way.
 
-Windows help files do too: every byte after the header and beside the listing is in use, and each reset interval of the compressed section is a stretch of one decoded run, so a page the module forgets is named by the stretch nobody read.
+Windows help files do too: every byte is in use but the header records and what a reader went through in each chunk of the listing, however many chunks the header claims, and each reset interval of the compressed section is a stretch of one decoded run, so a page the module forgets is named by the stretch nobody read.
 
 ### Compatibility mode
 

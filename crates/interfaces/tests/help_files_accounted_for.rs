@@ -887,7 +887,7 @@ fn a_small_help_file_with_content_in_every_kind_of_place() -> EveryKindOfPlace {
         .with_unlisted_compressed(unlisted_compressed);
     help.chunk_bytes = 256;
     help.interval_frames = 1;
-    help.after_the_file = after.clone();
+    help.after_the_file.clone_from(after);
     help.in_the_unused_space_of_each_chunk = text("a chunk", 200);
     let written = help.written().unwrap();
     EveryKindOfPlace {

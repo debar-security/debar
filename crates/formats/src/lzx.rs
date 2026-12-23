@@ -19,7 +19,8 @@ pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
-const UNITS_FOR_A_BYTE_COPIED: u64 = 1;
+const UNITS_FOR_A_BYTE_WRITTEN: u64 = 1;
+const UNITS_FOR_A_BYTE_READ_AS_IT_IS: u64 = 2;
 const UNITS_FOR_A_SYMBOL: u64 = 8;
 const SYMBOLS_PAID_FOR_AT_ONCE: usize = 32;
 const UNITS_FOR_A_TREE: u64 = 100;
@@ -183,14 +184,18 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         self
     }
 
-    fn charge_a_run(&self, run: usize) -> Result<(), InputError> {
+    fn charge_a_run(&self, run: usize, kind: BlockKind) -> Result<(), InputError> {
         let object = self.input.object();
         object.charge_decoded(run)?;
         if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
+            let units_for_a_byte = match kind {
+                BlockKind::Uncompressed => UNITS_FOR_A_BYTE_READ_AS_IT_IS,
+                BlockKind::Verbatim | BlockKind::Aligned => UNITS_FOR_A_BYTE_WRITTEN,
+            };
             object.work().charge_within_the_budget(
                 u64::try_from(run)
                     .unwrap_or(u64::MAX)
-                    .saturating_mul(UNITS_FOR_A_BYTE_COPIED),
+                    .saturating_mul(units_for_a_byte),
             )?;
         }
         Ok(())
@@ -294,7 +299,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             };
             let run = block.remaining.min(wanted);
             let kind = block.kind;
-            self.charge_a_run(run).map_err(Halt::Input)?;
+            self.charge_a_run(run, kind).map_err(Halt::Input)?;
             let produced = match kind {
                 BlockKind::Uncompressed => self.copied_bytes(run)?,
                 BlockKind::Verbatim | BlockKind::Aligned => self.coded_bytes(run, kind)?,
