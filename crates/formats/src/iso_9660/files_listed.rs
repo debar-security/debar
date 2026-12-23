@@ -14,6 +14,7 @@ const NO_BREAKS: DigestOfBreaks = [0; 32];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PlaceOfAFile {
     starts_at: u64,
+    lies_in_pieces: bool,
     length: u64,
     ends_at: u64,
     breaks: DigestOfBreaks,
@@ -33,7 +34,7 @@ pub enum Listed {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Around {
-    pub longest_starting_here: Option<u64>,
+    pub longest_in_one_piece_starting_here: Option<u64>,
     pub next_starts_at: Option<u64>,
 }
 
@@ -63,6 +64,7 @@ impl PlaceOfAFile {
                 }
                 found = Some(Self {
                     starts_at: found.map_or(starts_at, |place| place.starts_at),
+                    lies_in_pieces: false,
                     length: 0,
                     ends_at: run.end(),
                     breaks: NO_BREAKS,
@@ -73,6 +75,7 @@ impl PlaceOfAFile {
         });
         found.map(|place| Self {
             length,
+            lies_in_pieces: breaks.is_some(),
             breaks: breaks.map_or(NO_BREAKS, |digest| digest.finalize().into()),
             ..place
         })
@@ -108,15 +111,20 @@ impl FilesListed {
     pub fn around(&self, at: u64) -> Around {
         let first_starting_at = |starts_at: u64| PlaceOfAFile {
             starts_at,
+            lies_in_pieces: false,
             length: 0,
             ends_at: 0,
             breaks: NO_BREAKS,
         };
         let after = first_starting_at(at.saturating_add(1));
+        let in_pieces = PlaceOfAFile {
+            lies_in_pieces: true,
+            ..first_starting_at(at)
+        };
         Around {
-            longest_starting_here: self
+            longest_in_one_piece_starting_here: self
                 .places
-                .range(first_starting_at(at)..after)
+                .range(first_starting_at(at)..in_pieces)
                 .next_back()
                 .map(|place| place.length),
             next_starts_at: self

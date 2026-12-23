@@ -1,5 +1,6 @@
 use std::rc::{Rc, Weak};
 
+use debar_image::ObjectKind;
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -84,9 +85,15 @@ pub struct Object<'o> {
     read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
-    recognised_at: Option<u64>,
+    recognition: Option<Rc<Recognition>>,
     work: WorkMeter,
     read_again_charging_instead_of: Option<WorkMeter>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Recognition {
+    mark_at: Option<u64>,
+    opened_as: Vec<ObjectKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +155,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: false,
             start: 0,
             length,
-            recognised_at: None,
+            recognition: None,
             work,
             read_again_charging_instead_of: None,
         }
@@ -238,16 +245,33 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn recognised_by_a_mark_at(self, offset: Option<u64>) -> Self {
-        Self {
-            recognised_at: offset,
-            ..self
-        }
+    pub fn recognised_by_a_mark_at(mut self, offset: Option<u64>) -> Self {
+        self.recognition_noted_in().mark_at = offset;
+        self
     }
 
     #[must_use]
-    pub const fn recognised_at(&self) -> Option<u64> {
-        self.recognised_at
+    pub fn recognised_at(&self) -> Option<u64> {
+        self.recognition.as_ref()?.mark_at
+    }
+
+    #[must_use]
+    pub fn opened_as_well_as(mut self, kind: ObjectKind) -> Self {
+        if !self.was_opened_as(kind) {
+            self.recognition_noted_in().opened_as.push(kind);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn was_opened_as(&self, kind: ObjectKind) -> bool {
+        self.recognition
+            .as_ref()
+            .is_some_and(|noted| noted.opened_as.contains(&kind))
+    }
+
+    fn recognition_noted_in(&mut self) -> &mut Recognition {
+        Rc::make_mut(self.recognition.get_or_insert_default())
     }
 
     #[must_use]
@@ -263,7 +287,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
-            recognised_at: None,
+            recognition: None,
             work: self.work.clone(),
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         })
@@ -279,7 +303,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
-            recognised_at: self.recognised_at,
+            recognition: self.recognition.clone(),
             work,
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         }

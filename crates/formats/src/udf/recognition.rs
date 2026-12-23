@@ -8,7 +8,6 @@ const DISTANCES_BETWEEN_STRUCTURES: [u64; 5] = [2048, 4096, 8192, 16_384, 32_768
 const STRUCTURES_AFTER_THE_FIRST: u64 = 8;
 const MARK_BYTES: usize = 7;
 const SHORTEST_STRUCTURE: u64 = 7;
-const MARK: &[u8] = b"\0BEA01";
 const UNITS_FOR_A_STRUCTURE: u64 = 16;
 const BYTES_THAT_MAY_HOLD_STRUCTURES: u64 = 8 * 1024 * 1024;
 const STANDARD_IDENTIFIER: std::ops::Range<usize> = 1..6;
@@ -83,13 +82,4 @@ fn holds_a_mark_alone(object: &Object<'_>) -> Result<bool, InputError> {
         structure.get_mut(..there).unwrap_or_default(),
     )?;
     Ok(structure.iter().skip(MARK_BYTES).all(|byte| *byte == 0))
-}
-
-pub fn is_marked_as_a_udf_image(object: &Object<'_>) -> Result<bool, InputError> {
-    let mut mark = [0u8; MARK_BYTES];
-    if object.length().saturating_sub(FIRST_MARK_AT) < SHORTEST_STRUCTURE {
-        return Ok(false);
-    }
-    object.read_at(FIRST_MARK_AT, &mut mark)?;
-    Ok(mark.starts_with(MARK))
 }

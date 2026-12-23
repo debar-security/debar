@@ -17,7 +17,8 @@ mod udf_image;
 
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
-use disk_image_scans::{Scanned, scanned_by};
+use debar_scan::Limits;
+use disk_image_scans::{Scanned, scanned_by, scanned_within};
 use iso_9660_image::{Contents, DIRECTORY, Fields, Node, iso_9660_image};
 use udf_image::{
     DELETED, Extent, FIRST_FILE_SECTOR, Form, PartitionKind, UdfFile, UdfNode, Volume,
@@ -821,6 +822,14 @@ fn a_udf_volume_is_read_whatever_became_of_the_iso_9660_one_beside_it() {
     assert_eq!(found.left(), Vec::<String>::new());
 }
 
+fn scanned_for_both_marks(disc: &Disc) -> Scanned {
+    scanned_within(
+        &Limits::default(),
+        &[&UDF_IMAGES, &ISO_9660_IMAGES],
+        &disc.0,
+    )
+}
+
 fn with_the_udf_mark_first(mut whole: Disc) -> Disc {
     let marks = whole.0[16 * SECTOR..21 * SECTOR].to_vec();
     for (from, to) in [(2, 16), (3, 17), (4, 18), (0, 19), (1, 20)] {
@@ -860,24 +869,29 @@ fn a_file_the_reference_reads_for_the_udf_mark_is_not_scanned_for_the_iso_9660_o
         [text("one"), text("two")]
     );
 
-    let for_the_iso_9660_mark = scanned_by(&ISO_9660_IMAGES, &disc.0);
-
-    assert_eq!(for_the_iso_9660_mark.handed_on.len(), 0);
+    holds_once(&scanned_for_both_marks(&disc), &["one", "two"]);
+    let with_udf_images_switched_off = scanned_by(&ISO_9660_IMAGES, &disc.0);
+    assert_eq!(
+        with_udf_images_switched_off.found_by(FoundBy::TheReference),
+        [text("one")]
+    );
 }
 
 #[test]
-fn a_udf_volume_marked_before_the_iso_9660_one_is_read_for_its_own_mark_alone() {
+fn a_file_both_volumes_list_is_scanned_once_for_whichever_mark_it_is_read_for() {
     let mut udf_first = with_the_udf_mark_first(iso_9660_and_udf());
 
     holds_once(&udf_first.scanned(), &["one", "two"]);
     for version in [1, 2] {
         udf_first.sector(16)[6] = version;
-        let for_the_iso_9660_mark = scanned_by(&ISO_9660_IMAGES, &udf_first.0);
-        assert_eq!(
-            for_the_iso_9660_mark.found_by(FoundBy::DebarAlone),
-            Vec::<&[u8]>::new()
-        );
-        assert_eq!(for_the_iso_9660_mark.left(), Vec::<String>::new());
+        let with_udf_images_switched_off = scanned_by(&ISO_9660_IMAGES, &udf_first.0);
+        for found in [
+            scanned_for_both_marks(&udf_first),
+            with_udf_images_switched_off,
+        ] {
+            holds_once(&found, &["one", "two"]);
+            assert_eq!(found.left(), Vec::<String>::new());
+        }
     }
 }
 

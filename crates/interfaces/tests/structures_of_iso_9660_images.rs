@@ -38,6 +38,7 @@ const HOLDS_A_DRIVER: u8 = 0x40;
 const FLOPPY_BYTES: usize = 1_228_800;
 const NAMED: &str = "DamagedStructure";
 const LEAST_UNITS_FOR_A_BLOCK_OF_ZISOFS: u64 = 32;
+const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 300;
 const LEAST_UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 const LEAST_UNITS_TO_BEGIN_A_PACKED_FILE: u64 = 4_000;
 const LEAST_UNITS_FOR_ZEROS_UP_TO_THE_LIMIT: u64 = 60_000;
@@ -349,6 +350,24 @@ fn a_file_only_the_first_session_lists_is_read_whatever_became_of_its_mark() {
         for name in ["first", "second"] {
             assert!(holds(&found, name), "{name} {sector} {at}");
         }
+    }
+}
+
+#[test]
+fn a_first_session_behind_a_udf_volumes_marks_is_read_for_its_own_mark_alone() {
+    let mut disc = two_sessions().described_at(
+        DESCRIPTORS + 3,
+        &[descriptor(PRIMARY, b"", ROOT), terminator()],
+    );
+    for (nth, name) in [b"BEA01", b"NSR02", b"TEA01"].into_iter().enumerate() {
+        disc = disc.with(DESCRIPTORS + nth, &[&[0][..], name, &[1]].concat());
+    }
+
+    let found = disc.scanned();
+
+    assert_eq!(found.handed_on.len(), 2);
+    for name in ["first", "second"] {
+        assert!(holds(&found, name), "{name}");
     }
 }
 
@@ -714,7 +733,7 @@ fn what_is_left_of_a_packed_file_is_named_and_one_only_debar_lists_is_unpacked()
         ..Limits::default()
     };
     let disc = in_an_inner_directory(&packed).cut_to((BOOT + 1) * SECTOR);
-    let found = scanned_within(&limits, &ISO_9660_IMAGES, &disc.0);
+    let found = scanned_within(&limits, &[&ISO_9660_IMAGES], &disc.0);
     assert!(
         found
             .found_by(FoundBy::DebarAlone)
@@ -886,7 +905,7 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
         (listing(ROOT, &[stated(&elsewhere)]), false),
         (
             listing(ROOT, &[stated(&[packing(10), packing(40_000)].concat())]),
-            false,
+            true,
         ),
         (
             root_skipping(&[stated(&[&[0; 14][..], &packing(40_000)].concat())]),
@@ -912,6 +931,26 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
 
     let without_an_end = Disc::of(&[with_system_use(first(), &on_and_on)]).with(INNER, &on_and_on);
     is_named_as_damaged(&without_an_end, &["first"]);
+}
+
+#[test]
+fn every_area_of_a_records_fields_that_go_on_elsewhere_is_charged_for() {
+    let elsewhere = going_on_at(INNER, packing(1).len());
+    let on_and_on = going_on_at(INNER, elsewhere.len());
+    let spent = |record: &[u8], area: &[u8]| {
+        Disc::of(&[with_system_use(first(), record)])
+            .with(INNER, area)
+            .scanned()
+            .report
+            .work_spent
+    };
+
+    let for_an_area = (spent(&on_and_on, &on_and_on) - spent(&elsewhere, &[0; 16])) / 31;
+
+    assert!(
+        for_an_area >= LEAST_UNITS_FOR_AN_AREA_OF_FIELDS,
+        "{for_an_area}"
+    );
 }
 
 #[test]
@@ -1071,15 +1110,17 @@ fn only_a_file_apart() -> Fields {
 
 #[test]
 fn two_marks_in_a_row_are_named_where_both_state_a_version() {
-    let marks = |version: u8| {
+    let marks = |sector_starts_at: usize, version: u8| {
         let mut bytes = vec![0; 40 * SECTOR];
-        for at in [20 * SECTOR, 21 * SECTOR] {
+        for sector in [20, 21] {
+            let at = sector * SECTOR + sector_starts_at;
             bytes[at..at + 7].copy_from_slice(&[1, b'C', b'D', b'0', b'0', b'1', version]);
         }
         Disc(bytes).scanned().left()
     };
-    assert_eq!(marks(1), [NAMED]);
-    assert_eq!(marks(b'x'), Vec::<String>::new());
+    assert_eq!(marks(100, 1), [NAMED]);
+    assert_eq!(marks(100, b'x'), Vec::<String>::new());
+    assert_eq!(marks(0, b'x'), [NAMED]);
 }
 
 #[test]

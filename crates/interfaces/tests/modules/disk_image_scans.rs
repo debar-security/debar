@@ -13,7 +13,8 @@ use debar_scan::{
 };
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
-fn image_knowing(images: ObjectKind, mark: &[u8]) -> Vec<u8> {
+fn image_knowing(marks: &[(ObjectKind, &[u8])]) -> Vec<u8> {
+    let is_an_image = |kind| marks.iter().any(|(images, _)| *images == kind);
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -24,15 +25,15 @@ fn image_knowing(images: ObjectKind, mark: &[u8]) -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    for kind in [
-        images,
+    let every_kind = marks.iter().map(|(images, _)| *images).chain([
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,
         ObjectKind::TextUtf16LittleEndian,
         ObjectKind::TextUtf16BigEndian,
         ObjectKind::BinaryData,
-    ] {
+    ]);
+    for kind in every_kind {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -40,41 +41,43 @@ fn image_knowing(images: ObjectKind, mark: &[u8]) -> Vec<u8> {
                 groups: vec![SignatureGroup(0)],
                 recognition: RecognitionRank {
                     priority: u32::from(kind.code()),
-                    always_replaces: kind == images,
+                    always_replaces: is_an_image(kind),
                     ..RecognitionRank::default()
                 },
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
-                    recognising_types: [images, ObjectKind::BinaryData].contains(&kind),
+                    recognising_types: is_an_image(kind) || kind == ObjectKind::BinaryData,
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),
-                found_at_an_offset: (kind == images)
+                found_at_an_offset: is_an_image(kind)
                     .then_some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
                 executable: false,
             },
         );
     }
-    builder
-        .add_pattern_signature(&PatternSignature {
-            group: RECOGNITION,
-            category: Category::Malware,
-            placement: Placement::Anywhere,
-            report_rank: 0,
-            pattern: &Pattern {
-                before: None,
-                elements: mark
-                    .iter()
-                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-                    .collect(),
-                after: None,
-            },
-            outcome: PatternOutcome::TypeFound(TypeFinding {
-                found: images,
-                required: None,
-            }),
-        })
-        .unwrap();
+    for (images, mark) in marks {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &Pattern {
+                    before: None,
+                    elements: mark
+                        .iter()
+                        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                        .collect(),
+                    after: None,
+                },
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found: *images,
+                    required: None,
+                }),
+            })
+            .unwrap();
+    }
     builder.finish().unwrap()
 }
 
@@ -130,19 +133,18 @@ impl Scanned {
 }
 
 pub fn scanned_by(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
-    scanned_within(&Limits::default(), module, disc)
+    scanned_within(&Limits::default(), &[module], disc)
 }
 
-pub fn scanned_within(limits: &Limits, module: &dyn FormatModule, disc: &[u8]) -> Scanned {
-    let kind = module.kinds()[0];
-    let image = image_knowing(
-        kind,
-        if kind == ObjectKind::Udf {
-            b"\x00BEA01\x01"
-        } else {
-            b"\x01CD001"
-        },
-    );
+pub fn scanned_within(limits: &Limits, modules: &[&dyn FormatModule], disc: &[u8]) -> Scanned {
+    let marks: Vec<(ObjectKind, &[u8])> = modules
+        .iter()
+        .map(|module| match module.kinds()[0] {
+            ObjectKind::Udf => (ObjectKind::Udf, b"\x00BEA01\x01".as_slice()),
+            kind => (kind, b"\x01CD001".as_slice()),
+        })
+        .collect();
+    let image = image_knowing(&marks);
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
@@ -154,7 +156,7 @@ pub fn scanned_within(limits: &Limits, module: &dyn FormatModule, disc: &[u8]) -
         &image,
         &disc,
         &settings,
-        FormatModules::new(&[module]),
+        FormatModules::new(modules),
         &mut parts,
     );
     assert!(

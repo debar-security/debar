@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
@@ -6,6 +6,7 @@ const HELD_FOR_A_STRETCH_BYTES: u64 = 48;
 
 pub struct StretchesRead {
     ends_by_start: BTreeMap<u64, u64>,
+    parts_of_sectors: BTreeSet<(u64, u64)>,
     room: GrowingRoom,
 }
 
@@ -20,6 +21,7 @@ impl StretchesRead {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             ends_by_start: BTreeMap::new(),
+            parts_of_sectors: BTreeSet::new(),
             room: memory.growing_room(),
         }
     }
@@ -35,6 +37,17 @@ impl StretchesRead {
             .next_back()
             .map(|(_, end)| *end)
             .filter(|end| *end > at)
+    }
+
+    pub fn next_part_of_a_sector(&mut self, from: u64, end: u64) -> NextToRead {
+        if self.parts_of_sectors.contains(&(from, end)) {
+            return NextToRead::Nothing;
+        }
+        if !self.there_is_room_for_one_more() {
+            return NextToRead::NoRoomToNoteIt;
+        }
+        self.parts_of_sectors.insert((from, end));
+        NextToRead::Stretch { start: from, end }
     }
 
     pub fn next_in(&mut self, from: u64, end: u64) -> NextToRead {
@@ -65,18 +78,26 @@ impl StretchesRead {
             *before = end;
             return true;
         }
-        let kept = u64::try_from(self.ends_by_start.len()).unwrap_or(u64::MAX);
-        let needed = kept
-            .saturating_add(1)
-            .saturating_mul(HELD_FOR_A_STRETCH_BYTES);
-        let room_is_there = needed <= self.room.charged()
-            || self
-                .room
-                .grown_by(needed.saturating_sub(self.room.charged()));
+        let room_is_there = self.there_is_room_for_one_more();
         if room_is_there {
             self.ends_by_start.insert(start, end);
         }
         room_is_there
+    }
+
+    fn there_is_room_for_one_more(&mut self) -> bool {
+        let kept = self
+            .ends_by_start
+            .len()
+            .saturating_add(self.parts_of_sectors.len());
+        let needed = u64::try_from(kept)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+            .saturating_mul(HELD_FOR_A_STRETCH_BYTES);
+        needed <= self.room.charged()
+            || self
+                .room
+                .grown_by(needed.saturating_sub(self.room.charged()))
     }
 }
 
