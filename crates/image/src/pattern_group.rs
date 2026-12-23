@@ -1398,26 +1398,20 @@ impl<'m> PatternGroup<'m> {
 
     #[must_use]
     pub fn placed_anchors_end(&self) -> u64 {
-        let last_position = self
-            .placed_by_anchor
-            .last()
-            .map_or(0, |last| u64::from(last.anchor_position.get()));
-        self.placed_by_anchor
-            .iter()
-            .rev()
-            .map(|entry| {
-                let position = u64::from(entry.anchor_position.get());
-                (
-                    position,
-                    position.saturating_add(u64::from(entry.anchor_length)),
-                )
-            })
-            .take_while(|(position, _)| {
-                position.saturating_add(LONGEST_ANCHOR_BYTES) > last_position
-            })
-            .map(|(_, end)| end)
-            .max()
-            .unwrap_or(0)
+        let mut up_to_a_position = self.placed_by_anchor;
+        let mut furthest_end = 0;
+        while let Some(longest_there) = up_to_a_position.last() {
+            let position = longest_there.anchor_position.get();
+            if u64::from(position).saturating_add(LONGEST_ANCHOR_BYTES) <= furthest_end {
+                break;
+            }
+            furthest_end = furthest_end
+                .max(u64::from(position).saturating_add(u64::from(longest_there.anchor_length)));
+            let before_it =
+                up_to_a_position.partition_point(|entry| entry.anchor_position.get() < position);
+            up_to_a_position = up_to_a_position.get(..before_it).unwrap_or_default();
+        }
+        furthest_end
     }
 
     pub fn placed_by_anchor_that_may_match(

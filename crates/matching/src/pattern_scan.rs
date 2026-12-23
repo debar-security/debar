@@ -824,16 +824,18 @@ impl<'g> ProgramsAtRest<'g> {
 
     #[inline]
     fn woken_by(&self, program: ProgramId) -> Option<ProgramId> {
-        if self.nothing_at_rest {
+        if self.nothing_at_rest || self.with_candidates.contains(program.0) {
             return None;
         }
+        self.woken_by_a_first_find(program)
+    }
+
+    #[inline(never)]
+    fn woken_by_a_first_find(&self, program: ProgramId) -> Option<ProgramId> {
         let successor = program
             .0
             .checked_add(1)
             .filter(|successor| self.awaiting_predecessor.contains(*successor))?;
-        if self.with_candidates.contains(program.0) {
-            return None;
-        }
         let mut found = self.predecessors_found.borrow_mut();
         let found_before = found.contains(program.0);
         found.insert(program.0);
@@ -2484,7 +2486,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn advance(&mut self) -> Result<(), PatternScanError> {
         let complete = self.fed == self.object_length;
         if !self.positional_placed {
-            let Some(start) = self.fed_bytes().object_start(self.placed_anchors_end()) else {
+            let awaited = if complete {
+                self.object_length
+            } else {
+                self.placed_anchors_end()
+            };
+            let Some(start) = self.fed_bytes().object_start(awaited) else {
                 return if complete {
                     Err(PatternScanError::ReleasedBeforeProbed { position: 0 })
                 } else {

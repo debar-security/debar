@@ -93,19 +93,18 @@ fn most_held_while_scanning(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
+    let up_to_the_highest_peak_so_far = ALLOCATOR
+        .max_allocated()
+        .saturating_sub(ALLOCATOR.allocated());
+    let filled = vec![0u8; up_to_the_highest_peak_so_far];
     let before = ALLOCATOR.allocated();
     let mut scan = PatternScan::new(image, request, object, || Ok(None)).unwrap();
-    let peak_before = ALLOCATOR.max_allocated();
-    let mut most_held = 0;
     for chunk in object.chunks(FED_AT_ONCE) {
         scan.feed(chunk).unwrap();
-        most_held = most_held.max(ALLOCATOR.allocated().saturating_sub(before));
     }
     let end = scan.finish().unwrap();
-    let peak = ALLOCATOR.max_allocated();
-    if peak > peak_before {
-        most_held = most_held.max(peak.saturating_sub(before));
-    }
+    let most_held = ALLOCATOR.max_allocated().saturating_sub(before);
+    drop(filled);
     (most_held, end.into_outcomes().unwrap())
 }
 

@@ -15,7 +15,10 @@ pub(crate) enum SharedAnchor {
 }
 
 #[derive(Default)]
-pub(crate) struct AwakePrograms {
+pub(crate) struct AwakePrograms(Option<Box<ListsAndCredits>>);
+
+#[derive(Default)]
+struct ListsAndCredits {
     long: BTreeMap<(AnchorCase, u32), Vec<AnchoredProgram>>,
     short: BTreeMap<[u8; SHORT_ANCHOR_LENGTH], ShortAnchorEntries>,
     room_taken: usize,
@@ -41,18 +44,75 @@ const fn room_for(programs: usize) -> usize {
 impl AwakePrograms {
     #[inline]
     pub(crate) fn lists_none(&self) -> bool {
-        self.long.is_empty() && self.short.is_empty()
+        self.0.as_ref().is_none_or(|kept| kept.lists_none())
     }
 
     pub(crate) fn long(&self, case: AnchorCase, anchor: u32) -> Option<&[AnchoredProgram]> {
-        self.long.get(&(case, anchor)).map(Vec::as_slice)
+        self.0.as_ref()?.long(case, anchor)
     }
 
     pub(crate) fn short(&self, anchor: [u8; SHORT_ANCHOR_LENGTH]) -> Option<&ShortAnchorEntries> {
-        self.short.get(&anchor)
+        self.0.as_ref()?.short(anchor)
     }
 
     pub(crate) fn pays_for_reading(
+        &mut self,
+        entries: usize,
+        anchor: SharedAnchor,
+        passed_over: usize,
+    ) -> bool {
+        self.0
+            .get_or_insert_default()
+            .pays_for_reading(entries, anchor, passed_over)
+    }
+
+    pub(crate) fn list_long(&mut self, list: (AnchorCase, u32), awake: Vec<AnchoredProgram>) {
+        self.0.get_or_insert_default().list_long(list, awake);
+    }
+
+    pub(crate) fn shorten_long(
+        &mut self,
+        list: (AnchorCase, u32),
+        is_awake: impl Fn(&AnchoredProgram) -> bool,
+    ) {
+        if let Some(kept) = &mut self.0 {
+            kept.shorten_long(list, is_awake);
+        }
+    }
+
+    pub(crate) fn list_short(
+        &mut self,
+        anchor: [u8; SHORT_ANCHOR_LENGTH],
+        awake: ShortAnchorEntries,
+    ) {
+        self.0.get_or_insert_default().list_short(anchor, awake);
+    }
+
+    pub(crate) fn forget(&mut self, anchor: SharedAnchor) {
+        if let Some(kept) = &mut self.0 {
+            kept.forget(anchor);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl ListsAndCredits {
+    fn lists_none(&self) -> bool {
+        self.long.is_empty() && self.short.is_empty()
+    }
+
+    fn long(&self, case: AnchorCase, anchor: u32) -> Option<&[AnchoredProgram]> {
+        self.long.get(&(case, anchor)).map(Vec::as_slice)
+    }
+
+    fn short(&self, anchor: [u8; SHORT_ANCHOR_LENGTH]) -> Option<&ShortAnchorEntries> {
+        self.short.get(&anchor)
+    }
+
+    fn pays_for_reading(
         &mut self,
         entries: usize,
         anchor: SharedAnchor,
@@ -77,17 +137,13 @@ impl AwakePrograms {
         paid
     }
 
-    pub(crate) fn list_long(
-        &mut self,
-        (case, anchor): (AnchorCase, u32),
-        awake: Vec<AnchoredProgram>,
-    ) {
+    fn list_long(&mut self, (case, anchor): (AnchorCase, u32), awake: Vec<AnchoredProgram>) {
         if self.makes_room(SharedAnchor::Long(case, anchor), awake.len()) {
             self.long.insert((case, anchor), awake);
         }
     }
 
-    pub(crate) fn shorten_long(
+    fn shorten_long(
         &mut self,
         list: (AnchorCase, u32),
         is_awake: impl Fn(&AnchoredProgram) -> bool,
@@ -98,11 +154,7 @@ impl AwakePrograms {
         }
     }
 
-    pub(crate) fn list_short(
-        &mut self,
-        anchor: [u8; SHORT_ANCHOR_LENGTH],
-        awake: ShortAnchorEntries,
-    ) {
+    fn list_short(&mut self, anchor: [u8; SHORT_ANCHOR_LENGTH], awake: ShortAnchorEntries) {
         if self.makes_room(SharedAnchor::Short(anchor), awake.count()) {
             self.short.insert(anchor, awake);
         }
@@ -131,7 +183,7 @@ impl AwakePrograms {
         true
     }
 
-    pub(crate) fn forget(&mut self, anchor: SharedAnchor) {
+    fn forget(&mut self, anchor: SharedAnchor) {
         let listed = match anchor {
             SharedAnchor::Long(case, long) => {
                 self.long.remove(&(case, long)).map(|awake| awake.len())
@@ -141,10 +193,6 @@ impl AwakePrograms {
         if let Some(programs) = listed {
             self.room_taken = self.room_taken.saturating_sub(room_for(programs));
         }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
     }
 }
 
@@ -185,7 +233,7 @@ mod tests {
         ]
     }
 
-    fn room_of(awake: &AwakePrograms) -> usize {
+    fn room_of(awake: &ListsAndCredits) -> usize {
         awake
             .long
             .values()
@@ -197,7 +245,7 @@ mod tests {
     fn reading_entries_never_outruns_the_programs_passed_over_whatever_the_order_of_events() {
         for round in 0..ROUNDS {
             let mut random = Random(round);
-            let mut awake = AwakePrograms::default();
+            let mut awake = ListsAndCredits::default();
             let anchors = [1, 2, 3, 40, 2_000][random.below(5)];
             let sharing: Vec<usize> = (0..anchors)
                 .map(|_| [20, 300, 2_047, 2_048, 4_095, 4_096, 9_000][random.below(7)])
@@ -209,7 +257,7 @@ mod tests {
                 let shared = SharedAnchor::Long(key.0, key.1);
                 match random.below(12) {
                     0 => awake.forget(shared),
-                    1 if random.below(100) == 0 => awake.clear(),
+                    1 if random.below(100) == 0 => awake = ListsAndCredits::default(),
                     _ => {
                         let entries = awake.long(key.0, key.1).map_or(sharing[anchor], <[_]>::len);
                         let passed_over = random.below(entries.saturating_add(1));
@@ -235,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_list_forgotten_is_never_made_again_by_shortening_it() {
-        let mut awake = AwakePrograms::default();
+        let mut awake = ListsAndCredits::default();
         let list = (AnchorCase::Exact, 7);
         awake.list_long(list, programs(40));
         awake.shorten_long(list, |_| true);
@@ -250,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_list_too_long_to_keep_costs_twice_as_much_to_try_again() {
-        let mut awake = AwakePrograms::default();
+        let mut awake = ListsAndCredits::default();
         let anchor = SharedAnchor::Long(AnchorCase::Exact, 7);
         let entries = MOST_ANCHORED_PROGRAMS_LISTED;
         let price = entries.saturating_mul(PASSED_OVER_FOR_AN_ENTRY_READ);

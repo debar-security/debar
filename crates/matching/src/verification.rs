@@ -600,7 +600,7 @@ fn each_possible_start(
 }
 
 const BYTES_A_COMPARISON_STARTS_FOR: usize = 5;
-const BYTES_A_STEP_STARTS_FOR: usize = 24;
+const BYTES_A_STEP_STARTS_FOR: usize = 18;
 const BYTES_PER_WORD: usize = 8;
 const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
