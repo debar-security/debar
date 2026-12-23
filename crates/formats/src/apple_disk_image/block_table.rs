@@ -1,0 +1,141 @@
+use debar_platform::input::InputError;
+
+use crate::apple_disk_image::order_of_equal_runs::SortedAsTheReferenceDoes;
+use crate::apple_disk_image::trailer::{big_endian_u32, big_endian_u64};
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
+use crate::object::Object;
+
+pub const SECTOR_BYTES: u64 = 512;
+const HEADER_BYTES: usize = 204;
+const RUN_BYTES: usize = 40;
+const MARK: [u8; 4] = *b"mish";
+const DATA_START_AT: usize = 24;
+const RUN_COUNT_AT: usize = 200;
+const UNITS_FOR_A_RUN: u64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holding {
+    Zeros,
+    Stored,
+    Adc,
+    Zlib,
+    Bzip2,
+    Lzfse,
+    Lzma,
+    Nothing,
+    Unknown,
+}
+
+impl Holding {
+    const fn of(kind: u32) -> Self {
+        match kind {
+            0 | 2 => Self::Zeros,
+            1 => Self::Stored,
+            0x8000_0004 => Self::Adc,
+            0x8000_0005 => Self::Zlib,
+            0x8000_0006 => Self::Bzip2,
+            0x8000_0007 => Self::Lzfse,
+            0x8000_0008 => Self::Lzma,
+            0x7fff_fffe | 0xffff_ffff => Self::Nothing,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn is_read_by_the_reference(self) -> bool {
+        matches!(
+            self,
+            Self::Zeros | Self::Stored | Self::Adc | Self::Zlib | Self::Bzip2
+        )
+    }
+
+    pub const fn holds_data(self) -> bool {
+        !matches!(self, Self::Zeros | Self::Nothing)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    pub holding: Holding,
+    pub first_sector: u64,
+    pub sectors: u64,
+    pub offset: u64,
+    pub length: u64,
+}
+
+impl Run {
+    pub const fn bytes_declared(&self) -> u64 {
+        self.sectors.saturating_mul(SECTOR_BYTES)
+    }
+
+    pub const fn first_byte(&self) -> u64 {
+        self.first_sector.saturating_mul(SECTOR_BYTES)
+    }
+}
+
+pub struct BlockTable {
+    pub runs: ChargedList<Run>,
+    pub data_starts_at: u64,
+}
+
+pub enum TableRead {
+    Table(BlockTable),
+    NotATable,
+    NoRoom,
+}
+
+pub trait TableBytes {
+    fn fill(&mut self, into: &mut [u8]) -> Result<usize, InputError>;
+}
+
+impl BlockTable {
+    pub fn read(
+        bytes: &mut dyn TableBytes,
+        source: &Object<'_>,
+        memory: &BoundedMemory,
+    ) -> Result<TableRead, InputError> {
+        let mut header = [0u8; HEADER_BYTES];
+        if bytes.fill(&mut header)? < HEADER_BYTES || !header.starts_with(&MARK) {
+            return Ok(TableRead::NotATable);
+        }
+        let mut table = Self {
+            runs: ChargedList::within(memory),
+            data_starts_at: big_endian_u64(&header, DATA_START_AT),
+        };
+        for _ in 0..big_endian_u32(&header, RUN_COUNT_AT) {
+            let mut run = [0u8; RUN_BYTES];
+            source.work().charge_within_the_budget(UNITS_FOR_A_RUN)?;
+            if bytes.fill(&mut run)? < RUN_BYTES {
+                return Ok(TableRead::NotATable);
+            }
+            let run = Run {
+                holding: Holding::of(big_endian_u32(&run, 0)),
+                first_sector: big_endian_u64(&run, 8),
+                sectors: big_endian_u64(&run, 16),
+                offset: big_endian_u64(&run, 24),
+                length: big_endian_u64(&run, 32),
+            };
+            if !table.runs.pushed(run) {
+                return Ok(TableRead::NoRoom);
+            }
+        }
+        Ok(TableRead::Table(table))
+    }
+
+    pub fn put_in_the_order_of_sectors(&mut self, source: &Object<'_>) -> Result<(), InputError> {
+        let runs = u64::try_from(self.runs.len()).unwrap_or(u64::MAX);
+        source.work().charge_within_the_budget(runs)?;
+        if self.is_in_the_order_of_sectors() {
+            return Ok(());
+        }
+        let work = source.work();
+        SortedAsTheReferenceDoes { work: &work }.sort(self.runs.as_mut_slice())
+    }
+
+    fn is_in_the_order_of_sectors(&self) -> bool {
+        self.runs
+            .as_slice()
+            .windows(2)
+            .all(|pair| matches!(pair, [before, next] if before.first_sector <= next.first_sector))
+    }
+}

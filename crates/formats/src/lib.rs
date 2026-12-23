@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod apple_disk_image;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -63,6 +64,7 @@ mod prefix_codes;
 mod program_buffers;
 mod pulled;
 mod rar;
+mod resource_fork;
 mod rtf;
 mod scan_room;
 mod seven_zip;
@@ -124,6 +126,7 @@ pub use picture_fingerprint::{
 };
 pub use scan_room::ScanRoom;
 
+pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -171,6 +174,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &APPLE_DISK_IMAGES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

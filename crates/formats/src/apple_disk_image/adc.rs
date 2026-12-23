@@ -1,0 +1,172 @@
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::decoder_history::{DecoderHistory, DecoderMemory};
+use crate::decoding::{Decoding, Filled};
+use crate::limits::Limit;
+use crate::object::Object;
+
+const HISTORY_BYTES: usize = 0x1_0000;
+const INPUT_BYTES: usize = 1024;
+const PLAIN: u8 = 0x80;
+const FAR: u8 = 0x40;
+const UNITS_FOR_A_PHRASE: u64 = 1;
+
+pub struct Adc<'o> {
+    packed: Object<'o>,
+    read: u64,
+    input: Vec<u8>,
+    taken: usize,
+    history: DecoderHistory,
+    written: u64,
+    phrase: Phrase,
+    ended: Option<Decoding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phrase {
+    None,
+    Plain { left: usize },
+    Earlier { back: usize, left: usize },
+}
+
+impl<'o> Adc<'o> {
+    pub fn new(packed: Object<'o>, memory: &DecoderMemory) -> Result<Self, Limit> {
+        Ok(Self {
+            packed,
+            read: 0,
+            input: Vec::new(),
+            taken: 0,
+            history: memory.history(HISTORY_BYTES)?,
+            written: 0,
+            phrase: Phrase::None,
+            ended: None,
+        })
+    }
+
+    pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
+        let mut written = 0usize;
+        while self.ended.is_none() && written < into.len() {
+            let room = into.get_mut(written..).unwrap_or_default();
+            match self.phrase {
+                Phrase::None => self.phrase = self.next_phrase()?,
+                Phrase::Plain { left } => {
+                    written = written.saturating_add(self.copy_plain(left, room)?);
+                }
+                Phrase::Earlier { back, left } => {
+                    written = written.saturating_add(self.copy_earlier(back, left, room));
+                }
+            }
+        }
+        Ok(Filled {
+            written,
+            decoding: self.ended.unwrap_or(Decoding::Going),
+        })
+    }
+
+    fn next_phrase(&mut self) -> Result<Phrase, InputError> {
+        self.packed
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_PHRASE)?;
+        let Some(code) = self.byte()? else {
+            self.ended = Some(Decoding::Ended);
+            return Ok(Phrase::None);
+        };
+        if code & PLAIN != 0 {
+            return Ok(Phrase::Plain {
+                left: usize::from(code & 0x7f).saturating_add(1),
+            });
+        }
+        let (length, high, low) = if code & FAR != 0 {
+            let length = usize::from(code & 0x3f).saturating_add(4);
+            (length, self.byte()?, self.byte()?)
+        } else {
+            let length = usize::from(code >> 2).saturating_add(3);
+            (length, Some(code & 3), self.byte()?)
+        };
+        let (Some(high), Some(low)) = (high, low) else {
+            self.ended = Some(Decoding::CutShort);
+            return Ok(Phrase::None);
+        };
+        let back = usize::from(u16::from_be_bytes([high, low])).saturating_add(1);
+        if u64::try_from(back).unwrap_or(u64::MAX) > self.written {
+            self.ended = Some(Decoding::Failed);
+            return Ok(Phrase::None);
+        }
+        Ok(Phrase::Earlier { back, left: length })
+    }
+
+    fn byte(&mut self) -> Result<Option<u8>, InputError> {
+        if self.taken >= self.input.len() && !self.more_input()? {
+            return Ok(None);
+        }
+        let byte = self.input.get(self.taken).copied();
+        self.taken = self.taken.saturating_add(1);
+        Ok(byte)
+    }
+
+    fn more_input(&mut self) -> Result<bool, InputError> {
+        let left = self.packed.length().saturating_sub(self.read);
+        let wanted = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(INPUT_BYTES);
+        self.input.clear();
+        self.taken = 0;
+        if wanted == 0 {
+            return Ok(false);
+        }
+        self.input.resize(wanted, 0);
+        self.packed.read_at(self.read, &mut self.input)?;
+        self.read = self.read.saturating_add(self.input.as_slice().length());
+        Ok(true)
+    }
+
+    fn copy_plain(&mut self, left: usize, room: &mut [u8]) -> Result<usize, InputError> {
+        if self.taken >= self.input.len() && !self.more_input()? {
+            self.ended = Some(Decoding::CutShort);
+            return Ok(0);
+        }
+        let waiting = self.input.get(self.taken..).unwrap_or_default();
+        let copied = left.min(room.len()).min(waiting.len());
+        for (slot, byte) in room.iter_mut().zip(waiting.iter().take(copied)) {
+            *slot = *byte;
+        }
+        self.taken = self.taken.saturating_add(copied);
+        self.remember(room.get(..copied).unwrap_or_default());
+        self.phrase = match left.saturating_sub(copied) {
+            0 => Phrase::None,
+            left => Phrase::Plain { left },
+        };
+        Ok(copied)
+    }
+
+    fn copy_earlier(&mut self, back: usize, left: usize, room: &mut [u8]) -> usize {
+        let copied = left.min(room.len());
+        for slot in room.iter_mut().take(copied) {
+            let from = Self::place(self.written)
+                .wrapping_add(HISTORY_BYTES)
+                .wrapping_sub(back)
+                % HISTORY_BYTES;
+            *slot = self.history.byte(from).unwrap_or(0);
+            self.remember(std::slice::from_ref(slot));
+        }
+        self.phrase = match left.saturating_sub(copied) {
+            0 => Phrase::None,
+            left => Phrase::Earlier { back, left },
+        };
+        copied
+    }
+
+    fn place(written: u64) -> usize {
+        usize::try_from(written % 0x1_0000).unwrap_or(0)
+    }
+
+    fn remember(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            let place = Self::place(self.written);
+            if let Some(slot) = self.history.byte_mut(place) {
+                *slot = *byte;
+            }
+            self.written = self.written.saturating_add(1);
+        }
+    }
+}
