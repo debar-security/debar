@@ -64,6 +64,9 @@ jobs:
       - run: ./in-toolchain cargo xtask check
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: ./in-toolchain cargo xtask workflow-advisories --must-audit
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: official-image-sha256-${{ matrix.runner }}

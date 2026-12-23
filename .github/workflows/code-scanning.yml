@@ -65,6 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - run: ./in-toolchain cargo xtask dependencies
+
   workflow-advisories:
     name: workflows against today's advisories
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
