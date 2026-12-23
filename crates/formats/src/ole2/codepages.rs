@@ -15,6 +15,7 @@ pub struct Codepage(pub u16);
 
 pub const LATIN_1: Codepage = Codepage(28591);
 pub const UTF_16_LITTLE_ENDIAN: Codepage = Codepage(1200);
+const NO_CODEPAGE: Codepage = Codepage(0);
 const US_ASCII: Codepage = Codepage(20127);
 const UTF_8: Codepage = Codepage(65001);
 const CONTINUATION_MASK: u8 = 0b1100_0000;
@@ -176,8 +177,14 @@ impl ConversionCheck {
             self.last = Some(*last);
         }
         self.taken = self.taken.saturating_add(count_of(bytes.len()));
-        let Reading::Decoded(decoder) = &mut self.reading else {
-            return;
+        let decoder = match &mut self.reading {
+            Reading::Decoded(decoder) => decoder,
+            Reading::UnknownCodepage => {
+                let beyond_ascii = bytes.iter().filter(|byte| !byte.is_ascii()).count();
+                self.converted = self.converted.saturating_add(count_of(beyond_ascii));
+                return;
+            }
+            Reading::Copied | Reading::Failed => return,
         };
         let mut converted = Utf8Bytes(0);
         let taken = decoder.take(bytes, &mut converted);
@@ -275,7 +282,8 @@ impl CheckedText<'_> {
                 }
                 Reading::Failed | Reading::UnknownCodepage => true,
             },
-            codepage_is_not_decoded: matches!(self.check.reading, Reading::UnknownCodepage),
+            codepage_is_not_decoded: matches!(self.check.reading, Reading::UnknownCodepage)
+                && (codepage != NO_CODEPAGE || self.check.converted > self.start.converted),
         };
         let converting = match decoding {
             Decoding::AsTheReference => as_the_reference,
@@ -764,7 +772,9 @@ mod tests {
             (50220, b"\x1b(", ASCII),
             (50225, b"a\x0f", ASCII),
             (50225, b"a\x0e0", ASCII),
-            (0, b"a", THE_CODEPAGE),
+            (0, b"a", ASCII),
+            (0, b"a\x80", THE_CODEPAGE),
+            (999, b"a", THE_CODEPAGE),
             (0, b"", NOTHING),
         ] {
             assert_eq!(

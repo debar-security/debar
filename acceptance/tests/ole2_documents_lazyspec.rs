@@ -1093,6 +1093,22 @@ fn a_vba_project_that_is_not_read_whole_names_what_is_missing() {
         ("clean".to_owned(), Vec::new()),
         "{REQUIREMENT}: a whole project"
     );
+    let padded = project_of_two_modules(
+        &[
+            dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+            vec![0; 4],
+        ]
+        .concat(),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&padded),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project with padding after its closing record"
+    );
     for NotWhole { case, document, .. } in not_whole(HARMLESS_SOURCE) {
         assert_eq!(
             verdict_and_limits(&document),
@@ -1145,6 +1161,38 @@ fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -
         &dir_stream_naming_streams_in(codepage, &named),
         vec![Node::stream("Module1", &stream)],
     )
+}
+
+fn looking_for_a_source_is_charged_for_each_place_it_is_looked_for(
+    requirement: &str,
+    image: &Path,
+) {
+    const MODULES: u32 = 100;
+    const UNITS_FOR_A_PLACE: u64 = 270;
+    let directory = scratch_directory("ole2-vba-places-charged").unwrap();
+    let source = compressed(HARMLESS_SOURCE);
+    let units_with_sources_at = |place: &dyn Fn(u32) -> u32| {
+        let named: Vec<(&str, u32)> = (0..MODULES)
+            .map(|module| ("Module1", 10_000 + place(module)))
+            .collect();
+        let input = directory.join("project");
+        write_file(
+            &input,
+            &project_of_two_modules(
+                &dir_stream_naming_streams_at(&named),
+                vec![Node::stream("Module1", &source)],
+            ),
+        )
+        .unwrap();
+        work_units_to_scan(image, &input)
+    };
+    let one_place = units_with_sources_at(&|_| 0);
+    let a_place_each = units_with_sources_at(&|module| module);
+    let least = u64::from(MODULES - 1) * UNITS_FOR_A_PLACE;
+    assert!(
+        a_place_each >= one_place + least,
+        "{requirement}: {MODULES} modules whose sources lie at {MODULES} places take {a_place_each} units, at one place {one_place}, and {least} are due for the places"
+    );
 }
 
 fn writing_a_source_out_is_charged_for_converting_and_for_normalising_it(
@@ -1250,6 +1298,7 @@ fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
         "{REQUIREMENT}: {WINDOWS_CONVERTED} windows converted a character at a time"
     );
     writing_a_source_out_is_charged_for_converting_and_for_normalising_it(REQUIREMENT, matched);
+    looking_for_a_source_is_charged_for_each_place_it_is_looked_for(REQUIREMENT, &compiled.image);
     let records = dir_stream(
         "VBAProject",
         &[Module {
@@ -4357,7 +4406,7 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
 ) {
     let (clean_directory, clean) = databases("ole2-vba-code-pages-clean");
     for (codepage, greeting) in [
-        (0, b"Hello".as_slice()),
+        (0, b"\xe9".as_slice()),
         (999, b"Hello"),
         (10007, b"\x8f\xf0\xe8\xe2\xe5\xf2"),
         (u16::MAX, b"Hello"),
@@ -4388,4 +4437,15 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
             "{requirement}: code page {codepage}: {result}"
         );
     }
+    let input = clean_directory.join("document");
+    write_file(
+        &input,
+        &project_with_a_module_named(0, (b"Module1", "Module1"), &source_greeting(b"Hello")),
+    )
+    .unwrap();
+    let result = native_scan(&clean.image, &input, &[]);
+    assert_eq!(
+        result["verdict"], "clean",
+        "{requirement}: a project of ASCII that names code page 0: {result}"
+    );
 }

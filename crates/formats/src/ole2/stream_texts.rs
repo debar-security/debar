@@ -598,6 +598,69 @@ mod tests {
         }
     }
 
+    fn chunk_of_literals(text: &[u8], declared_beyond_it: i64) -> Vec<u8> {
+        let mut tokens = Vec::new();
+        for group in text.chunks(8) {
+            tokens.push(0);
+            tokens.extend_from_slice(group);
+        }
+        let length = i64::try_from(tokens.len()).unwrap() + 2 - 3 + declared_beyond_it;
+        let header = 0xb000 | u16::try_from(length).unwrap();
+        [&header.to_le_bytes()[..], &tokens].concat()
+    }
+
+    #[test]
+    fn a_last_chunk_longer_than_what_its_stream_holds_of_it_leaves_source_unread() {
+        let whole_window = vec![b'a'; 4096];
+        for (case, container, is_cut) in [
+            ("whole", chunk_of_literals(b"Sub A()", 0), false),
+            ("a byte short", chunk_of_literals(b"Sub A()", 1), true),
+            ("bytes after it", chunk_of_literals(b"Sub A()", -1), false),
+            (
+                "a second chunk whole",
+                [
+                    chunk_of_literals(&whole_window, 0),
+                    chunk_of_literals(b"End Sub", 0),
+                ]
+                .concat(),
+                false,
+            ),
+            (
+                "a second chunk a byte short",
+                [
+                    chunk_of_literals(&whole_window, 0),
+                    chunk_of_literals(b"End Sub", 1),
+                ]
+                .concat(),
+                true,
+            ),
+        ] {
+            let stream = [&[1u8][..], &container].concat();
+            let memory = BoundedMemory::bounded_by(None);
+            let work = WorkMeter::unlimited();
+            let checking = Checking {
+                decoding: Decoding::AsTheReference,
+                largest_text: 1 << 30,
+                stream_length: stream.as_slice().length(),
+                work: &work,
+                memory: &memory,
+            };
+            let text = TextAt {
+                offset: 0,
+                codepage: Codepage(1252),
+            };
+            let checked = checking
+                .texts_of(&stream.as_slice(), &[text])
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                checked.at(text).unwrap().leaves_source_unread(),
+                is_cut,
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn a_stream_is_converted_once_however_many_texts_begin_in_it() {
         let windows = vec![b"Sub a()\xe9\x82\xa0 End A".to_vec(); 2_000];

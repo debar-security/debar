@@ -54,11 +54,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, those that switch between character sets as the text goes on (ISO 2022) included, UTF-7, UTF-8, UTF-16 and UTF-32.
 - A source its code page cannot convert is written as `<Error decoding module data>`, and a name as `<error decoding string>`.
 - Where a source or name is not converted, or an ASCII byte in one is given another character, native mode also matches the project's text with every ASCII byte as it is written, as extra content (`extra-content`).
-- A project in a code page Debar does not decode, a number that names no code page included, is named `vba-project-code-page`, and a file in which nothing is detected is `incomplete`.
+- A project in a code page Debar does not decode, a number that names no code page included, is named `vba-project-code-page`, and a file in which nothing is detected is `incomplete`. One that names code page 0, no code page, is named only when a name or a source of it holds a byte above 127.
 
 ## A VBA Project That Is Not Read Whole Names What Is Missing
 
-- A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, whenever a module's source may be left unread: when it holds fewer modules than it declares, a record of a number the format does not give, or anything but its closing record at its end; when a stream of a module's name gives no source, for any reason but `limits.vba-module-size`, or does not decompress, whatever other stream of that name does; when its last chunk is longer than what the stream holds of it; and when a source copies text from before its own beginning.
+- A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, whenever a module's source may be left unread: when it holds fewer modules than it declares, a record of a number the format does not give, or anything but its closing record and zero bytes after it at its end; when a stream of a module's name gives no source, for any reason but `limits.vba-module-size`, or does not decompress, whatever other stream of that name does; when its last chunk is longer than what the stream holds of it; and when a source copies text from before its own beginning.
 - What the rest of the project holds is matched as it is, and a comparison report does not change.
 
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
@@ -75,6 +75,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 
 - Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
+- Each record of a `dir` stream counts against it each time it is read, whatever it holds.
 - A project's names and its modules' sources count against it too as they are converted from their code page and normalised, by the byte and for each name or stretch of text, before each is done.
 - A stream many modules name is checked once, wherever in it each module's source begins, but for the bytes read before the sources run together.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.

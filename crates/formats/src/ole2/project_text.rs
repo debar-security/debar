@@ -1,4 +1,4 @@
-use debar_matching::WorkMeter;
+use debar_matching::{SetupWork, WorkMeter};
 
 use crate::ole2::codepages::{
     Codepage, Decoding, LATIN_1, Losses, UTF_16_LITTLE_ENDIAN, to_utf8, work_of_converting,
@@ -45,9 +45,21 @@ const HELP_FILE_PATH_2: u16 = 0x003d;
 const DOCSTRING_UNICODE: u16 = 0x0040;
 const MODULE_NAME_UNICODE: u16 = 0x0047;
 const MODULE_DOCSTRING_UNICODE: u16 = 0x0048;
-const RECORDS_NOT_WRITTEN: [u16; 10] = [
-    0x000c, 0x000d, 0x000e, 0x0016, 0x002f, 0x0030, 0x0033, 0x003c, 0x003e, 0x004a,
-];
+const CONSTANTS: u16 = 0x000c;
+const REGISTERED_REFERENCE: u16 = 0x000d;
+const PROJECT_REFERENCE: u16 = 0x000e;
+const REFERENCE_NAME: u16 = 0x0016;
+const CONTROL_REFERENCE: u16 = 0x002f;
+const CONTROL_REFERENCE_EXTENDED: u16 = 0x0030;
+const ORIGINAL_REFERENCE: u16 = 0x0033;
+const CONSTANTS_UNICODE: u16 = 0x003c;
+const REFERENCE_NAME_UNICODE: u16 = 0x003e;
+const COMPATIBLE_VERSION: u16 = 0x004a;
+const ONE_RECORD_READ: SetupWork = SetupWork::DocumentWalk {
+    objects_read: 0,
+    bytes_examined: 2,
+    searches: 0,
+};
 
 const SYSKIND_NAMES: [&str; 4] = [
     "Windows 16 bit",
@@ -211,6 +223,7 @@ impl<'d> Writer<'d> {
             if self.work.ran_out() {
                 return Written::NoFurther;
             }
+            self.work.charge_setup(ONE_RECORD_READ);
             let Some(record) = self.records.next() else {
                 return Written::NoFurther;
             };
@@ -234,11 +247,21 @@ impl<'d> Writer<'d> {
                 COOKIE => self.hex_line(b"REM PROJECTCOOKIE: ", record.data, 2, 4),
                 MODULE_NAME => self.module(record.data),
                 TERMINATOR => {
-                    self.holds_records_not_read |= self.records.remaining() > 0;
+                    self.holds_records_not_read |= self.holds_more_than_padding();
                     return Written::ToTheEnd;
                 }
-                other => {
-                    self.holds_records_not_read |= !RECORDS_NOT_WRITTEN.contains(&other);
+                CONSTANTS
+                | REGISTERED_REFERENCE
+                | PROJECT_REFERENCE
+                | REFERENCE_NAME
+                | CONTROL_REFERENCE
+                | CONTROL_REFERENCE_EXTENDED
+                | ORIGINAL_REFERENCE
+                | CONSTANTS_UNICODE
+                | REFERENCE_NAME_UNICODE
+                | COMPATIBLE_VERSION => true,
+                _ => {
+                    self.holds_records_not_read = true;
                     true
                 }
             };
@@ -252,6 +275,19 @@ impl<'d> Writer<'d> {
             self.holds_records_not_read = true;
             Written::ToTheEnd
         }
+    }
+
+    fn holds_more_than_padding(&self) -> bool {
+        let left = self
+            .records
+            .bytes
+            .get(self.records.at..)
+            .unwrap_or_default();
+        self.work.charge_setup(SetupWork::TextConverted {
+            ascii: left.len(),
+            others: 0,
+        });
+        left.iter().any(|byte| *byte != 0)
     }
 
     fn syskind(&mut self, data: &[u8]) -> bool {
@@ -580,6 +616,60 @@ mod tests {
 
     use super::ProjectText;
     use crate::ole2::codepages::Decoding;
+
+    fn read_through(records: &[u8]) -> (ProjectText<'_>, WorkMeter) {
+        let work = WorkMeter::unlimited();
+        let mut text = ProjectText::of(records, Decoding::AsTheReference, work.clone());
+        while let Ok(Some(_)) = text.next_segment() {}
+        (text, work)
+    }
+
+    fn a_record_then_the_end(id: u16, after: &[u8]) -> Vec<u8> {
+        let empty = |id: u16| [&id.to_le_bytes()[..], &[0; 4]].concat();
+        [&empty(id)[..], &empty(0x10), after].concat()
+    }
+
+    #[test]
+    fn a_record_the_format_gives_and_padding_after_the_last_hide_no_module() {
+        for id in [
+            0x000cu16, 0x000d, 0x000e, 0x0016, 0x002f, 0x0030, 0x0033, 0x003c, 0x003e, 0x004a,
+        ] {
+            let records = a_record_then_the_end(id, b"");
+            assert!(
+                !read_through(&records).0.may_hold_a_module_not_read(),
+                "{id:#06x}"
+            );
+        }
+        for id in [0x000bu16, 0x0017, 0x0034, 0x004b, 0x0099, 0x0119] {
+            let records = a_record_then_the_end(id, b"");
+            assert!(
+                read_through(&records).0.may_hold_a_module_not_read(),
+                "{id:#06x}"
+            );
+        }
+        for (after, hides) in [(&b"\0\0\0\0"[..], false), (b"\0\0\0\x01", true)] {
+            let records = a_record_then_the_end(0x0016, after);
+            assert_eq!(
+                read_through(&records).0.may_hold_a_module_not_read(),
+                hides,
+                "{after:?} after the last record"
+            );
+        }
+    }
+
+    #[test]
+    fn every_record_is_charged_for_even_one_that_is_skipped() {
+        const RECORDS: u64 = 1_000;
+        const INSTRUCTIONS_FOR_A_RECORD: u64 = 100;
+        for id in [0x16u8, 0x99] {
+            let records = [id, 0, 0, 0, 0, 0].repeat(usize::try_from(RECORDS).unwrap_or(0));
+            let spent = read_through(&records).1.spent();
+            assert!(
+                spent >= RECORDS * INSTRUCTIONS_FOR_A_RECORD / 35,
+                "{spent} units for {RECORDS} records"
+            );
+        }
+    }
 
     #[test]
     fn every_name_is_charged_for_even_an_empty_one() {
