@@ -296,3 +296,34 @@ pub fn part_bytes_of<'o>(
     ScatteredBytes::of(object.clone(), runs, memory, accounts)
         .map(|scattered| PartBytes::Regenerable(Box::new(scattered)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn windows_of(between_the_pieces: BetweenThePieces) -> Vec<(u64, u64)> {
+        let run = Strided {
+            first_piece_at: 100,
+            skipped_in_the_first_piece: 0,
+            piece_bytes: 10,
+            stride: 30,
+            length: 25,
+            between_the_pieces,
+        };
+        let mut windows = Vec::new();
+        run.each_window(&mut |window| {
+            windows.push((window.offset, window.length));
+            true
+        });
+        windows
+    }
+
+    #[test]
+    fn a_files_windows_hold_what_lies_between_its_pieces_only_where_no_file_can() {
+        assert_eq!(windows_of(BetweenThePieces::NothingOfAFile), [(100, 65)]);
+        assert_eq!(
+            windows_of(BetweenThePieces::OtherContent),
+            [(100, 10), (130, 10), (160, 5)]
+        );
+    }
+}

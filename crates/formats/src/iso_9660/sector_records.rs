@@ -10,6 +10,7 @@ pub struct RecordsInASector {
     standing: Standing,
     searched: bool,
     a_length_was_broken: bool,
+    comes_back_to: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,7 @@ enum Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundWhere {
     InItsPlace { nth: u32 },
+    BehindAnotherOnesName,
     Elsewhere,
 }
 
@@ -52,6 +54,7 @@ impl RecordsInASector {
             standing: Standing::WhereARecordBegins,
             searched: false,
             a_length_was_broken: false,
+            comes_back_to: None,
         }
     }
 
@@ -60,6 +63,14 @@ impl RecordsInASector {
             return NextRecord::BrokenPlace;
         }
         while self.at < self.end {
+            if let Some(back) = self.comes_back_to
+                && self.at >= back
+            {
+                self.at = back;
+                self.standing = Standing::WhereARecordBegins;
+                self.comes_back_to = None;
+                continue;
+            }
             let at = self.at;
             if self.standing == Standing::Anywhere && !self.searched {
                 self.searched = true;
@@ -72,6 +83,8 @@ impl RecordsInASector {
                 DirectoryRecord::at_the_start_of(rest.get(..LONGEST_RECORD_READ).unwrap_or(rest));
             let is_whole = record.fields_agree();
             let length_fits = record.length_fits();
+            let was_behind_a_name = self.comes_back_to.is_some();
+            let mut comes_back_to = self.comes_back_to;
             let step = match self.standing {
                 Standing::WhereARecordBegins if record.length() == 0 && !is_whole => {
                     self.at = self.after_an_ended_block(at);
@@ -81,11 +94,24 @@ impl RecordsInASector {
                     self.standing = Standing::Anywhere;
                     continue;
                 }
-                Standing::WhereARecordBegins if length_fits => Step {
-                    at,
-                    next: self.after(at, &record),
-                    standing: Standing::WhereARecordBegins,
-                },
+                Standing::WhereARecordBegins if length_fits => {
+                    let next = at.saturating_add(record.length());
+                    self.hidden_behind_the_name_of(&record, at).map_or(
+                        Step {
+                            at,
+                            next,
+                            standing: Standing::WhereARecordBegins,
+                        },
+                        |hidden_at| {
+                            comes_back_to = Some(next);
+                            Step {
+                                at,
+                                next: hidden_at,
+                                standing: Standing::Anywhere,
+                            }
+                        },
+                    )
+                }
                 Standing::WhereARecordBegins if is_whole => {
                     self.a_length_was_broken = true;
                     Step {
@@ -99,6 +125,11 @@ impl RecordsInASector {
                     self.at = at.saturating_add(1);
                     return NextRecord::BrokenPlace;
                 }
+                Standing::Anywhere if is_whole && length_fits && comes_back_to.is_some() => Step {
+                    at,
+                    next: at.saturating_add(record.length_up_to_its_name()),
+                    standing: Standing::Anywhere,
+                },
                 Standing::Anywhere if is_whole && length_fits => Step {
                     at,
                     next: at.saturating_add(record.length()),
@@ -113,9 +144,11 @@ impl RecordsInASector {
                 Standing::WhereARecordBegins => FoundWhere::InItsPlace {
                     nth: records_before,
                 },
+                Standing::Anywhere if was_behind_a_name => FoundWhere::BehindAnotherOnesName,
                 Standing::Anywhere => FoundWhere::Elsewhere,
             };
             self.at = step.next;
+            self.comes_back_to = comes_back_to;
             self.standing = step.standing;
             let rest = self.bytes.get(step.at..self.end).unwrap_or_default();
             return NextRecord::Record {
@@ -128,16 +161,14 @@ impl RecordsInASector {
         NextRecord::Ended
     }
 
-    fn after(&self, at: usize, record: &DirectoryRecord<'_>) -> usize {
-        let where_it_says = at.saturating_add(record.length());
+    fn hidden_behind_the_name_of(&self, record: &DirectoryRecord<'_>, at: usize) -> Option<usize> {
         let after_its_name = at.saturating_add(record.length_up_to_its_name());
         let within = self.bytes.get(after_its_name..self.end).unwrap_or_default();
         let hidden = DirectoryRecord::at_the_start_of(within);
-        if after_its_name < where_it_says && hidden.fields_agree() && hidden.length_fits() {
-            after_its_name
-        } else {
-            where_it_says
-        }
+        (after_its_name < at.saturating_add(record.length())
+            && hidden.fields_agree()
+            && hidden.length_fits())
+        .then_some(after_its_name)
     }
 
     fn after_an_ended_block(&self, at: usize) -> usize {

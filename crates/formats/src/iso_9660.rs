@@ -6,6 +6,7 @@ mod names;
 mod path_tables;
 mod placement;
 mod reference_reading;
+mod rock_ridge;
 mod sector_records;
 pub mod stretches_read;
 pub mod volume;
