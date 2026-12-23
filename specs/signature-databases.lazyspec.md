@@ -66,7 +66,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
-- A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
 - The refusal names each such file, what it holds and how many lines are concerned.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.

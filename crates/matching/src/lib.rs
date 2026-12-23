@@ -11,6 +11,9 @@ mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
 mod kept_in_order;
+mod link_addresses;
+mod link_check;
+mod link_digests;
 mod logical_state;
 mod matching_bounds;
 mod matching_state_bound;
@@ -47,6 +50,7 @@ pub use hash_lookup::{
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
+pub use link_check::{Link, LinkCheckError, LinkFinding, LinkFoundIn, LinkRules};
 pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
     SubsignatureFacts, UnwantedCategories,

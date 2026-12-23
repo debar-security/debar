@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
+use crate::context::LinksInMail;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
@@ -115,6 +116,7 @@ pub struct Plan {
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
     pub limits_reached_silently: Vec<Limit>,
+    pub texts_with_links: ChargedItems<Output>,
 }
 
 #[derive(Clone)]
@@ -141,10 +143,12 @@ pub struct Walker<'r, 'o> {
     line_typing: Option<LineTyping<'r>>,
     most_files: Option<u64>,
     deepest_level: u32,
+    links: LinksInMail,
     files: u64,
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
+    texts_with_links: ChargedList<Output>,
     memory: BoundedMemory,
     notable: NotableLines,
 }
@@ -155,6 +159,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         line_typing: Option<LineTyping<'r>>,
         most_files: Option<u64>,
         deepest_level: u32,
+        links: LinksInMail,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -162,10 +167,12 @@ impl<'r, 'o> Walker<'r, 'o> {
             line_typing,
             most_files,
             deepest_level,
+            links,
             files: 0,
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
+            texts_with_links: ChargedList::within(memory),
             memory: memory.clone(),
             notable: NotableLines::none_read_yet(),
         }
@@ -298,6 +305,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             folder_scanned,
             limit,
             limits_reached_silently: self.limits_reached,
+            texts_with_links: self.texts_with_links.into_items(),
         }
     }
 
@@ -348,9 +356,9 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Unstated => {
                 let segment = self.text_of(&main)?;
                 active_text(&mut inherited, &mut own_text, segment);
-                self.prepare_for_links(&mut main)?;
+                self.check_links_in(&mut main)?;
             }
-            MediaType::Text => self.prepare_for_links(&mut main)?,
+            MediaType::Text => self.check_links_in(&mut main)?,
             MediaType::Multipart => {
                 match self.multipart(&mut main, inherited, &mut own_text, text_given, level)? {
                     Some(status) => return Ok(status),
@@ -828,7 +836,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                     if plain && part.message.headers.encoding() == TransferEncoding::AsWritten {
                         adds_to_text = !part.message.headers.has_filename();
                     } else {
-                        self.prepare_for_links(&mut part)?;
+                        self.check_links_in(&mut part)?;
                         part.headers().add_parameter(b"filename=mixedtextportion");
                     }
                 }
@@ -867,15 +875,33 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(())
     }
 
-    fn prepare_for_links(&mut self, part: &mut Part) -> Result<(), InputError> {
-        if !self.has_lines(part.message.body)? {
+    fn check_links_in(&mut self, part: &mut Part) -> Result<(), InputError> {
+        let Some(body) = part.message.body else {
+            return Ok(());
+        };
+        if !self.has_lines(Some(body))? {
             return Ok(());
         }
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
-        export_encodings(&mut part.message.headers, &mut yenc);
+        let exports = export_encodings(&mut part.message.headers, &mut yenc);
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
+        }
+        if self.links == LinksInMail::Checked
+            && exports.completed
+            && let Some((_, decoding, from)) = exports.outputs.last()
+        {
+            let text = Output::Lines {
+                lines: Span {
+                    from: from.unwrap_or(body.from),
+                    to: body.to,
+                },
+                decoding: *decoding,
+            };
+            if !self.texts_with_links.pushed(text) {
+                self.reached(Limit::RegeneratedReadingMemory);
+            }
         }
         Ok(())
     }
@@ -1121,7 +1147,14 @@ mod tests {
         let Opened::Message(message) = open_message_file(&object).unwrap() else {
             panic!("not a message");
         };
-        let mut walker = Walker::new(&object, None, None, 64, &BoundedMemory::bounded_by(None));
+        let mut walker = Walker::new(
+            &object,
+            None,
+            None,
+            64,
+            LinksInMail::NotChecked,
+            &BoundedMemory::bounded_by(None),
+        );
         walker
             .note_the_lines_of(&mut StoredLines::new(
                 &object,

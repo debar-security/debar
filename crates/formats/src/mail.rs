@@ -21,7 +21,7 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
-use crate::mail::output::{Output, Planned, produce};
+use crate::mail::output::{Output, Planned, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
@@ -31,6 +31,7 @@ use crate::module::{
 use crate::object::Object;
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
+const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
 
 pub struct MailMessages;
 
@@ -67,7 +68,7 @@ struct MessageParts<'o> {
 enum State<'o> {
     Unread,
     Yielding {
-        outputs: PlannedOutputs,
+        outputs: Box<PlannedOutputs>,
         finding: Option<Box<StoredLines<'o>>>,
         limit: Option<Limit>,
     },
@@ -93,6 +94,13 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     finding,
                     limit,
                 } => {
+                    if let Some(text) = outputs.texts_with_links.next() {
+                        let most = LARGEST_TEXT_CHECKED_FOR_LINKS;
+                        match produced_whole(&self.object, text, most)? {
+                            Some(text) => return Ok(Some(ModuleOutput::TextWithLinks(text))),
+                            None => continue,
+                        }
+                    }
                     let Some(planned) = outputs.next() else {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
@@ -135,17 +143,19 @@ fn plan_outputs<'o>(plan: Option<Plan>) -> State<'o> {
     };
     let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
-        outputs: PlannedOutputs {
+        outputs: Box::new(PlannedOutputs {
+            texts_with_links: plan.texts_with_links,
             resumed: None,
             at_once: plan.at_once,
             folder,
-        },
+        }),
         finding: None,
         limit: plan.limit,
     }
 }
 
 struct PlannedOutputs {
+    texts_with_links: ChargedItems<Output>,
     resumed: Option<UuencodedBlocks>,
     at_once: ChargedItems<Output>,
     folder: Option<ChargedItems<Planned>>,
@@ -222,6 +232,7 @@ impl<'o> MessageParts<'o> {
             line_typing,
             context.most_files(),
             deepest,
+            context.links_in_mail(),
             context.regenerated_reading(),
         )
     }
