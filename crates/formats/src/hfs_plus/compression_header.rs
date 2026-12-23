@@ -1,8 +1,7 @@
 use crate::big_endian::{big_endian_u32, big_endian_u64};
 use crate::little_endian::Fields;
 
-pub const ATTRIBUTE_NAME: [u8; 34] =
-    *b"\0c\0o\0m\0.\0a\0p\0p\0l\0e\0.\0d\0e\0c\0m\0p\0f\0s";
+pub const ATTRIBUTE_NAME: [u8; 34] = *b"\0c\0o\0m\0.\0a\0p\0p\0l\0e\0.\0d\0e\0c\0m\0p\0f\0s";
 pub const UNITS_IN_THE_NAME: u16 = 17;
 pub const HEADER_BYTES: usize = 16;
 

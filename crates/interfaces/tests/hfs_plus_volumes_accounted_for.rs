@@ -67,9 +67,9 @@ fn packed_by(method: u32, contents: &[u8]) -> Packed {
         7 => Packed::InTheAttribute(bare_lzvn(contents)),
         8 => Packed::InTheResourceFork(chunks_between_offsets(&chunks(bare_lzvn))),
         9 => Packed::InTheAttribute(behind(0xcc, contents)),
-        10 => Packed::InTheResourceFork(chunks_between_offsets(&chunks(|chunk| {
-            behind(0xcc, chunk)
-        }))),
+        10 => {
+            Packed::InTheResourceFork(chunks_between_offsets(&chunks(|chunk| behind(0xcc, chunk))))
+        }
         11 => Packed::InTheAttribute(lzfse(contents)),
         _ => Packed::InTheResourceFork(chunks_between_offsets(&chunks(lzfse))),
     }
@@ -221,7 +221,11 @@ fn content_that_is_not_all_there_is_named_and_what_there_is_is_scanned() {
         let Packed::InTheResourceFork(mut fork) = packed_by(method, &contents) else {
             unreachable!();
         };
-        let end = if method == 4 { fork.len() - 74 } else { fork.len() };
+        let end = if method == 4 {
+            fork.len() - 74
+        } else {
+            fork.len()
+        };
         fork[end - 200..end].fill(0);
         if method == 10 {
             fork.truncate(end - 200);
@@ -277,6 +281,13 @@ fn bytes_the_volume_does_not_give_to_a_file_are_scanned_or_named() {
     assert_eq!(seen.times_holding(&hidden), 1);
     assert_eq!(seen.named(), Vec::<String>::new());
 
+    let mut slack = written(vec![File::holding("one", &text(1, 50))]).bytes;
+    slack[BLOCK + 100..BLOCK + 800].copy_from_slice(&hidden);
+    let seen = VOLUMES.scanned(&slack);
+    assert_eq!(seen.times_holding(&text(1, 50)), 1);
+    assert_eq!(seen.times_holding(&slack[BLOCK + 50..2 * BLOCK]), 1);
+    assert_eq!(seen.named(), Vec::<String>::new());
+
     let mut nobody = marked(HfsPlusVolume::of(vec![File::holding("one", &text(1, 50))]));
     nobody.blocks_of_nothing = vec![hidden];
     let seen = VOLUMES.scanned(&hfs_plus_volume(&nobody).bytes);
@@ -329,13 +340,17 @@ fn a_byte_changed_in_the_tables_never_hides_a_file_silently() {
             let mut file = whole.bytes.clone();
             file[at] ^= flip;
             let seen = VOLUMES.scanned(&file);
-            let all_seen = contents
-                .iter()
-                .all(|contents| {
-                    seen.objects.iter().any(|object| {
-                        object.len() == contents.len() || object.starts_with(contents)
-                    })
-                });
+            let is_seen = |contents: &Vec<u8>| {
+                seen.objects.iter().any(|object| {
+                    let rest = contents.strip_prefix(object.as_slice());
+                    object.len() == contents.len()
+                        || object.starts_with(contents)
+                        || rest.is_some_and(|rest| {
+                            seen.objects.iter().any(|object| object.starts_with(rest))
+                        })
+                })
+            };
+            let all_seen = contents.iter().all(is_seen);
             if !all_seen && seen.report.verdict == Verdict::NothingFound {
                 silent.push((at, flip));
             }

@@ -78,12 +78,12 @@ mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
+mod want_of_work;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
 mod xz;
 mod yc_packed_executables;
-mod want_of_work;
 mod zip;
 mod zlib_stream;
 

@@ -46,6 +46,7 @@ pub struct Forks<'o> {
 pub struct ForkFound<'o> {
     pub bytes: ForkInPlace<'o>,
     pub is_whole: bool,
+    pub behind_its_end: ObjectWindow,
 }
 
 impl<'o> Forks<'o> {
@@ -127,6 +128,10 @@ impl<'o> Forks<'o> {
         let mut found = ForkFound {
             bytes: ForkInPlace::empty(self.object.clone(), &self.memory),
             is_whole: true,
+            behind_its_end: ObjectWindow {
+                offset: 0,
+                length: 0,
+            },
         };
         let mut left = fork.length;
         let mut blocks_passed = 0u32;
@@ -157,6 +162,11 @@ impl<'o> Forks<'o> {
                     return Ok(found);
                 }
                 left = left.saturating_sub(wanted);
+                let end = place.offset.saturating_add(wanted);
+                found.behind_its_end = ObjectWindow {
+                    offset: end,
+                    length: place.end().min(self.object.length()).saturating_sub(end),
+                };
             }
             if left == 0 {
                 break;

@@ -1,8 +1,8 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::fork_in_place::{ForkInPlace, Placed};
 use crate::hfs_plus::volume::{Fork, Volume};
-use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -79,7 +79,8 @@ fn next_stretch(
 ) -> Option<Stretch> {
     let block_size = u64::from(volume.block_size);
     let place = place_of_a_block(volume, u32::try_from(block).ok()?);
-    let before_offsets_begin_again = volume.block_holding(BYTES_AN_OFFSET_REACHES.saturating_sub(place));
+    let before_offsets_begin_again =
+        volume.block_holding(BYTES_AN_OFFSET_REACHES.saturating_sub(place));
     let blocks = u64::from(last_block)
         .saturating_sub(block)
         .saturating_add(1)

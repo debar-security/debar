@@ -61,9 +61,7 @@ impl FirstLeafOfTheAttributes {
             {
                 break;
             }
-            let name = node
-                .get(at.saturating_add(NAME_AT)..)
-                .unwrap_or_default();
+            let name = node.get(at.saturating_add(NAME_AT)..).unwrap_or_default();
             if units != UNITS_IN_THE_NAME
                 || !name.starts_with(&ATTRIBUTE_NAME)
                 || big_endian_u32(&node, at.saturating_add(KIND_AT)) != HELD_IN_THE_RECORD

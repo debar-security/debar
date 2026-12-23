@@ -11,7 +11,6 @@ use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
 
-
 const UNITS_FOR_A_PIECE: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +114,8 @@ impl ObjectBytes for ForkInPlace<'_> {
             return Err(beyond);
         }
         let pieces = self.pieces.as_slice();
-        let first = pieces.partition_point(|piece| piece.at.saturating_add(piece.lies.length) <= offset);
+        let first =
+            pieces.partition_point(|piece| piece.at.saturating_add(piece.lies.length) <= offset);
         let mut at = offset;
         let mut rest = into;
         for piece in pieces.get(first..).unwrap_or_default() {

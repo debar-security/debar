@@ -13,11 +13,11 @@ use crate::hfs_plus::catalog_record::{
 use crate::hfs_plus::compressed_content::{ContentRead, compressed_content};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::forks::{Forks, KindOfFork};
-use crate::hfs_plus::set_aside::BytesSetAside;
+use crate::hfs_plus::set_aside::{BytesSetAside, holds_more_than_one_byte_value};
 use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
+use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
 const THE_CATALOG_FILE: u32 = 4;
@@ -30,6 +30,7 @@ pub struct EverythingInTheVolume<'o> {
     forks: Forks<'o>,
     attributes: Attributes<'o>,
     handed_on: ChargedList<HandedOn>,
+    behind_a_fork: Option<ModuleOutput<'o>>,
     phase: Phase<'o>,
 }
 
@@ -81,6 +82,7 @@ impl<'o> EverythingInTheVolume<'o> {
             forks,
             attributes,
             handed_on,
+            behind_a_fork: None,
         })
     }
 
@@ -91,16 +93,14 @@ impl<'o> EverythingInTheVolume<'o> {
         beyond: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
+            if let Some(behind_a_fork) = self.behind_a_fork.take() {
+                return Ok(Some(behind_a_fork));
+            }
             let handed = match std::mem::replace(&mut self.phase, Phase::Finished) {
                 Phase::SetAside(mut set_aside) => {
                     if let Some(window) = set_aside.next(&self.object)? {
                         self.phase = Phase::SetAside(set_aside);
-                        Some(context.content_owed().handed_on_as(found_by_debar_alone(
-                            PartBytes::Window {
-                                offset: window.offset,
-                                length: window.length,
-                            },
-                        )))
+                        Some(window_handed_on(window, context))
                     } else {
                         self.phase = self.catalog_opened(volume, context)?;
                         None
@@ -203,7 +203,7 @@ impl<'o> EverythingInTheVolume<'o> {
     }
 
     fn fork_handed_on(
-        &self,
+        &mut self,
         wanted: &ForkWanted,
         context: &mut ModuleContext,
         beyond: &mut ModuleContext,
@@ -213,6 +213,9 @@ impl<'o> EverythingInTheVolume<'o> {
         }
         let owed = context.content_owed();
         let found = self.forks.fork(&wanted.fork, wanted.number, wanted.kind)?;
+        if holds_more_than_one_byte_value(&self.object, found.behind_its_end)? {
+            self.behind_a_fork = Some(window_handed_on(found.behind_its_end, context));
+        }
         if !found.is_whole {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
@@ -297,7 +300,7 @@ impl<'o> EverythingInTheVolume<'o> {
     }
 
     fn attribute(
-        &self,
+        &mut self,
         attribute: Attribute,
         context: &mut ModuleContext,
         beyond: &mut ModuleContext,
@@ -354,10 +357,7 @@ fn next_file(leaves: &mut Leaves<'_>) -> Result<Option<(Option<File>,)>, InputEr
     let Some(place) = leaves.next()? else {
         return Ok(None);
     };
-    let record = leaves
-        .node
-        .get(place.at..place.ends_at)
-        .unwrap_or_default();
+    let record = leaves.node.get(place.at..place.ends_at).unwrap_or_default();
     let key = usize::from(big_endian_u16(record, 0));
     let body = key.saturating_add(2).next_multiple_of(2);
     let kind = big_endian_u16(record, body);
@@ -388,6 +388,15 @@ fn found_by_debar_alone(bytes: PartBytes<'_>) -> Part<'_> {
             found_by: FoundBy::DebarAlone,
         },
     }
+}
+
+fn window_handed_on<'o>(window: ObjectWindow, context: &ModuleContext) -> ModuleOutput<'o> {
+    context
+        .content_owed()
+        .handed_on_as(found_by_debar_alone(PartBytes::Window {
+            offset: window.offset,
+            length: window.length,
+        }))
 }
 
 fn left_out<'o>(

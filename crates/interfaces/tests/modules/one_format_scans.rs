@@ -1,6 +1,6 @@
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    Object, PARTITIONS_OF_ANY_KIND, PartSource, Stage,
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PARTITIONS_OF_ANY_KIND, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,

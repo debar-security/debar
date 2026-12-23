@@ -86,10 +86,7 @@ impl<'o> Attributes<'o> {
         let mut leaves = tree.leaves();
         let mut has_room = true;
         while let Some(place) = leaves.next()? {
-            let bytes = leaves
-                .node
-                .get(place.at..place.ends_at)
-                .unwrap_or_default();
+            let bytes = leaves.node.get(place.at..place.ends_at).unwrap_or_default();
             let number = big_endian_u32(bytes, NUMBER_AT);
             match record_in(bytes) {
                 Held::Within {
@@ -98,13 +95,11 @@ impl<'o> Attributes<'o> {
                     is_a_compression: true,
                 } => {
                     let value = leaves.window_of(place.at.saturating_add(at), length);
-                    has_room &= attributes
-                        .compressions
-                        .pushed(CompressionFound {
-                            number,
-                            value,
-                            is_of_a_file: false,
-                        });
+                    has_room &= attributes.compressions.pushed(CompressionFound {
+                        number,
+                        value,
+                        is_of_a_file: false,
+                    });
                 }
                 Held::InFurtherExtents { body, name } => {
                     has_room &= forks.an_attribute_goes_on_in(
@@ -169,10 +164,7 @@ pub fn next_attribute(
     leaves: &mut Leaves<'_>,
 ) -> Result<Option<Attribute>, InputError> {
     while let Some(place) = leaves.next()? {
-        let bytes = leaves
-            .node
-            .get(place.at..place.ends_at)
-            .unwrap_or_default();
+        let bytes = leaves.node.get(place.at..place.ends_at).unwrap_or_default();
         match record_in(bytes) {
             Held::Within {
                 at,

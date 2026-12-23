@@ -87,9 +87,7 @@ impl Volume {
     }
 
     pub fn block_holding(&self, offset: u64) -> u64 {
-        offset
-            .checked_div(u64::from(self.block_size))
-            .unwrap_or(0)
+        offset.checked_div(u64::from(self.block_size)).unwrap_or(0)
     }
 
     pub fn window_of(&self, extent: Extent) -> ObjectWindow {

@@ -2,7 +2,6 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::apple_disk_image::adc::Adc;
 use crate::apple_disk_image::block_table::{Holding, Run};
-use crate::zlib_stream::ZlibStream;
 use crate::bzip2_stream::Bzip2;
 use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
@@ -10,6 +9,7 @@ use crate::limits::Limit;
 use crate::lzfse::Lzfse;
 use crate::object::Object;
 use crate::xz::Unpacked;
+use crate::zlib_stream::ZlibStream;
 
 pub enum RunDecoder<'o> {
     Zeros { left: u64 },

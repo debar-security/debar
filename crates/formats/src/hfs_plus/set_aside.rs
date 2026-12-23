@@ -68,7 +68,7 @@ pub fn both_headers(volume: &Volume) -> [ObjectWindow; 2] {
     ]
 }
 
-fn holds_more_than_one_byte_value(
+pub fn holds_more_than_one_byte_value(
     object: &Object<'_>,
     window: ObjectWindow,
 ) -> Result<bool, InputError> {

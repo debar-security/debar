@@ -20,8 +20,8 @@ mod xz_files;
 use std::io::Write as _;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
-use debar_scan::{NotScannedCause, Verdict};
 use debar_formats::APPLE_DISK_IMAGES;
+use debar_scan::{NotScannedCause, Verdict};
 use lzfse_stream::{BlockKind, lzfse_stream};
 use one_format_scans::{MARK, OneFormat, Scanned};
 use xz_files::{Check, compressed_xz_file};
@@ -244,7 +244,12 @@ fn a_property_list_no_table_is_read_from_is_named() {
     let list_offset_at = whole.len() - 512 + 216;
     let mut elsewhere = whole;
     elsewhere[list_offset_at..list_offset_at + 8].copy_from_slice(&20u64.to_be_bytes());
-    assert!(DISK_IMAGES.scanned(&elsewhere).named().contains(&DAMAGED.to_owned()));
+    assert!(
+        DISK_IMAGES
+            .scanned(&elsewhere)
+            .named()
+            .contains(&DAMAGED.to_owned())
+    );
 }
 
 #[test]
@@ -402,5 +407,7 @@ fn bytes_only_a_table_the_list_lost_names_are_named() {
         .rposition(|bytes| bytes == b"</data>")
         .unwrap();
     without_the_last[end + 2..end + 6].copy_from_slice(b"date");
-    assert!(names_bytes_not_accounted_for(&DISK_IMAGES.scanned(&without_the_last)));
+    assert!(names_bytes_not_accounted_for(
+        &DISK_IMAGES.scanned(&without_the_last)
+    ));
 }

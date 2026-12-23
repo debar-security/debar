@@ -5,7 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::byte_store::{Production, StoreError, released_unfinished};
 use crate::context::ModuleContext;
-use crate::decoding::Decoding;
+use crate::decoding::{Decoding, Filled};
 use crate::hfs_plus::as_the_reference_reads::forks::{ForkRead, fork_as_the_reference_reads_it};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::volume::{Fork, Volume};
@@ -100,13 +100,17 @@ impl Decompression<'_, '_> {
         let packed = Object::held(packed.to_vec(), work);
         let mut stream = ZlibStream::new(packed.clone());
         let mut unpacked = vec![0u8; usize::try_from(size).unwrap_or(0)];
-        let mut filled = stream.fill(&mut unpacked)?;
+        let filled = stream.fill(&mut unpacked)?;
         packed.charge_decoded(filled.written)?;
-        let written = filled.written;
-        if filled.decoding == Decoding::Going {
-            filled = stream.fill(&mut [0u8; 1])?;
-        }
-        if filled.decoding == Decoding::Failed && (filled.written == 0 || written < unpacked.len()) {
+        let behind_it = if filled.decoding == Decoding::Going {
+            stream.fill(&mut [0u8; 1])?
+        } else {
+            Filled {
+                written: 0,
+                ..filled
+            }
+        };
+        if behind_it.decoding == Decoding::Failed && behind_it.written == 0 {
             return Ok(Decompressed::EndsTheWalk);
         }
         *self.a_file_was_decompressed = true;
@@ -114,7 +118,9 @@ impl Decompression<'_, '_> {
         written_to(production.as_mut(), &unpacked)?;
         Ok(Decompressed::Content {
             kept: production.finished(),
-            is_as_declared: filled.decoding == Decoding::Ended && written == unpacked.len(),
+            is_as_declared: behind_it.decoding == Decoding::Ended
+                && behind_it.written == 0
+                && filled.written == unpacked.len(),
         })
     }
 
@@ -126,7 +132,9 @@ impl Decompression<'_, '_> {
     ) -> Result<Decompressed, ModuleError> {
         if resource.length < SMALLEST_RESOURCE_FORK
             || resource.blocks == 0
-            || context.admit_a_declared_size(Some(resource.length)).is_err()
+            || context
+                .admit_a_declared_size(Some(resource.length))
+                .is_err()
         {
             return Ok(Decompressed::EndsTheWalk);
         }
@@ -142,7 +150,9 @@ impl Decompression<'_, '_> {
         };
         let mut production = context.produce()?;
         match self.blocks_unpacked(&fork, &table, production.as_mut()) {
-            Ok(BlocksUnpacked::Whole { every_block_is_full }) => Ok(Decompressed::Content {
+            Ok(BlocksUnpacked::Whole {
+                every_block_is_full,
+            }) => Ok(Decompressed::Content {
                 is_as_declared: every_block_is_full && production.length() == size,
                 kept: production.finished(),
             }),
@@ -205,8 +215,8 @@ impl Decompression<'_, '_> {
             *self.a_file_was_decompressed = true;
             let from_this_block = production.length().saturating_sub(started_at);
             let is_the_last = index.saturating_add(1) == table.blocks;
-            every_block_is_full &=
-                ended == Decoding::Ended && (from_this_block == BLOCK_BYTES || is_the_last && from_this_block < BLOCK_BYTES);
+            every_block_is_full &= ended == Decoding::Ended
+                && (from_this_block == BLOCK_BYTES || is_the_last && from_this_block < BLOCK_BYTES);
         }
         Ok(BlocksUnpacked::Whole {
             every_block_is_full,
