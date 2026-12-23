@@ -6,7 +6,6 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
@@ -25,11 +24,36 @@ const FAILS_UNLESS_ONLY_THE_COMMIT_IS_THERE: &str =
 
 const DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS: &str = r#"#!/bin/sh
 echo "docker $*" >> "$COMMANDS_RUN"
+tell() { [ ! -p "$CONTAINER.told" ] || echo "$1" 1<> "$CONTAINER.told"; }
+if [ -s "$CONTAINER.fails" ]; then
+    [ -e "$CONTAINER.fails-for-good" ] || sed -i 1d "$CONTAINER.fails"
+    tell asked
+    exit 1
+fi
 case "$1" in
-    ps) [ ! -e "$CONTAINER" ] || echo container-1 ;;
-    rm) [ -e "$CONTAINER.stays" ] || rm -f "$CONTAINER" ;;
+    ps) [ ! -e "$CONTAINER" ] || echo container-1; tell asked ;;
+    rm) [ -e "$CONTAINER.stays" ] || { rm -f "$CONTAINER"; tell removed; } ;;
 esac
 "#;
+
+const NAMES_THE_SCRIPT_TO_INTERRUPT: &str = "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n";
+
+fn step_that_interrupts_the_run(command: &str, signal: &str, then: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+case "$*" in *'{command}'*) ;; *) exit 0 ;; esac
+wait_until() {{
+    timeout 20 sh -c 'while read -r told; do [ "$told" != "$1" ] || exit 0; done' sh "$1" <&3 ||
+        : > "$CONTAINER.waited-in-vain"
+}}
+interrupt() {{ kill -{signal} "$(cat "$CONTAINER.script")"; }}
+mkfifo "$CONTAINER.told"
+exec 3<> "$CONTAINER.told"
+trap '' TERM
+{then}
+"#
+    )
+}
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,6 +167,8 @@ impl Checkout {
             DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS,
         );
         checkout.git(&["init", "--quiet", "--initial-branch=main"]);
+        fs::create_dir(checkout.shared_databases()).unwrap();
+        fs::write(checkout.shared_databases().join("a.cvd"), "the pinned one").unwrap();
         checkout.commit("the base");
         let origin = root.join("origin.git");
         checkout.git(&["clone", "--quiet", "--bare", ".", origin.to_str().unwrap()]);
@@ -159,6 +185,14 @@ impl Checkout {
 
     fn container(&self) -> PathBuf {
         self.stand_ins.join("container")
+    }
+
+    fn waited_in_vain(&self) -> bool {
+        self.stand_ins.join("container.waited-in-vain").exists()
+    }
+
+    fn shared_databases(&self) -> PathBuf {
+        self.directory.join(".git/pinned-databases")
     }
 
     fn used(&self) -> PathBuf {
@@ -204,6 +238,7 @@ impl Checkout {
             .env("PATH", format!("{}:{path}", self.stand_ins.display()))
             .env("COMMANDS_RUN", &self.commands_run)
             .env("CONTAINER", self.container())
+            .env_remove("DEBAR_PINNED_DATABASES")
             .env("FAILING", failing)
             .env("GH_TOKEN", "a-token")
             .env("NEXTEST_PROFILE", "without-ipv6")
@@ -290,7 +325,7 @@ fn one_failed_command_fails_the_whole_and_the_rest_still_run() {
             assert!(shown.contains(&format!("the reason {arguments} failed")));
             assert_eq!(
                 checkout.commands_run().lines().count(),
-                commands.len() + 2,
+                commands.len() + 3,
                 "{command}"
             );
         }
@@ -378,14 +413,13 @@ fn an_interrupted_run_stops_its_containers_and_leaves_the_next_free_to_start() {
             let checkout = Checkout::new(&format!("{name}-{signal}"));
             checkout.stand_in(
                 "in-toolchain",
-                &format!(
-                    "#!/bin/sh\ncase \"$*\" in\n*'{interrupting}'*)\n: > \"$CONTAINER\"\nkill -{signal} \"$(cat \"$CONTAINER.script\")\"\nfor _ in $(seq 50); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n"
+                &step_that_interrupts_the_run(
+                    interrupting,
+                    signal,
+                    ": > \"$CONTAINER\"\ninterrupt\nwait_until removed",
                 ),
             );
-            checkout.stand_in(
-                "../stand-ins/python3",
-                "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
-            );
+            checkout.stand_in("../stand-ins/python3", NAMES_THE_SCRIPT_TO_INTERRUPT);
             checkout.commit("a run that is interrupted");
 
             let output = checkout.check("nothing fails");
@@ -398,6 +432,7 @@ fn an_interrupted_run_stops_its_containers_and_leaves_the_next_free_to_start() {
             assert!(!result_line(&output).starts_with("PASSED"));
             assert!(!checkout.container().exists(), "{name} {signal}");
             assert!(!checkout.lock().exists(), "{name} {signal}");
+            assert!(!checkout.waited_in_vain(), "{name} {signal}");
         }
     }
 }
@@ -411,37 +446,48 @@ fn a_container_that_appears_only_after_the_interruption_is_stopped_too() {
         let checkout = Checkout::new(name);
         checkout.stand_in(
             "in-toolchain",
-            &format!(
-                "#!/bin/sh\ncase \"$*\" in\n*'{interrupting}'*)\ntrap '' TERM\nkill -TERM \"$(cat \"$CONTAINER.script\")\"\nsleep 0.5\n: > \"$CONTAINER\"\nfor _ in $(seq 50); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n"
+            &step_that_interrupts_the_run(
+                interrupting,
+                "TERM",
+                "interrupt\nwait_until asked\n: > \"$CONTAINER\"\nwait_until removed",
             ),
         );
-        checkout.stand_in(
-            "../stand-ins/python3",
-            "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
-        );
+        checkout.stand_in("../stand-ins/python3", NAMES_THE_SCRIPT_TO_INTERRUPT);
         checkout.commit("a container that is slow to start");
-        let began = Instant::now();
 
         let output = checkout.check("nothing fails");
 
         assert_eq!(output.status.code(), Some(130), "{name}: {output:?}");
         assert!(!checkout.container().exists(), "{name}");
         assert!(!checkout.lock().exists(), "{name}");
-        assert!(began.elapsed() < Duration::from_secs(5), "{name}");
+        assert!(!checkout.waited_in_vain(), "{name}");
     }
 }
 
 #[test]
 fn a_closed_output_leaves_the_next_free_to_start() {
     let checkout = Checkout::new("closed-output");
-    checkout.stand_in("../stand-ins/python3", "#!/bin/sh\nsleep 0.5\n");
+    checkout.stand_in(
+        "../stand-ins/python3",
+        "#!/bin/sh\ncat \"$CONTAINER.closed\"\n",
+    );
+    let closed = checkout.stand_ins.join("container.closed");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&closed)
+            .status()
+            .unwrap()
+            .success()
+    );
 
     let mut run = checkout
         .command("nothing fails")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let the_step_waits = fs::OpenOptions::new().write(true).open(closed).unwrap();
     drop(run.stdout.take());
+    drop(the_step_waits);
 
     assert!(!run.wait().unwrap().success());
     assert!(!checkout.lock().exists());
@@ -470,6 +516,7 @@ fn a_shallow_clone_is_checked_too() {
                 .get_envs()
                 .filter_map(|(name, value)| Some((name, value?))),
         )
+        .env("DEBAR_PINNED_DATABASES", checkout.shared_databases())
         .env_remove("DEBAR_TOOLCHAIN_IMAGE")
         .output()
         .unwrap();
@@ -524,28 +571,23 @@ fn it_refuses_when_docker_does_not_answer() {
 
 #[test]
 fn an_interrupted_run_cleans_up_as_far_as_docker_answers() {
-    for (name, answers_again) in [("one-failed-answer", true), ("docker-gone", false)] {
+    for (name, answers_again, then) in [
+        ("docker-back-later", true, "wait_until removed"),
+        ("docker-gone", false, "wait_until asked"),
+    ] {
         let checkout = Checkout::new(name);
-        let after_a_failure = if answers_again {
-            "rm \"$CONTAINER.fails\"; "
-        } else {
-            ""
-        };
-        checkout.stand_in(
-            "../stand-ins/docker",
-            &DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS.replace(
-                "case ",
-                &format!("[ ! -e \"$CONTAINER.fails\" ] || {{ {after_a_failure}exit 1; }}\ncase "),
-            ),
-        );
+        if !answers_again {
+            fs::write(checkout.stand_ins.join("container.fails-for-good"), "").unwrap();
+        }
         checkout.stand_in(
             "in-toolchain",
-            "#!/bin/sh\ncase \"$*\" in\n*'check --without-tests'*)\n: > \"$CONTAINER\"\n: > \"$CONTAINER.fails\"\ntrap '' TERM\nkill -TERM \"$(cat \"$CONTAINER.script\")\"\nfor _ in $(seq 20); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n",
+            &step_that_interrupts_the_run(
+                "check --without-tests",
+                "TERM",
+                &format!(": > \"$CONTAINER\"\nseq 6 > \"$CONTAINER.fails\"\ninterrupt\n{then}"),
+            ),
         );
-        checkout.stand_in(
-            "../stand-ins/python3",
-            "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
-        );
+        checkout.stand_in("../stand-ins/python3", NAMES_THE_SCRIPT_TO_INTERRUPT);
         checkout.commit("a run interrupted while docker fails");
 
         let output = checkout.check("nothing fails");
@@ -558,7 +600,49 @@ fn an_interrupted_run_cleans_up_as_far_as_docker_answers() {
             !answers_again,
             "{name}"
         );
+        assert!(!checkout.waited_in_vain(), "{name}");
     }
+}
+
+#[test]
+fn a_failed_answer_in_the_last_clean_up_leaves_no_container() {
+    let checkout = Checkout::new("last-clean-up");
+    checkout.stand_in("in-toolchain", "#!/bin/sh\ncase \"$*\" in *'fuzz 30 --shard 2/2'*) : > \"$CONTAINER\"; echo 1 > \"$CONTAINER.fails\" ;; esac\n");
+    checkout.commit("docker fails once at the end");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!checkout.container().exists());
+    assert!(!checkout.lock().exists());
+}
+
+#[test]
+fn databases_another_worktree_fetches_meanwhile_do_not_reach_the_run() {
+    let checkout = Checkout::new("databases");
+    let another = checkout.shared_databases().join("a.new");
+    fs::write(&another, "another worktree's").unwrap();
+    checkout.stand_in(
+        "../stand-ins/python3",
+        &format!(
+            "#!/bin/sh\nmv -f '{}' '{}'\n",
+            another.display(),
+            checkout.shared_databases().join("a.cvd").display()
+        ),
+    );
+    checkout.stand_in(
+        "in-toolchain",
+        "#!/bin/sh\n[ \"$(cat \"$DEBAR_PINNED_DATABASES/a.cvd\")\" = 'the pinned one' ]\n",
+    );
+    checkout.commit("steps that read the databases");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(checkout.shared_databases().join("a.cvd")).unwrap(),
+        "another worktree's"
+    );
 }
 
 #[test]

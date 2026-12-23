@@ -66,11 +66,22 @@ bring_checkout_to_the_commit() {
 
 stop_containers() {
     for _ in 1 2 3 4 5; do
-        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null)" || return 1
+        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null)" || {
+            sleep 1
+            continue
+        }
         [ -n "$containers" ] || return 0
         docker rm --force $containers >/dev/null 2>&1 || sleep 1
     done
     return 1
+}
+
+copy_databases() {
+    crates/clamav-signatures/fetch-pinned-databases "$databases" &&
+        rm -rf "$DEBAR_PINNED_DATABASES" &&
+        mkdir "$DEBAR_PINNED_DATABASES" &&
+        { cp -RLl "$databases/." "$DEBAR_PINNED_DATABASES" 2>/dev/null ||
+            cp -RLf "$databases/." "$DEBAR_PINNED_DATABASES"; }
 }
 
 finish() {
@@ -128,7 +139,8 @@ cd "$checkout"
 echo "check-as-ci: $commit in $checkout, logs in $logs"
 began_all="$(date +%s)"
 
-export DEBAR_PINNED_DATABASES="${DEBAR_PINNED_DATABASES:-$shared/pinned-databases}"
+databases="${DEBAR_PINNED_DATABASES:-$shared/pinned-databases}"
+export DEBAR_PINNED_DATABASES="$own/pinned-databases"
 export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
 left_to_ci="the other architecture, the same image on both, CodeQL"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
@@ -142,6 +154,9 @@ if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1
 fi
 
 failed=
+if ! step own-databases copy_databases; then
+    failed="$failed own-databases"
+fi
 step databases crates/clamav-signatures/fetch-pinned-databases || failed="$failed databases"
 step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$failed dashboard"
 step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"

@@ -10,10 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "continuous-fuzzing.yml"
 GOAL = "goal: Scan time and memory bounded"
+LABELLED = [{"name": "bug"}, {"name": GOAL}]
 REPORT_JOB_BEFORE_ITS_SCRIPT = """\
     name: open an issue for what the night run found
     needs: batch
-    if: always() && github.ref == 'refs/heads/main' && needs.batch.result != 'success' && needs.batch.result != 'skipped'
+    if: always() && github.ref == 'refs/heads/main' && needs.batch.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -28,6 +29,7 @@ REPORT_JOB_BEFORE_ITS_SCRIPT = """\
           RUN: ${{ github.run_id }}
           RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
+          BATCH: ${{ needs.batch.result }}
           GOAL_LABEL: "goal: Scan time and memory bounded"
 """
 
@@ -69,7 +71,7 @@ def report_script():
 
 
 class NightFuzzingIssues(unittest.TestCase):
-    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open"):
+    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open", batch="failure"):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory)
             scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "state_after_the_comment": state_after_the_comment}
@@ -85,6 +87,7 @@ class NightFuzzingIssues(unittest.TestCase):
                 "RUN": "7",
                 "RUN_PAGE": "https://example.org/o/r/actions/runs/7",
                 "COMMIT": "abc123",
+                "BATCH": batch,
                 "GOAL_LABEL": GOAL,
             }
             done = subprocess.run(["bash", "-e", "-o", "pipefail", str(fake / "script.sh")], env=environment, cwd=directory, capture_output=True, text=True)
@@ -107,14 +110,30 @@ class NightFuzzingIssues(unittest.TestCase):
 
     def test_a_target_whose_issue_is_open_gets_a_comment_there_and_no_second_issue(self):
         _, first = self.report(["crashes-flash_files"])
-        done, calls = self.report(["crashes-flash_files"], [{"number": 4, "body": None}, {"number": 5, "body": first[0]["body"]}])
+        done, calls = self.report(["crashes-flash_files"], [{"number": 4, "body": None, "labels": []}, {"number": 5, "body": first[0]["body"], "labels": LABELLED}])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"], ["issue", "edit", "5"]])
-        self.assertEqual(calls[1]["arguments"][3:], ["--repo", "o/r", "--add-label", "bug", "--add-label", GOAL])
+        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"]])
+
+    def test_an_open_issue_left_without_a_label_gets_it_after_a_clean_night_too(self):
+        _, first = self.report(["crashes-a"])
+        for labels in [[], LABELLED[:1], LABELLED[1:]]:
+            unlabelled = {"number": 5, "body": first[0]["body"], "labels": labels}
+            for artifacts, batch, before in [([], "success", 0), (["crashes-a"], "failure", 1)]:
+                done, calls = self.report(artifacts, [{"number": 4, "body": "another", "labels": []}, unlabelled], batch=batch)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual([call["arguments"] for call in calls[before:]], [["issue", "edit", "5", "--repo", "o/r", "--add-label", "bug", "--add-label", GOAL]])
+            done, _ = self.report([], [unlabelled], batch="success", refused=["edit"])
+            self.assertNotEqual(done.returncode, 0)
+
+    def test_a_clean_night_with_nothing_to_repair_touches_no_issue(self):
+        _, first = self.report(["crashes-a"])
+        done, calls = self.report([], [{"number": 5, "body": first[0]["body"], "labels": LABELLED}], batch="success")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(calls, [])
 
     def test_an_open_issue_of_another_target_is_not_taken_for_this_ones(self):
         _, first = self.report(["crashes-picture_tiff_files"])
-        done, calls = self.report(["crashes-picture_tiff"], [{"number": 5, "body": first[0]["body"]}])
+        done, calls = self.report(["crashes-picture_tiff"], [{"number": 5, "body": first[0]["body"], "labels": LABELLED}])
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([call["arguments"][:2] for call in calls], [["issue", "create"]])
 
@@ -127,7 +146,7 @@ class NightFuzzingIssues(unittest.TestCase):
     def test_a_find_whose_issue_is_closed_meanwhile_or_refuses_a_comment_gets_a_new_one(self):
         _, first = self.report(["crashes-a"])
         for circumstance in [{"state_after_the_comment": "closed"}, {"refused": ["comment"]}]:
-            done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], **circumstance)
+            done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"], "labels": LABELLED}], **circumstance)
             self.assertEqual(done.returncode, 0, done.stderr)
             created = [call["body"] for call in calls if call["arguments"][1] == "create"]
             self.assertEqual(len(created), 2)
@@ -136,11 +155,10 @@ class NightFuzzingIssues(unittest.TestCase):
 
     def test_whatever_is_refused_fails_the_job_and_the_other_target_is_still_reported(self):
         _, first = self.report(["crashes-a"])
-        known = [{"number": 5, "body": first[0]["body"]}]
+        known = [{"number": 5, "body": first[0]["body"], "labels": LABELLED}]
         for refused, expected in [
-            (["state"], ["comment 5", "edit 5", "create labelled"]),
-            (["edit"], ["comment 5", "edit 5", "create labelled"]),
-            (["labelled"], ["comment 5", "edit 5", "create labelled", "create"]),
+            (["state"], ["comment 5", "create labelled"]),
+            (["labelled"], ["comment 5", "create labelled", "create"]),
             (["comment", "labelled", "unlabelled"], ["comment 5", "create labelled", "create", "create labelled", "create"]),
         ]:
             done, calls = self.report(["crashes-a", "crashes-b"], known, refused=refused)
@@ -155,7 +173,7 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0, path)
             self.assertEqual(calls, [])
 
-    def test_it_runs_for_every_night_of_main_that_did_not_succeed(self):
+    def test_it_runs_after_every_night_of_main(self):
         self.assertEqual(report_job().split("        run: |\n", 1)[0], REPORT_JOB_BEFORE_ITS_SCRIPT)
 
     def test_the_night_starts_the_long_fuzzing_whose_failure_counts(self):
