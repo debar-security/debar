@@ -1,15 +1,22 @@
 use std::fmt;
 
 use debar_image::{
-    AutomatonMalformed, ContainerSignatureRecord, EntryNameExpression, Image, ImageError,
-    Indicator, KindCondition, ObjectKind, automaton_in_place, compile_text,
+    AutomatonMalformed, ContainerSignatureRecord, EntryNameAutomaton, EntryNameExpression, Image,
+    ImageError, InPlaceAutomaton, Indicator, KindCondition, ObjectKind, automaton_in_place,
+    compile_text_for_one_search,
 };
-use regex_automata::Input;
-use regex_automata::dfa::Automaton;
+use debar_platform::input::InputError;
 use zerocopy::IntoBytes;
 
+use crate::expression_search::{
+    ExpressionSearchFailure, HeldSubject, matches_in_place, matches_lazily,
+};
 use crate::pattern_scan::PatternDetection;
 use crate::plug_in_matching::aligned_copy;
+use crate::searched_work::SearchedWork;
+use crate::work_meter::{EntryWork, ExpressionWork, WorkMeter};
+
+const HELD_BESIDE_EACH_ALLOCATION: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerEntry<'e> {
@@ -26,12 +33,14 @@ pub struct ContainerEntry<'e> {
 pub enum ContainerEntryError {
     Image(ImageError),
     EntryNameExpression,
+    Input(InputError),
 }
 
 impl fmt::Display for ContainerEntryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Image(error) => write!(formatter, "{error}"),
+            Self::Input(error) => write!(formatter, "{error}"),
             Self::EntryNameExpression => {
                 formatter.write_str("a container signature's entry name expression is malformed")
             }
@@ -47,76 +56,214 @@ impl From<ImageError> for ContainerEntryError {
     }
 }
 
-pub fn container_entry_detections(
-    image: &Image<'_>,
-    entry: &ContainerEntry<'_>,
-    every_match: bool,
-) -> Result<Vec<PatternDetection>, ContainerEntryError> {
+impl From<InputError> for ContainerEntryError {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
+}
+
+impl From<AutomatonMalformed> for ContainerEntryError {
+    fn from(AutomatonMalformed: AutomatonMalformed) -> Self {
+        Self::EntryNameExpression
+    }
+}
+
+impl From<ExpressionSearchFailure> for ContainerEntryError {
+    fn from(failure: ExpressionSearchFailure) -> Self {
+        match failure {
+            ExpressionSearchFailure::Unsearchable => Self::EntryNameExpression,
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct EntryTested {
+    pub detections: Vec<PatternDetection>,
+    pub ended: Result<(), ContainerEntryError>,
+}
+
+#[derive(Default)]
+pub struct ContainerSignatureTests<'m> {
+    in_test_order: Option<Vec<SignatureTest<'m>>>,
+}
+
+struct SignatureTest<'m> {
+    record: ContainerSignatureRecord<'m>,
+    opened: Option<Box<InPlaceAutomaton<'m>>>,
+}
+
+#[must_use]
+pub(crate) fn container_tests_held_bytes(signatures: u64) -> u64 {
+    let held_for_each = size_of::<SignatureTest<'_>>()
+        .saturating_add(size_of::<InPlaceAutomaton<'_>>())
+        .saturating_add(HELD_BESIDE_EACH_ALLOCATION);
+    signatures.saturating_mul(u64::try_from(held_for_each).unwrap_or(u64::MAX))
+}
+
+impl<'m> ContainerSignatureTests<'m> {
+    pub fn of_entry(
+        &mut self,
+        image: &Image<'m>,
+        entry: &ContainerEntry<'_>,
+        every_match: bool,
+        work: &WorkMeter,
+    ) -> EntryTested {
+        let mut detections = Vec::new();
+        let ended = self.every_signature_tested(image, entry, every_match, work, &mut detections);
+        EntryTested { detections, ended }
+    }
+
+    fn every_signature_tested(
+        &mut self,
+        image: &Image<'m>,
+        entry: &ContainerEntry<'_>,
+        every_match: bool,
+        work: &WorkMeter,
+        detections: &mut Vec<PatternDetection>,
+    ) -> Result<(), ContainerEntryError> {
+        let tests = match &mut self.in_test_order {
+            Some(tests) => tests,
+            unread => unread.insert(read_from(image, work)?),
+        };
+        work.charge_entry_within_the_budget(EntryWork::SignaturesTested {
+            signatures: tests.len(),
+        })?;
+        for test in tests {
+            if !test.holds(image, entry, work)? {
+                continue;
+            }
+            let name = image.signature_name(test.record.name)?;
+            let strong = name.indicator == Indicator::Strong;
+            detections.push(PatternDetection {
+                name: name.text,
+                indicator: name.indicator,
+            });
+            if strong && !every_match {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_from<'m>(
+    image: &Image<'m>,
+    work: &WorkMeter,
+) -> Result<Vec<SignatureTest<'m>>, ContainerEntryError> {
     let Some(signatures) = image.container_signatures()? else {
         return Ok(Vec::new());
     };
-    let mut detections = Vec::new();
+    work.charge_entry_within_the_budget(EntryWork::SignaturesRead {
+        signatures: signatures.count(),
+    })?;
+    let mut tests = Vec::with_capacity(signatures.count());
     for record in signatures.in_test_order() {
-        let record = record.map_err(|_| ImageError::ContainerSignaturesMalformed)?;
-        if !holds(&record, entry)? {
-            continue;
-        }
-        let name = image.signature_name(record.name)?;
-        let strong = name.indicator == Indicator::Strong;
-        detections.push(PatternDetection {
-            name: name.text,
-            indicator: name.indicator,
+        tests.push(SignatureTest {
+            record: record.map_err(|_| ImageError::ContainerSignaturesMalformed)?,
+            opened: None,
         });
-        if strong && !every_match {
-            break;
+    }
+    Ok(tests)
+}
+
+impl<'m> SignatureTest<'m> {
+    fn holds(
+        &mut self,
+        image: &Image<'m>,
+        entry: &ContainerEntry<'_>,
+        work: &WorkMeter,
+    ) -> Result<bool, ContainerEntryError> {
+        let record = &self.record;
+        let container_holds = match record.container {
+            KindCondition::AnyKind => true,
+            KindCondition::Kind(kind) => kind == entry.container,
+        };
+        let facts_hold = container_holds
+            && record
+                .encrypted
+                .is_none_or(|encrypted| encrypted == entry.encrypted)
+            && record.container_size.holds(entry.container_size)
+            && record.compressed_size.holds(entry.compressed_size)
+            && record.real_size.holds(entry.real_size)
+            && record.position.holds(entry.position);
+        if !facts_hold {
+            return Ok(false);
+        }
+        match (record.entry_name, entry.name) {
+            (None, _) => Ok(true),
+            (Some(_), None) => Ok(false),
+            (Some(expression), Some(name)) => self.name_matches(image, &expression, name, work),
         }
     }
-    Ok(detections)
+
+    fn name_matches(
+        &mut self,
+        image: &Image<'m>,
+        expression: &EntryNameExpression<'m>,
+        name: &[u8],
+        work: &WorkMeter,
+    ) -> Result<bool, ContainerEntryError> {
+        match expression.automaton {
+            EntryNameAutomaton::MatchesTheSame(automaton) => {
+                self.automaton_matches(image, automaton, name, work)
+            }
+            EntryNameAutomaton::MatchesMore(automaton) => Ok(self
+                .automaton_matches(image, automaton, name, work)?
+                && compiled_text_matches(expression, name, work)?),
+            EntryNameAutomaton::TooLarge => compiled_text_matches(expression, name, work),
+        }
+    }
+
+    fn automaton_matches(
+        &mut self,
+        image: &Image<'m>,
+        bytes: &'m [u8],
+        name: &[u8],
+        work: &WorkMeter,
+    ) -> Result<bool, ContainerEntryError> {
+        work.charge_expression_within_the_budget(ExpressionWork::SearchStarted)?;
+        if self.opened.is_none() {
+            work.charge_expression_within_the_budget(ExpressionWork::AutomatonOpened)?;
+            self.opened = image.validated_automaton(bytes).ok().map(Box::new);
+        }
+        if let Some(opened) = &self.opened {
+            return found_in(opened, name, work);
+        }
+        work.charge_expression_within_the_budget(ExpressionWork::AutomatonCopied {
+            bytes: bytes.len(),
+        })?;
+        let copy = aligned_copy(bytes);
+        found_in(&automaton_in_place(copy.as_bytes())?, name, work)
+    }
 }
 
-fn holds(
-    record: &ContainerSignatureRecord<'_>,
-    entry: &ContainerEntry<'_>,
-) -> Result<bool, ContainerEntryError> {
-    let container_holds = match record.container {
-        KindCondition::AnyKind => true,
-        KindCondition::Kind(kind) => kind == entry.container,
-    };
-    let facts_hold = container_holds
-        && record
-            .encrypted
-            .is_none_or(|encrypted| encrypted == entry.encrypted)
-        && record.container_size.holds(entry.container_size)
-        && record.compressed_size.holds(entry.compressed_size)
-        && record.real_size.holds(entry.real_size)
-        && record.position.holds(entry.position);
-    if !facts_hold {
-        return Ok(false);
-    }
-    match (record.entry_name, entry.name) {
-        (None, _) => Ok(true),
-        (Some(_), None) => Ok(false),
-        (Some(expression), Some(name)) => name_matches(expression, name)
-            .map_err(|AutomatonMalformed| ContainerEntryError::EntryNameExpression),
-    }
-}
-
-fn name_matches(
-    expression: EntryNameExpression<'_>,
+fn found_in(
+    automaton: &InPlaceAutomaton<'_>,
     name: &[u8],
-) -> Result<bool, AutomatonMalformed> {
-    let Some(bytes) = expression.automaton else {
-        return Ok(compile_text(expression.text)?.is_match(name));
-    };
-    let copy;
-    let automaton = if let Ok(automaton) = automaton_in_place(bytes) {
-        automaton
-    } else {
-        copy = aligned_copy(bytes);
-        automaton_in_place(copy.as_bytes())?
-    };
-    automaton
-        .try_search_fwd(&Input::new(name).earliest(true))
-        .map(|found| found.is_some())
-        .map_err(|_| AutomatonMalformed)
+    work: &WorkMeter,
+) -> Result<bool, ContainerEntryError> {
+    Ok(matches_in_place(
+        automaton,
+        &mut HeldSubject(name),
+        &mut SearchedWork::charging_each_step(work),
+    )?)
+}
+
+fn compiled_text_matches(
+    expression: &EntryNameExpression<'_>,
+    name: &[u8],
+    work: &WorkMeter,
+) -> Result<bool, ContainerEntryError> {
+    work.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
+        states: expression.states,
+    })?;
+    let text = expression
+        .text()
+        .map_err(|_| ImageError::ContainerSignaturesMalformed)?;
+    Ok(matches_lazily(
+        &compile_text_for_one_search(text)?,
+        &mut HeldSubject(name),
+        &mut SearchedWork::charging_each_step(work),
+    )?)
 }

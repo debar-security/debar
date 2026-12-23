@@ -12,9 +12,7 @@ use crate::float_conversions::{saturated_byte, saturated_wide};
 use crate::jpeg_pictures::{largest_frame_declared, names_a_side_past_the_decoders_limit};
 use crate::jpeg_segments::MarksCounted;
 use crate::lzw_table_restarts::clear_codes_in;
-use crate::pixel_colours::{
-    grey_of_grey, grey_of_rgb, grey_of_wide_grey, level_of_unit_float, narrowed,
-};
+use crate::pixel_colours::{grey_of_rgb, level_of_unit_float, narrowed};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{
     NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after,
@@ -452,7 +450,7 @@ impl Samples {
                 let byte = row.get(column / 8).copied().unwrap_or(0);
                 let shift = 7_usize.saturating_sub(column % 8);
                 let level = if (byte >> shift) & 1 == 1 { u8::MAX } else { 0 };
-                *slot = grey_of_grey(level);
+                *slot = level;
             }
             return;
         }
@@ -476,14 +474,14 @@ impl Samples {
                 .map_or(0.0, f32::from_ne_bytes)
         };
         match (self, pixel) {
-            (Self::Grey8, [level, ..]) => grey_of_grey(*level),
+            (Self::Grey8, [level, ..]) => *level,
             (Self::Rgb8 | Self::Rgba8, [red, green, blue, ..]) => grey_of_rgb(*red, *green, *blue),
             (Self::Cmyk8, [cyan, magenta, yellow, black, ..]) => {
                 let kept = 1.0 - f32::from(*black) / 255.0;
                 let level = |ink: u8| saturated_byte((255.0 - f32::from(ink)) * kept);
                 grey_of_rgb(level(*cyan), level(*magenta), level(*yellow))
             }
-            (Self::Grey16, _) => grey_of_wide_grey(wide(0)),
+            (Self::Grey16, _) => narrowed(wide(0)),
             (Self::Rgb16 | Self::Rgba16, _) => {
                 grey_of_rgb(narrowed(wide(0)), narrowed(wide(1)), narrowed(wide(2)))
             }
