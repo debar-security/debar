@@ -335,7 +335,38 @@ impl SetupWork {
 pub(crate) enum CandidateWork {
     Found { candidates: u64 },
     Examined(Examined),
-    Kept(Kept),
+    Verified { examined: Examined, kept: Kept },
+}
+
+impl Examined {
+    fn instructions(self) -> u64 {
+        let Self {
+            searched,
+            compared,
+            verified,
+        } = self;
+        searched
+            .saturating_mul(INSTRUCTIONS_FOR_A_WORD_SEARCHED)
+            .div_ceil(BYTES_IN_A_SEARCHED_WORD)
+            .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
+            .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED))
+    }
+}
+
+impl Kept {
+    fn instructions(self) -> u64 {
+        let Self {
+            parts_chained,
+            part_ends_weighed,
+            places_moved,
+            waits,
+        } = self;
+        parts_chained
+            .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
+            .saturating_add(part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED))
+            .saturating_add(places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER))
+            .saturating_add(waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING))
+    }
 }
 
 impl CandidateWork {
@@ -344,35 +375,10 @@ impl CandidateWork {
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
-            Self::Examined(Examined {
-                searched,
-                compared,
-                verified,
-            }) => parts_for_instructions(
-                searched
-                    .saturating_mul(INSTRUCTIONS_FOR_A_WORD_SEARCHED)
-                    .div_ceil(BYTES_IN_A_SEARCHED_WORD)
-                    .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
-                    .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
-            ),
-            Self::Kept(Kept {
-                parts_chained,
-                part_ends_weighed,
-                places_moved,
-                waits,
-            }) => parts_for_instructions(
-                parts_chained
-                    .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
-                    .saturating_add(
-                        part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED),
-                    )
-                    .saturating_add(
-                        places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER),
-                    )
-                    .saturating_add(
-                        waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING),
-                    ),
-            ),
+            Self::Examined(examined) => parts_for_instructions(examined.instructions()),
+            Self::Verified { examined, kept } => {
+                parts_for_instructions(examined.instructions().saturating_add(kept.instructions()))
+            }
         }
     }
 }

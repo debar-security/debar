@@ -163,9 +163,7 @@ impl ShortAnchorSearch {
         before: impl FnMut(&ShortAnchorEntry) -> bool,
     ) -> usize {
         let halvings = usize::BITS.saturating_sub(entries.len().leading_zeros());
-        self.steps = self
-            .steps
-            .saturating_add(u64::from(halvings).saturating_add(1));
+        self.steps = self.steps.wrapping_add(u64::from(halvings).wrapping_add(1));
         entries.partition_point(before)
     }
 }
@@ -349,10 +347,11 @@ pub struct BuiltGroup {
 
 #[must_use]
 pub fn four_gram_hash(window: u32, bits: u32) -> u32 {
-    window
-        .wrapping_mul(FOUR_GRAM_SPREAD)
-        .checked_shr(u32::BITS.saturating_sub(bits))
-        .unwrap_or(0)
+    let spread = u64::from(window.wrapping_mul(FOUR_GRAM_SPREAD));
+    let [first, second, third, fourth, ..] = spread
+        .wrapping_shr(u32::BITS.saturating_sub(bits))
+        .to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
 }
 
 #[derive(Default)]

@@ -148,3 +148,20 @@ fn a_waiting_candidate_takes_no_more_memory_than_is_stated_for_it() {
         }
     }
 }
+
+#[test]
+fn candidates_are_given_up_only_when_one_more_than_the_bound_would_wait() {
+    const WAITING_AT_ONCE: u64 = 100;
+    let bytes = image_of(&[waiting_for_an_absent_byte(b"AAAA", 900_000)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = vec![b'A'; usize::try_from(WAITING_AT_ONCE).unwrap().saturating_add(3)];
+    object.resize(object.len().saturating_add(PAST_THE_QUEUED_REACH), b'z');
+
+    for (bound, given_up) in [(WAITING_AT_ONCE, false), (WAITING_AT_ONCE - 1, true)] {
+        let (_, outcomes) = most_held_while_scanning(&image, &object, bound);
+        assert_eq!(
+            outcomes.waiting_candidates_given_up, given_up,
+            "a bound of {bound}"
+        );
+    }
+}

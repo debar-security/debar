@@ -13,13 +13,15 @@ use debar_image::{
     MatchingCounts, MatchingPass, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
     PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
     ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
-    SelectionShape, ShortAnchorBucket, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup,
+    SelectionShape, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup,
     ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::awake_programs::{AwakePrograms, worth_listing};
+use crate::awake_programs::{
+    AwakePrograms, EvictionsLeft, LEAST_PASSED_OVER_AT_REST, SharedAnchor, worth_listing,
+};
 use crate::backtracking_search::BacktrackingBound;
 use crate::executable_layout::{
     ExecutableLayout, LayoutState, VersionInformationNeed, placed_starts,
@@ -447,6 +449,11 @@ impl Turn {
     fn after(earlier: usize) -> Self {
         Self(NonZeroU32::MIN.saturating_add(u32::try_from(earlier).unwrap_or(u32::MAX)))
     }
+
+    #[inline]
+    fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
 }
 
 const _: () = assert!(size_of::<Candidate>() == 48);
@@ -713,23 +720,26 @@ struct GroupProbe<'g, 'm> {
     exact_filter: LongAnchorFilter<'m>,
     folded: Option<(LongAnchorTable<'m>, LongAnchorFilter<'m>)>,
     short: Option<ShortAnchorFilter<'m>>,
-    last_bucket: Cell<Option<([u8; SHORT_ANCHOR_LENGTH], ShortAnchorBucket)>>,
+    last_short_entries: Cell<Option<([u8; SHORT_ANCHOR_LENGTH], ShortAnchorEntriesView<'m>)>>,
 }
 
 impl<'g, 'm> GroupProbe<'g, 'm> {
-    fn short_bucket(
+    #[inline]
+    fn short_entries(
         &self,
         window: [u8; SHORT_ANCHOR_LENGTH],
         search: &mut ShortAnchorSearch,
-    ) -> ShortAnchorBucket {
-        if let Some((anchor, bucket)) = self.last_bucket.get()
+    ) -> ShortAnchorEntriesView<'m> {
+        if let Some((anchor, entries)) = self.last_short_entries.get()
             && anchor == window
         {
-            return bucket;
+            return entries;
         }
-        let bucket = self.tables.short_bucket(window, search);
-        self.last_bucket.set(Some((window, bucket)));
-        bucket
+        let entries = self
+            .tables
+            .short_entries(self.tables.short_bucket(window, search));
+        self.last_short_entries.set(Some((window, entries)));
+        entries
     }
 
     fn of(group: usize, selected: &'g SelectedGroup<'m>, at_rest: &'g ProgramsAtRest<'g>) -> Self {
@@ -747,7 +757,7 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
             short: tables
                 .has_short_anchors()
                 .then(|| tables.short_anchor_filter()),
-            last_bucket: Cell::new(None),
+            last_short_entries: Cell::new(None),
         }
     }
 }
@@ -760,6 +770,7 @@ struct ProgramsAtRest<'g> {
     predecessors_found: RefCell<IndexBits>,
     awake: &'g RefCell<AwakePrograms>,
     lists_some_awake: Cell<bool>,
+    evictions_left: EvictionsLeft,
 }
 
 impl<'g> ProgramsAtRest<'g> {
@@ -773,6 +784,7 @@ impl<'g> ProgramsAtRest<'g> {
             predecessors_found: RefCell::new(IndexBits::sized_for(selected.view.program_count())),
             awake: &selected.awake,
             lists_some_awake: Cell::new(!selected.awake.borrow().lists_none()),
+            evictions_left: EvictionsLeft::one(),
         }
     }
 
@@ -805,6 +817,18 @@ impl<'g> ProgramsAtRest<'g> {
         false
     }
 
+    fn may_list(&self, anchor: SharedAnchor, passed_over: usize) -> bool {
+        self.awake
+            .borrow()
+            .may_list(anchor, passed_over, &self.evictions_left)
+    }
+
+    fn note_lists(&self, list: impl FnOnce(&mut AwakePrograms, &EvictionsLeft) -> bool) {
+        let mut lists = self.awake.borrow_mut();
+        list(&mut lists, &self.evictions_left);
+        self.lists_some_awake.set(!lists.lists_none());
+    }
+
     #[cold]
     fn forget_lists(&self) {
         self.awake.borrow_mut().clear();
@@ -825,7 +849,7 @@ struct ProbeCounts {
 
 impl ProbeCounts {
     fn add(counter: &Cell<u64>, more: u64) {
-        counter.set(counter.get().saturating_add(more));
+        counter.set(counter.get().wrapping_add(more));
     }
 
     fn long_lookup(&self, anchors_compared: u64) {
@@ -904,9 +928,10 @@ impl ProbedWindow<'_, '_> {
     }
 }
 
-fn probe_windows(
-    window: &ProbedWindow<'_, '_>,
-    probes: &[GroupProbe<'_, '_>],
+#[inline(never)]
+fn probe_windows<'m>(
+    window: &ProbedWindow<'_, 'm>,
+    probes: &[GroupProbe<'_, 'm>],
     armed: Option<&ArmedParts>,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
     armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
@@ -1146,9 +1171,9 @@ fn neighbours_admit(
 }
 
 #[inline(never)]
-fn long_hits(
-    window: &ProbedWindow<'_, '_>,
-    probes: &[GroupProbe<'_, '_>],
+fn long_hits<'m>(
+    window: &ProbedWindow<'_, 'm>,
+    probes: &[GroupProbe<'_, 'm>],
     probes_folded: bool,
     offset: usize,
     long: u32,
@@ -1189,7 +1214,7 @@ fn long_hits(
                 });
                 window.work.long_lookup(compared);
                 if worth_listing(compared, passed_over) {
-                    visit().list_awake();
+                    visit().list_awake(passed_over);
                 }
             }
         }
@@ -1219,7 +1244,7 @@ fn long_hits(
                 });
                 window.work.long_lookup(compared);
                 if worth_listing(compared, passed_over) {
-                    visit().list_awake();
+                    visit().list_awake(passed_over);
                 }
             }
         }
@@ -1273,14 +1298,19 @@ impl LongAnchorVisit<'_, '_, '_> {
         self.window
             .note_held(self.offset, hits, TABLE_HITS_HELD_PER_PASS);
         if worth_listing(tested, passed_over) {
-            self.list_awake();
+            self.list_awake(passed_over);
         }
         true
     }
 
-    #[cold]
-    fn list_awake(&self) {
+    #[inline(never)]
+    fn list_awake(&self, passed_over: usize) {
         let at_rest = self.probe.at_rest;
+        let anchor = (self.case, self.anchor);
+        let shared = SharedAnchor::Long(self.case, self.anchor);
+        if !at_rest.may_list(shared, passed_over) {
+            return;
+        }
         let mut awake = Vec::new();
         let compared = self.table.each_anchored(self.anchor.to_le_bytes(), |hit| {
             if !at_rest.holds(hit.program) {
@@ -1289,10 +1319,7 @@ impl LongAnchorVisit<'_, '_, '_> {
         });
         self.window.work.tested_beside_the_tables(compared);
         at_rest
-            .awake
-            .borrow_mut()
-            .list_long(self.case, self.anchor, awake);
-        at_rest.lists_some_awake.set(true);
+            .note_lists(|lists, evictions| lists.list_long(anchor, awake, passed_over, evictions));
     }
 }
 
@@ -1312,30 +1339,27 @@ fn short_hits(
         if let Some(filter) = &probe.short
             && filter.may_hold(value)
         {
-            let position = window.settled.position(offset);
-            let beside = window.settled.beside(offset);
-            let byte_at = |check_offset| beside.inside_the_object(check_offset);
-            let mut search = ShortAnchorSearch::default();
-            let already_held = hits.len();
-            let mut passed_over = 0usize;
             if !probe.at_rest.lists_some_awake.get()
                 || !held_from_a_short_list(window, probe, offset, short, hits)
             {
-                let bucket = probe.short_bucket(short, &mut search);
-                probe
-                    .tables
-                    .short_entries(bucket)
-                    .each_anchored(byte_at, &mut search, |hit| {
+                let beside = window.settled.beside(offset);
+                let mut search = ShortAnchorSearch::default();
+                let mut passed_over = 0usize;
+                probe.short_entries(short, &mut search).each_anchored(
+                    |check_offset| beside.inside_the_object(check_offset),
+                    &mut search,
+                    |hit| {
                         if probe.at_rest.holds(hit.program) {
                             passed_over = passed_over.wrapping_add(1);
                         } else {
+                            let position = window.settled.position(offset);
                             window.hold(hits, (position, probe.group, hit));
                         }
-                    });
+                    },
+                );
                 window.work.short_lookup(search.steps);
                 if passed_over > 0 {
-                    let held = hits.len().saturating_sub(already_held);
-                    pass_over_short_anchored(window, probe, short, held, passed_over);
+                    pass_over_short_anchored(window, probe, (offset, short), hits, passed_over);
                 }
             }
             window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
@@ -1358,7 +1382,6 @@ fn held_from_a_short_list(
     let position = window.settled.position(offset);
     let beside = window.settled.beside(offset);
     let mut search = ShortAnchorSearch::default();
-    let already_held = hits.len();
     let mut passed_over = 0usize;
     listed.view().each_anchored(
         |check_offset| beside.inside_the_object(check_offset),
@@ -1374,8 +1397,7 @@ fn held_from_a_short_list(
     drop(awake);
     window.work.tested_beside_the_tables(AN_AWAKE_LIST_FOUND);
     window.work.short_lookup(search.steps);
-    let held = hits.len().saturating_sub(already_held);
-    pass_over_short_anchored(window, probe, short, held, passed_over);
+    pass_over_short_anchored(window, probe, (offset, short), hits, passed_over);
     true
 }
 
@@ -1383,31 +1405,41 @@ fn held_from_a_short_list(
 fn pass_over_short_anchored(
     window: &ProbedWindow<'_, '_>,
     probe: &GroupProbe<'_, '_>,
-    short: [u8; SHORT_ANCHOR_LENGTH],
-    held: usize,
+    (offset, short): (usize, [u8; SHORT_ANCHOR_LENGTH]),
+    hits: &[(u64, usize, AnchoredProgram)],
     passed_over: usize,
 ) {
     window.work.tested_beside_the_tables(as_count(passed_over));
+    if passed_over < LEAST_PASSED_OVER_AT_REST {
+        return;
+    }
+    let position = window.settled.position(offset);
+    let held = hits
+        .iter()
+        .rev()
+        .take_while(|(at, group, _)| *at == position && *group == probe.group)
+        .count();
     if worth_listing(as_count(held.saturating_add(passed_over)), passed_over) {
-        list_awake_short_anchored(window, probe, short);
+        list_awake_short_anchored(window, probe, short, passed_over);
     }
 }
 
-#[cold]
 fn list_awake_short_anchored(
     window: &ProbedWindow<'_, '_>,
     probe: &GroupProbe<'_, '_>,
     short: [u8; SHORT_ANCHOR_LENGTH],
+    passed_over: usize,
 ) {
-    let entries = probe
-        .tables
-        .short_entries(probe.short_bucket(short, &mut ShortAnchorSearch::default()));
+    let at_rest = probe.at_rest;
+    if !at_rest.may_list(SharedAnchor::Short(short), passed_over) {
+        return;
+    }
+    let entries = probe.short_entries(short, &mut ShortAnchorSearch::default());
     window
         .work
         .tested_beside_the_tables(as_count(entries.count()));
-    let awake = entries.only(|program| !probe.at_rest.holds(program));
-    probe.at_rest.awake.borrow_mut().list_short(short, awake);
-    probe.at_rest.lists_some_awake.set(true);
+    let awake = entries.only(|program| !at_rest.holds(program));
+    at_rest.note_lists(|lists, evictions| lists.list_short(short, awake, passed_over, evictions));
 }
 
 fn probe_everywhere(
@@ -2484,15 +2516,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .map_err(PatternScanError::Input)?;
         hits.sort_by_key(|(position, group, _)| (*position, *group));
         self.probed_to = pass_end;
-        for (earlier, &(position, group_index, hit)) in (self.placed..).zip(&hits) {
-            let found_as = FoundAs::OnItsOwn {
-                turn: Turn::after(earlier),
-            };
+        let mut next_turn = Turn::after(self.placed);
+        for &(position, group_index, hit) in &hits {
+            let turn = next_turn;
+            next_turn = turn.next();
             if self.positional_due_by(position) {
                 self.admit_positional_up_to(position);
             }
             if let Some(candidate) =
-                self.candidate_from_hit(position, group_index, hit, found_as)?
+                self.candidate_from_hit(position, group_index, hit, FoundAs::OnItsOwn { turn })?
             {
                 self.queue_or_wait_far(candidate);
             }

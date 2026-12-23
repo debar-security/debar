@@ -19,7 +19,7 @@ pub struct ExaminedBytes {
     work: WorkMeter,
     unpaid: Cell<Examined>,
     unpaid_verified: Cell<u64>,
-    unpaid_kept: Cell<Kept>,
+    unpaid_kept: UnpaidKept,
     refused: Cell<bool>,
 }
 
@@ -29,6 +29,30 @@ pub struct Kept {
     pub part_ends_weighed: u64,
     pub places_moved: u64,
     pub waits: u64,
+}
+
+#[derive(Debug, Default)]
+struct UnpaidKept {
+    parts_chained: Cell<u64>,
+    part_ends_weighed: Cell<u64>,
+    places_moved: Cell<u64>,
+    waits: Cell<u64>,
+}
+
+impl UnpaidKept {
+    fn take(&self) -> Kept {
+        Kept {
+            parts_chained: self.parts_chained.take(),
+            part_ends_weighed: self.part_ends_weighed.take(),
+            places_moved: self.places_moved.take(),
+            waits: self.waits.take(),
+        }
+    }
+}
+
+#[inline]
+fn add(count: &Cell<u64>, more: u64) {
+    count.set(count.get().wrapping_add(more));
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +68,7 @@ impl ExaminedBytes {
             work,
             unpaid: Cell::new(Examined::default()),
             unpaid_verified: Cell::new(0),
-            unpaid_kept: Cell::new(Kept::default()),
+            unpaid_kept: UnpaidKept::default(),
             refused: Cell::new(false),
         }
     }
@@ -77,38 +101,22 @@ impl ExaminedBytes {
 
     #[inline]
     pub fn part_chained(&self) {
-        let kept = self.unpaid_kept.get();
-        self.unpaid_kept.set(Kept {
-            parts_chained: kept.parts_chained.saturating_add(1),
-            ..kept
-        });
+        add(&self.unpaid_kept.parts_chained, 1);
     }
 
     #[inline]
     pub fn part_ends_weighed(&self, ends: usize) {
-        let kept = self.unpaid_kept.get();
-        self.unpaid_kept.set(Kept {
-            part_ends_weighed: kept.part_ends_weighed.saturating_add(as_count(ends)),
-            ..kept
-        });
+        add(&self.unpaid_kept.part_ends_weighed, as_count(ends));
     }
 
     #[inline]
     pub fn kept_out_of_order(&self, places_moved: u32) {
-        let kept = self.unpaid_kept.get();
-        self.unpaid_kept.set(Kept {
-            places_moved: kept.places_moved.saturating_add(u64::from(places_moved)),
-            ..kept
-        });
+        add(&self.unpaid_kept.places_moved, u64::from(places_moved));
     }
 
     #[inline]
     pub fn kept_waiting(&self) {
-        let kept = self.unpaid_kept.get();
-        self.unpaid_kept.set(Kept {
-            waits: kept.waits.saturating_add(1),
-            ..kept
-        });
+        add(&self.unpaid_kept.waits, 1);
     }
 
     #[inline]
@@ -139,20 +147,15 @@ impl ExaminedBytes {
             return Err(InputError::WorkSpent);
         }
         let kept = self.unpaid_kept.take();
-        if kept != Kept::default() {
-            self.charge(CandidateWork::Kept(kept))?;
-        }
-        let mut unpaid = self.unpaid.take();
-        unpaid.verified = unpaid.verified.saturating_add(self.unpaid_verified.take());
-        if unpaid == Examined::default() {
+        let mut examined = self.unpaid.take();
+        examined.verified = examined
+            .verified
+            .saturating_add(self.unpaid_verified.take());
+        if kept == Kept::default() && examined == Examined::default() {
             return Ok(());
         }
-        self.charge(CandidateWork::Examined(unpaid))
-    }
-
-    fn charge(&self, work: CandidateWork) -> Result<(), InputError> {
         self.work
-            .charge_candidates_within_the_budget(work)
+            .charge_candidates_within_the_budget(CandidateWork::Verified { examined, kept })
             .inspect_err(|_| self.refused.set(true))
     }
 

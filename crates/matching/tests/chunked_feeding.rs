@@ -13,7 +13,8 @@ use debar_image::{
     FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder, Indicator, KindDescription,
     LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind, OffsetsRecorded,
     OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, ReportWindows, SignatureGroup, Subsignature, TypeFinding, TypingRules,
+    RecognitionRank, ReportWindows, SignatureGroup, SignatureProgramId, Subsignature, TypeFinding,
+    TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, MatchingBounds, ObjectContext, PatternOutcomes, PatternRequest,
@@ -1950,8 +1951,11 @@ fn a_longer_anchor_ending_past_the_last_placed_one_is_ruled_out_too() {
 }
 
 fn units_spent(elements: Vec<PatternElement>, object: &[u8]) -> u64 {
-    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
-    let image = Image::open(&bytes).unwrap();
+    units_spent_on(&image_detecting(&[(Placement::Anywhere, elements)]), object)
+}
+
+fn units_spent_on(bytes: &[u8], object: &[u8]) -> u64 {
+    let image = Image::open(bytes).unwrap();
     let work = WorkMeter::unlimited();
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
@@ -2147,5 +2151,142 @@ fn many_signatures_sharing_a_part_are_each_found_as_when_no_program_rests() {
             random_chunk,
             round,
         );
+    }
+}
+
+fn numbered(index: u32) -> [u8; 4] {
+    [
+        b'0' + (index / 1000 % 10) as u8,
+        b'0' + (index / 100 % 10) as u8,
+        b'0' + (index / 10 % 10) as u8,
+        b'0' + (index % 10) as u8,
+    ]
+}
+
+fn followed_far_away_by(first: Vec<PatternElement>, later: &[u8]) -> Vec<PatternElement> {
+    let mut elements = first;
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    elements.extend(exact_run(later));
+    elements
+}
+
+const SHARING_A_SHORT_ANCHOR_AT_REST: u32 = 20;
+const SHARING_IT_AWAKE_BEYOND_A_LISTS_ROOM: u32 = 5_000;
+
+#[test]
+fn programs_too_many_to_list_beside_a_few_at_rest_cost_no_more_at_every_position() {
+    let sharing = |awake: u32| {
+        let mut builder = ImageBuilder::new();
+        let beginning = |beside: u8| {
+            vec![
+                exactly(b'A'),
+                exactly(b'B'),
+                PatternElement::Byte(MaskedByte::ANY),
+                exactly(beside),
+            ]
+        };
+        for index in 0..SHARING_A_SHORT_ANCHOR_AT_REST {
+            let elements = followed_far_away_by(beginning(b'C'), &numbered(index));
+            add_detection(&mut builder, &format!("Test.Rests-{index}"), elements);
+        }
+        for index in 0..awake {
+            let beside = 0x80 | (index % 0x80) as u8;
+            let elements = followed_far_away_by(beginning(beside), &numbered(index));
+            add_detection(&mut builder, &format!("Test.Awake-{index}"), elements);
+        }
+        recognising(&mut builder);
+        builder.finish().unwrap()
+    };
+    let object = b"ABxC".repeat(1 << 14);
+
+    let alone = units_spent_on(&sharing(0), &object);
+    let beside_many = units_spent_on(&sharing(SHARING_IT_AWAKE_BEYOND_A_LISTS_ROOM), &object);
+
+    assert!(
+        beside_many <= alone.saturating_mul(4),
+        "{beside_many} units beside many, {alone} without them"
+    );
+}
+
+const FIRST_SHARED: [u8; 4] = [0xc3, 0x5e, 0x5d, 0xb4];
+const LATER_SHARED: [u8; 4] = [0xd9, 0x5a, 0xc1, 0x98];
+const AFTER_THE_FIRST_SHARED: [u8; 3] = [0x00, 0x20, 0x65];
+const RESTING_ON_EACH_SHARED_PART: u32 = 18;
+const MAKING_A_LONGER_ANCHOR_COMMONER: u32 = 120;
+
+fn image_of_parts_waking_a_listed_successor(waking: usize) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    let mut signatures = Vec::new();
+    for index in 0..RESTING_ON_EACH_SHARED_PART {
+        signatures.push(followed_far_away_by(
+            exact_run(&FIRST_SHARED),
+            &numbered(index),
+        ));
+        signatures.push(followed_far_away_by(
+            exact_run(&numbered(1_000 + index)),
+            &LATER_SHARED,
+        ));
+    }
+    let [_, second, third, fourth] = FIRST_SHARED;
+    for (after, first_number) in AFTER_THE_FIRST_SHARED
+        .into_iter()
+        .take(waking)
+        .zip((2_000..).step_by(1_000))
+    {
+        for index in 0..MAKING_A_LONGER_ANCHOR_COMMONER {
+            signatures.push(followed_far_away_by(
+                exact_run(&[second, third, fourth, after]),
+                &numbered(first_number + index),
+            ));
+        }
+        let mut wakes = exact_run(&FIRST_SHARED);
+        wakes.push(exactly(after));
+        signatures.push(followed_far_away_by(wakes, &LATER_SHARED));
+    }
+    for (identifier, elements) in (0..).zip(signatures) {
+        builder
+            .add_logical_signature(&LogicalSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                name: &format!("Test.Listed-{identifier}"),
+                indicator: Indicator::Strong,
+                outcome: LogicalOutcome::RunProgram(SignatureProgramId(identifier)),
+                expression: &Expression::Subsignature {
+                    index: 0,
+                    count: None,
+                },
+                subsignatures: &[anywhere(elements)],
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+    }
+    recognising(&mut builder);
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_part_found_through_a_list_of_awake_programs_wakes_its_successor() {
+    let mut first_then_later = FIRST_SHARED.to_vec();
+    first_then_later.extend(b"zz");
+    first_then_later.extend(LATER_SHARED);
+    first_then_later.extend(b"zz");
+    for waking in 1..=AFTER_THE_FIRST_SHARED.len() {
+        let bytes = image_of_parts_waking_a_listed_successor(waking);
+        let image = Image::open(&bytes).unwrap();
+        let mut object = first_then_later.repeat(200);
+        for (after, later_parts) in AFTER_THE_FIRST_SHARED.into_iter().take(waking).zip(1..) {
+            object.extend(FIRST_SHARED);
+            object.push(after);
+            for _ in 0..later_parts {
+                object.extend(LATER_SHARED);
+                object.push(b'z');
+            }
+            object.extend(first_then_later.repeat(3));
+        }
+        assert_resting_gives_the_outcome_of_a_scan_too_short_to_rest(&image, &object, 129, 0);
     }
 }
