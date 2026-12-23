@@ -1913,6 +1913,26 @@ fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
 }
 
 #[test]
+fn a_match_as_long_as_the_expression_allows_is_found_where_its_text_ends() {
+    let object = [
+        b"MARK ".to_vec(),
+        b"b".to_vec(),
+        b"a".repeat(900),
+        b"wxyz".to_vec(),
+        b".".repeat(600),
+    ]
+    .concat();
+    assert!(detected(
+        with_expression(leaf(1), regular("b[ab]{900}wxyz")),
+        &object
+    ));
+    assert!(!detected(
+        with_expression(leaf(1), regular("b[ab]{901}wxyz")),
+        &object
+    ));
+}
+
+#[test]
 fn an_expression_found_everywhere_is_charged_for_each_match_held_or_paged() {
     let matches: u32 = 3 * 1024 * 1024;
     let mut bytes = b"MARK".to_vec();

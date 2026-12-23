@@ -255,7 +255,7 @@ mod tests {
     use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
 
-    const EXPRESSIONS: [&str; 10] = [
+    const EXPRESSIONS: [&str; 11] = [
         ".{0,6}cab",
         "(a.*b|c)ab",
         "[ab]+?cab(c|$)",
@@ -266,6 +266,7 @@ mod tests {
         "[^a]b.?a",
         "(?m)^b*ca|x",
         "(a|b.*)ca.*b",
+        "(c...|.)ab",
     ];
     const LETTERS: [&[u8]; 3] = [b"abc", b"abcB \n", b"aabbbc"];
 
@@ -328,6 +329,7 @@ mod tests {
                         FirstMatch::Known(_) => assert_eq!(found_or_not_known, found),
                         FirstMatch::NoneBefore(start) | FirstMatch::ByThreadsFrom(start) => {
                             given_up += 1;
+                            soon_spent.went_without_for(400_000);
                             assert!(expected.is_none_or(|(first, _)| first >= start));
                         }
                     }

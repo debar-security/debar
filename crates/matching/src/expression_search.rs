@@ -1390,6 +1390,8 @@ mod tests {
             "x[ab]|[ab]|[ab]c",
             "(?mR)^[ab]*$",
             "(?R)b$",
+            "[ac]+[bx]",
+            "[ac][bx]|[bd ][ac]d?",
         ];
         for pattern in PATTERNS.into_iter().chain(more) {
             let held = compile_text(pattern).unwrap();

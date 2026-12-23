@@ -554,11 +554,42 @@ fn holds(look: Look, place: Place) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod tests {
     use regex_automata::nfa::thompson::Transition;
+    use regex_automata::util::look::{LookMatcher, LookSet};
     use regex_automata::util::primitives::StateID;
 
-    use super::BytesHeld;
+    use super::{BytesHeld, Place, holds};
+
+    #[test]
+    fn what_a_look_asks_for_holds_where_the_library_says_it_does() {
+        const BYTES: [u8; 6] = *b"\r\na_. ";
+        let library = LookMatcher::new();
+        let mut told = 0usize;
+        for number in 0..216usize {
+            let object = [36, 6, 1].map(|places| BYTES[number / places % 6]);
+            for at in 0..=object.len() {
+                let place = Place {
+                    at,
+                    before: at.checked_sub(1).map(|before| object[before]),
+                    next: object.get(at).copied(),
+                };
+                for look in LookSet::full()
+                    .iter()
+                    .filter(|look| !LookSet::singleton(*look).contains_word_unicode())
+                {
+                    told += 1;
+                    assert_eq!(
+                        holds(look, place),
+                        library.matches(look, &object, at),
+                        "{look:?} at {at} of {object:?}"
+                    );
+                }
+            }
+        }
+        assert!(told > 8_000);
+    }
 
     #[test]
     fn a_set_holds_the_bytes_of_its_ranges_and_no_other() {

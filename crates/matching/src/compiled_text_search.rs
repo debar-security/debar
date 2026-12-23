@@ -188,3 +188,191 @@ impl<'a> CompiledTextSearch<'a> {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use debar_image::{compile_text, compile_text_lazily, texts_of};
+    use regex_automata::{Anchored, Input};
+
+    use super::CompiledTextSearch;
+    use crate::expression_search::{
+        HeldSubject, LazyExpressionCache, MatchEnd, end_of_the_match_starting_at, search_by_threads,
+    };
+    use crate::searched_work::SearchedWork;
+    use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP, PARTS_OF_A_UNIT, WorkMeter};
+
+    const WORDS: [&str; 8] = [
+        "function", "return", "document", "window", "eval(", "if", "=", "\n",
+    ];
+
+    fn drawn<T: Copy>(from: &[T], count: usize) -> Vec<T> {
+        let mut seed = 0x05ee_d0f9_a9e5_u64;
+        std::iter::repeat_with(|| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let place = usize::try_from(seed % 0xffff).unwrap() % from.len();
+            from.get(place).copied().unwrap()
+        })
+        .take(count)
+        .collect()
+    }
+
+    fn one_after_another(
+        object: &[u8],
+        mut first_from: impl FnMut(usize) -> Option<(usize, usize)>,
+    ) -> Vec<(usize, usize)> {
+        std::iter::successors(first_from(0), |(_, end)| {
+            (*end < object.len()).then(|| first_from(*end)).flatten()
+        })
+        .collect()
+    }
+
+    fn found_and_units(
+        expression: &str,
+        object: &[u8],
+        by_shortcuts_too: bool,
+    ) -> (Vec<(usize, usize)>, u64) {
+        let lazy = compile_text_lazily(expression).unwrap();
+        let texts = texts_of(expression).unwrap();
+        let mut search = CompiledTextSearch::of(&lazy, Anchored::No);
+        if by_shortcuts_too {
+            search = search.in_a_held_object(object, &texts, 0);
+        }
+        let work = WorkMeter::unlimited();
+        let found = one_after_another(object, |from| {
+            search
+                .first_match_from(
+                    &mut HeldSubject(object),
+                    from,
+                    &SearchedWork::charging(&work),
+                )
+                .unwrap()
+        });
+        (found, work.spent())
+    }
+
+    fn found_by_the_library(expression: &str, object: &[u8]) -> Vec<(usize, usize)> {
+        let whole = compile_text(expression).unwrap();
+        one_after_another(object, |from| {
+            whole
+                .search(&Input::new(object).range(from..))
+                .map(|found| (found.start(), found.end()))
+        })
+    }
+
+    #[test]
+    fn a_start_whose_automaton_makes_too_many_states_is_followed_by_threads_from_there() {
+        let letters = drawn(b"ab", 60_000);
+        let object = [
+            b"..a".as_slice(),
+            &letters,
+            b"b",
+            &b"a".repeat(250),
+            b"c..ac",
+        ]
+        .concat();
+        for expression in ["a[ab]*b[ab]{250}c", "[ab]*b[ab]{250}c"] {
+            let lazy = compile_text_lazily(expression).unwrap();
+            let work = WorkMeter::unlimited();
+            let ended = end_of_the_match_starting_at(
+                &lazy,
+                &mut LazyExpressionCache::of(&lazy),
+                &mut HeldSubject(&object),
+                2,
+                &SearchedWork::charging(&work),
+            )
+            .unwrap();
+            assert!(matches!(ended, MatchEnd::DearerThanThreads), "{expression}");
+
+            let (found, _) = found_and_units(expression, &object, true);
+            assert_eq!(found, [(2, object.len() - 4)], "{expression}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_find_what_the_library_finds_and_cost_little_more_than_going_without_them() {
+        let words = drawn(&WORDS, 12_000).join(" ").into_bytes();
+        let addresses = drawn(&[".js", "http://", "e"], 12_000)
+            .concat()
+            .into_bytes();
+        let letters = drawn(b"ab", 50_000);
+        for (expression, object) in [
+            (r"(?is)eval\(.{0,900}document.{0,901}window\s", &words),
+            (
+                r"(?i)eval\([^\n]{0,900}document[^\n]{0,901}window\s",
+                &words,
+            ),
+            (r"(?s).{20,900}\bif.{0,900}(window|=).{300}\n", &words),
+            (r"[ -~]+\bdocument[^x]{0,300}eval\(", &words),
+            (r"(?i)\w{0,500}\s*[ab]{0,1000}http://", &addresses),
+            (r"(?i)\w{0,500}\s*[ab]{0,1000}http://", &letters),
+            (r"[ab]{0,900}ab[ab]{900}?a", &letters),
+        ] {
+            let (found, units) = found_and_units(expression, object, true);
+            let (found_without, units_without) = found_and_units(expression, object, false);
+            assert_eq!(
+                found,
+                found_by_the_library(expression, object),
+                "{expression}"
+            );
+            assert_eq!(found, found_without, "{expression}");
+
+            let states = compile_text_lazily(expression)
+                .unwrap()
+                .forward()
+                .get_nfa()
+                .states()
+                .len();
+            let compiling_it = ExpressionWork::TextCompiled {
+                states: u32::try_from(states).unwrap(),
+            };
+            let bytes = u64::try_from(object.len()).unwrap();
+            let allowed_at_first =
+                (compiling_it.parts() + 3 * bytes * PARTS_OF_A_LAZY_STEP) / PARTS_OF_A_UNIT;
+            assert!(
+                units <= allowed_at_first + 2 * units_without,
+                "{expression}: {units} units, {units_without} without shortcuts"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_every_match_holds_that_the_object_lacks_ends_the_search_at_the_cost_of_looking_for_it()
+     {
+        let letters = drawn(b"ab", 200_000);
+        for expression in [
+            r"\w{0,500}\s*[ab]{0,1000}http://",
+            r"[ab][ab]{0,900}b.{72,100}\bvar",
+        ] {
+            let (found, units) = found_and_units(expression, &letters, true);
+            assert_eq!(found, []);
+            assert!(units < 10_000, "{expression}: {units} units");
+        }
+    }
+
+    #[test]
+    fn a_lazy_automaton_goes_on_where_threads_would_cost_more_than_the_states_it_makes() {
+        const EXPRESSION: &str = "[ab]a[ab]{300}c";
+        let object: Vec<u8> = drawn(b"ab", 60_000)
+            .chunks(1_000)
+            .flat_map(|run| run.repeat(8))
+            .collect();
+        let lazy = compile_text_lazily(EXPRESSION).unwrap();
+        let mut cache = LazyExpressionCache::of(&lazy);
+        let work = WorkMeter::unlimited();
+        let by_threads = search_by_threads(
+            &lazy,
+            &mut cache,
+            &mut HeldSubject(&object),
+            0,
+            Anchored::No,
+            &SearchedWork::charging(&work),
+        )
+        .unwrap();
+        let (found, units) = found_and_units(EXPRESSION, &object, false);
+        assert!(by_threads.is_none() && found.is_empty());
+        assert!(3 * units < 2 * work.spent(), "{units} of {}", work.spent());
+    }
+}
