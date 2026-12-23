@@ -61,7 +61,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in. An encoding is named by the whole value of the field, as a mail reader knows it; a sentence or an unknown name states none.
 - A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not. A boundary that is empty or only dashes states none.
 - A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
-- So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part and reaches no limit, however long it is and however often it repeats them.
+- So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part, and nesting them reaches no limit, however long it is and however often it repeats them.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

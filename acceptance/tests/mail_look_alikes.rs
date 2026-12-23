@@ -99,7 +99,7 @@ fn texts_holding_what_is_encoded() -> Vec<(String, String)> {
             "quoted",
             format!(
                 "Content-Transfer-Encoding: quoted-printable\n\n=4D{}",
-                &MARK[1..]
+                MARK.trim_start_matches('M')
             ),
         ),
         (
@@ -162,6 +162,10 @@ fn past_the_deepest_level_opened(texts: Vec<(String, String)>) -> BTreeMap<Strin
         .collect()
 }
 
+fn is_parts_inside_a_text(name: &str) -> bool {
+    name.starts_with("parts") && name.contains("inside-text")
+}
+
 fn long_texts_of_fields() -> BTreeMap<String, String> {
     ["base64", "quoted-printable"]
         .into_iter()
@@ -202,12 +206,10 @@ fn something_is_opened_in_a_text_only_where_it_is_found_at_every_depth() {
     ));
     holding_nothing.extend(long_texts_of_fields());
     let mut holding = at_every_depth(texts_holding_what_is_encoded());
-    holding.retain(|name, _| !(name.starts_with("parts") && name.contains("inside-text")));
+    holding.retain(|name, _| !is_parts_inside_a_text(name));
     let mut holding_too_deep = past_the_deepest_level_opened(texts_holding_what_is_encoded());
-    holding_too_deep.retain(|name, _| {
-        !name.starts_with("uuencoded")
-            && !(name.starts_with("parts") && name.contains("inside-text"))
-    });
+    holding_too_deep
+        .retain(|name, _| !name.starts_with("uuencoded") && !is_parts_inside_a_text(name));
     assert!(holding_nothing.len() > 2_000 && holding.len() > 120);
 
     for (texts, expected) in [
