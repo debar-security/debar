@@ -19,7 +19,8 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
-    pages: RefCell<Vec<Page>>,
+    pages: Rc<RefCell<Vec<Page>>>,
+    pages_held_beside: Option<Rc<RefCell<Vec<Page>>>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
     finders: RefCell<Vec<memmem::Finder<'static>>>,
@@ -37,7 +38,8 @@ impl<'o> DocumentBytes<'o> {
     pub fn new(document: Object<'o>) -> Self {
         Self {
             document,
-            pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
+            pages: Rc::new(RefCell::new(Vec::with_capacity(PAGES_KEPT))),
+            pages_held_beside: None,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
             finders: RefCell::new(Vec::new()),
@@ -51,6 +53,18 @@ impl<'o> DocumentBytes<'o> {
         let mut watching = Self::new(document);
         watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
         watching
+    }
+
+    pub fn read_beside(&self, document: Object<'o>) -> Self {
+        let mut beside = Self::new(document);
+        beside.pages_held_beside = Some(Rc::clone(&self.pages));
+        beside
+    }
+
+    fn page_held_beside(&self, number: u64) -> Option<Rc<[u8]>> {
+        let beside = self.pages_held_beside.as_ref()?.borrow();
+        let page = beside.iter().rev().find(|page| page.number == number)?;
+        Some(Rc::clone(&page.bytes))
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -88,6 +102,16 @@ impl<'o> DocumentBytes<'o> {
             let page = pages.remove(index);
             let bytes = Rc::clone(&page.bytes);
             pages.push(page);
+            return Some(bytes);
+        }
+        if let Some(bytes) = self.page_held_beside(number) {
+            if pages.len() >= PAGES_KEPT {
+                pages.remove(0);
+            }
+            pages.push(Page {
+                number,
+                bytes: Rc::clone(&bytes),
+            });
             return Some(bytes);
         }
         let start = number.checked_mul(PAGE_BYTES)?;

@@ -1,16 +1,11 @@
-use debar_platform::input::ObjectBytes;
-
 use crate::pdf::names::{DocumentSigns, NameState, mark_for_reference, name_read};
 use crate::pdf::objects::{Home, Mark, ObjectTable, StreamBounds, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::token_walk::{ReadPastLines, Token, TokenWalk};
-use crate::pdf::tokens::{
-    hex_pair, is_digit, is_line_end, is_structure_space, next_object, read_count,
-};
+use crate::pdf::tokens::{hex_pair, is_digit, next_object, read_count};
 
 const STREAM_KEYWORD: &[u8] = b"stream";
 const END_STREAM_KEYWORD: &[u8] = b"endstream";
-const DICTIONARY_CLOSE: &[u8] = b">>";
 const LONGEST_NAME: usize = 63;
 const BYTES_EXAMINED_RECOGNISING_A_NAME: u64 = 4;
 
@@ -29,15 +24,11 @@ pub fn read_object<T: Searchable + ?Sized>(
         return;
     }
     if home == Home::Document
-        && let Some(keyword) = text.find(STREAM_KEYWORD, start, start.saturating_add(size))
-        && let Some(bounds) = stream_bounds(text, keyword, start, size)
+        && let Some(bounds) = stream_bounds(text, start, size)
         && let Some(object) = table.get_mut(index)
     {
         object.marks.set(Mark::Stream);
         object.stream = Some(bounds);
-        if !follows_a_dictionary(text, keyword, start) {
-            object.marks.set(Mark::StreamKeywordInItsDictionary);
-        }
     }
     let Some(dictionary) = dictionary_bounds(text, start, size) else {
         return;
@@ -48,48 +39,8 @@ pub fn read_object<T: Searchable + ?Sized>(
     read_names(text, table, index, dictionary, signs);
 }
 
-pub fn stream_after_the_dictionary<T: Searchable + ?Sized>(
-    text: &T,
-    start: u64,
-    size: u64,
-) -> Option<StreamBounds> {
-    let end = start.saturating_add(size);
-    let mut from = start;
-    loop {
-        let keyword = text.find(STREAM_KEYWORD, from, end)?;
-        from = keyword.checked_add(ObjectBytes::length(STREAM_KEYWORD))?;
-        if follows_a_dictionary(text, keyword, start) && is_line_end(text.byte_or_nul(from)) {
-            return stream_bounds(text, keyword, start, size);
-        }
-    }
-}
-
-pub fn starts_the_end_of_a_stream<T: Searchable + ?Sized>(text: &T, at: u64) -> bool {
-    let end = at.saturating_add(ObjectBytes::length(END_STREAM_KEYWORD));
-    text.find(END_STREAM_KEYWORD, at, end).is_some()
-}
-
-fn follows_a_dictionary<T: Searchable + ?Sized>(text: &T, keyword: u64, start: u64) -> bool {
-    let mut at = keyword;
-    while at > start
-        && text
-            .byte(at.saturating_sub(1))
-            .is_some_and(is_structure_space)
-    {
-        at = at.saturating_sub(1);
-    }
-    text.count_bytes_examined(keyword.saturating_sub(at));
-    at.saturating_sub(start) >= ObjectBytes::length(DICTIONARY_CLOSE)
-        && text.byte(at.saturating_sub(1)) == Some(b'>')
-        && text.byte(at.saturating_sub(2)) == Some(b'>')
-}
-
-fn stream_bounds<T: Searchable + ?Sized>(
-    text: &T,
-    keyword: u64,
-    start: u64,
-    size: u64,
-) -> Option<StreamBounds> {
+fn stream_bounds<T: Searchable + ?Sized>(text: &T, start: u64, size: u64) -> Option<StreamBounds> {
+    let keyword = text.find(STREAM_KEYWORD, start, start.saturating_add(size))?;
     let mut at = keyword.checked_add(6)?;
     if at.checked_sub(start)? >= size {
         return None;

@@ -8,7 +8,9 @@ use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::pdf::ciphers::{Cipher, DecipheredSource};
-use crate::pdf::filters::{Resume, SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{
+    Decoding, Resume, SourceFactory, StageOutcome, StageReport, as_the_reference_does, pipeline,
+};
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading, WindowSource};
 
@@ -26,6 +28,7 @@ pub struct ChainVerdict {
     pub needed_beyond_the_limit: Option<u64>,
     pub first_filter_damaged: Option<usize>,
     pub decoded_from: u64,
+    pub refused_by: Option<usize>,
 }
 
 pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
@@ -67,6 +70,7 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
         scanned,
         object_stream,
         needed_beyond_the_limit,
+        refused_by: failed.then_some(decoded),
         decoded_from: reports.first().map_or(0, |report| report.decoded_from),
         first_filter_damaged: reports.iter().position(|report| report.cut_short_by_damage),
     }
@@ -124,9 +128,13 @@ impl<'o> StreamWindow<'o> {
     }
 
     pub fn decoding(&self, filters: &[Filter], reading: Reading) -> Box<dyn Pull + 'o> {
+        self.decoded_by(&as_the_reference_does(filters), reading)
+    }
+
+    fn decoded_by(&self, decodings: &[Decoding], reading: Reading) -> Box<dyn Pull + 'o> {
         pipeline(
             self.source(),
-            filters,
+            decodings,
             None,
             reading,
             &self.document.work(),
@@ -172,7 +180,7 @@ pub fn measure(
     }
     let mut decoding = pipeline(
         stream.source(),
-        filters,
+        &as_the_reference_does(filters),
         context.room_to_decode(),
         Reading::First,
         &stream.document.work(),
@@ -215,12 +223,12 @@ pub struct DecodedBeyondTheReference {
 
 pub fn decoded_beyond_the_reference(
     stream: &StreamWindow<'_>,
-    filters: &[Filter],
+    decodings: &[Decoding],
     context: &ModuleContext,
 ) -> Result<DecodedBeyondTheReference, ModuleError> {
     let mut decoding = pipeline(
         stream.source(),
-        filters,
+        decodings,
         context.largest_file(),
         Reading::First,
         &stream.document.work(),
@@ -233,16 +241,16 @@ pub fn decoded_beyond_the_reference(
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
     let decoded = match verdict.scanned {
-        Content::Decoded { through, .. } if through == filters.len() => {
+        Content::Decoded { through, .. } if through == decodings.len() => {
             Some(decoded_by_every_filter)
         }
         Content::Decoded { through, .. } => {
             drop(decoded_by_every_filter);
             let mut again =
-                stream.decoding(filters.get(..through).unwrap_or_default(), Reading::Again);
+                stream.decoded_by(decodings.get(..through).unwrap_or_default(), Reading::Again);
             Some(kept_beyond_the_reference(again.as_mut(), context)?)
         }
-        Content::Raw if filters.is_empty() => Some(decoded_by_every_filter),
+        Content::Raw if decodings.is_empty() => Some(decoded_by_every_filter),
         Content::Raw | Content::Nothing => None,
     };
     Ok(DecodedBeyondTheReference { verdict, decoded })

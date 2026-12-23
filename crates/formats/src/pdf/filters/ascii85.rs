@@ -1,7 +1,6 @@
 use debar_platform::input::InputError;
 
 use crate::pdf::filters::{Decoder, StageOutcome, step_full};
-use crate::pdf::tokens::is_c_space;
 
 const FIRST_DIGIT: u8 = b'!';
 const LAST_DIGIT: u8 = b'u';
@@ -13,14 +12,16 @@ const LAST_GROUP_PADDING: u64 = 0x00ff_ffff;
 pub struct Ascii85 {
     sum: u64,
     digits: u32,
+    is_white_space: fn(u8) -> bool,
     finished: Option<StageOutcome>,
 }
 
 impl Ascii85 {
-    pub const fn new() -> Self {
+    pub const fn passing_over(is_white_space: fn(u8) -> bool) -> Self {
         Self {
             sum: 0,
             digits: 0,
+            is_white_space,
             finished: None,
         }
     }
@@ -91,7 +92,7 @@ impl Ascii85 {
                     self.finished = Some(StageOutcome::Failed);
                     return input.len();
                 }
-                _ if is_c_space(byte) => {}
+                _ if (self.is_white_space)(byte) => {}
                 _ => {
                     self.finished = Some(StageOutcome::Failed);
                     return input.len();

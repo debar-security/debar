@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::pdf::filters::{Decoder, StageOutcome, step_full};
-use crate::pdf::tokens::hex_pair;
+use crate::pdf::tokens::{hex_pair, hex_value, is_structure_space};
 
 const TAIL_FORGIVEN: usize = 4;
 
@@ -61,6 +61,66 @@ impl Decoder for AsciiHex {
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
         Ok(self.decoded_within(input, last, output))
+    }
+
+    fn finished(&self) -> Option<StageOutcome> {
+        self.finished
+    }
+}
+
+pub struct AsciiHexOfTheFormat {
+    high: Option<u8>,
+    finished: Option<StageOutcome>,
+}
+
+impl AsciiHexOfTheFormat {
+    pub const fn new() -> Self {
+        Self {
+            high: None,
+            finished: None,
+        }
+    }
+
+    fn end_of_data(&mut self, output: &mut Vec<u8>) {
+        if let Some(high) = self.high.take() {
+            output.push(high.wrapping_shl(4));
+        }
+        self.finished = Some(StageOutcome::Decoded);
+    }
+}
+
+impl Decoder for AsciiHexOfTheFormat {
+    fn decode(
+        &mut self,
+        input: &[u8],
+        last: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, InputError> {
+        for (at, byte) in input.iter().copied().enumerate() {
+            if step_full(output) {
+                return Ok(at);
+            }
+            if is_structure_space(byte) {
+                continue;
+            }
+            match (hex_value(byte), self.high.take()) {
+                (Some(digit), None) => self.high = Some(digit),
+                (Some(low), Some(high)) => output.push(high.wrapping_shl(4) | low),
+                (None, high) if byte == b'>' => {
+                    self.high = high;
+                    self.end_of_data(output);
+                    return Ok(input.len());
+                }
+                (None, _) => {
+                    self.finished = Some(StageOutcome::Failed);
+                    return Ok(input.len());
+                }
+            }
+        }
+        if last {
+            self.end_of_data(output);
+        }
+        Ok(input.len())
     }
 
     fn finished(&self) -> Option<StageOutcome> {

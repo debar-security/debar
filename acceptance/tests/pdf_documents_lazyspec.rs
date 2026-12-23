@@ -725,9 +725,10 @@ fn copies_reported(
 }
 
 fn attachment(first_keys: &str, last_keys: &str, before_the_data: &str, data: &[u8]) -> Vec<u8> {
+    let after_the_length = if last_keys.is_empty() { "" } else { " " };
     [
         format!(
-            "<< {first_keys} /Length {} {last_keys}>>{before_the_data}",
+            "<< {first_keys} /Length {}{after_the_length}{last_keys}>>{before_the_data}",
             data.len()
         )
         .as_bytes(),
@@ -801,6 +802,76 @@ fn attachments_the_reference_starts_reading_in_the_wrong_place(
     ]
 }
 
+fn attachments_whose_syntax_the_reference_does_not_follow(
+    file: &[u8],
+) -> Vec<(Vec<u8>, &'static str)> {
+    let flated = zlib(file);
+    let hexed = hex(file);
+    let hexed_in_lines: Vec<u8> = hexed
+        .chunks(60)
+        .flat_map(|line| line.iter().copied().chain(*b"\n"))
+        .collect();
+    let rows: Vec<u8> = file
+        .chunks(8)
+        .flat_map(|row| std::iter::once(0).chain(row.iter().copied()))
+        .collect();
+    let of_type = |keys: &str| format!("{APPLICATION_TYPE} {keys}");
+    let written = |keys: &str, data: &[u8]| attachment(keys, "", ON_ITS_OWN_LINE, data);
+    vec![
+        (
+            written(
+                &format!("/Params << /CheckSum <00112233445566778899AABBCCDDEEFF> >> {FLATE}"),
+                &flated,
+            ),
+            "a check sum before its filter, as qpdf writes it",
+        ),
+        (
+            written(&format!("/Desc (a >> b) {FLATE}"), &flated),
+            "a string that holds a dictionary's end",
+        ),
+        (
+            written(&format!("/Desc (endobj) {FLATE}"), &flated),
+            "a string that holds an object's end",
+        ),
+        (
+            written(&of_type("/Filter 3 0 R"), &flated),
+            "its filter in another object",
+        ),
+        (
+            written(&of_type("/Filter [/Crypt /FlateDecode]"), &flated),
+            "a cipher that changes nothing",
+        ),
+        (
+            written(
+                &format!("{FLATE} /DecodeParms << /Predictor 12 /Columns 8 >>"),
+                &zlib(&rows),
+            ),
+            "rows predicted from one another",
+        ),
+        (
+            written("/Filter /ASCIIHexDecode", &hexed_in_lines),
+            "hexadecimal in lines",
+        ),
+        (
+            attachment(
+                &of_type("/Filter /ASCIIHexDecode"),
+                "",
+                " % a stream\nstream\n",
+                &hexed,
+            ),
+            "a comment before the keyword",
+        ),
+        (
+            attachment(&of_type(FLATE), "", "\nstream \t\n", &flated),
+            "white space after the keyword",
+        ),
+        (
+            attachment(&of_type(FLATE), "", "\nstream\r", &flated),
+            "a lone carriage return after the keyword",
+        ),
+    ]
+}
+
 #[test]
 fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it() {
     const REQUIREMENT: &str =
@@ -815,8 +886,13 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
     let copies_in = |document: &[u8], options: &[&str]| {
         copies_reported(&directory, &compiled.image, document, options, &file)
     };
-    for (attached, case) in attachments_the_reference_starts_reading_in_the_wrong_place(&file) {
-        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+    for (attached, case) in attachments_the_reference_starts_reading_in_the_wrong_place(&file)
+        .into_iter()
+        .chain(attachments_whose_syntax_the_reference_does_not_follow(
+            &file,
+        ))
+    {
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached, b"/FlateDecode"]);
         let scanned = native(&document, &[EVERY_MATCH]);
         assert!(
             scanned["detections"]
@@ -855,6 +931,95 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
     an_attachment_in_an_encrypted_pdf_is_deciphered(REQUIREMENT);
     a_stream_of_an_unknown_length_leaves_out_the_line_end_that_closes_it(REQUIREMENT);
     a_misplaced_stream_leaves_the_files_the_reference_reaches_their_limit(REQUIREMENT);
+    what_cannot_be_read_of_a_stream_is_named(REQUIREMENT);
+    a_limit_on_one_stream_leaves_the_document_scanned(REQUIREMENT);
+}
+
+fn what_cannot_be_read_of_a_stream_is_named(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-not-read");
+    let input = directory.join("not-read.pdf");
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let damaged = &quiet[..quiet.len() / 2];
+    for (keys, last_keys, data, limit, case) in [
+        (
+            FLATE,
+            "/Desc (a>>stream\nendstream)",
+            damaged,
+            "damaged-structure",
+            "damage behind a string that holds a stream",
+        ),
+        (
+            "/Filter /ASCIIHexDecode",
+            APPLICATION_TYPE,
+            b"41 42 not hexadecimal",
+            "damaged-structure",
+            "text no filter reads",
+        ),
+        (
+            "/Filter /LZWDecode",
+            "/Filter /FlateDecode",
+            &quiet,
+            "damaged-structure",
+            "two filter keys that disagree",
+        ),
+        (
+            "/Filter /BrotliDecode",
+            "",
+            &quiet,
+            "not-built",
+            "a filter Debar does not know",
+        ),
+        (
+            "/Filter 9 0 R",
+            "",
+            &quiet,
+            "not-built",
+            "a filter in an object the document lacks",
+        ),
+        (
+            FLATE,
+            "/DecodeParms << /Predictor 2 /BitsPerComponent 4 >>",
+            &quiet,
+            "not-built",
+            "a prediction Debar does not undo",
+        ),
+    ] {
+        let attached = attachment(keys, last_keys, ON_ITS_OWN_LINE, data);
+        write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached])).unwrap();
+        let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+        assert_eq!(
+            scanned["findings"][0]["limit"], limit,
+            "{requirement}: {case}: {scanned}"
+        );
+    }
+}
+
+fn a_limit_on_one_stream_leaves_the_document_scanned(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-over-a-limit");
+    let input = directory.join("over-a-limit.pdf");
+    let long = zlib(&text_holding(b"nothing", &"a long file, ".repeat(20_000)));
+    let attached = attachment(
+        &format!("{APPLICATION_TYPE} {FLATE}"),
+        "",
+        ON_ITS_OWN_LINE,
+        &long,
+    );
+    let last = stream("", &text_holding(STREAM_BODY, "the last stream"));
+    write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached, &last])).unwrap();
+    for (setting, limit) in [
+        ("--limits.extra-size=16KiB", "extra-size"),
+        ("--limits.file-size=64KiB", "file-size"),
+    ] {
+        let scanned = native_scan(&compiled.image, &[EVERY_MATCH, setting], &input).unwrap();
+        assert_eq!(
+            scanned["detections"][0]["name"], "Test.Stream.UNOFFICIAL",
+            "{requirement}: {limit}: {scanned}"
+        );
+        assert_eq!(
+            scanned["findings"][0]["limit"], limit,
+            "{requirement}: {scanned}"
+        );
+    }
 }
 
 fn a_stream_of_an_unknown_length_leaves_out_the_line_end_that_closes_it(requirement: &str) {
@@ -946,6 +1111,25 @@ fn an_attachment_in_an_encrypted_pdf_is_deciphered(requirement: &str) {
             "{requirement}: encrypted, {dictionary}"
         );
     }
+    let left_as_it_is = attachment(
+        "/Filter [/Crypt /FlateDecode]",
+        "",
+        ON_ITS_OWN_LINE,
+        &flated,
+    );
+    let document = encrypted_pdf(
+        handler,
+        b"",
+        &[
+            Part::Plain(b"<< /Type /Catalog >>"),
+            Part::Plain(&left_as_it_is),
+        ],
+    );
+    assert_eq!(
+        copies_reported(&directory, &compiled.image, &document, &[UNPROVED], &file),
+        1,
+        "{requirement}: a stream its own filter leaves as it is"
+    );
 }
 
 fn an_attachment_read_from_the_right_place_is_scanned_once(requirement: &str) {
@@ -976,8 +1160,13 @@ fn an_attachment_read_from_the_right_place_is_scanned_once(requirement: &str) {
             );
         }
     }
-    for before_the_data in [ON_ITS_OWN_LINE, "\nstream\r\n\n"] {
-        let attached = attachment("", "", before_the_data, &file);
+    for (keys, last_keys, before_the_data) in [
+        ("", "", ON_ITS_OWN_LINE),
+        ("", "", "\nstream\r\n\n"),
+        ("/Type /Metadata", " ", ON_ITS_OWN_LINE),
+        ("/Filter /BrotliDecode", "", ON_ITS_OWN_LINE),
+    ] {
+        let attached = attachment(keys, last_keys, before_the_data, &file);
         let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
         let reported = |options: &[&str]| {
             objects(&directory, &compiled.image, &document, options)
@@ -988,7 +1177,7 @@ fn an_attachment_read_from_the_right_place_is_scanned_once(requirement: &str) {
         assert_eq!(
             reported(&[]),
             reported(&[UNPROVED]),
-            "{requirement}: {before_the_data:?}"
+            "{requirement}: {keys:?} {before_the_data:?}"
         );
     }
 }
@@ -1022,8 +1211,13 @@ fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {
     let mut stored = ZlibEncoder::new(Vec::new(), Compression::none());
     stored.write_all(&file).unwrap();
     let stored = stored.finish().unwrap();
-    for (keys, data) in [("", &file), (FLATE, &stored)] {
-        let attached = attachment(keys, "", ON_ITS_OWN_LINE, data);
+    for (keys, last_keys, data) in [
+        ("", "", &file),
+        ("", " ", &file),
+        (FLATE, "", &stored),
+        ("/Lengthy 3 /Desc (/Length 3)", FLATE, &stored),
+    ] {
+        let attached = attachment(keys, last_keys, ON_ITS_OWN_LINE, data);
         let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
         for (options, copies) in [(&[][..], 0), (&[UNPROVED], 1)] {
             assert_eq!(

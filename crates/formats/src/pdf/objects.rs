@@ -44,7 +44,6 @@ pub enum Mark {
     Page,
     Contents,
     Uri,
-    StreamKeywordInItsDictionary,
 }
 
 impl Mark {
@@ -72,7 +71,6 @@ impl Mark {
             Self::Page => 0x8_0000,
             Self::Contents => 0x10_0000,
             Self::Uri => 0x20_0000,
-            Self::StreamKeywordInItsDictionary => 0x40_0000,
         }
     }
 }
@@ -135,8 +133,7 @@ impl Filter {
             | Mark::LaunchAction
             | Mark::Page
             | Mark::Contents
-            | Mark::Uri
-            | Mark::StreamKeywordInItsDictionary => None,
+            | Mark::Uri => None,
         }
     }
 }
@@ -272,6 +269,10 @@ impl ObjectTable {
         }
         self.by_id.entry(id).or_default().push(index);
         Some(index)
+    }
+
+    pub fn find_last(&self, id: u32) -> Option<usize> {
+        self.by_id.get(&id)?.last().copied()
     }
 
     pub fn find_from(&self, current: usize, id: u32) -> Option<usize> {

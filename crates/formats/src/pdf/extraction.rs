@@ -12,7 +12,6 @@ use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
-use crate::pdf::misplaced_stream::MisplacedStream;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
@@ -20,8 +19,10 @@ use crate::pdf::object_streams::{
 };
 use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::PageTextOf;
+use crate::pdf::reading_by_the_format::{ReadByTheReference, is_read_by_the_format_too};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
+use crate::pdf::syntax::ObjectReader;
 use crate::pulled::{Pull, PullFactory, Reading, WindowSource, pull_into};
 
 const CROSS_REFERENCE_STREAM_NAME: &[u8] = b"/XRef";
@@ -60,7 +61,8 @@ pub struct Extraction<'d, 'o> {
     pub signs: &'d mut DocumentSigns,
     pub decryption: Option<&'d Decryption>,
     pub still_encrypted: bool,
-    pub misplaced_stream: &'d mut Option<MisplacedStream>,
+    pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
+    pub by_the_format: &'d mut ObjectReader,
     pub read_again: &'d mut Option<DocumentBytes<'o>>,
 }
 
@@ -101,9 +103,8 @@ impl<'o> Extraction<'_, 'o> {
             dictionary_length,
         );
         let length = self.stream_length(object, stream, declared);
-        let misplaced = MisplacedStream::suspected(index, object, stream, declared, context);
         if length == 0 {
-            *self.misplaced_stream = misplaced;
+            *self.read_by_the_reference = Some(ReadByTheReference::as_empty(stream.start));
             return Ok(Extracted::Nothing);
         }
         let layout = object_stream_layout(self.document, object.start, dictionary_length);
@@ -126,11 +127,11 @@ impl<'o> Extraction<'_, 'o> {
             .first_filter_damaged
             .is_some_and(|damaged| damaged < filters_applied)
             && !self.still_encrypted;
-        if let Some(misplaced) = misplaced {
-            *self.misplaced_stream = Some(misplaced.read_as(&window, &measured.verdict, damaged));
-        } else if damaged {
+        if damaged && !is_read_by_the_format_too(context) {
             context.reached_silently(Limit::DamagedStructure);
         }
+        *self.read_by_the_reference =
+            Some(ReadByTheReference::of(&window, &measured.verdict, damaged));
         let layout = layout.filter(|_| {
             matches!(
                 measured.verdict.object_stream,
@@ -590,6 +591,7 @@ fn refused_deciphering() -> Measured {
             needed_beyond_the_limit: None,
             first_filter_damaged: None,
             decoded_from: 0,
+            refused_by: None,
         },
         kept: None,
         retry_points: Vec::new(),

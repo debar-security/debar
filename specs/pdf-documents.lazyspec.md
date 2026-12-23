@@ -55,10 +55,14 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 
 ## A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It
 
-- A stream, such as an attached file, whose data the reference scanner starts reading in the wrong place because of what its dictionary holds, or stops reading before the length its dictionary gives because of what its data holds, is read in native mode from where its data starts to where it ends, and scanned as an object one level below the document, decoded by its filters, as extra content (`specs/extra-content.lazyspec.md`).
-- One with no filter is scanned as exactly its own bytes, without the line end that closes it.
+- In native mode, every object of a PDF is read as the format defines it, beside the reading the reference scanner makes: strings, comments, names with escapes, nested dictionaries and references are what they are, and `stream` starts a stream's data only after its dictionary.
+- Where the two readings of a stream differ, in where its data starts or ends or in how it is decoded, it is also scanned as the format defines it, as an object one level below the document, as extra content (`specs/extra-content.lazyspec.md`). One both read alike is scanned once.
+- The filters are the ones the dictionary names itself or by reference, in any order of its keys. White space in hexadecimal and base-85 data is passed over, and a PNG or TIFF prediction is undone.
+- The data ends where `/Length` says when `endstream` follows there, and otherwise at the first `endstream` or `endobj`, without the line end before it. One with no filter is scanned as exactly those bytes.
 - One in an encrypted PDF that opens with an empty password is deciphered first.
-- One the reference scanner decodes from the right place all the same is scanned once.
-- Data that is damaged where it is read from the right place names `damaged-structure`, and nothing is named for the wrong place.
-- What else such a stream holds is not read yet: the text of a page's content and the objects in an object stream. The scan names `not-built` for one.
+- Data that is damaged as the format reads it names `damaged-structure`, and so do two `/Filter` keys that disagree and a dictionary that never ends. A filter Debar does not know, or cannot find, and a prediction it does not undo name `not-built`. Nothing is named for the reference's own misreading.
+- What else such a stream holds is not read yet: the text of a page's content and the objects in an object stream. The scan names `not-built` for one, unless only a line end differs.
+- Images other than JPEG and cross-reference streams stay as the reference scanner reads them.
+- However the objects of a document overlap, its bytes are read a bounded number of times.
+- A limit that refuses such a stream is named, and the rest of the document is scanned.
 - `debar comparison-report` scans what the reference scanner does, unless it is given `--unproved-extra-content`.

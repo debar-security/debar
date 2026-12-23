@@ -4,6 +4,7 @@ mod first_attempt;
 mod flate;
 mod lzw;
 mod pending_input;
+mod predictor;
 mod run_length;
 
 use std::cell::Cell;
@@ -14,7 +15,9 @@ use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::pdf::filters::pending_input::PendingInput;
+pub use crate::pdf::filters::predictor::Prediction;
 use crate::pdf::objects::Filter;
+use crate::pdf::tokens::{is_c_space, is_structure_space};
 use crate::pulled::{Pull, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
@@ -25,6 +28,13 @@ const HELD_BY_EACH_STAGE: usize = STEPS_HELD_PER_STAGE * MOST_OUTPUT_PER_STEP + 
 
 pub const fn held_by_a_chain_of(filters: usize) -> usize {
     filters.saturating_mul(HELD_BY_EACH_STAGE)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decoding {
+    AsTheReferenceDoes(Filter),
+    AsTheFormatDefines(Filter),
+    Prediction(Prediction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +154,7 @@ struct RetryInput {
 }
 
 struct PlaceInTheChain {
-    filter: Filter,
+    decoding: Decoding,
     report: Rc<Cell<StageReport>>,
     begins_again_at: Rc<Cell<Option<u64>>>,
 }
@@ -180,7 +190,7 @@ impl<'a> Chain<'a> {
     fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Pull + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
-            let mut decoder = decoder(place.filter, self.limit, &self.work);
+            let mut decoder = decoder(place.decoding, self.limit, &self.work);
             let begins_again_at = place.begins_again_at.get();
             if let Some(offset) = begins_again_at {
                 decoder.begin_again_at(offset);
@@ -413,9 +423,17 @@ impl Pipeline<'_> {
     }
 }
 
+pub fn as_the_reference_does(filters: &[Filter]) -> Vec<Decoding> {
+    filters
+        .iter()
+        .copied()
+        .map(Decoding::AsTheReferenceDoes)
+        .collect()
+}
+
 pub fn pipeline<'a>(
     source: SourceFactory<'a>,
-    filters: &[Filter],
+    decodings: &[Decoding],
     limit: Option<u64>,
     reading: Reading,
     work: &WorkMeter,
@@ -423,7 +441,7 @@ pub fn pipeline<'a>(
 ) -> Pipeline<'a> {
     let chain = Rc::new(Chain {
         source,
-        places: filters
+        places: decodings
             .iter()
             .zip(
                 resume
@@ -432,8 +450,8 @@ pub fn pipeline<'a>(
                     .copied()
                     .chain(std::iter::repeat(None)),
             )
-            .map(|(filter, retry_point)| PlaceInTheChain {
-                filter: *filter,
+            .map(|(decoding, retry_point)| PlaceInTheChain {
+                decoding: *decoding,
                 report: Rc::new(Cell::new(StageReport::UNFINISHED)),
                 begins_again_at: Rc::new(Cell::new(retry_point)),
             })
@@ -452,7 +470,7 @@ pub fn pipeline<'a>(
         .iter()
         .map(|place| Rc::clone(&place.begins_again_at))
         .collect();
-    let output = chain.stages(filters.len(), reading);
+    let output = chain.stages(decodings.len(), reading);
     Pipeline {
         output,
         reports,
@@ -460,10 +478,22 @@ pub fn pipeline<'a>(
     }
 }
 
-fn decoder(filter: Filter, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Decoder> {
+fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Decoder> {
+    let filter = match decoding {
+        Decoding::AsTheFormatDefines(Filter::AsciiHex) => {
+            return Box::new(ascii_hex::AsciiHexOfTheFormat::new());
+        }
+        Decoding::AsTheFormatDefines(Filter::Ascii85) => {
+            return Box::new(ascii85::Ascii85::passing_over(is_structure_space));
+        }
+        Decoding::Prediction(prediction) => {
+            return Box::new(predictor::Predictor::undoing(prediction));
+        }
+        Decoding::AsTheReferenceDoes(filter) | Decoding::AsTheFormatDefines(filter) => filter,
+    };
     match filter {
         Filter::AsciiHex => Box::new(ascii_hex::AsciiHex::new()),
-        Filter::Ascii85 => Box::new(ascii85::Ascii85::new()),
+        Filter::Ascii85 => Box::new(ascii85::Ascii85::passing_over(is_c_space)),
         Filter::Flate => Box::new(flate::flate(limit, work)),
         Filter::Lzw => Box::new(lzw::lzw(limit)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit)),
@@ -506,7 +536,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
+    use super::{Decoding, Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
     use crate::decoder_history::DecoderMemory;
     use crate::pdf::filter_chain::verdict;
 
@@ -555,7 +585,7 @@ mod tests {
     ) -> Pipeline<'a> {
         super::pipeline(
             source,
-            filters,
+            &super::as_the_reference_does(filters),
             limit,
             reading,
             work,
@@ -902,7 +932,7 @@ mod tests {
         let built = Rc::new(Cell::new(0));
         let mut decoding = super::pipeline(
             counted(layers.last().unwrap().clone(), Rc::clone(&built)),
-            &[Filter::Flate; RETRIED_FILTERS],
+            &[Decoding::AsTheReferenceDoes(Filter::Flate); RETRIED_FILTERS],
             None,
             Reading::First,
             &WorkMeter::unlimited(),
@@ -922,7 +952,7 @@ mod tests {
         let built = Rc::new(Cell::new(0));
         let mut decoding = super::pipeline(
             counted(layers.last().unwrap().clone(), Rc::clone(&built)),
-            &[Filter::Flate; RETRIED_FILTERS],
+            &[Decoding::AsTheReferenceDoes(Filter::Flate); RETRIED_FILTERS],
             None,
             Reading::First,
             &WorkMeter::unlimited(),
@@ -952,7 +982,7 @@ mod tests {
 
         let mut resumed = super::pipeline(
             counted(stream, Rc::clone(&built)),
-            &[Filter::Flate; RETRIED_FILTERS],
+            &[Decoding::AsTheReferenceDoes(Filter::Flate); RETRIED_FILTERS],
             None,
             Reading::Again,
             &WorkMeter::unlimited(),
@@ -971,7 +1001,7 @@ mod tests {
         let work = WorkMeter::unlimited();
         let mut decoding = super::pipeline(
             held(layers.last().unwrap().clone()),
-            &vec![Filter::Flate; filters],
+            &vec![Decoding::AsTheReferenceDoes(Filter::Flate); filters],
             None,
             Reading::First,
             &work,

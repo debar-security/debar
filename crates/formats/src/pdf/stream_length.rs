@@ -1,8 +1,6 @@
 use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::tokens::{
-    WalkedByte, dictionary_value, is_digit, is_line_end, next_object, read_count, walked_byte,
-};
+use crate::pdf::tokens::{WalkedByte, is_digit, is_line_end, next_object, read_count, walked_byte};
 
 const LENGTH_KEY: &[u8] = b"/Length";
 const SHORTEST_DICTIONARY_WITH_LENGTH: u64 = 8;
@@ -31,18 +29,6 @@ pub fn declared_length<T: Searchable + ?Sized>(
             .wrapping_sub(KEPT_BEFORE_THE_END);
     }
     length
-}
-
-pub fn length_as_written<T: Searchable + ?Sized>(
-    document: &T,
-    dictionary_start: u64,
-    dictionary_length: u64,
-) -> u64 {
-    i64::try_from(dictionary_length)
-        .ok()
-        .and_then(|length| dictionary_value(document, dictionary_start, length, LENGTH_KEY))
-        .and_then(|value| read_count(document, value.at, u64::try_from(value.left).ok()?))
-        .unwrap_or(0)
 }
 
 fn read_length<T: Searchable + ?Sized>(

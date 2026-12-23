@@ -11,14 +11,15 @@ use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
-use crate::pdf::misplaced_stream::MisplacedStream;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
-use crate::pdf::objects::{Mark, ObjectTable, find_objects};
+use crate::pdf::objects::{Home, Mark, ObjectTable, find_objects};
+use crate::pdf::reading_by_the_format::{ReadByTheReference, is_read_by_the_format_too};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
+use crate::pdf::syntax::ObjectReader;
 
 const HEADER: &[u8] = b"%PDF-";
 const HEADER_SEARCHED_WITHIN: u64 = 1032;
@@ -41,7 +42,9 @@ pub struct OpenDocument<'o> {
     next: usize,
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
-    misplaced_stream: Option<MisplacedStream>,
+    read_by_the_reference: Option<ReadByTheReference>,
+    to_be_read_by_the_format: Option<usize>,
+    by_the_format: ObjectReader,
     read_again: Option<DocumentBytes<'o>>,
 }
 
@@ -155,7 +158,9 @@ fn open<'o>(
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
-        misplaced_stream: None,
+        read_by_the_reference: None,
+        to_be_read_by_the_format: None,
+        by_the_format: ObjectReader::default(),
         read_again: None,
     }))
 }
@@ -189,18 +194,22 @@ impl<'o> OpenDocument<'o> {
             }
         }
         loop {
-            if let Some(misplaced) = self.misplaced_stream.take()
-                && let Some(stream) = self
-                    .extraction()
-                    .read_from_the_right_place(misplaced, context)?
-            {
-                return Ok(Next::Output(child(stream, FoundBy::DebarAlone)));
+            if let Some(index) = self.to_be_read_by_the_format.take() {
+                let by_the_reference = self.read_by_the_reference.take();
+                let stream =
+                    self.extraction()
+                        .read_by_the_format(index, by_the_reference, context)?;
+                if let Some(stream) = stream {
+                    return Ok(Next::Output(child(stream, FoundBy::DebarAlone)));
+                }
             }
             if self.next >= self.table.len() {
                 return Ok(Next::Ended);
             }
             let index = self.next;
             self.next = self.next.saturating_add(1);
+            self.read_by_the_reference = None;
+            self.to_be_read_by_the_format = self.read_by_the_format_too(index, context);
             let extracted = self.extraction().extract(index, context);
             self.name_refused_walk_state(context);
             self.document.take_failure()?;
@@ -209,10 +218,24 @@ impl<'o> OpenDocument<'o> {
                     self.waiting = Waiting::ForTheObject(page_text);
                     return Ok(Next::Output(child(bytes, FoundBy::TheReference)));
                 }
-                Extracted::Refused => return Ok(Next::Stopped),
+                Extracted::Refused => {
+                    if self.read_by_the_reference.is_some_and(|read| read.damaged) {
+                        context.reached_silently(Limit::DamagedStructure);
+                    }
+                    return Ok(Next::Stopped);
+                }
                 Extracted::Nothing => {}
             }
         }
+    }
+
+    fn read_by_the_format_too(&self, index: usize, context: &ModuleContext) -> Option<usize> {
+        let in_the_document = self
+            .table
+            .get(index)
+            .is_some_and(|object| object.home == Home::Document);
+        (in_the_document && !self.still_encrypted() && is_read_by_the_format_too(context))
+            .then_some(index)
     }
 
     fn extraction(&mut self) -> Extraction<'_, 'o> {
@@ -225,7 +248,8 @@ impl<'o> OpenDocument<'o> {
             signs: &mut self.signs,
             decryption: self.decryption.as_ref(),
             still_encrypted,
-            misplaced_stream: &mut self.misplaced_stream,
+            read_by_the_reference: &mut self.read_by_the_reference,
+            by_the_format: &mut self.by_the_format,
             read_again: &mut self.read_again,
         }
     }
