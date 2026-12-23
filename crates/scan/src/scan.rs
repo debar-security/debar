@@ -3383,6 +3383,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && find.starts_at == starts_before_the_match
             && find.found_kind.may_start_the_object_it_is_found_in()
             && self.current_kind() != find.scanned_as
+            && self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
     }
 
     fn embedded_find_scanned(

@@ -19,6 +19,7 @@ pub mod database_container;
 mod held_bytes_losses;
 pub mod image_swap_cost;
 pub mod install_shield;
+pub mod install_shield_cabinets;
 pub mod largest_file;
 pub mod lzx_compression;
 pub mod ole2_document;

@@ -8,9 +8,14 @@
 use std::path::Path;
 
 use acceptance::install_shield::{
-    EncodedFile, encoded_package, encoded_package_declaring, zlib_stream,
+    EncodedFile, encoded_package, encoded_package_declaring, record, records, setup_stream,
+    stored_package, zlib_stream,
+};
+use acceptance::install_shield_cabinets::{
+    CabinetFile, CabinetSet, Edition, INVALID, Packed, raw_stream,
 };
 use acceptance::windows_executable::program_with_resources;
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
     native_scan, scratch_directory, write_file,
@@ -20,6 +25,7 @@ use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
 0:0:4d5a:MS-EXE/DLL:CL_TYPE_ANY:CL_TYPE_MSEXE
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 1:*:496e7374616c6c536869656c6400{292}0600000000000000????????????????0000000001:ISHIELD-MSI:CL_TYPE_ANY:CL_TYPE_ISHIELD_MSI
 ";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
@@ -243,5 +249,296 @@ fn an_installshield_package_is_read_as_far_as_its_files_go_whatever_is_damaged()
             "{REQUIREMENT}: {case}: {:?}",
             native.findings
         );
+    }
+}
+
+fn behind_a_program(contents: &[u8]) -> Vec<u8> {
+    [program_with_resources(&[]).as_slice(), contents].concat()
+}
+
+const EDITIONS: [Edition; 2] = [Edition::FilesPointedAt, Edition::FilesInRecords];
+
+#[test]
+fn the_files_that_follow_an_installshield_program_are_each_scanned_as_one_object() {
+    const REQUIREMENT: &str =
+        "The Files That Follow An InstallShield Program Are Each Scanned As One Object";
+    let scanner = Scanner::named("installshield-records");
+    let first = unlike_anything(1, 30_000);
+    let second = holding_the_member(2, 25_000);
+    let plain = [
+        record("setup.exe", &first),
+        record("none.txt", b""),
+        record("setup.msi", &second),
+        b"\0".to_vec(),
+    ]
+    .concat();
+    let installer = behind_a_program(&plain);
+    assert_eq!(
+        scanner.hashes_below(&installer, &[]),
+        [sha256(&first), sha256(&second)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(scanner.native(&installer, &[]).detections, [MEMBER]);
+
+    let files = [
+        CabinetFile::holding("a.exe", &first, Packed::InChunks),
+        CabinetFile::holding("b.dll", &second, Packed::InChunks),
+    ];
+    let set = CabinetSet::of(Edition::FilesInRecords, &files, usize::MAX / 2);
+    let installer = behind_a_program(&[records(&set.named()), b"\0".to_vec()].concat());
+    assert_eq!(
+        scanner.hashes_below(&installer, &[]),
+        [sha256(&first), sha256(&second)],
+        "{REQUIREMENT}: only the files of a set read whole"
+    );
+    let native = scanner.native(&installer, &[]);
+    assert_eq!(native.detections, [MEMBER], "{REQUIREMENT}");
+
+    let without_the_second = [
+        CabinetFile::holding("a.exe", &first, Packed::InChunks),
+        CabinetFile::of_the_chunks("b.dll", &[vec![0xff; 40]], 40),
+    ];
+    let set = CabinetSet::of(Edition::FilesInRecords, &without_the_second, usize::MAX / 2);
+    let installer = behind_a_program(&[records(&set.named()), b"\0".to_vec()].concat());
+    assert_eq!(
+        scanner.hashes_below(&installer, &[]),
+        [sha256(&first), sha256(&set.header), sha256(&set.volumes[0])],
+        "{REQUIREMENT}: the header and the cabinets too, where a file is not read whole"
+    );
+}
+
+#[test]
+fn the_files_of_an_installshield_cabinet_are_scanned_in_native_mode_as_its_format_defines() {
+    const REQUIREMENT: &str =
+        "The Files Of An InstallShield Cabinet Are Scanned In Native Mode As Its Format Defines";
+    let scanner = Scanner::named("installshield-cabinets");
+    let first = unlike_anything(1, 30_000);
+    let member = holding_the_member(2, 25_000);
+    for edition in EDITIONS {
+        for packed in [Packed::InChunks, Packed::AsOneStream, Packed::NotAtAll] {
+            for is_scrambled in [false, true] {
+                let file = |name: &str, contents: &[u8]| {
+                    let file = CabinetFile::holding(name, contents, packed);
+                    if is_scrambled { file.scrambled() } else { file }
+                };
+                let files = [file("a.exe", &first), file("b.dll", &member)];
+                let case = format!("{edition:?}, {packed:?}, scrambled {is_scrambled}");
+                let alone = CabinetSet::in_one_cabinet(edition, &files);
+                let set = CabinetSet::of(edition, &files, usize::MAX / 2);
+                let over_volumes = CabinetSet::of(edition, &files, 7_001);
+                assert!(over_volumes.volumes.len() > 3, "{case}");
+                for (place, holder) in [
+                    ("alone", alone.clone()),
+                    (
+                        "in a ZIP archive",
+                        zip_archive(&[Member::deflated("data1.cab", &alone)]),
+                    ),
+                    ("behind a program", behind_a_program(&records(&set.named()))),
+                    (
+                        "over several volumes",
+                        behind_a_program(&records(&over_volumes.named())),
+                    ),
+                ] {
+                    let native = scanner.native(&holder, &[]);
+                    assert_eq!(
+                        native.detections,
+                        [MEMBER],
+                        "{REQUIREMENT}: {case}, {place}: {:?}",
+                        native.findings
+                    );
+                    let below = scanner.hashes_below(&holder, &[UNPROVED]);
+                    for contents in [&first, &member] {
+                        assert!(
+                            below.contains(&sha256(contents)),
+                            "{REQUIREMENT}: {case}, {place}"
+                        );
+                    }
+                }
+                let clean = [file("a.exe", &first), file("b.dll", &first[..9_000])];
+                let native = scanner.native(&CabinetSet::in_one_cabinet(edition, &clean), &[]);
+                assert_eq!(
+                    native.verdict, "clean",
+                    "{REQUIREMENT}: {case}: {:?}",
+                    native.findings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
+    const REQUIREMENT: &str = "A File An InstallShield Cabinet Hides Is Scanned In Native Mode Too";
+    let scanner = Scanner::named("installshield-hidden-files");
+    let first = unlike_anything(1, 30_000);
+    let member = holding_the_member(2, 25_000);
+    for edition in EDITIONS {
+        let files = [
+            CabinetFile::holding("a.exe", &first, Packed::InChunks),
+            CabinetFile::holding("b.dll", &member, Packed::InChunks),
+        ];
+        let deleted = [files[0].clone(), files[1].clone().flagged(INVALID)];
+        let mut unlisted = CabinetSet::in_one_cabinet(edition, &files);
+        let tables_at =
+            usize::try_from(u32::from_le_bytes(unlisted[12..16].try_into().unwrap())).unwrap();
+        unlisted[tables_at + 0x28] = 1;
+        let set = CabinetSet::of(edition, &deleted, usize::MAX / 2);
+        let no_file = CabinetSet::of(edition, &files[..1], usize::MAX / 2);
+        let mut named = no_file.named();
+        let of_no_table = CabinetSet::in_one_cabinet(edition, &files[1..]);
+        named.push(("data7.cab".to_owned(), &of_no_table));
+        for (case, holder) in [
+            (
+                "a file marked as deleted",
+                CabinetSet::in_one_cabinet(edition, &deleted),
+            ),
+            (
+                "a file marked as deleted, behind a program",
+                behind_a_program(&records(&set.named())),
+            ),
+            ("a file no table lists", unlisted),
+            (
+                "a cabinet no table names",
+                behind_a_program(&records(&named)),
+            ),
+        ] {
+            let native = scanner.native(&holder, &[]);
+            assert_eq!(
+                native.detections,
+                [MEMBER],
+                "{REQUIREMENT}: {edition:?}: {case}: {:?}",
+                native.findings
+            );
+        }
+    }
+}
+
+#[test]
+fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
+    const REQUIREMENT: &str =
+        "The Files Of An InstallShield Setup Stream Are Scanned In Native Mode";
+    let scanner = Scanner::named("installshield-setup-stream");
+    let first = unlike_anything(1, 30_000);
+    let member = holding_the_member(2, 25_000);
+    let files: [(&str, &[u8]); 2] = [("0x0409.ini", &first), ("Setup of it.msi", &member)];
+    for contents in [setup_stream(&files), stored_package(&files)] {
+        let installer = behind_a_program(&contents);
+        let native = scanner.native(&installer, &[]);
+        assert!(
+            native.detections.iter().all(|name| name == MEMBER) && !native.detections.is_empty(),
+            "{REQUIREMENT}: {:?}",
+            native.findings
+        );
+        let below = scanner.hashes_below(&installer, &[UNPROVED]);
+        for contents in [&first, &member] {
+            assert!(below.contains(&sha256(contents)), "{REQUIREMENT}");
+        }
+        assert_eq!(
+            scanner.hashes_below(&installer, &[]),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: left out of a comparison report"
+        );
+    }
+    let clean = behind_a_program(&setup_stream(&files[..1]));
+    let native = scanner.native(&clean, &[]);
+    assert_eq!(
+        native.verdict, "clean",
+        "{REQUIREMENT}: {:?}",
+        native.findings
+    );
+}
+
+#[test]
+fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
+    const REQUIREMENT: &str = "What Debar Cannot Read Of An InstallShield Installer Is Named";
+    let scanner = Scanner::named("installshield-left-unread");
+    let contents = unlike_anything(1, 30_000);
+    let files: Vec<CabinetFile> = ["a.exe", "b.dll"]
+        .iter()
+        .map(|name| CabinetFile::holding(name, &contents, Packed::InChunks))
+        .collect();
+    for edition in EDITIONS {
+        let set = CabinetSet::of(edition, &files, 40_000);
+        let mut without_its_second = set.named();
+        without_its_second.remove(2);
+        let damaged = [
+            files[0].clone(),
+            CabinetFile::of_the_chunks(
+                "b.dll",
+                &[raw_stream(&contents[..500]), vec![0xff; 40]],
+                900,
+            ),
+        ];
+        let shorter = CabinetFile {
+            expanded: 30_001,
+            ..files[0].clone()
+        };
+        let mut without_tables = CabinetSet::in_one_cabinet(edition, &files);
+        without_tables[16..20].fill(0);
+        for (case, holder, named) in [
+            (
+                "a volume that is missing",
+                behind_a_program(&records(&without_its_second)),
+                "missing-volume",
+            ),
+            ("a volume alone", set.volumes[1].clone(), "missing-volume"),
+            (
+                "a cabinet without its tables",
+                without_tables,
+                "missing-volume",
+            ),
+            (
+                "a damaged chunk",
+                CabinetSet::in_one_cabinet(edition, &damaged),
+                "damaged-structure",
+            ),
+            (
+                "a file shorter than its tables say",
+                CabinetSet::in_one_cabinet(edition, &[shorter]),
+                "damaged-structure",
+            ),
+        ] {
+            let native = scanner.native(&holder, &[]);
+            assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
+            assert!(
+                native.limits_named.iter().any(|limit| limit == named),
+                "{REQUIREMENT}: {edition:?}: {case}: {:?}",
+                native.findings
+            );
+        }
+        let native = scanner.native(
+            &CabinetSet::in_one_cabinet(edition, &files),
+            &["--limits.extra-size=20KiB"],
+        );
+        assert!(
+            native
+                .limits_named
+                .iter()
+                .any(|limit| limit == "extra-size"),
+            "{REQUIREMENT}: {:?}",
+            native.findings
+        );
+    }
+}
+
+#[test]
+fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
+    const REQUIREMENT: &str = "A File That Only Starts Like An InstallShield Cabinet Names Nothing";
+    let scanner = Scanner::named("installshield-lookalikes");
+    let noise = unlike_anything(5, 3_000);
+    for lookalike in [
+        b"ISc(".to_vec(),
+        b"ISc(x) is a function that some file explains\n".repeat(40),
+        [b"ISc(".as_slice(), &[0x77; 16], &noise].concat(),
+        behind_a_program(b"a\0b\0c\0twelve\0and text that follows a program"),
+        behind_a_program(&noise),
+    ] {
+        let native = scanner.native(&lookalike, &[]);
+        assert_eq!(
+            native.verdict, "clean",
+            "{REQUIREMENT}: {:?}",
+            native.findings
+        );
+        assert_eq!(scanner.hashes_below(&lookalike, &[UNPROVED]).len(), 0);
     }
 }
