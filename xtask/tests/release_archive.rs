@@ -139,7 +139,7 @@ fn the_same_commit_gives_the_same_archive_wherever_and_however_it_is_built() {
     let folder = new_directory("the-same-archive");
     let here = Checkout::new(&folder.join("here"));
     let there = here.clone_to(folder.join("a place far away/debar"));
-    let cargo_home = another_cargo_home(&folder);
+    let cargo_home = another_cargo_home(&folder, &here);
 
     let first = succeeded(&here.release_archive("022", &[]));
     let built_there = there.release_archive(
@@ -441,7 +441,7 @@ fn a_cargo_configuration_from_outside_the_commit_is_refused() {
     let checkout = Checkout::new(&folder.join("above/checkout"));
     let configuration = "[profile.release]\nopt-level = 0\n";
 
-    let cargo_home = another_cargo_home(&folder);
+    let cargo_home = another_cargo_home(&folder, &checkout);
     let in_the_cargo_home = Path::new(&cargo_home).join("config.toml");
     write(&in_the_cargo_home, configuration);
     let said = checkout.refusal(&[("CARGO_HOME", &cargo_home)]);
@@ -591,8 +591,8 @@ fn folder_of_the_dependencies(workspace: &Path) -> String {
         .unwrap_or_else(|| panic!("no dependency comes from a registry"))
 }
 
-fn another_cargo_home(folder: &Path) -> String {
-    let dependencies = folder_of_the_dependencies(Path::new(env!("CARGO_MANIFEST_DIR")));
+fn another_cargo_home(folder: &Path, checkout: &Checkout) -> String {
+    let dependencies = folder_of_the_dependencies(&checkout.root);
     let registry = Path::new(&dependencies)
         .ancestors()
         .nth(2)
