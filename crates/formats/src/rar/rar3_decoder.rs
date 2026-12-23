@@ -45,7 +45,7 @@ const FILTER_LENGTH_IN_A_BYTE: u32 = 7;
 const FILTER_LENGTH_IN_TWO_BYTES: u32 = 8;
 const BYTE_BITS: u32 = 8;
 const UNFILTERED_RELEASED_WITHIN: u64 = 269;
-const LONGEST_PPMD_RUN: usize = 256;
+const PPMD_BYTES_DECODED_TOGETHER: usize = 256;
 const PPMD_BACK_TO_LZ: u8 = 0;
 const PPMD_END_OF_FILE: u8 = 2;
 const PPMD_FILTER: u8 = 3;
@@ -369,10 +369,10 @@ impl Rar3Decoder {
             .lz
             .releases
             .bytes_before_due(&self.lz.window, self.lz.position);
-        let mut run = [0u8; LONGEST_PPMD_RUN];
+        let mut run = [0u8; PPMD_BYTES_DECODED_TOGETHER];
         let room = usize::try_from(before_due)
-            .unwrap_or(LONGEST_PPMD_RUN)
-            .min(LONGEST_PPMD_RUN);
+            .unwrap_or(PPMD_BYTES_DECODED_TOGETHER)
+            .min(PPMD_BYTES_DECODED_TOGETHER);
         let into = run.get_mut(..room).unwrap_or_default();
         let decoded = ppmd
             .model
