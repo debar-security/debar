@@ -41,6 +41,7 @@ struct Expansion {
 
 struct Entity {
     stands_for: StandsFor,
+    holds_markup: bool,
     checked_with: Option<u64>,
     has_nodes: bool,
     in_an_attribute: Option<Expansion>,
@@ -151,8 +152,10 @@ impl Entities {
             .saturating_add(BYTES_HELD_BESIDE_AN_ENTITY);
         let mut room = self.memory.growing_room();
         grow(&mut room, held)?;
+        let holds_markup = matches!(&stands_for, StandsFor::Text(text) if text.contains(&b'<'));
         let entity = Entity {
             stands_for,
+            holds_markup,
             checked_with: None,
             has_nodes: false,
             in_an_attribute: None,
@@ -189,7 +192,7 @@ impl Entities {
         let may_be_referred_to = match (&entity.stands_for, within) {
             (StandsFor::AnotherFormat, _) => false,
             (StandsFor::AnotherFile, Within::AnAttribute) => false,
-            (StandsFor::Text(text), Within::AnAttribute) => !text.contains(&b'<'),
+            (StandsFor::Text(_), Within::AnAttribute) => !entity.holds_markup,
             _ => true,
         };
         if !may_be_referred_to {
