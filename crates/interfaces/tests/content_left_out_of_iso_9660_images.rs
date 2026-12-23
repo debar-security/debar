@@ -5,7 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "../../../acceptance/src/iso_9660_image.rs"]
+#[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
 #[path = "modules/iso_9660_scans.rs"]
@@ -203,8 +203,7 @@ fn bytes_that_only_hold_the_mark_are_nothing_left_out() {
     assert_eq!(found.left(), Vec::<String>::new());
 }
 
-#[test]
-fn damage_to_one_byte_loses_no_file_silently() {
+fn damage_to_one_byte_loses_no_file_silently(change: fn(u8) -> u8) {
     let disc = iso_9660_image(&Contents {
         primary: vec![
             file("ONE.TXT;1", 60),
@@ -244,35 +243,43 @@ fn damage_to_one_byte_loses_no_file_silently() {
     let changed_at: Vec<usize> = (FIRST_DESCRIPTOR_AT..first_file)
         .filter(|at| !marks.iter().any(|mark| mark.contains(at)) && near_something_stored(*at))
         .collect();
-    let silent_losses = |change: fn(u8) -> u8| {
-        let mut damaged = disc.clone();
-        let mut silent = Vec::new();
-        for at in &changed_at {
-            damaged[*at] = change(disc[*at]);
-            let found = scanned(&damaged);
-            let is_missing = planted.iter().any(|file| {
-                !found
-                    .handed_on
-                    .iter()
-                    .any(|part| part.contents.starts_with(file))
-            });
-            if is_missing && found.left().is_empty() {
-                silent.push((at / SECTOR_BYTES, at % SECTOR_BYTES, damaged[*at]));
-            }
-            damaged[*at] = disc[*at];
+    let mut damaged = disc.clone();
+    let mut silent = Vec::new();
+    for at in &changed_at {
+        damaged[*at] = change(disc[*at]);
+        let found = scanned(&damaged);
+        let is_missing = planted.iter().any(|file| {
+            !found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(file))
+        });
+        if is_missing && found.left().is_empty() {
+            silent.push((at / SECTOR_BYTES, at % SECTOR_BYTES, damaged[*at]));
         }
-        silent
-    };
-    let changes: [fn(u8) -> u8; 4] = [|byte| byte ^ 1, |byte| byte ^ 0x80, |_| 0, |_| 0xff];
-    let silent: Vec<(usize, usize, u8)> = std::thread::scope(|scope| {
-        changes
-            .each_ref()
-            .map(|change| scope.spawn(|| silent_losses(*change)))
-            .into_iter()
-            .flat_map(|silent| silent.join().unwrap())
-            .collect()
-    });
+        damaged[*at] = disc[*at];
+    }
     assert_eq!(silent, []);
+}
+
+#[test]
+fn a_byte_with_its_lowest_bit_changed_loses_no_file_silently() {
+    damage_to_one_byte_loses_no_file_silently(|byte| byte ^ 1);
+}
+
+#[test]
+fn a_byte_with_its_highest_bit_changed_loses_no_file_silently() {
+    damage_to_one_byte_loses_no_file_silently(|byte| byte ^ 0x80);
+}
+
+#[test]
+fn a_byte_set_to_zero_loses_no_file_silently() {
+    damage_to_one_byte_loses_no_file_silently(|_| 0);
+}
+
+#[test]
+fn a_byte_with_every_bit_set_loses_no_file_silently() {
+    damage_to_one_byte_loses_no_file_silently(|_| 0xff);
 }
 
 struct Forgetting {

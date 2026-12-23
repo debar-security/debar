@@ -9,6 +9,8 @@ use crate::object::Object;
 pub const DESCRIPTOR_BYTES: usize = 2048;
 const DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES: u64 = 2454;
 const PRIMARY: u8 = 1;
+const VERSION_AT: usize = 6;
+const VERSION: u8 = 1;
 const STANDARD_IDENTIFIER: &[u8] = b"CD001";
 const LETTERS_OF_THE_IDENTIFIER_THAT_SUFFICE: usize = 4;
 const VOLUME_BLOCKS_AT: usize = 80;
@@ -77,9 +79,6 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         .min(DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES);
     let mut stored = vec![0u8; usize::try_from(readable).unwrap_or(0)];
     object.read_at(mark_at, &mut stored)?;
-    if !describes_a_volume(&stored) {
-        return Ok(Placement::NoVolume);
-    }
     let sector_bytes = sector_bytes_shown_by(&stored).unwrap_or(SECTOR_DATA_BYTES);
     let root = root_record_of(&stored);
     let place = Place {
@@ -95,6 +94,13 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
             first_descriptor: SYSTEM_AREA_SECTORS,
             first_session_before: None,
         }));
+    }
+    if !describes_a_volume(&stored) {
+        return Ok(if is_followed_by_another_descriptor(&stored) {
+            Placement::NoPlaceHoldsItsRoot
+        } else {
+            Placement::NoVolume
+        });
     }
     for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
         let first_at = mark_at.checked_sub(before.saturating_mul(sector_bytes));
@@ -129,6 +135,14 @@ fn describes_a_volume(descriptor: &[u8]) -> bool {
         .map(|at| StoredTwice::at(descriptor, at))
         .filter(|field| field.little_endian != 0 && field.agrees());
     short_ones.count().saturating_add(long_ones.count()) >= FIELDS_THAT_AGREE_IN_A_DESCRIPTOR
+}
+
+fn is_followed_by_another_descriptor(stored: &[u8]) -> bool {
+    let is_versioned = |descriptor: &[u8]| descriptor.get(VERSION_AT) == Some(&VERSION);
+    let next = sector_bytes_shown_by(stored)
+        .and_then(|sector_bytes| usize::try_from(sector_bytes).ok())
+        .and_then(|next_at| stored.get(next_at..));
+    is_versioned(stored) && next.is_some_and(is_versioned)
 }
 
 fn block_sizes_of(descriptor: &[u8]) -> [u32; 3] {

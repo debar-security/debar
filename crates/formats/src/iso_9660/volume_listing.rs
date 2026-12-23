@@ -186,12 +186,12 @@ impl VolumeListing {
                 }
                 continue;
             }
+            if let Some(block) = BootCatalog::block_named_by(&descriptor) {
+                self.left.for_want_of_room |= !self.boot_catalogs.pushed(block);
+                continue;
+            }
             match descriptor.kind() {
-                BOOT_RECORD => {
-                    if let Some(block) = BootCatalog::block_named_by(&descriptor) {
-                        self.left.for_want_of_room |= !self.boot_catalogs.pushed(block);
-                    }
-                }
+                BOOT_RECORD => {}
                 PRIMARY | SUPPLEMENTARY => self.read_the_trees_of(&descriptor, object)?,
                 3..=u8::MAX => {
                     let root = root_record_of(&descriptor.0);

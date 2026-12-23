@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,6 +16,7 @@ use std::path::{Path, PathBuf};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
+use iso_9660_image::{Contents, FIRST_DESCRIPTOR_AT, iso_9660_image};
 
 const MARKERS: [&[u8]; 5] = [
     b"FIRSTMARK",
@@ -22,8 +27,11 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
+const ISO_9660_MARK_BYTES: usize = 6;
+const BYTES_CHANGED_BESIDE_WHAT_IS_STORED: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
 struct Planted {
@@ -77,6 +85,43 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn planted_iso_9660_image() -> Planted {
+    let [first, second, third, fourth, fifth] =
+        MARKERS.map(|marker| text_starting_with(marker, 100));
+    let file = iso_9660_image(&Contents {
+        primary: vec![
+            iso_9660_image::Node::file("ONE.TXT;1", &first),
+            iso_9660_image::Node::directory(
+                "INNER",
+                vec![iso_9660_image::Node::file("TWO.TXT;1", &second)],
+            ),
+            iso_9660_image::Node::file("THREE.TXT;1", &third),
+        ],
+        joliet: vec![iso_9660_image::Node::file("only here.txt", &fourth)],
+        boot_image: Some(fifth),
+    });
+    let first_file_at = file
+        .windows(first.len())
+        .position(|window| window == first)
+        .unwrap();
+    let near_something_stored = |at: usize| {
+        file[at.saturating_sub(BYTES_CHANGED_BESIDE_WHAT_IS_STORED)
+            ..file.len().min(at + BYTES_CHANGED_BESIDE_WHAT_IS_STORED)]
+            .iter()
+            .any(|byte| *byte != 0)
+    };
+    let mark = FIRST_DESCRIPTOR_AT..FIRST_DESCRIPTOR_AT + ISO_9660_MARK_BYTES;
+    let structure = (FIRST_DESCRIPTOR_AT..first_file_at)
+        .filter(|at| !mark.contains(at) && near_something_stored(*at))
+        .map(|at| at..at + 1)
+        .collect();
+    Planted {
+        name: "iso-9660",
+        structure,
+        file,
     }
 }
 
@@ -157,8 +202,9 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [planted_ole2_document(), planted_iso_9660_image()] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

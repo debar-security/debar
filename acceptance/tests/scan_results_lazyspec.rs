@@ -1500,7 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1511,7 +1511,6 @@ const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_TNEF", "tnef-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
-    ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
     ("CL_TYPE_DMG", "dmg-image"),
     ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
@@ -1556,8 +1555,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
-    ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 8] = [
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
     (
@@ -2878,10 +2876,6 @@ fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
 fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disk-images")?;
-    let iso_9660 = disk_image(&[
-        (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
-        (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
-    ]);
     let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
     let hfs_plus = |mark: &[u8]| {
         disk_image(&[
@@ -2903,7 +2897,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
             Some("udf-image"),
         ),
-        ("iso-9660", iso_9660, Some("iso-9660-image")),
         ("dmg", dmg, Some("dmg-image")),
         (
             "hfs-plus",

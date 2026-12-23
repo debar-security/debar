@@ -9,6 +9,10 @@ use crate::object::Object;
 const BOOT_SYSTEM: &[u8] = b"EL TORITO SPECIFICATION";
 const BOOT_SYSTEM_AT: usize = 7;
 const CATALOG_BLOCK_AT: usize = 71;
+const BOOT_RECORD: u8 = 0;
+const VALIDATION_ENTRY: u8 = 1;
+const VALIDATION_KEY_AT: usize = 30;
+const VALIDATION_KEY: [u8; 2] = [0x55, 0xaa];
 const CATALOG_BYTES_READ: usize = 2048;
 const ENTRY_BYTES: usize = 32;
 const EMULATED_MEDIUM_AT: usize = 1;
@@ -34,9 +38,12 @@ pub struct BootImage {
 
 impl BootCatalog {
     pub fn block_named_by(descriptor: &Descriptor) -> Option<u32> {
-        let named = descriptor.0.get(BOOT_SYSTEM_AT..)?;
+        let names_the_system = descriptor
+            .0
+            .get(BOOT_SYSTEM_AT..)
+            .is_some_and(|named| named.starts_with(BOOT_SYSTEM));
         let block = Fields::of(&descriptor.0).u32_at(CATALOG_BLOCK_AT);
-        (named.starts_with(BOOT_SYSTEM) || block != 0).then_some(block)
+        (names_the_system || (descriptor.kind() == BOOT_RECORD && block != 0)).then_some(block)
     }
 
     pub fn read(
@@ -46,9 +53,17 @@ impl BootCatalog {
     ) -> Result<Option<Self>, InputError> {
         let mut entries = [0u8; CATALOG_BYTES_READ];
         let address = volume.address_of(u64::from(block));
-        Ok(volume
-            .read_at_the_address(address, &mut entries, object)?
-            .then_some(Self { entries }))
+        let was_read = volume.read_at_the_address(address, &mut entries, object)?;
+        let catalog = Self { entries };
+        Ok((was_read && catalog.begins_as_one()).then_some(catalog))
+    }
+
+    fn begins_as_one(&self) -> bool {
+        let key = self
+            .entries
+            .get(VALIDATION_KEY_AT..)
+            .and_then(|key| key.first_chunk());
+        self.entries.first() == Some(&VALIDATION_ENTRY) || key == Some(&VALIDATION_KEY)
     }
 
     pub fn goes_on_past_what_was_read(&self) -> bool {
