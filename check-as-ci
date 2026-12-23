@@ -76,12 +76,15 @@ stop_containers() {
     return 1
 }
 
+empty_own_databases() {
+    rm -rf "$DEBAR_PINNED_DATABASES" && mkdir "$DEBAR_PINNED_DATABASES"
+}
+
 copy_databases() {
     crates/clamav-signatures/fetch-pinned-databases "$databases" &&
-        rm -rf "$DEBAR_PINNED_DATABASES" &&
-        mkdir "$DEBAR_PINNED_DATABASES" &&
-        { cp -RLl "$databases/." "$DEBAR_PINNED_DATABASES" 2>/dev/null ||
-            cp -RLf "$databases/." "$DEBAR_PINNED_DATABASES"; }
+        empty_own_databases || return 1
+    cp -RLl "$databases/." "$DEBAR_PINNED_DATABASES" 2>/dev/null && return 0
+    empty_own_databases && cp -RL "$databases/." "$DEBAR_PINNED_DATABASES"
 }
 
 finish() {

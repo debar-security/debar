@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
@@ -467,29 +467,16 @@ fn a_container_that_appears_only_after_the_interruption_is_stopped_too() {
 #[test]
 fn a_closed_output_leaves_the_next_free_to_start() {
     let checkout = Checkout::new("closed-output");
-    checkout.stand_in(
-        "../stand-ins/python3",
-        "#!/bin/sh\ncat \"$CONTAINER.closed\"\n",
-    );
-    let closed = checkout.stand_ins.join("container.closed");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&closed)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let (nobody_reads, output) = std::io::pipe().unwrap();
+    drop(nobody_reads);
 
-    let mut run = checkout
+    let status = checkout
         .command("nothing fails")
-        .stdout(Stdio::piped())
-        .spawn()
+        .stdout(output)
+        .status()
         .unwrap();
-    let the_step_waits = fs::OpenOptions::new().write(true).open(closed).unwrap();
-    drop(run.stdout.take());
-    drop(the_step_waits);
 
-    assert!(!run.wait().unwrap().success());
+    assert!(!status.success());
     assert!(!checkout.lock().exists());
 }
 
@@ -554,6 +541,28 @@ fn a_folder_kept_on_another_disk_is_named_as_its_containers_are() {
     let asked = fs::read_to_string(&checkout.commands_run).unwrap();
     let used = elsewhere.canonicalize().unwrap().join("checkout");
     assert!(asked.contains(&format!("label=debar.worktree={}\n", used.display())));
+}
+
+#[test]
+fn databases_that_cannot_all_be_linked_are_copied_whole_in_place_of_the_old_ones() {
+    let checkout = Checkout::new("databases-on-two-disks");
+    checkout.stand_in(
+        "../stand-ins/cp",
+        "#!/bin/sh\n[ \"$1\" = -RLl ] || exec /bin/cp \"$@\"\nln \"${2%.}a.cvd\" \"$3\"\nexit 1\n",
+    );
+    fs::write(checkout.shared_databases().join("b.cvd"), "on another disk").unwrap();
+    let own = checkout.directory.join(".git/check-as-ci/pinned-databases");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("old.cvd"), "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let kept: BTreeSet<_> = fs::read_dir(&own)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(kept, BTreeSet::from(["a.cvd".into(), "b.cvd".into()]));
 }
 
 #[test]
