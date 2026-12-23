@@ -23,6 +23,7 @@ mod decoding;
 mod deflate_decoder;
 mod executable_layout;
 mod facts;
+mod file_system_volume;
 mod filter_chain;
 mod filtered_history;
 mod flash;
@@ -92,6 +93,7 @@ pub use executable_layout::{
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
+pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };

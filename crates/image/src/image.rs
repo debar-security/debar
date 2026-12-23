@@ -226,6 +226,7 @@ pub struct Image<'m> {
     automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
+    type_anchor_reach: u64,
     type_magic: Option<TypeMagic<'m>>,
     kinds_within_their_matching_counts:
         [AtomicBool; ObjectKind::ALL.len() * SelectionShape::ALL.len()],
@@ -311,11 +312,12 @@ impl<'m> Image<'m> {
             automata,
             programs: None,
             type_reaches: Vec::new(),
+            type_anchor_reach: 0,
             type_magic: None,
             kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
         image.programs = image.indexed_programs()?;
-        image.type_reaches = image.checked_type_recognition()?;
+        (image.type_reaches, image.type_anchor_reach) = image.checked_type_recognition()?;
         image.type_magic = image.checked_type_magic()?;
         Ok(image)
     }
@@ -331,19 +333,26 @@ impl<'m> Image<'m> {
             .saturating_mul(2)
     }
 
-    fn checked_type_recognition(&self) -> Result<Vec<TypeReach>, ImageError> {
+    #[must_use]
+    pub const fn type_anchor_reach(&self) -> u64 {
+        self.type_anchor_reach
+    }
+
+    fn checked_type_recognition(&self) -> Result<(Vec<TypeReach>, u64), ImageError> {
+        let nothing_recognised = || Ok((Vec::new(), 0));
         let Some(kinds) = self.object_kinds()? else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let Some(group) = kinds.typing_rules().recognition_group else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let Some(view) = self.pattern_group(group)? else {
-            return Ok(Vec::new());
+            return nothing_recognised();
         };
         let malformed = |reason| ImageError::PatternGroupMalformed { group, reason };
         let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
         let mut reaches: Vec<TypeReach> = Vec::new();
+        let mut anchor_reach = 0;
         for index in 0..view.all_signature_count() {
             let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
             let record = view.signature(id).map_err(malformed)?;
@@ -370,6 +379,7 @@ impl<'m> Image<'m> {
             if description.offset_action.is_none() {
                 continue;
             }
+            anchor_reach = anchor_reach.max(completing_anchor(&view, &record).map_err(malformed)?);
             let Some(lag) = arrival_lag(&view, &record).map_err(malformed)? else {
                 continue;
             };
@@ -384,7 +394,7 @@ impl<'m> Image<'m> {
                 }),
             }
         }
-        Ok(reaches)
+        Ok((reaches, anchor_reach))
     }
 
     fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {
@@ -931,6 +941,16 @@ fn section_extents(
         });
     }
     Ok(extents)
+}
+
+fn completing_anchor(
+    view: &PatternGroup<'_>,
+    record: &PatternSignatureRecord,
+) -> Result<u64, GroupMalformed> {
+    let last_segment = record.segment_count.saturating_sub(1);
+    let program = ProgramId(record.first_program.0.saturating_add(last_segment));
+    let header = view.program_header(program)?;
+    Ok(u64::from(header.anchor().displacement.farthest))
 }
 
 fn arrival_lag(
