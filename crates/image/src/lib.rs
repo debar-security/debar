@@ -44,20 +44,19 @@ pub use certificate_rules::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateRules, CertificateTrust,
 };
 pub use container_signatures::{
-    ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed,
-    EntryNameExpression,
+    ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed, EntryNameId,
 };
 pub use engine_alerts::{EngineAlert, EngineAlerts, EngineAlertsMalformed};
 pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed};
 pub use expression_automata::{
-    AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
-    automaton_in_place, compile_text, compile_text_lazily,
+    AutomatonMalformed, EntryNameSearch, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE,
+    LazyExpression, aligned_copy, automaton_in_place, compile_text, compile_text_lazily,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
-pub use hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
 pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,

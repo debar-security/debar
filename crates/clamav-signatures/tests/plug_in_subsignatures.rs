@@ -274,7 +274,7 @@ C.Within:CL_TYPE_ZIP:*:*:*:*:*:*:*:*:0:255
     );
     let (image, _) = compile_file("test.cdb", text).unwrap();
     let image = Image::open(&image).unwrap();
-    assert_eq!(image.container_signatures().unwrap().unwrap().count(), 5);
+    assert_eq!(image.container_signatures().unwrap().count(), 5);
 }
 
 #[test]

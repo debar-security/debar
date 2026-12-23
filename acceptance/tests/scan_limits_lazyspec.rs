@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
+#[path = "builders/rar_archive.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod rar_archive;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -2385,5 +2392,423 @@ mod pdf_script_cost {
             ));
         }
         assert_eq!(failures, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+}
+
+mod object_cost {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::path::Path;
+
+    use acceptance::bzip2_files::bzip2_file;
+    use acceptance::cabinet::{self, Compression, cabinet};
+    use acceptance::ole2_document::{Node, ole2_document};
+    use acceptance::rtf_document::{embedding, hex, ole1_object, package};
+    use acceptance::seven_zip_archive::{self as seven_zip, Archive, Method, seven_zip_archive};
+    use acceptance::tar_archive::{self, tar_archive};
+    use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+    use acceptance::xz_files::{Check, xz_file};
+    use acceptance::zip_archive::{Member, deflate, zip_archive};
+    use acceptance::{instructions_to_measure_scan, scratch_directory, write_file};
+    use base64ct::{Base64, Encoding as _};
+    use sha2::{Digest as _, Sha256};
+
+    use super::cpio_archive::{self, Variant, cpio_archive};
+    use super::rar_archive::{self, Format, rar_archive};
+    use super::work_units_to_scan;
+
+    const REQUIREMENT: &str =
+        "Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged";
+    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+    const MOST_TIMES_WHAT_IS_CHARGED: u64 = 2;
+    const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
+    const OBJECTS: usize = 200;
+    const LARGE_OBJECTS: usize = 20;
+    const MARKS: usize = 4_000;
+    const LONGEST_NAME: usize = 60_000;
+
+    type Object = fn(usize) -> Vec<u8>;
+    type Holder = fn(&[Vec<u8>]) -> Vec<u8>;
+
+    fn random_bytes(seed: usize, length: usize) -> Vec<u8> {
+        (0..)
+            .flat_map(|block: usize| Sha256::digest(format!("{seed} {block}")).to_vec())
+            .take(length)
+            .collect()
+    }
+
+    fn text(index: usize) -> Vec<u8> {
+        format!("a few words of text number {index}\n").into_bytes()
+    }
+
+    fn gzip_file(index: usize) -> Vec<u8> {
+        let contents = text(index);
+        let mut file = b"\x1f\x8b\x08\0\0\0\0\0\0\x03".to_vec();
+        file.extend(deflate(&contents));
+        file.extend(seven_zip::crc32(&contents).to_le_bytes());
+        file.extend(u32::try_from(contents.len()).unwrap().to_le_bytes());
+        file
+    }
+
+    fn windows_program(index: usize) -> Vec<u8> {
+        let mut program = WindowsExecutable {
+            entry_point_address: 0x1000,
+            section_alignment: 0x1000,
+            file_alignment: 0x200,
+            headers_size: 0x200,
+            sections: vec![WindowsSection {
+                virtual_address: 0x1000,
+                virtual_size: 0x200,
+                raw_pointer: 0x200,
+                raw_size: 0x200,
+            }],
+            length: 0x400,
+        }
+        .bytes();
+        program[0x200..0x220].copy_from_slice(&random_bytes(index, 0x20));
+        program
+    }
+
+    fn mail_message(index: usize) -> Vec<u8> {
+        format!(
+            "From: a@example.com\nSubject: message {index}\nMIME-Version: 1.0\n\
+             Content-Type: text/plain\n\nhello\n"
+        )
+        .into_bytes()
+    }
+
+    fn pdf_of(streams: &[Vec<u8>]) -> Vec<u8> {
+        let mut document = b"%PDF-1.4\n".to_vec();
+        for (stream, number) in streams.iter().zip(1..) {
+            let packed = zlib_stream(stream);
+            document.extend(
+                format!(
+                    "{number} 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                    packed.len()
+                )
+                .bytes(),
+            );
+            document.extend(packed);
+            document.extend(b"\nendstream\nendobj\n");
+        }
+        document.extend(b"trailer\n<< /Size 1 >>\n%%EOF\n");
+        document
+    }
+
+    fn zlib_stream(contents: &[u8]) -> Vec<u8> {
+        let (mut low, mut high) = (1u32, 0u32);
+        for byte in contents {
+            low = (low + u32::from(*byte)) % 65_521;
+            high = (high + low) % 65_521;
+        }
+        let mut stream = vec![0x78, 0x9c];
+        stream.extend(deflate(contents));
+        stream.extend((high << 16 | low).to_be_bytes());
+        stream
+    }
+
+    fn rtf_of(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut document = b"{\\rtf1\\ansi ".to_vec();
+        for (object, index) in objects.iter().zip(0..) {
+            let packaged = package(&format!("f{index}"), object);
+            document.extend(embedding(&hex(&ole1_object(b"Package", &packaged))));
+        }
+        document.push(b'}');
+        document
+    }
+
+    fn named(index: usize) -> String {
+        format!("f{index}")
+    }
+
+    fn zip_of(objects: &[Vec<u8>]) -> Vec<u8> {
+        zip_archive(
+            &objects
+                .iter()
+                .enumerate()
+                .map(|(index, object)| Member::stored(&named(index), object))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn zip_of_long_names(objects: &[Vec<u8>]) -> Vec<u8> {
+        zip_archive(
+            &objects
+                .iter()
+                .take(LARGE_OBJECTS)
+                .enumerate()
+                .map(|(index, object)| {
+                    let name = format!("{index}{}", "name ".repeat(LONGEST_NAME / 5));
+                    Member::stored(&name, object)
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn mail_of(objects: &[Vec<u8>], headers: &str, encoded: fn(&[u8]) -> String) -> Vec<u8> {
+        let mut message = String::from(
+            "From: a@example.com\nSubject: many\nMIME-Version: 1.0\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\n\n",
+        );
+        for object in objects {
+            message.push_str(&format!("--b\n{headers}\n\n{}\n", encoded(object)));
+        }
+        message.push_str("--b--\n");
+        message.into_bytes()
+    }
+
+    const HOLDERS: [(&str, Holder); 13] = [
+        ("ZIP", zip_of),
+        ("ZIP of deflated members", |objects| {
+            zip_archive(
+                &objects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, object)| Member::deflated(&named(index), object))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        ("ZIP of the longest names", zip_of_long_names),
+        ("tar", |objects| {
+            tar_archive(
+                &objects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, object)| tar_archive::Entry::file(&named(index), object))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        ("cpio", |objects| {
+            cpio_archive(
+                Variant::Newc,
+                &objects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, object)| cpio_archive::Entry::file(&named(index), object))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        ("7z", |objects| {
+            let entries = objects
+                .iter()
+                .enumerate()
+                .map(|(index, object)| seven_zip::Entry::file(&named(index), object, 0))
+                .collect();
+            seven_zip_archive(&Archive::new(
+                &[seven_zip::Folder::of(Method::Copy)],
+                entries,
+            ))
+            .unwrap()
+            .bytes
+        }),
+        ("CAB", |objects| {
+            let files = objects
+                .iter()
+                .enumerate()
+                .map(|(index, object)| cabinet::File::new(&named(index), object))
+                .collect();
+            cabinet(&[cabinet::Folder::of(Compression::Stored, files)]).unwrap()
+        }),
+        ("RAR", |objects| {
+            rar_archive(
+                Format::Rar5,
+                &objects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, object)| rar_archive::Entry::file(&named(index), object))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        ("mail with attachments", |objects| {
+            mail_of(
+                objects,
+                "Content-Type: application/octet-stream; name=\"f\"\n\
+                 Content-Transfer-Encoding: base64",
+                Base64::encode_string,
+            )
+        }),
+        ("PDF", pdf_of),
+        ("OLE2 document", |objects| {
+            ole2_document(
+                &objects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, object)| Node::stream(&named(index), object))
+                    .collect::<Vec<_>>(),
+            )
+        }),
+        ("RTF document", rtf_of),
+        ("web page", |objects| {
+            let mut page = String::from("<html><body>");
+            for object in objects {
+                page.push_str(&format!(
+                    "<img src=\"data:application/octet-stream;base64,{}\">\n",
+                    Base64::encode_string(object)
+                ));
+            }
+            page.push_str("</body></html>");
+            page.into_bytes()
+        }),
+    ];
+
+    const HELD_BY_EVERY_HOLDER: [(&str, Object); 2] = [
+        ("text", text),
+        ("random bytes", |index| random_bytes(index, 24)),
+    ];
+
+    const HELD_BY_A_ZIP: [(&str, usize, Object); 16] = [
+        ("wide text", OBJECTS, |index| {
+            let mut wide = vec![0xff, 0xfe];
+            wide.extend(acceptance::windows_executable::utf16(&format!(
+                "wide words {index}"
+            )));
+            wide
+        }),
+        ("web pages", OBJECTS, |index| {
+            format!("<html><body>page {index}</body></html>").into_bytes()
+        }),
+        ("mail messages", OBJECTS, mail_message),
+        ("scripts", OBJECTS, |index| {
+            format!("#!/bin/sh\necho {index}\n").into_bytes()
+        }),
+        ("gzip files", OBJECTS, gzip_file),
+        ("bzip2 files", OBJECTS, |index| bzip2_file(&text(index))),
+        ("xz files", OBJECTS, |index| {
+            xz_file(&text(index), Check::Crc32)
+        }),
+        ("ZIP archives", OBJECTS, |index| zip_of(&[text(index)])),
+        ("tar archives", OBJECTS, |index| {
+            tar_archive(&[tar_archive::Entry::file("f", &text(index))])
+        }),
+        ("PDFs", OBJECTS, |index| pdf_of(&[text(index)])),
+        ("RTF documents", OBJECTS, |index| rtf_of(&[text(index)])),
+        ("PNG pictures", OBJECTS, |index| {
+            let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            picture.extend(b"\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0");
+            picture.extend(index.to_le_bytes());
+            picture
+        }),
+        ("JPEG pictures", OBJECTS, |index| {
+            let mut picture = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01".to_vec();
+            picture.extend(random_bytes(index, 24));
+            picture
+        }),
+        ("Linux programs", OBJECTS, |index| {
+            let mut program = b"\x7fELF\x01\x01\x01".to_vec();
+            program.extend([0; 60]);
+            program.extend(index.to_le_bytes());
+            program
+        }),
+        ("Windows programs", LARGE_OBJECTS, windows_program),
+        ("objects of six bytes", OBJECTS, |index| {
+            format!("ab{index:04}").into_bytes()
+        }),
+    ];
+
+    fn mark_of_a_windows_program() -> Vec<u8> {
+        let mut mark = vec![0; 90];
+        mark[..2].copy_from_slice(b"MZ");
+        mark[60] = 64;
+        mark[64..68].copy_from_slice(b"PE\0\0");
+        mark
+    }
+
+    fn marks() -> Vec<(&'static str, usize, Vec<u8>)> {
+        vec![
+            ("RAR", MARKS, b"Rar!\x1a\x07\0".to_vec()),
+            ("ZIP", MARKS, b"PK\x03\x04".to_vec()),
+            ("7z", MARKS, b"7z\xbc\xaf\x27\x1c".to_vec()),
+            ("CAB", MARKS, b"MSCF\0\0\0\0".to_vec()),
+            (
+                "ARJ",
+                MARKS,
+                b"\x60\xea\x2b\0\x22\x0b\x01\x0b\x10\0\x02".to_vec(),
+            ),
+            (
+                "NSIS installer",
+                MARKS,
+                b"\xef\xbe\xad\xdeNullsoftInst".to_vec(),
+            ),
+            ("PDF", MARKS, b"%PDF-1.4".to_vec()),
+            (
+                "Windows program",
+                LARGE_OBJECTS,
+                mark_of_a_windows_program(),
+            ),
+        ]
+    }
+
+    fn repeated(mark: &[u8], count: usize, apart: usize) -> Vec<u8> {
+        let mut file = b"\x01\x02\x03binary\0".to_vec();
+        for index in 0..count {
+            file.extend(mark);
+            file.extend(random_bytes(index, apart));
+        }
+        file
+    }
+
+    fn cases() -> Vec<(String, Vec<u8>)> {
+        let held = |count, object: Object| (0..count).map(object).collect::<Vec<_>>();
+        let every_holder = HOLDERS.iter().flat_map(|(holder, hold)| {
+            HELD_BY_EVERY_HOLDER.iter().map(move |(objects, object)| {
+                (
+                    format!("{holder} of {objects}"),
+                    hold(&held(OBJECTS, *object)),
+                )
+            })
+        });
+        let every_object = HELD_BY_A_ZIP.iter().map(|(objects, count, object)| {
+            (format!("ZIP of {objects}"), zip_of(&held(*count, *object)))
+        });
+        let text_parts = (
+            "mail of text parts".to_owned(),
+            mail_of(&held(OBJECTS, text), "Content-Type: text/plain", |part| {
+                String::from_utf8(part.to_vec()).unwrap()
+            }),
+        );
+        let every_mark = marks().into_iter().flat_map(|(mark, count, bytes)| {
+            [1, 16].map(|apart| {
+                (
+                    format!("marks of a {mark} {apart} bytes apart"),
+                    repeated(&bytes, count, apart),
+                )
+            })
+        });
+        every_holder
+            .chain(every_object)
+            .chain([text_parts])
+            .chain(every_mark)
+            .collect()
+    }
+
+    fn spent_and_charged(image: &Path, input: &Path, directory: &Path) -> (u64, u64) {
+        let instructions =
+            instructions_to_measure_scan(image, &[input.to_path_buf()], directory).unwrap();
+        (instructions, work_units_to_scan(image, input))
+    }
+
+    #[test]
+    fn taking_up_the_objects_a_file_holds_never_costs_more_than_twice_what_it_is_charged() {
+        let directory = scratch_directory("object-cost").unwrap();
+        let official = acceptance::official_image().unwrap();
+        let small = directory.join("small");
+        write_file(&small, SMALL_CLEAN_FILE).unwrap();
+        let (small_spent, small_charged) = spent_and_charged(&official.image, &small, &directory);
+        let mut overspent = Vec::new();
+        for (name, file) in cases() {
+            let input = directory.join("cost-input");
+            write_file(&input, &file).unwrap();
+            let (spent, charged) = spent_and_charged(&official.image, &input, &directory);
+            let spent = spent.saturating_sub(small_spent);
+            let charged = charged.saturating_sub(small_charged);
+            println!("{name}: {spent} instructions spent, {charged} units charged");
+            if spent > charged * INSTRUCTIONS_A_UNIT_STANDS_FOR * MOST_TIMES_WHAT_IS_CHARGED {
+                overspent.push(format!(
+                    "{name}: {spent} instructions spent, {charged} units charged ({} bytes)",
+                    file.len()
+                ));
+            }
+        }
+        assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
     }
 }

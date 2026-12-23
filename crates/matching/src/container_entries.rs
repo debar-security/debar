@@ -1,15 +1,11 @@
 use std::fmt;
 
 use debar_image::{
-    AutomatonMalformed, ContainerSignatureRecord, EntryNameExpression, Image, ImageError,
-    Indicator, KindCondition, ObjectKind, automaton_in_place, compile_text,
+    AutomatonMalformed, ContainerSignatureRecord, Image, ImageError, Indicator, ObjectKind,
 };
-use regex_automata::Input;
-use regex_automata::dfa::Automaton;
-use zerocopy::IntoBytes;
 
 use crate::pattern_scan::PatternDetection;
-use crate::plug_in_matching::aligned_copy;
+use crate::work_meter::{SetupWork, WorkMeter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerEntry<'e> {
@@ -51,14 +47,15 @@ pub fn container_entry_detections(
     image: &Image<'_>,
     entry: &ContainerEntry<'_>,
     every_match: bool,
+    work: &WorkMeter,
 ) -> Result<Vec<PatternDetection>, ContainerEntryError> {
-    let Some(signatures) = image.container_signatures()? else {
+    let Some(signatures) = image.container_signatures() else {
         return Ok(Vec::new());
     };
     let mut detections = Vec::new();
-    for record in signatures.in_test_order() {
+    for record in signatures.testing_in_order(entry.container) {
         let record = record.map_err(|_| ImageError::ContainerSignaturesMalformed)?;
-        if !holds(&record, entry)? {
+        if !holds(image, &record, entry, work)? {
             continue;
         }
         let name = image.signature_name(record.name)?;
@@ -75,17 +72,14 @@ pub fn container_entry_detections(
 }
 
 fn holds(
-    record: &ContainerSignatureRecord<'_>,
+    image: &Image<'_>,
+    record: &ContainerSignatureRecord,
     entry: &ContainerEntry<'_>,
+    work: &WorkMeter,
 ) -> Result<bool, ContainerEntryError> {
-    let container_holds = match record.container {
-        KindCondition::AnyKind => true,
-        KindCondition::Kind(kind) => kind == entry.container,
-    };
-    let facts_hold = container_holds
-        && record
-            .encrypted
-            .is_none_or(|encrypted| encrypted == entry.encrypted)
+    let facts_hold = record
+        .encrypted
+        .is_none_or(|encrypted| encrypted == entry.encrypted)
         && record.container_size.holds(entry.container_size)
         && record.compressed_size.holds(entry.compressed_size)
         && record.real_size.holds(entry.real_size)
@@ -96,27 +90,12 @@ fn holds(
     match (record.entry_name, entry.name) {
         (None, _) => Ok(true),
         (Some(_), None) => Ok(false),
-        (Some(expression), Some(name)) => name_matches(expression, name)
-            .map_err(|AutomatonMalformed| ContainerEntryError::EntryNameExpression),
+        (Some(expression), Some(name)) => {
+            work.charge_setup(SetupWork::EntryNameTested { bytes: name.len() });
+            image
+                .entry_name_search(expression)
+                .and_then(|search| search.finds_a_match_in(name))
+                .map_err(|AutomatonMalformed| ContainerEntryError::EntryNameExpression)
+        }
     }
-}
-
-fn name_matches(
-    expression: EntryNameExpression<'_>,
-    name: &[u8],
-) -> Result<bool, AutomatonMalformed> {
-    let Some(bytes) = expression.automaton else {
-        return Ok(compile_text(expression.text)?.is_match(name));
-    };
-    let copy;
-    let automaton = if let Ok(automaton) = automaton_in_place(bytes) {
-        automaton
-    } else {
-        copy = aligned_copy(bytes);
-        automaton_in_place(copy.as_bytes())?
-    };
-    automaton
-        .try_search_fwd(&Input::new(name).earliest(true))
-        .map(|found| found.is_some())
-        .map_err(|_| AutomatonMalformed)
 }

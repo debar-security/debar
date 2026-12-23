@@ -1,7 +1,11 @@
+use std::sync::OnceLock;
+
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use crate::expression_automata::{AUTOMATON_ALIGNMENT, ExpressionNotCompiled, build_search};
+use crate::expression_automata::{
+    AUTOMATON_ALIGNMENT, AutomatonMalformed, EntryNameSearch, ExpressionNotCompiled, build_search,
+};
 use crate::model::{KindCondition, SizeCondition};
 use crate::names::NameId;
 use crate::object_kind::ObjectKind;
@@ -181,22 +185,53 @@ pub fn build(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerSignaturesMalformed;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryNameExpression<'m> {
-    pub text: &'m str,
-    pub automaton: Option<&'m [u8]>,
+#[derive(Clone, Copy)]
+pub(crate) enum EntryNameExpression<'m> {
+    Automaton(&'m [u8]),
+    Text(&'m str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContainerSignatureRecord<'m> {
+pub struct EntryNameId(usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerSignatureRecord {
     pub name: NameId,
     pub container: KindCondition,
     pub container_size: SizeCondition,
-    pub entry_name: Option<EntryNameExpression<'m>>,
+    pub entry_name: Option<EntryNameId>,
     pub compressed_size: SizeCondition,
     pub real_size: SizeCondition,
     pub encrypted: Option<bool>,
     pub position: SizeCondition,
+}
+
+type HeldSearch<'m> = Result<Box<EntryNameSearch<'m>>, AutomatonMalformed>;
+
+#[derive(Default)]
+pub(crate) struct EntryNameSearches<'m>(Vec<OnceLock<HeldSearch<'m>>>);
+
+impl<'m> EntryNameSearches<'m> {
+    pub(crate) fn of(
+        &self,
+        id: EntryNameId,
+        signatures: &ContainerSignatures<'m>,
+    ) -> Result<&EntryNameSearch<'m>, AutomatonMalformed> {
+        self.0
+            .get(id.0)
+            .ok_or(AutomatonMalformed)?
+            .get_or_init(|| {
+                signatures
+                    .entry_name(id)
+                    .ok()
+                    .flatten()
+                    .ok_or(AutomatonMalformed)
+                    .and_then(EntryNameSearch::of)
+                    .map(Box::new)
+            })
+            .as_deref()
+            .map_err(|malformed| *malformed)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -233,39 +268,55 @@ impl<'m> ContainerSignatures<'m> {
         self.entries.len()
     }
 
-    pub fn in_test_order(
+    pub(crate) fn no_entry_names_searched_yet(&self) -> EntryNameSearches<'m> {
+        EntryNameSearches(self.entries.iter().map(|_| OnceLock::new()).collect())
+    }
+
+    pub(crate) fn checked(self) -> Result<Self, ContainerSignaturesMalformed> {
+        for (place, entry) in self.entries.iter().enumerate() {
+            record_of(entry, place).ok_or(ContainerSignaturesMalformed)?;
+            self.entry_name(EntryNameId(place))?;
+        }
+        Ok(self)
+    }
+
+    pub fn testing_in_order(
         &self,
-    ) -> impl Iterator<Item = Result<ContainerSignatureRecord<'m>, ContainerSignaturesMalformed>> + 'm
+        container: ObjectKind,
+    ) -> impl Iterator<Item = Result<ContainerSignatureRecord, ContainerSignaturesMalformed>> + '_
     {
-        let text = self.text;
-        let automata = self.automata;
         self.entries
             .iter()
-            .map(move |entry| record_of(entry, text, automata).ok_or(ContainerSignaturesMalformed))
+            .enumerate()
+            .filter(move |(_, entry)| {
+                let tested_in = entry.container.get();
+                tested_in == ANY_KIND || tested_in == container.code()
+            })
+            .map(|(place, entry)| record_of(entry, place).ok_or(ContainerSignaturesMalformed))
+    }
+
+    pub(crate) fn entry_name(
+        &self,
+        id: EntryNameId,
+    ) -> Result<Option<EntryNameExpression<'m>>, ContainerSignaturesMalformed> {
+        let entry = self.entries.get(id.0).ok_or(ContainerSignaturesMalformed)?;
+        if entry.flags & HAS_ENTRY_NAME == 0 {
+            return Ok(None);
+        }
+        if entry.flags & ENTRY_NAME_IN_IMAGE == 0 {
+            region(self.text, entry.text_start, entry.text_length)
+                .and_then(|text| std::str::from_utf8(text).ok())
+                .map(EntryNameExpression::Text)
+        } else {
+            region(self.automata, entry.automaton_start, entry.automaton_length)
+                .map(EntryNameExpression::Automaton)
+        }
+        .map(Some)
+        .ok_or(ContainerSignaturesMalformed)
     }
 }
 
-fn record_of<'m>(
-    entry: &ContainerEntry,
-    text: &'m [u8],
-    automata: &'m [u8],
-) -> Option<ContainerSignatureRecord<'m>> {
-    let entry_name = if entry.flags & HAS_ENTRY_NAME == 0 {
-        None
-    } else {
-        Some(EntryNameExpression {
-            text: std::str::from_utf8(region(text, entry.text_start, entry.text_length)?).ok()?,
-            automaton: if entry.flags & ENTRY_NAME_IN_IMAGE == 0 {
-                None
-            } else {
-                Some(region(
-                    automata,
-                    entry.automaton_start,
-                    entry.automaton_length,
-                )?)
-            },
-        })
-    };
+fn record_of(entry: &ContainerEntry, place: usize) -> Option<ContainerSignatureRecord> {
     let container = match entry.container.get() {
         ANY_KIND => KindCondition::AnyKind,
         code => KindCondition::Kind(ObjectKind::from_code(code)?),
@@ -274,7 +325,7 @@ fn record_of<'m>(
         name: NameId(entry.name.get()),
         container,
         container_size: size_condition(&entry.container_size)?,
-        entry_name,
+        entry_name: (entry.flags & HAS_ENTRY_NAME != 0).then_some(EntryNameId(place)),
         compressed_size: size_condition(&entry.compressed_size)?,
         real_size: size_condition(&entry.real_size)?,
         encrypted: match entry.encrypted {

@@ -5,7 +5,7 @@ use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
 use debar_matching::{
     ContainerEntry, GroupSelection, ObjectContext, PatternRequest, PatternSettings,
-    UnwantedCategories, container_entry_detections, scan_object,
+    UnwantedCategories, WorkMeter, container_entry_detections, scan_object,
 };
 use debar_platform::input::ObjectBytes;
 use std::sync::OnceLock;
@@ -50,7 +50,7 @@ fn opened_image() -> Image<'static> {
 
 #[expect(clippy::expect_used)]
 fn matched_entry(image: &Image<'_>, entry: &ContainerEntry<'_>, potentially_unwanted: bool) {
-    container_entry_detections(image, entry, potentially_unwanted)
+    container_entry_detections(image, entry, potentially_unwanted, &WorkMeter::unlimited())
         .expect("container entries match");
 }
 

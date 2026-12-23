@@ -2393,17 +2393,22 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let mut placed = Vec::new();
         let mut starts = Vec::new();
-        let mut signatures = Vec::new();
+        let mut anchored = Vec::new();
         for (group_index, group) in self.groups.iter().enumerate() {
-            signatures.clear();
-            signatures.extend(group.view.positional());
+            anchored.clear();
             group.view.placed_by_anchor_that_may_match(
                 start.bytes(),
                 self.object_length,
-                &mut signatures,
+                &mut anchored,
             );
-            signatures.sort_unstable();
-            for id in signatures.iter().copied() {
+            anchored.sort_unstable();
+            self.work
+                .charge_candidates_within_the_budget(CandidateWork::Placed {
+                    signatures: as_count(group.view.positional_program_count())
+                        .saturating_add(as_count(anchored.len())),
+                })
+                .map_err(PatternScanError::Input)?;
+            for id in in_signature_order(group.view.positional(), &anchored) {
                 let record = group.view.signature(id)?;
                 if !self.category_is_live(record.category) {
                     continue;
@@ -2430,6 +2435,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
                 let program = group.view.program_header(record.first_program)?;
                 for (first_start, last_start) in starts.iter().copied() {
+                    if ends_past(program, first_start, self.object_length) {
+                        continue;
+                    }
                     placed.push(Candidate {
                         group: group_index,
                         anchor: first_start,
@@ -4699,6 +4707,23 @@ fn match_start(
 
 fn as_count(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+fn in_signature_order(
+    positional: impl Iterator<Item = PatternSignatureId>,
+    anchored: &[PatternSignatureId],
+) -> impl Iterator<Item = PatternSignatureId> {
+    let mut positional = positional.peekable();
+    let mut anchored = anchored.iter().copied().peekable();
+    std::iter::from_fn(move || match (positional.peek(), anchored.peek()) {
+        (Some(first), Some(second)) if second < first => anchored.next(),
+        (Some(_), _) => positional.next(),
+        (None, _) => anchored.next(),
+    })
+}
+
+fn ends_past(program: &ProgramHeader, start: u64, object_length: u64) -> bool {
+    start.saturating_add(u64::from(program.shortest.get())) > object_length
 }
 
 fn ready_at(program: &ProgramHeader, last_start: u64) -> u64 {

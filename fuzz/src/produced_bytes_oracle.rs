@@ -3155,7 +3155,7 @@ mod a_bounded_run_stopping_sooner {
     const A_TEXT_A_WIDER_SCAN_TIME_FINISHES: [u8; 15] = [
         0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x55,
     ];
-    const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(42);
+    const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(56);
     const LARGEST_FILE: u64 = 32 * 1024 * 252;
     const LARGEST_SCAN: u64 = 128 * 1024 * 51;
     const MOST_FILES: u64 = 43;

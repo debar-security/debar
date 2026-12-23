@@ -1,8 +1,11 @@
-use regex_automata::dfa::{StartKind, dense};
+use regex_automata::dfa::{Automaton as _, StartKind, dense};
 use regex_automata::nfa::thompson::{self, NFA, WhichCaptures};
 use regex_automata::util::syntax;
-use regex_automata::{MatchKind, hybrid, meta};
+use regex_automata::{Input, MatchKind, hybrid, meta};
 use regex_syntax::hir::Hir;
+use zerocopy::IntoBytes;
+
+use crate::container_signatures::EntryNameExpression;
 
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
@@ -126,6 +129,47 @@ pub fn automaton_in_place(bytes: &[u8]) -> Result<InPlaceAutomaton<'_>, Automato
     dense::DFA::from_bytes(bytes)
         .map(|(automaton, _)| automaton)
         .map_err(|_| AutomatonMalformed)
+}
+
+#[must_use]
+pub fn aligned_copy(bytes: &[u8]) -> Vec<u32> {
+    let mut words = vec![0u32; bytes.len().div_ceil(4)];
+    if let Some(target) = words.as_mut_bytes().get_mut(..bytes.len()) {
+        target.copy_from_slice(bytes);
+    }
+    words
+}
+
+pub enum EntryNameSearch<'m> {
+    InImage(InPlaceAutomaton<'m>),
+    Realigned(dense::DFA<Vec<u32>>),
+    FromText(meta::Regex),
+}
+
+impl<'m> EntryNameSearch<'m> {
+    pub(crate) fn of(expression: EntryNameExpression<'m>) -> Result<Self, AutomatonMalformed> {
+        match expression {
+            EntryNameExpression::Text(text) => compile_text(text).map(Self::FromText),
+            EntryNameExpression::Automaton(bytes) => {
+                automaton_in_place(bytes).map(Self::InImage).or_else(|_| {
+                    automaton_in_place(aligned_copy(bytes).as_bytes())
+                        .map(|automaton| Self::Realigned(automaton.to_owned()))
+                })
+            }
+        }
+    }
+
+    pub fn finds_a_match_in(&self, name: &[u8]) -> Result<bool, AutomatonMalformed> {
+        let name = Input::new(name).earliest(true);
+        let found = match self {
+            Self::InImage(automaton) => automaton.try_search_fwd(&name),
+            Self::Realigned(automaton) => automaton.try_search_fwd(&name),
+            Self::FromText(regex) => return Ok(regex.is_match(name)),
+        };
+        found
+            .map(|found| found.is_some())
+            .map_err(|_| AutomatonMalformed)
+    }
 }
 
 pub struct BuiltSearch {

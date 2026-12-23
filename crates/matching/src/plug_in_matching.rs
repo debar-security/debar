@@ -1,8 +1,9 @@
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
-    ReportWindows, SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
+    InPlaceAutomaton, LazyExpression, MatchingPass, Placement, PlugInSubsignatures,
+    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, aligned_copy,
+    automaton_in_place, compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -24,7 +25,7 @@ use crate::paged_expression_search::{
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{SetupWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -486,14 +487,6 @@ fn subject_of(
     })
 }
 
-pub(crate) fn aligned_copy(bytes: &[u8]) -> Vec<u32> {
-    let mut words = vec![0u32; bytes.len().div_ceil(4)];
-    if let Some(target) = words.as_mut_bytes().get_mut(..bytes.len()) {
-        target.copy_from_slice(bytes);
-    }
-    words
-}
-
 enum ExpressionFailure {
     Malformed,
     Input(InputError),
@@ -590,6 +583,35 @@ fn in_place<'a, 'm: 'a>(
     }
     *copy = aligned_copy(bytes);
     automaton_in_place(copy.as_bytes())
+}
+
+fn compiled_whole(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<regex_automata::meta::Regex, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let regex = compile_text(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: regex.memory_usage(),
+    });
+    Ok(regex)
+}
+
+fn compiled_lazily(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<LazyExpression, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let expression = compile_text_lazily(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: expression
+            .forward()
+            .memory_usage()
+            .saturating_add(expression.reverse().memory_usage()),
+    });
+    Ok(expression)
 }
 
 fn held_match_end(
@@ -754,7 +776,7 @@ fn held_starts<'m>(
                     request, record, subject, held, anchored, work,
                 );
             }
-            let regex = compile_text(record.text().map_err(|_| AutomatonMalformed)?)?;
+            let regex = compiled_whole(record, work)?;
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
@@ -864,7 +886,7 @@ fn paged_starts<'m>(
             )?)
         }
         RecordedForm::Text => {
-            let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
+            let expression = compiled_lazily(record, work)?;
             let mut cache = expression.create_cache();
             Starts::without_giving_up(matched_starts(
                 record,

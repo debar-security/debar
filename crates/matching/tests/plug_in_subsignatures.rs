@@ -636,11 +636,16 @@ fn container_detections(
     entry: &ContainerEntry<'_>,
     every_match: bool,
 ) -> Vec<String> {
-    container_entry_detections(&Image::open(image).unwrap(), entry, every_match)
-        .unwrap()
-        .into_iter()
-        .map(|detection| detection.name)
-        .collect()
+    container_entry_detections(
+        &Image::open(image).unwrap(),
+        entry,
+        every_match,
+        &WorkMeter::unlimited(),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|detection| detection.name)
+    .collect()
 }
 
 #[test]

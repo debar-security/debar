@@ -31,6 +31,13 @@ const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 18_000;
 const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP: u64 = 280_000;
+const INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP: u64 = 70_000;
+const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
+const INSTRUCTIONS_FOR_AN_ENTRY_NAME_TESTED: u64 = 250;
+const INSTRUCTIONS_FOR_AN_ENTRY_NAME_BYTE_TESTED: u64 = 5;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_COMPILED_BYTE: u64 = 14;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
@@ -39,6 +46,7 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_SIGNATURE_PLACED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
@@ -178,6 +186,16 @@ pub enum SetupWork {
     Bzip2Block,
     CompressedMember,
     ContentOutput,
+    ObjectTakenUp,
+    ViewTakenUp,
+    EmbeddedFindChecked,
+    EntryNameTested {
+        bytes: usize,
+    },
+    ExpressionCompiled {
+        text: usize,
+        compiled_bytes: usize,
+    },
     DocumentWalk {
         objects_read: u64,
         bytes_examined: u64,
@@ -304,6 +322,26 @@ impl SetupWork {
             Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
             Self::ContentOutput => parts_for_instructions(INSTRUCTIONS_FOR_A_CONTENT_OUTPUT),
+            Self::ObjectTakenUp => parts_for_instructions(INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP),
+            Self::ViewTakenUp => parts_for_instructions(INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP),
+            Self::EmbeddedFindChecked => {
+                parts_for_instructions(INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED)
+            }
+            Self::EntryNameTested { bytes } => parts_for_instructions(
+                as_count(bytes)
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_ENTRY_NAME_BYTE_TESTED)
+                    .saturating_add(INSTRUCTIONS_FOR_AN_ENTRY_NAME_TESTED),
+            ),
+            Self::ExpressionCompiled {
+                text,
+                compiled_bytes,
+            } => parts_for_instructions(
+                as_count(text)
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
+                    .saturating_add(
+                        as_count(compiled_bytes).saturating_mul(INSTRUCTIONS_FOR_A_COMPILED_BYTE),
+                    ),
+            ),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,
@@ -335,6 +373,7 @@ impl SetupWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
+    Placed { signatures: u64 },
     Found { candidates: u64 },
     TypeFound,
     Examined(Examined),
@@ -375,6 +414,9 @@ impl Kept {
 impl CandidateWork {
     fn parts(self) -> u64 {
         match self {
+            Self::Placed { signatures } => parts_for_instructions(
+                signatures.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_PLACED),
+            ),
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
