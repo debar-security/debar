@@ -26,13 +26,14 @@ pub(crate) enum Arrival {
     View,
     Embedded(Embedding),
     Retyped,
+    ReadAgain,
 }
 
 impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
-            Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
         }
     }
 }
@@ -99,7 +100,7 @@ impl<'o> Layer<'o> {
     fn new(id: LayerId, parent: Option<&Self>, arrival: Arrival, bytes: Object<'o>) -> Self {
         Self {
             id,
-            parent: parent.map(|parent| parent.id),
+            parent: parent.map(Self::object_its_children_lie_in),
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
             kind: None,
@@ -122,6 +123,12 @@ impl<'o> Layer<'o> {
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
+    }
+
+    fn object_its_children_lie_in(&self) -> LayerId {
+        self.parent
+            .filter(|_| self.arrival == Arrival::ReadAgain)
+            .unwrap_or(self.id)
     }
 
     pub(crate) fn verdict(&self) -> Verdict {
@@ -197,9 +204,19 @@ impl<'o> Layers<'o> {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = place.parent_depth.saturating_add(1);
+        child.depth = if arrival == Arrival::ReadAgain {
+            place.parent_depth
+        } else {
+            place.parent_depth.saturating_add(1)
+        };
         child.place = Some(place);
         self.nested.push(child);
+    }
+
+    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>) {
+        let depth = self.current().depth;
+        self.push(Arrival::ReadAgain, bytes);
+        self.current_mut().depth = depth;
     }
 
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
@@ -239,7 +256,7 @@ impl<'o> Layers<'o> {
         let current = self.current();
         let chain = self.chain();
         PlaceInTheTree {
-            parent: current.id,
+            parent: current.object_its_children_lie_in(),
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
@@ -352,7 +369,12 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| !matches!(layer.arrival, Arrival::View | Arrival::NormalisedPart))
+            .filter(|layer| {
+                !matches!(
+                    layer.arrival,
+                    Arrival::View | Arrival::NormalisedPart | Arrival::ReadAgain
+                )
+            })
     }
 
     fn placed_at(&self) -> Option<usize> {

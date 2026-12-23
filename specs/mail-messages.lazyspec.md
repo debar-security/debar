@@ -47,6 +47,14 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.
 
+## A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content
+
+- An object the databases type as anything but mail or MHTML is a message by its header: the lines from its first line that is not empty, after a byte order mark if it has one, to the next empty line.
+- The header is a message's when it states a `multipart` or `message` content type, or a transfer encoding other than `7bit`, `8bit` and `binary`, or when it names a `From` beside a `To`, `Cc`, `Subject`, `Date`, `Received` or `Message-ID`, in any letter case and whatever fields come first.
+- A line that is no field and continues none ends the search, unless a field above it is one of these, a content header or `MIME-Version`. Text, source code and logs without such a header have no parts.
+- Its parts are the objects they would be in a mail message, one level below it, scanned as extra content (`specs/extra-content.lazyspec.md`).
+- Its type stays the one the databases give it, in every result and for every signature, and its own bytes are not matched as mail.
+
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 
 - With the recursion limit above 64, a part inside 64 multipart bodies nested in the message's own is scanned, and one a level deeper is not, the recursion limit reported as reached.

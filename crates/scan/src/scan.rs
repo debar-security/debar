@@ -748,6 +748,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place,
             ..
         } = waiting;
+        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
+            let of = place.parent();
+            self.layers.push_in_its_place(arrival, bytes, place);
+            return self.opened_as_what_it_is_read_again_as(kind, of);
+        }
         if let Err(limit) = self
             .admission(bytes.length())
             .and_then(|()| self.ledger.admits_a_level_below(place.parent_depth))
@@ -1136,7 +1141,68 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)
+        let found = self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)?;
+        if found == Flow::Abort || self.current().trusted_by_its_signature {
+            return Ok(found);
+        }
+        self.read_again_beyond_the_reference()
+    }
+
+    fn read_again_beyond_the_reference(&mut self) -> Result<Flow, ScanFailure> {
+        let object = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let found = self
+            .modules
+            .found_by_its_beginning_beyond_the_reference(self.current_kind(), &object);
+        let found = match (self.content, found) {
+            (_, Ok(found)) => found,
+            (Content::Required, Err(ModuleError::Input(error))) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                let parent = self.current().id;
+                self.left_out_of_the_queue(limit, parent);
+                None
+            }
+            (Content::Required | Content::Extra, Err(error)) => return self.module_stopped(error),
+        };
+        let Some((kind, bytes)) =
+            found.and_then(|found| Some((found.kind, object.onward_from(found.starts_at)?)))
+        else {
+            return Ok(Flow::Continue);
+        };
+        match self.content {
+            Content::Required => {
+                let bytes = WaitingBytes::Found(bytes);
+                self.left_waiting(Arrival::ReadAgain, Some(kind), bytes, None)?;
+                Ok(Flow::Continue)
+            }
+            Content::Extra => {
+                let of = self.current().id;
+                self.layers.push_read_again(bytes);
+                self.opened_as_what_it_is_read_again_as(kind, of)
+            }
+        }
+    }
+
+    fn opened_as_what_it_is_read_again_as(
+        &mut self,
+        kind: ObjectKind,
+        of: LayerId,
+    ) -> Result<Flow, ScanFailure> {
+        self.current_mut().kind = Some(kind);
+        self.observer.view_pushed(self.current().id, of);
+        let flow = self.run_modules(kind, Stage::BeforeOwnBytes);
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        Ok(match self.popped_after(flow)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
     }
 
     fn steps_after_own_bytes(

@@ -12,6 +12,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: the requirement in `specs/` that proves Debar's side, or the test where no requirement covers it yet.
 - **Never a false positive because**: why what Debar adds is something the reference scanner itself reports or would report, or what proof is still owed.
 
+## A mail message the databases do not type as mail has its parts scanned
+
+- **Debar reports**: the parts of a message that the databases type as text, binary data or another kind because of the fields its header begins with, such as `DKIM-Signature`, `MIME-Version` or a field of a mail program's own, or because of a byte order mark before it, each an object one level below the message, and any detection in them. The message keeps the type the databases give it, for every signature and in every result.
+- **The reference scanner reports**: only what the message's own bytes match, with its encoded parts left as they are written.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`, since the parts are extra content, scanned after every object the reference scans. A message whose parts one of them leaves out is not wholly scanned and names it.
+- **Proved by**: `specs/mail-messages.lazyspec.md`, "A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content".
+- **Never a false positive because**: a part is the content a mail program shows for the message, decoded as the part's own header says, and it is scanned as the reference scans the same part in a message it recognises. The comparison harness's `mail-part` cause proves a detection in one: a mail reader independent of Debar finds the same part in the message, and the reference makes the same detection on it.
+
 ## A file a limit left partly unscanned is reported as not wholly scanned
 
 - **Debar reports**: in native mode, a scan that detected nothing and was stopped by a limit has the verdict `NotWhollyScanned`, naming each limit reached. A scan that failed in Debar itself gets the same verdict; damaged content is not such a failure.

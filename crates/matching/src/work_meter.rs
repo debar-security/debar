@@ -71,6 +71,8 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE: u64 = 6;
+const INSTRUCTIONS_FOR_A_MESSAGE_START_LINE: u64 = 300;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -187,6 +189,10 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    MessageStartRead {
+        bytes: u64,
+        lines: u64,
     },
 }
 
@@ -323,6 +329,11 @@ impl SetupWork {
             Self::Ciphered { bytes } => {
                 parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
             }
+            Self::MessageStartRead { bytes, lines } => parts_for_instructions(
+                bytes
+                    .saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE)
+                    .saturating_add(lines.saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_LINE)),
+            ),
         }
     }
 }

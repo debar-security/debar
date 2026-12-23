@@ -341,7 +341,7 @@ mod tests {
 
     use super::*;
     use crate::byte_store::ProducedInMemory;
-    use crate::mail::message::{Opened, open_message_file};
+    use crate::mail::message::{FirstLineEnds, Opened, open_message_file};
     use crate::mail::output::{BOUNCE_HEADER, Output, produce};
     use crate::mail::walk::Walker;
     use debar_image::{Image, ImageBuilder};
@@ -369,7 +369,9 @@ mod tests {
         let compiled = builder.finish().unwrap();
         let image = Image::open(&compiled).unwrap();
         let typing = LineTyping::new(image.type_magic().unwrap().unwrap());
-        let Opened::Message(message) = open_message_file(object).unwrap() else {
+        let Opened::Message(message) =
+            open_message_file(object, FirstLineEnds::AtALineFeed).unwrap()
+        else {
             panic!("not a message");
         };
         let plan = Walker::new(

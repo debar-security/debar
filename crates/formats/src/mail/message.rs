@@ -43,15 +43,31 @@ pub struct Separator {
     pub end: u64,
 }
 
-pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstLineEnds {
+    AtALineFeed,
+    AtAnyLineEnd,
+}
+
+pub fn open_message_file(
+    object: &Object<'_>,
+    first_line_ends: FirstLineEnds,
+) -> Result<Opened, InputError> {
     let mut reader = LineReader::new(object, 0, object.length(), Reading::First);
-    let Some(first) = reader.next_line_up_to_a_line_feed()? else {
+    let first = match first_line_ends {
+        FirstLineEnds::AtALineFeed => reader.next_line_up_to_a_line_feed()?,
+        FirstLineEnds::AtAnyLineEnd => reader.next_line()?,
+    };
+    let Some(first) = first else {
         return Ok(Opened::Nothing);
     };
     if first.text.starts_with(MBOX_SEPARATOR) {
         return Ok(Opened::Mailbox);
     }
-    let mut first_line = FirstLine::UpToALineFeed(first.text);
+    let mut first_line = match first_line_ends {
+        FirstLineEnds::AtALineFeed => FirstLine::UpToALineFeed(first.text),
+        FirstLineEnds::AtAnyLineEnd => FirstLine::Ended(first.text),
+    };
     if first_line.raw().starts_with(COMMUNIGATE_PREFIX) {
         while let Some(next) = reader.next_line_up_to_a_line_feed()? {
             first_line = FirstLine::UpToALineFeed(next.text);

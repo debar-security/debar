@@ -69,6 +69,14 @@ pub trait FormatModule: Sync {
         Ok(false)
     }
 
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError> {
+        let _ = object;
+        Ok(None)
+    }
+
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
         let _ = first_bytes;
         None
@@ -104,6 +112,12 @@ pub enum HeaderCheck {
     Holds { length: u64 },
     HoldsToTheEnd,
     Fails,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAgainAs {
+    pub kind: ObjectKind,
+    pub starts_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

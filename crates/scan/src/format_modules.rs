@@ -1,6 +1,6 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
-    ModuleError, Object, Stage,
+    ModuleError, Object, ReadAgainAs, Stage,
 };
 use debar_image::ObjectKind;
 
@@ -72,6 +72,22 @@ impl<'r> FormatModules<'r> {
             }
         }
         Ok(false)
+    }
+
+    pub(crate) fn found_by_its_beginning_beyond_the_reference(
+        self,
+        opened_as: ObjectKind,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError> {
+        for module in self.modules {
+            if module.kinds().contains(&opened_as) {
+                continue;
+            }
+            if let Some(found) = module.found_by_its_beginning_beyond_the_reference(object)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn refined_kind(

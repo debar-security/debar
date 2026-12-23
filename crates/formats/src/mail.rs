@@ -4,6 +4,7 @@ mod headers;
 mod line_decoding;
 mod lines;
 mod message;
+mod message_start;
 mod output;
 mod similarity;
 mod stored;
@@ -15,16 +16,18 @@ use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
 
-use crate::context::ModuleContext;
+use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
-use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
+use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
+use crate::mail::message_start::message_an_ordinary_reader_opens;
 use crate::mail::output::{Output, Planned, produce};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, ReadAgainAs,
+    Stage,
 };
 use crate::object::Object;
 
@@ -43,6 +46,18 @@ impl FormatModule for MailMessages {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn found_by_its_beginning_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<ReadAgainAs>, ModuleError> {
+        Ok(
+            message_an_ordinary_reader_opens(object)?.map(|starts_at| ReadAgainAs {
+                kind: ObjectKind::Mail,
+                starts_at,
+            }),
+        )
     }
 
     fn open<'o>(
@@ -183,7 +198,11 @@ impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
         let line_typing = context.type_magic().map(LineTyping::new);
         let walker = self.walker(context, line_typing);
-        let mut message = match open_message_file(&self.object)? {
+        let first_line_ends = match context.content_being_scanned() {
+            ContentBeingScanned::Required => FirstLineEnds::AtALineFeed,
+            ContentBeingScanned::Extra => FirstLineEnds::AtAnyLineEnd,
+        };
+        let mut message = match open_message_file(&self.object, first_line_ends)? {
             Opened::Nothing => return Ok(None),
             Opened::Mailbox => {
                 let mut separators = MailboxSeparators::new(&self.object);

@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -458,6 +458,103 @@ Content-Type: text/plain\n\nthe body says MAILBODY\n"
         sorted_hashes(&children_of(&found, &found[0])),
         sorted_sha256(&[b"the body says MAILBODY\n"]),
         "{REQUIREMENT}"
+    );
+}
+
+const PART_IN_BASE64: &str = "Content-Type: multipart/mixed; boundary=b\n\n--b\n\
+Content-Transfer-Encoding: base64\n\nYW4gYXR0YWNobWVudCBjYXJyeWluZyBQQVJUQk9EWSBpbnNpZGUK\n--b--\n";
+const DECODED_PART: &[u8] = b"an attachment carrying PARTBODY inside\n";
+
+#[test]
+fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_content() {
+    const REQUIREMENT: &str =
+        "A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content";
+    let (directory, compiled) = databases("mail-not-typed-as-mail");
+    let opened = |contents: &[u8]| {
+        let found = objects(&directory, &compiled.image, contents);
+        let top = found[0]["type"].as_str().unwrap().to_owned();
+        assert_ne!(top, "CL_TYPE_MAIL", "{REQUIREMENT}");
+        assert!(detections(&found[0]).is_empty(), "{REQUIREMENT}");
+        let parts = children_of(&found, &found[0]);
+        for part in &parts {
+            assert_eq!(part["depth"], 1, "{REQUIREMENT}");
+        }
+        (top, sorted_hashes(&parts))
+    };
+
+    for before in [
+        "DKIM-Signature: v=1;\n b=abc\n",
+        "MIME-Version: 1.0\n",
+        "X-Mailer: words\nmime-version: 1.0\nno field\n",
+        "\u{feff}X-Mailer: words\n",
+        "\n\nX-Mailer: words\n",
+        "",
+    ] {
+        for line_end in ["\n", "\r\n", "\r"] {
+            let message = format!("{before}{PART_IN_BASE64}").replace('\n', line_end);
+            let (_, parts) = opened(message.as_bytes());
+            assert_eq!(
+                parts,
+                sorted_sha256(&[DECODED_PART]),
+                "{REQUIREMENT}: {message:?}"
+            );
+        }
+    }
+    let (top, parts) = opened(b"Path: news\nfrom: a@b\nSUBJECT: words\n\nMAILBODY PARTBOD\n");
+    assert_eq!(top, "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
+    assert_eq!(
+        parts,
+        sorted_sha256(&[b"MAILBODY PARTBOD\n"]),
+        "{REQUIREMENT}"
+    );
+
+    for text in [
+        format!("words\n{PART_IN_BASE64}"),
+        format!("name: value\n\n{PART_IN_BASE64}"),
+        format!("name: value\nno field\n{PART_IN_BASE64}"),
+        "2026-12-23 10:00:01 INFO started\n2026-12-23 10:00:02 INFO done\n".to_owned(),
+        "name: value\nContent-Type: text/plain\nContent-Transfer-Encoding: 7bit\n\nwords\n"
+            .to_owned(),
+    ] {
+        let (_, parts) = opened(text.as_bytes());
+        assert!(parts.is_empty(), "{REQUIREMENT}: {text:?}");
+    }
+
+    let message = format!("X-Mailer: words\n{PART_IN_BASE64}");
+    let carrier = format!(
+        "From: a@b.c\nContent-Type: application/octet-stream\n\
+         Content-Transfer-Encoding: quoted-printable\n\n{}",
+        message.replace('=', "=3D")
+    );
+    let found = objects(&directory, &compiled.image, carrier.as_bytes());
+    let nested = found
+        .iter()
+        .find(|object| object["sha256"] == sha256(DECODED_PART))
+        .unwrap();
+    assert_eq!(nested["depth"], 2, "{REQUIREMENT}");
+    assert_eq!(
+        distinct(nested),
+        ["Test.InPart.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+
+    let input = directory.join("without-extra-content");
+    write_file(&input, message.as_bytes()).unwrap();
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
+        .args([
+            "scan",
+            "--output.format=json-lines",
+            "--limits.extra-files=0",
+        ])
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        said.contains("\"incomplete\"") && said.contains("extra-files"),
+        "{REQUIREMENT}: {said}"
     );
 }
 
