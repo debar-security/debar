@@ -18,6 +18,13 @@ pub struct StreamChain {
     pub declared_size: u32,
 }
 
+impl StreamChain {
+    pub const FIRST_IN_ORDER: Self = Self {
+        start: i32::MIN,
+        declared_size: 0,
+    };
+}
+
 pub struct ChainedStream<'o> {
     sectors: Rc<Sectors<'o>>,
     chain: StreamChain,
@@ -183,7 +190,7 @@ impl<'o> ChainedStream<'o> {
             other = match other {
                 Some((reading, mut along)) => along
                     .next_unit(reading)?
-                    .is_some_and(|its| its.span.offset == unit.span.offset)
+                    .is_some_and(|its| (its.span, its.taken) == (unit.span, unit.taken))
                     .then_some((reading, along)),
                 None => None,
             };
@@ -202,7 +209,8 @@ impl<'o> ChainedStream<'o> {
             },
             is_read_whole: whole && length >= declared,
             shares_what_another_holds: units_read.bytes_that_may_be_read_again < before,
-            lies_where_the_other_reading_puts_it: other.is_some(),
+            lies_where_the_other_reading_puts_it: cursor.left == 0
+                && other.is_some_and(|(_, along)| along.left == 0),
         })))
     }
 
