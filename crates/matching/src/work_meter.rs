@@ -56,6 +56,7 @@ const INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP: u64 = 150;
 const INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP: u64 = 64;
 const INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED: u64 = 18;
 const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
+const INSTRUCTIONS_FOR_A_PROGRAM_PASSED_OVER: u64 = 40;
 const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
 const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
 const INSTRUCTIONS_FOR_A_PICTURE_ROW: u64 = 400;
@@ -393,6 +394,7 @@ pub(crate) struct ProbedWork {
     pub short_anchor_lookups: u64,
     pub anchor_search_steps: u64,
     pub hits_tested: u64,
+    pub programs_passed_over: u64,
     pub second_pass_lookups: u64,
     pub second_pass_anchors_compared: u64,
 }
@@ -417,6 +419,10 @@ impl ProbedWork {
                 .saturating_add(
                     self.hits_tested
                         .saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED),
+                )
+                .saturating_add(
+                    self.programs_passed_over
+                        .saturating_mul(INSTRUCTIONS_FOR_A_PROGRAM_PASSED_OVER),
                 )
                 .saturating_add(
                     self.second_pass_lookups

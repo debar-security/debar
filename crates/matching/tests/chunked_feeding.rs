@@ -18,7 +18,7 @@ use debar_image::{
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, MatchingBounds, ObjectContext, PatternOutcomes, PatternRequest,
-    PatternScan, PatternSettings, ScanEnd, ScanProgress, UnwantedCategories, WorkMeter,
+    PatternScan, PatternSettings, Recording, ScanEnd, ScanProgress, UnwantedCategories, WorkMeter,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -2501,4 +2501,252 @@ fn a_part_found_in_the_tables_wakes_its_successor_left_out_of_a_list() {
         );
         assert!(found.contains("Test.Woken"), "{found}");
     }
+}
+
+const LIST_ROUNDS: u32 = if cfg!(debug_assertions) { 4 } else { 40 };
+const TOO_SHORT_FOR_PROGRAMS_TO_REST: usize = 12_000;
+const MOST_TIMES_VISITING_EVERY_PROGRAM: u64 = 2;
+const ANCHORS_TO_SHARE: [&[u8]; 5] = [b"AB", b"CD", b"KLMN", b"PQRS", b"EF"];
+const BEFORE_THE_WAKING_PARTS: &[u8] = b"UVUV";
+
+fn own_part(index: u32) -> [u8; 5] {
+    let seven_bits = |shift: u32| 0x80 | ((index >> shift) & 0x7f) as u8;
+    [b'Y', seven_bits(0), seven_bits(7), 0xff, b'#']
+}
+
+fn waking_part(index: u32) -> [u8; 4] {
+    [
+        0xc0 | ((index / 64) & 63) as u8,
+        0x81 | (index & 63) as u8,
+        0xf5,
+        0xe1,
+    ]
+}
+
+struct SharedByMany {
+    image: Vec<u8>,
+    shared: Vec<&'static [u8]>,
+    waking: u32,
+}
+
+fn shared_by_many(random: &mut Random) -> SharedByMany {
+    let mut builder = ImageBuilder::new();
+    let mut signatures = Vec::new();
+    let shared: Vec<&[u8]> = (0..1 + random.below(3))
+        .map(|_| one_of(random, &ANCHORS_TO_SHARE))
+        .collect();
+    let mut own = 0..;
+    for anchor in &shared {
+        for _ in 0..one_of(random, &[0, 20, 60, 700]) {
+            let mut first = exact_run(anchor);
+            first.push(PatternElement::Byte(MaskedByte::ANY));
+            first.push(exactly(b'G'));
+            signatures.push(followed_far_away_by(first, &own_part(own.next().unwrap())));
+        }
+        for _ in 0..one_of(random, &[0, 100, 700, 4_075, 4_095, 5_000]) {
+            let index = own.next().unwrap();
+            let mut first = exact_run(anchor);
+            first.push(PatternElement::Byte(MaskedByte::ANY));
+            first.push(exactly(0x80 | (index & 0x7f) as u8));
+            signatures.push(followed_far_away_by(first, &own_part(index)));
+        }
+    }
+    let waking = one_of(random, &[0, 40, 800]);
+    for index in 0..waking {
+        let mut elements =
+            followed_far_away_by(exact_run(BEFORE_THE_WAKING_PARTS), &waking_part(index));
+        elements.push(PatternElement::PartBreak {
+            minimum: 0,
+            maximum: None,
+        });
+        let woken = one_of(random, &shared);
+        elements.extend(exact_run(woken));
+        elements.push(exactly(b'!'));
+        signatures.push(elements);
+    }
+    for (index, elements) in signatures.into_iter().enumerate() {
+        add_detection(&mut builder, &format!("Test.Shared-{index}"), elements);
+    }
+    recognising(&mut builder);
+    SharedByMany {
+        image: builder.finish().unwrap(),
+        shared,
+        waking,
+    }
+}
+
+fn object_of_events(random: &mut Random, by_many: &SharedByMany) -> Vec<u8> {
+    let mut object = BEFORE_THE_WAKING_PARTS.to_vec();
+    let length = one_of(random, &[20_000, 50_000]);
+    while object.len() < length {
+        let anchor = one_of(random, &by_many.shared);
+        let mut visited = anchor.to_vec();
+        visited.extend(one_of(random, &[&b"xG"[..], b"G!", b"!", b"zzzz"]));
+        for _ in 0..one_of(random, &[1, 3, 100]) {
+            if by_many.waking > 0 && random.below(2) == 0 {
+                object.extend(waking_part(random.below(u64::from(by_many.waking)) as u32));
+            }
+            object.extend(&visited);
+        }
+        if random.below(40) == 0 {
+            object.extend(own_part(random.below(5_000) as u32));
+        }
+    }
+    object
+}
+
+#[test]
+fn lists_of_awake_programs_cost_at_most_twice_visiting_every_program_whatever_the_events() {
+    let mut random = Random(0x0011_5750);
+    for round in 0..LIST_ROUNDS {
+        let by_many = shared_by_many(&mut random);
+        let object = object_of_events(&mut random, &by_many);
+        let mut followed_by_room = object.clone();
+        followed_by_room.resize(
+            object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+            BYTE_NO_PATTERN_HOLDS,
+        );
+
+        let with_lists = units_spent_on(&by_many.image, &followed_by_room);
+        let mut every_earlier_part = BEFORE_THE_WAKING_PARTS.to_vec();
+        every_earlier_part.extend((0..by_many.waking).flat_map(waking_part));
+        let earlier_parts_alone = units_spent_on(&by_many.image, &every_earlier_part);
+        let stretches = object
+            .chunks(TOO_SHORT_FOR_PROGRAMS_TO_REST - every_earlier_part.len())
+            .map(|stretch| {
+                let after_the_earlier_parts = [&every_earlier_part, stretch].concat();
+                units_spent_on(&by_many.image, &after_the_earlier_parts) - earlier_parts_alone
+            });
+        let room = units_spent_on(&by_many.image, &followed_by_room[object.len()..]);
+        let visiting_every_program: u64 = stretches.sum::<u64>() + room;
+
+        assert!(
+            with_lists <= MOST_TIMES_VISITING_EVERY_PROGRAM * visiting_every_program,
+            "round {round}: {with_lists} units with lists, {visiting_every_program} without"
+        );
+    }
+}
+
+#[test]
+fn a_mark_lists_a_start_found_beside_its_last_part_only_when_that_start_is_found_first() {
+    let range = |shift| Placement::FromStart { distance: 0, shift };
+    let shared_beginnings = [
+        (&b"ABCD"[..], &b"ABCD"[..]),
+        (b"ABCDE", b"ABCD"),
+        (b"ABCD", b"ABCDE"),
+    ];
+    let mut cases = Vec::new();
+    for (first, last) in shared_beginnings {
+        let beside = &b"ABCDE"[..];
+        cases.push((first, last, beside, range(20_000), &[2_000, 2_100][..]));
+        cases.push((first, last, beside, Placement::Anywhere, &[2_000, 2_100]));
+        cases.push((first, last, beside, range(2_050), &[2_000]));
+    }
+    for placement in [range(20_000), Placement::Anywhere] {
+        cases.push((b"ABCD", b"ZABCD", b"ZABCDE", placement, &[2_001]));
+    }
+    for (first, last, found, placement, starts) in cases {
+        let mut builder = ImageBuilder::new();
+        builder.set_part_memory(RECOGNITION, PartMemory::FirstAndLatestEnds { latest: 8 });
+        let mut mark = exact_run(first);
+        mark.push(PatternElement::PartBreak {
+            minimum: 10,
+            maximum: Some(200),
+        });
+        mark.extend(exact_run(last));
+        assert!(add_type_mark(&mut builder, placement, mark, FOUND_KINDS[0]));
+        recognising(&mut builder);
+        let bytes = builder.finish().unwrap();
+        let image = Image::open(&bytes).unwrap();
+        let mut object = object_holding(&[(2_000, found), (2_100, found)]);
+        object.resize(3_000, BYTE_NO_PATTERN_HOLDS);
+        for chunks in [&[object.len()][..], &[1], &[7]] {
+            let listed: Vec<u64> =
+                outcomes_fed_in_chunks(&image, &object, chunks, true, &MatchingBounds::DEFAULT)
+                    .types_found
+                    .iter()
+                    .filter(|found| found.recording != Recording::NotRecorded)
+                    .map(|found| found.offset)
+                    .collect();
+            assert_eq!(listed, starts, "{placement:?}, {first:?} then {last:?}");
+        }
+    }
+}
+
+const UNITS_FOR_FINDING_EACH_LISTED_PROGRAM_AGAIN: u64 = 12_000;
+
+#[test]
+fn a_part_waking_its_successor_at_their_own_anchor_finds_no_other_program_twice() {
+    let shared = |rest: &[PatternElement]| {
+        let mut elements = exact_run(b"KLMN");
+        elements.extend_from_slice(rest);
+        elements
+    };
+    let beside = |byte| [PatternElement::Byte(MaskedByte::ANY), exactly(byte)];
+    let mut builder = ImageBuilder::new();
+    for index in 0..1_100 {
+        let rests = followed_far_away_by(shared(&[]), &own_part(index));
+        add_detection(&mut builder, &format!("Test.Rests-{index}"), rests);
+    }
+    for index in 1_100..2_100 {
+        let mut awake = shared(&[gap(0, 3)]);
+        awake.extend(exact_run(&own_part(index)));
+        add_detection(&mut builder, &format!("Test.Awake-{index}"), awake);
+    }
+    let mut woken = shared(&beside(b'7'));
+    woken.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    woken.extend(shared(&beside(b'8')));
+    add_detection(&mut builder, "Test.Woken", woken);
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let object_with = |first_part: &[u8]| {
+        let mut object = b"KLMNzz".repeat(1_500);
+        object.extend(first_part);
+        object.extend(b"KLMNx8");
+        object.resize(ROOM_FOR_PROGRAMS_TO_REST * 2, BYTE_NO_PATTERN_HOLDS);
+        object
+    };
+    let (waking, waking_none) = (object_with(b"KLMNx7"), object_with(b"KLMNx6"));
+
+    let found = outcomes_described(
+        &image,
+        &waking,
+        &[waking.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    );
+    assert!(found.contains("Test.Woken"), "{found}");
+    let extra = units_spent_on(&bytes, &waking) - units_spent_on(&bytes, &waking_none);
+    assert!(
+        extra < UNITS_FOR_FINDING_EACH_LISTED_PROGRAM_AGAIN,
+        "{extra} units more for one part waking its successor"
+    );
+}
+
+#[test]
+fn a_candidate_refused_a_place_among_the_waiting_never_completes() {
+    let mut elements = exact_run(b"HEAD");
+    elements.extend([gap(0, 9_000), exactly(b'Q')]);
+    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = object_holding(&[(0, &b"HEAD"[..]), (8_000, b"Q")]);
+    object.resize(10_000, BYTE_NO_PATTERN_HOLDS);
+    let bounded_to = |waiting_candidates| {
+        let bounds = MatchingBounds {
+            queued_reach: Some(64),
+            waiting_candidates: Some(waiting_candidates),
+            ..MatchingBounds::DEFAULT
+        };
+        let outcomes = outcomes_fed_in_chunks(&image, &object, &[100], true, &bounds);
+        (
+            outcomes.detections.len(),
+            outcomes.waiting_candidates_given_up,
+        )
+    };
+    assert_eq!(bounded_to(1), (1, false));
+    assert_eq!(bounded_to(0), (0, true));
 }
