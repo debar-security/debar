@@ -48,7 +48,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Embedding, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Embedding, FoundByItsBeginning, FoundChild, Layer, Layers, OwnBytesPass,
+    PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -751,7 +752,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place,
             ..
         } = waiting;
-        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
+        if let (Arrival::ReadAgain(_), Some(kind)) = (arrival, kind) {
             let of = place.parent();
             self.layers.push_in_its_place(arrival, bytes, place);
             return self.opened_as_what_it_is_read_again_as(kind, of);
@@ -1148,10 +1149,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if found == Flow::Abort || self.current().trusted_by_its_signature {
             return Ok(found);
         }
-        if self.current().may_be_found_by_its_beginning {
-            self.read_again_beyond_the_reference()
-        } else {
-            Ok(Flow::Continue)
+        match self.current().found_by_its_beginning {
+            FoundByItsBeginning::AsNothingElse => Ok(Flow::Continue),
+            FoundByItsBeginning::PerhapsAsAnotherKind => self.read_again_beyond_the_reference(),
         }
     }
 
@@ -1174,21 +1174,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             (Content::Required | Content::Extra, Err(error)) => return self.module_stopped(error),
         };
-        let Some((kind, bytes)) =
-            found.and_then(|found| Some((found.kind, object.onward_from(found.starts_at)?)))
+        let Some((found, bytes)) =
+            found.and_then(|found| Some((found, object.onward_from(found.starts_at)?)))
         else {
             return Ok(Flow::Continue);
         };
         match self.content {
             Content::Required => {
                 let bytes = WaitingBytes::Found(bytes);
-                self.left_waiting(Arrival::ReadAgain, Some(kind), bytes, None)?;
+                let arrival = Arrival::ReadAgain(found.hands_on);
+                self.left_waiting(arrival, Some(found.kind), bytes, None)?;
                 Ok(Flow::Continue)
             }
             Content::Extra => {
                 let of = self.current().id;
-                self.layers.push_read_again(bytes);
-                self.opened_as_what_it_is_read_again_as(kind, of)
+                self.layers.push_read_again(bytes, found.hands_on);
+                self.opened_as_what_it_is_read_again_as(found.kind, of)
             }
         }
     }
@@ -1862,6 +1863,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
+        let read_again_handing_on = match self.current().arrival {
+            Arrival::ReadAgain(hands_on) => Some(hands_on),
+            Arrival::TopLevel
+            | Arrival::Part
+            | Arrival::NormalisedPart
+            | Arrival::View
+            | Arrival::Embedded(_)
+            | Arrival::Retyped => None,
+        };
         let context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
@@ -1888,11 +1898,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .checking_links(if self.image.monitors_addresses()? {
-            LinksInMail::Checked
-        } else {
-            LinksInMail::NotChecked
-        })
+        .reading_again(read_again_handing_on)
+        .checking_links(
+            if read_again_handing_on.is_none() && self.image.monitors_addresses()? {
+                LinksInMail::Checked
+            } else {
+                LinksInMail::NotChecked
+            },
+        )
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
             context
@@ -4377,9 +4390,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
         bytes.read_at(0, &mut first_bytes)?;
         let modules = self.modules;
-        let held = Object::held(first_bytes.clone(), self.work_beyond_the_reference());
-        self.current_mut().may_be_found_by_its_beginning =
-            modules.may_find_by_its_beginning(&held).unwrap_or(true);
+        if modules.may_find_by_its_beginning(&first_bytes) {
+            self.current_mut().found_by_its_beginning = FoundByItsBeginning::PerhapsAsAnotherKind;
+        }
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             &first_bytes,

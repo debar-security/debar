@@ -16,7 +16,7 @@ use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
 
-use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
 use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
@@ -26,8 +26,8 @@ use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, ReadAgainAs,
-    Stage,
+    FormatModule, HandsOn, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ReadAgainAs, Stage,
 };
 use crate::object::Object;
 
@@ -49,8 +49,8 @@ impl FormatModule for MailMessages {
         Stage::BeforeOwnBytes
     }
 
-    fn may_be_found_by_its_beginning(&self, first_bytes: &Object<'_>) -> Result<bool, ModuleError> {
-        Ok(may_begin_a_message(first_bytes)?)
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool {
+        may_begin_a_message(first_bytes)
     }
 
     fn found_by_its_beginning_beyond_the_reference(
@@ -58,9 +58,10 @@ impl FormatModule for MailMessages {
         object: &Object<'_>,
     ) -> Result<Option<ReadAgainAs>, ModuleError> {
         Ok(
-            message_an_ordinary_reader_opens(object)?.map(|starts_at| ReadAgainAs {
+            message_an_ordinary_reader_opens(object)?.map(|found| ReadAgainAs {
                 kind: ObjectKind::Mail,
-                starts_at,
+                starts_at: found.starts_at,
+                hands_on: found.hands_on,
             }),
         )
     }
@@ -212,9 +213,9 @@ impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
         let line_typing = context.type_magic().map(LineTyping::new);
         let walker = self.walker(context, line_typing);
-        let first_line_ends = match context.content_being_scanned() {
-            ContentBeingScanned::Required => FirstLineEnds::AtALineFeed,
-            ContentBeingScanned::Extra => FirstLineEnds::AtAnyLineEnd,
+        let first_line_ends = match context.read_again_handing_on() {
+            None => FirstLineEnds::AtALineFeed,
+            Some(_) => FirstLineEnds::AtAnyLineEnd,
         };
         let mut message = match open_message_file(&self.object, first_line_ends)? {
             Opened::Nothing => return Ok(None),
@@ -251,6 +252,9 @@ impl<'o> MessageParts<'o> {
             context.most_files(),
             deepest,
             context.links_in_mail(),
+            context
+                .read_again_handing_on()
+                .unwrap_or(HandsOn::EveryPart),
             context.regenerated_reading(),
         )
     }

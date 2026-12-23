@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
+use debar_formats::{ChargedRoom, ExecutableFacts, HandsOn, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -26,14 +26,20 @@ pub(crate) enum Arrival {
     View,
     Embedded(Embedding),
     Retyped,
-    ReadAgain,
+    ReadAgain(HandsOn),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoundByItsBeginning {
+    AsNothingElse,
+    PerhapsAsAnotherKind,
 }
 
 impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
-            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain(_) => false,
         }
     }
 }
@@ -66,7 +72,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
-    pub(crate) may_be_found_by_its_beginning: bool,
+    pub(crate) found_by_its_beginning: FoundByItsBeginning,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -121,7 +127,7 @@ impl<'o> Layer<'o> {
             objects_its_search_found: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
-            may_be_found_by_its_beginning: false,
+            found_by_its_beginning: FoundByItsBeginning::AsNothingElse,
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
@@ -129,7 +135,7 @@ impl<'o> Layer<'o> {
 
     fn object_its_children_lie_in(&self) -> LayerId {
         self.parent
-            .filter(|_| self.arrival == Arrival::ReadAgain)
+            .filter(|_| matches!(self.arrival, Arrival::ReadAgain(_)))
             .unwrap_or(self.id)
     }
 
@@ -206,7 +212,7 @@ impl<'o> Layers<'o> {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = if arrival == Arrival::ReadAgain {
+        child.depth = if matches!(arrival, Arrival::ReadAgain(_)) {
             place.parent_depth
         } else {
             place.parent_depth.saturating_add(1)
@@ -215,9 +221,9 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
-    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>) {
+    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>, hands_on: HandsOn) {
         let depth = self.current().depth;
-        self.push(Arrival::ReadAgain, bytes);
+        self.push(Arrival::ReadAgain(hands_on), bytes);
         self.current_mut().depth = depth;
     }
 
@@ -374,7 +380,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .filter(|layer| {
                 !matches!(
                     layer.arrival,
-                    Arrival::View | Arrival::NormalisedPart | Arrival::ReadAgain
+                    Arrival::View | Arrival::NormalisedPart | Arrival::ReadAgain(_)
                 )
             })
     }

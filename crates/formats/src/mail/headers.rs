@@ -74,6 +74,60 @@ const TRANSFER_ENCODINGS: [(&[u8], TransferEncoding); 12] = [
     (UUENCODE_NAME, TransferEncoding::Uuencode),
 ];
 
+enum KnownEncoding {
+    Named(TransferEncoding),
+    CloseTo(&'static [u8]),
+}
+
+fn known_encoding(token: &[u8]) -> Option<KnownEncoding> {
+    let initial = token.first().copied().unwrap_or(0).to_ascii_lowercase();
+    let mut best = 0;
+    let mut closest = None;
+    for (name, encoding) in TRANSFER_ENCODINGS {
+        let name_initial = name.first().copied().unwrap_or(0).to_ascii_lowercase();
+        if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
+            continue;
+        }
+        let score = similarity(token, name);
+        if score == IDENTICAL {
+            return Some(KnownEncoding::Named(encoding));
+        }
+        if score > best {
+            best = score;
+            closest = Some(name);
+        }
+    }
+    closest
+        .filter(|_| best >= CLOSE_ENOUGH)
+        .map(KnownEncoding::CloseTo)
+}
+
+pub fn states_an_encoding(value: &[u8]) -> bool {
+    let is_one = |token: &[u8]| match known_encoding(token) {
+        Some(KnownEncoding::Named(encoding)) => encoding.decodes(),
+        Some(KnownEncoding::CloseTo(name)) => TRANSFER_ENCODINGS
+            .iter()
+            .any(|(known, encoding)| *known == name && encoding.decodes()),
+        None => token.eq_ignore_ascii_case(UUENCODE_NAME),
+    };
+    value
+        .split(|byte| is_c_space(*byte) || matches!(byte, b'"' | b';'))
+        .any(is_one)
+}
+
+impl TransferEncoding {
+    const fn decodes(self) -> bool {
+        match self {
+            Self::AsWritten | Self::EightBit | Self::Binary => false,
+            Self::QuotedPrintable
+            | Self::Base64
+            | Self::Uuencode
+            | Self::Yencode
+            | Self::Binhex => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentHeader {
     Type,
@@ -291,31 +345,17 @@ impl PartHeaders {
     }
 
     fn add_one_transfer_encoding(&mut self, token: &[u8]) {
-        let initial = token.first().copied().unwrap_or(0).to_ascii_lowercase();
-        let mut best = 0;
-        let mut closest = None;
-        for (name, encoding) in TRANSFER_ENCODINGS {
-            let name_initial = name.first().copied().unwrap_or(0).to_ascii_lowercase();
-            if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
-                continue;
-            }
-            let score = similarity(token, name);
-            if score == IDENTICAL {
+        match known_encoding(token) {
+            Some(KnownEncoding::Named(encoding)) => {
                 if !self.encodings.contains(&encoding) {
                     self.encodings.push(encoding);
                 }
-                return;
             }
-            if score > best {
-                best = score;
-                closest = Some(name);
+            Some(KnownEncoding::CloseTo(name)) => self.add_transfer_encoding(name),
+            None => {
+                self.add_transfer_encoding(b"base64");
+                self.add_transfer_encoding(b"quoted-printable");
             }
-        }
-        if let Some(name) = closest.filter(|_| best >= CLOSE_ENOUGH) {
-            self.add_transfer_encoding(name);
-        } else {
-            self.add_transfer_encoding(b"base64");
-            self.add_transfer_encoding(b"quoted-printable");
         }
     }
 

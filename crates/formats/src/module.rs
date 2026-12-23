@@ -69,9 +69,9 @@ pub trait FormatModule: Sync {
         Ok(false)
     }
 
-    fn may_be_found_by_its_beginning(&self, first_bytes: &Object<'_>) -> Result<bool, ModuleError> {
+    fn may_be_found_by_its_beginning(&self, first_bytes: &[u8]) -> bool {
         let _ = first_bytes;
-        Ok(false)
+        false
     }
 
     fn found_by_its_beginning_beyond_the_reference(
@@ -123,6 +123,13 @@ pub enum HeaderCheck {
 pub struct ReadAgainAs {
     pub kind: ObjectKind,
     pub starts_at: u64,
+    pub hands_on: HandsOn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandsOn {
+    EveryPart,
+    OnlyWhatIsEncoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

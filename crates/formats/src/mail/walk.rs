@@ -6,17 +6,20 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{is_boundary_end, is_boundary_start};
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
-use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
+use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding, states_an_encoding};
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::message::{
     MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
 };
+use crate::mail::message_start::message_an_ordinary_reader_opens;
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::similarity::similarity;
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };
+use crate::mail::text_lines::TextPosition;
 use crate::mail::typed_bounces::{LineTyping, typed_bounces};
+use crate::module::HandsOn;
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
@@ -93,6 +96,7 @@ enum ExportRule {
 #[derive(Debug, Default, Clone, Copy)]
 struct FoundMarkers {
     encoding_line: Option<Mark>,
+    encoding_line_states_an_encoding: bool,
     binhex_line: Option<u64>,
     yenc_data: Option<YencStart>,
 }
@@ -147,10 +151,12 @@ pub struct Walker<'r, 'o> {
     most_files: Option<u64>,
     deepest_level: u32,
     links: LinksInMail,
+    hands_on: HandsOn,
     files: u64,
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
+    bounces_handed_on_from: Option<u64>,
     texts_with_links: ChargedList<Output>,
     memory: BoundedMemory,
 }
@@ -162,6 +168,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         most_files: Option<u64>,
         deepest_level: u32,
         links: LinksInMail,
+        hands_on: HandsOn,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -170,10 +177,12 @@ impl<'r, 'o> Walker<'r, 'o> {
             most_files,
             deepest_level,
             links,
+            hands_on,
             files: 0,
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
+            bounces_handed_on_from: None,
             texts_with_links: ChargedList::within(memory),
             memory: memory.clone(),
         }
@@ -384,16 +393,21 @@ impl<'r, 'o> Walker<'r, 'o> {
             markers.encoding_line.is_some()
         } else if let (Some(encoding_line), Some(body)) = (markers.encoding_line, main.message.body)
         {
-            self.planned_in_the_folder(
-                Output::Bounce {
-                    lines: Span {
-                        from: encoding_line,
-                        to: body.to,
-                    },
-                }
-                .into(),
-            );
-            self.files = self.files.saturating_add(1);
+            if self.hands_on == HandsOn::EveryPart
+                || markers.encoding_line_states_an_encoding
+                    && !self.held_by_a_bounce(encoding_line.position)
+            {
+                self.planned_in_the_folder(
+                    Output::Bounce {
+                        lines: Span {
+                            from: encoding_line,
+                            to: body.to,
+                        },
+                    }
+                    .into(),
+                );
+                self.files = self.files.saturating_add(1);
+            }
             false
         } else {
             true
@@ -417,6 +431,12 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         for bounce in bounces {
+            if self.hands_on == HandsOn::OnlyWhatIsEncoded {
+                let Some(from) = self.encoded_message_at(bounce.from)? else {
+                    continue;
+                };
+                self.bounces_handed_on_from.get_or_insert(from);
+            }
             self.planned_at_once(Output::TypedBounce {
                 text: held.clone(),
                 from: bounce.from,
@@ -426,6 +446,24 @@ impl<'r, 'o> Walker<'r, 'o> {
             self.files = self.files.saturating_add(1);
         }
         Ok(())
+    }
+
+    fn encoded_message_at(&self, from: TextPosition) -> Result<Option<u64>, InputError> {
+        let Some(from) = from.stored_at() else {
+            return Ok(None);
+        };
+        let Some(message) = self.object.onward_from(from) else {
+            return Ok(None);
+        };
+        let found = message_an_ordinary_reader_opens(&message)?;
+        Ok(found
+            .is_some_and(|found| found.hands_on == HandsOn::EveryPart)
+            .then_some(from))
+    }
+
+    fn held_by_a_bounce(&self, position: u64) -> bool {
+        self.bounces_handed_on_from
+            .is_some_and(|from| from <= position)
     }
 
     fn save_text_part(&mut self, part: &mut Part) -> Result<(), InputError> {
@@ -914,6 +952,9 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         let count = exports.outputs.len();
         for (index, (encoding, decoding, from)) in exports.outputs.into_iter().enumerate() {
+            if self.hands_on == HandsOn::OnlyWhatIsEncoded && decoding == Decoding::AsWritten {
+                continue;
+            }
             let output = Output::Lines {
                 lines: Span {
                     from: from.unwrap_or(body.from),
@@ -984,6 +1025,11 @@ impl<'r, 'o> Walker<'r, 'o> {
                 && !contains(text, b"7bit")
             {
                 found.encoding_line = Some(line.mark);
+                found.encoding_line_states_an_encoding = text
+                    .split_at_checked(ENCODING_HEADER.len())
+                    .is_some_and(|(_, value)| {
+                        states_an_encoding(value.trim_ascii_start().trim_prefix(b":"))
+                    });
             } else if found.binhex_line.is_none()
                 && contains(text, b"BinHex")
                 && similarity(text, BINHEX_NOTICE) > BINHEX_SIMILARITY

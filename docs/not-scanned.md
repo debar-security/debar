@@ -17,6 +17,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 # Not planned
 
+## Mail messages that are not recognised
+
+- **What**: The encoded parts of a message that neither the databases nor Debar take for mail:
+  - uuencoded text under a header that names no sender and states no encoding, such as one of `Subject` and `To` alone;
+  - a message behind a null byte, a form feed or any text that is no field;
+  - one whose first field has a name that does not end within the file's first 1,024 bytes, or one holding a space or a quotation mark;
+  - one that states an encoding no mail reader knows, whose body is then as it is written.
+- **What Debar does instead**: The file is matched as its own bytes and as normalised text. Nothing in it is decoded, and nothing is recorded, so with nothing detected it is reported `clean` (`specs/mail-messages.lazyspec.md`, "A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content").
+- **Why**: Nothing there tells such a file from a text, a log or source code, which hold lines like these. Opening every one would name limits on files that hold no mail.
+- **Status**: Not planned. Decided 2026-12-23, in the review of #845.
+
 ## Signature-program hook points inside a PDF
 
 - **What**: The points in the reading of a PDF at which a signature program attached to PDFs would run.

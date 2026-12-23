@@ -1,8 +1,10 @@
-use debar_matching::SetupWork;
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2, memrchr2};
 
+use crate::mail::headers::states_an_encoding;
 use crate::mail::stored::is_c_blank;
+use crate::module::HandsOn;
 use crate::object::Object;
 
 const FIRST_READ: u64 = 128;
@@ -24,42 +26,70 @@ const CONTENT_TYPE: &[u8] = b"Content-Type";
 const TRANSFER_ENCODING: &[u8] = b"Content-Transfer-Encoding";
 const MIME_VERSION: &[u8] = b"MIME-Version";
 const MEDIA_TYPES_HOLDING_PARTS: [&[u8]; 2] = [b"multipart", b"message"];
-const ENCODINGS_THAT_LEAVE_CONTENT_AS_WRITTEN: [&[u8]; 4] = [b"", b"7bit", b"8bit", b"binary"];
 
-pub fn message_an_ordinary_reader_opens(object: &Object<'_>) -> Result<Option<u64>, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageFound {
+    pub starts_at: u64,
+    pub hands_on: HandsOn,
+}
+
+pub fn message_an_ordinary_reader_opens(
+    object: &Object<'_>,
+) -> Result<Option<MessageFound>, InputError> {
     Ok(match message_start_in(object)? {
-        MessageStart::At(starts_at)
-        | MessageStart::HeaderGoesOn {
+        MessageStart::Found(found) => Some(found),
+        MessageStart::HeaderGoesOn {
             starts_at,
-            is_a_messages: true,
-        } => Some(starts_at),
+            states_what_is_encoded: true,
+        } => Some(MessageFound {
+            starts_at,
+            hands_on: HandsOn::EveryPart,
+        }),
         MessageStart::HeaderGoesOn { .. } | MessageStart::Nowhere => None,
     })
 }
 
-pub fn may_begin_a_message(first_bytes: &Object<'_>) -> Result<bool, InputError> {
-    let mut bytes = vec![0u8; usize::try_from(first_bytes.length()).unwrap_or(0)];
-    first_bytes.read_at(0, &mut bytes)?;
-    let Some(last_line_end) = memrchr2(b'\n', b'\r', &bytes) else {
-        return Ok(may_go_on_to_be_a_field(&bytes));
+pub fn may_begin_a_message(first_bytes: &[u8]) -> bool {
+    if !first_line_may_be_a_headers(first_bytes) {
+        return false;
+    }
+    let Some(last_line_end) = memrchr2(b'\n', b'\r', first_bytes) else {
+        return true;
     };
-    let whole_lines = first_bytes.window(0, as_offset(last_line_end.saturating_add(1)));
-    let start = whole_lines.as_ref().map(message_start_in).transpose()?;
-    Ok(start != Some(MessageStart::Nowhere))
+    let whole_lines = first_bytes.get(..=last_line_end).unwrap_or_default();
+    let whole_lines = Object::held(whole_lines.to_vec(), WorkMeter::unlimited());
+    !matches!(message_start_in(&whole_lines), Ok(MessageStart::Nowhere))
 }
 
-fn may_go_on_to_be_a_field(line_so_far: &[u8]) -> bool {
-    line_so_far.first().copied().is_some_and(is_c_blank)
-        || line_so_far
+fn first_line_may_be_a_headers(first_bytes: &[u8]) -> bool {
+    let text = first_bytes.trim_prefix(BYTE_ORDER_MARK);
+    let blank = text.iter().position(|byte| !ends_a_line(*byte));
+    let line = blank.and_then(|from| text.get(from..)).unwrap_or_default();
+    if line.first().copied().is_none_or(is_c_blank) || line.starts_with(MAILBOX_SEPARATOR) {
+        return true;
+    }
+    let Some(name_ends) = line.iter().position(|byte| !is_of_a_field_name(*byte)) else {
+        return false;
+    };
+    let after = line.get(name_ends..).unwrap_or_default();
+    name_ends > 0
+        && after
             .iter()
-            .find(|byte| **byte == b':' || byte.is_ascii_control())
-            .is_none_or(|first| *first == b':')
+            .find(|byte| !is_c_blank(**byte))
+            .is_none_or(|next| *next == b':')
+}
+
+const fn is_of_a_field_name(byte: u8) -> bool {
+    matches!(byte, b'!'..=b'~') && !matches!(byte, b':' | b'"' | b'\'')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MessageStart {
-    At(u64),
-    HeaderGoesOn { starts_at: u64, is_a_messages: bool },
+    Found(MessageFound),
+    HeaderGoesOn {
+        starts_at: u64,
+        states_what_is_encoded: bool,
+    },
     Nowhere,
 }
 
@@ -79,22 +109,28 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
             continue;
         }
         if line.is_empty() {
-            return Ok(if header.names_a_correspondence() {
-                MessageStart::At(starts_at)
-            } else {
-                MessageStart::Nowhere
-            });
+            return Ok(header.hands_on().map_or(MessageStart::Nowhere, |hands_on| {
+                MessageStart::Found(MessageFound {
+                    starts_at,
+                    hands_on,
+                })
+            }));
         }
         match header.read(line) {
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
-            HeaderStep::HoldsWhatIsNotAsWritten => return Ok(MessageStart::At(starts_at)),
+            HeaderStep::HoldsWhatIsNotAsWritten => {
+                return Ok(MessageStart::Found(MessageFound {
+                    starts_at,
+                    hands_on: HandsOn::EveryPart,
+                }));
+            }
             HeaderStep::NotAHeader => return Ok(MessageStart::Nowhere),
         }
     }
     Ok(MessageStart::HeaderGoesOn {
         starts_at,
-        is_a_messages: header.stated_what_is_not_as_written(),
+        states_what_is_encoded: header.stated_what_is_not_as_written(),
     })
 }
 
@@ -126,9 +162,14 @@ struct ContentStated {
 }
 
 impl HeaderSeen {
-    fn names_a_correspondence(&self) -> bool {
-        self.names_a_sender && self.names_another_field_of_mail
-            || self.stated_what_is_not_as_written()
+    fn hands_on(&self) -> Option<HandsOn> {
+        if self.stated_what_is_not_as_written() {
+            Some(HandsOn::EveryPart)
+        } else if self.names_a_sender && self.names_another_field_of_mail {
+            Some(HandsOn::OnlyWhatIsEncoded)
+        } else {
+            None
+        }
     }
 
     const fn is_of_mail(&self) -> bool {
@@ -202,7 +243,7 @@ fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let (name, rest) = line.split_at_checked(colon)?;
     let value = rest.strip_prefix(b":")?;
     let name = name.trim_ascii_end();
-    let is_a_name = !name.is_empty() && !name.iter().any(u8::is_ascii_control);
+    let is_a_name = !name.is_empty() && name.iter().all(|byte| is_of_a_field_name(*byte));
     is_a_name.then_some((name, value))
 }
 
@@ -222,16 +263,7 @@ impl ContentStated {
                 };
                 holds_parts(media)
             }
-            ContentField::TransferEncoding => {
-                let stated = stated
-                    .trim_ascii()
-                    .trim_prefix(b"\"")
-                    .trim_suffix(b"\"")
-                    .trim_ascii();
-                !ENCODINGS_THAT_LEAVE_CONTENT_AS_WRITTEN
-                    .into_iter()
-                    .any(|known| stated.eq_ignore_ascii_case(known))
-            }
+            ContentField::TransferEncoding => states_an_encoding(stated),
         }
     }
 }
@@ -422,13 +454,22 @@ impl BytesAhead<'_, '_> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use debar_matching::WorkMeter;
-
     use super::*;
 
+    fn found_in(text: &[u8]) -> Option<MessageFound> {
+        let object = Object::held(text.to_vec(), WorkMeter::unlimited());
+        let found = message_an_ordinary_reader_opens(&object).unwrap();
+        assert!(
+            found.is_none() || may_begin_a_message(text.get(..1024).unwrap_or(text)),
+            "{text:?}"
+        );
+        found
+    }
+
     fn opened_from(text: &[u8]) -> Option<u64> {
-        message_an_ordinary_reader_opens(&Object::held(text.to_vec(), WorkMeter::unlimited()))
-            .unwrap()
+        found_in(text)
+            .filter(|found| found.hands_on == HandsOn::EveryPart)
+            .map(|found| found.starts_at)
     }
 
     #[test]
@@ -439,7 +480,6 @@ mod tests {
             "MIME-Version: 1.0\n",
             "X-Odd: 1\n",
             "ARC-Seal: i=1;\n\ta=rsa\n",
-            "Foo bar: x\n",
             "",
         ] {
             for content in [
@@ -476,13 +516,62 @@ mod tests {
     }
 
     #[test]
-    fn a_header_that_names_a_sender_beside_another_field_of_mail_is_a_messages() {
-        assert_eq!(
-            opened_from(b"Path: news\nFrom: a@b\nSubject: s\n\nbegin 644 a\n"),
-            Some(0)
-        );
-        assert_eq!(opened_from(b"Path: news\nFrom: a@b\nSubject: s\n"), None);
-        assert_eq!(opened_from(b"Path: news\nFrom: here\n\ntext\n"), None);
+    fn a_header_that_names_a_sender_beside_another_field_of_mail_hands_on_only_what_is_encoded() {
+        for beside in [
+            "To",
+            "Cc",
+            "Subject",
+            "Date",
+            "Received",
+            "Message-ID",
+            "message-id",
+        ] {
+            for header in [
+                format!("Path: news\nFrom: a@b\n{beside}: s\n\nbegin 644 a\n"),
+                format!("{beside}: s\nfrom : a@b\n\nwords\n"),
+            ] {
+                assert_eq!(
+                    found_in(header.as_bytes()),
+                    Some(MessageFound {
+                        starts_at: 0,
+                        hands_on: HandsOn::OnlyWhatIsEncoded
+                    }),
+                    "{header:?}"
+                );
+            }
+        }
+        for text in [
+            "Path: news\nFrom: a@b\nSubject: s\n",
+            "Path: news\nFrom: here\n\ntext\n",
+            "To: a@b\nSubject: s\nDate: d\n\ntext\n",
+            "\"\"\"From: x\nTo: y\n\ntext\n",
+            "'From': x\nFrom: x\nTo: y\n\ntext\n",
+            "Sent by hand: x\nFrom: x\nTo: y\n\ntext\n",
+        ] {
+            assert_eq!(found_in(text.as_bytes()), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_encoding_is_stated_by_the_name_of_one_that_changes_what_is_written() {
+        for encoding in [
+            "base64",
+            "BASE64",
+            "quoted-printable",
+            "x-uuencode",
+            "uuencode",
+            "x-yencode",
+            "x-binhex",
+            "\"base64\"; words",
+            "base 64",
+        ] {
+            assert!(states_an_encoding(encoding.as_bytes()), "{encoding}");
+            let header = format!("X-Odd: 1\nContent-Transfer-Encoding: {encoding}\n\nQUJD");
+            assert_eq!(opened_from(header.as_bytes()), Some(0), "{encoding}");
+        }
+        for as_written in ["7bit", " 8BIT ", "\"binary\"", "", ";", "chunked", "other"] {
+            assert!(!states_an_encoding(as_written.as_bytes()), "{as_written}");
+        }
     }
 
     #[test]
@@ -526,14 +615,25 @@ mod tests {
             "DKIM-Signature: v=1;\n b=abc=\nX-Odd: {}\nContent-Transfer-Encoding: base64\n\nQUJD",
             "w".repeat(60)
         );
-        let may_begin = |bytes: &[u8]| {
-            may_begin_a_message(&Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()
-        };
-        for length in 1..message.len() {
-            assert!(may_begin(&message.as_bytes()[..length]), "{length}");
+        for length in "DKIM-Signature:".len()..message.len() {
+            assert!(
+                may_begin_a_message(&message.as_bytes()[..length]),
+                "{length}"
+            );
         }
-        for text in ["words\nmore", "a: b\n\nmore", "MZ\u{1}\0\nmore", "name\0\0"] {
-            assert!(!may_begin(text.as_bytes()), "{text:?}");
+        let one_long_line = "w".repeat(1024);
+        for text in [
+            "words\nmore",
+            "a: b\n\nmore",
+            "MZ\u{1}\0\nmore",
+            "name\0\0",
+            "two words: b\n",
+            "\"a\": b\n",
+            "{'a': b}",
+            "name",
+            &one_long_line,
+        ] {
+            assert!(!may_begin_a_message(text.as_bytes()), "{text:?}");
         }
     }
 
@@ -545,7 +645,8 @@ mod tests {
             " ".repeat(5_000)
         );
         assert_eq!(opened_from(message.as_bytes()), Some(0));
-        let message = format!("X-{long}: a\nContent-Type: ({long}) multipart/mixed\n\n");
+        let message = format!("X-Odd: a\nX-{long}: a\nContent-Type: ({long}) multipart/mixed\n\n");
         assert_eq!(opened_from(message.as_bytes()), Some(0));
+        assert!(!may_begin_a_message(&message.as_bytes()[9..][..1024]));
     }
 }

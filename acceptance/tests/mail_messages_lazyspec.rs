@@ -8,9 +8,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use acceptance::root_trusted_executable::RootTrustedExecutable;
+use acceptance::signed_executable::unsigned_executable;
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
+    release_binaries, scratch_directory, write_file,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -500,14 +502,6 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
             );
         }
     }
-    let (top, parts) = opened(b"Path: news\nfrom: a@b\nSUBJECT: words\n\nMAILBODY PARTBOD\n");
-    assert_eq!(top, "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
-    assert_eq!(
-        parts,
-        sorted_sha256(&[b"MAILBODY PARTBOD\n"]),
-        "{REQUIREMENT}"
-    );
-
     for text in [
         format!("words\n{PART_IN_BASE64}"),
         format!("name: value\n\n{PART_IN_BASE64}"),
@@ -515,6 +509,8 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
         "2026-12-23 10:00:01 INFO started\n2026-12-23 10:00:02 INFO done\n".to_owned(),
         "name: value\nContent-Type: text/plain\nContent-Transfer-Encoding: 7bit\n\nwords\n"
             .to_owned(),
+        format!("two words: value\n{PART_IN_BASE64}"),
+        "\"\"\"From: x\nContent-Type: multipart/x\n\"\"\"\nprint(1)\n".to_owned(),
     ] {
         let (_, parts) = opened(text.as_bytes());
         assert!(parts.is_empty(), "{REQUIREMENT}: {text:?}");
@@ -555,6 +551,150 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
     assert!(
         said.contains("\"incomplete\"") && said.contains("extra-files"),
         "{REQUIREMENT}: {said}"
+    );
+}
+
+fn text_naming_a_sender_over(body: &str) -> String {
+    format!("Report: words\nFROM: June\nTO: July\n\n{body}")
+}
+
+#[test]
+fn a_header_that_only_names_a_sender_hands_on_nothing_that_is_as_it_is_written() {
+    const REQUIREMENT: &str =
+        "A Header That Only Names A Sender Hands On Nothing That Is As It Is Written";
+    let (directory, compiled) = databases("mail-naming-only-a-sender");
+    let parts_of = |contents: &str| {
+        let found = objects(&directory, &compiled.image, contents.as_bytes());
+        assert_eq!(found[0]["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
+        assert_eq!(limits(&found[0]), Vec::<String>::new(), "{REQUIREMENT}");
+        sorted_hashes(&children_of(&found, &found[0]))
+    };
+    let records = (0..40).fold(String::new(), |mut records, number| {
+        let _ = write!(records, "Train: {number}\nFrom: Sydney\nTo: Perth\n\n");
+        records
+    });
+    let quoting = "words\nFrom: a@b\nSubject: s\n\nPARTBODY\n";
+    for as_written in [
+        text_naming_a_sender_over("PARTBODY of a table\n"),
+        text_naming_a_sender_over(&"words of a table\n".repeat(200_000)),
+        text_naming_a_sender_over(&records),
+        text_naming_a_sender_over(quoting),
+        text_naming_a_sender_over("Content-Transfer-Encoding: 8bit\n\nPARTBODY\n"),
+        text_naming_a_sender_over("Content-Transfer-Encoding: chunked\n\nPARTBODY\n"),
+        "X-Odd: 1\nContent-Transfer-Encoding: chunked\n\nPARTBODY\n".to_owned(),
+    ] {
+        assert_eq!(
+            parts_of(&as_written),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {}",
+            as_written.get(..120).unwrap_or(&as_written)
+        );
+    }
+
+    let uuencoded = "begin 644 a\n(4$%25$)/1%D \n`\nend\n";
+    assert_eq!(
+        parts_of(&text_naming_a_sender_over(&format!("words\n{uuencoded}"))),
+        sorted_sha256(&[b"PARTBODY"]),
+        "{REQUIREMENT}: a uuencoded block"
+    );
+    let encoded_further_down =
+        "words\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW5zaWRlCg==\n";
+    for holding_encoded in [
+        encoded_further_down.to_owned(),
+        format!(
+            "{}From: a@b\nSubject: s\n{PART_IN_BASE64}",
+            "words\n".repeat(300)
+        ),
+    ] {
+        let message = text_naming_a_sender_over(&holding_encoded);
+        let found = objects(&directory, &compiled.image, message.as_bytes());
+        assert_eq!(found[0]["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
+        let detected: Vec<String> = found.iter().flat_map(detections).collect();
+        assert_eq!(
+            detected,
+            ["Test.InPart.UNOFFICIAL"],
+            "{REQUIREMENT}: {message}"
+        );
+    }
+}
+
+fn limits(object: &Value) -> Vec<String> {
+    object["limits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
+    let (directory, compiled) = databases("mail-in-extra-content");
+    let inner = format!("X-Mailer: words\n{PART_IN_BASE64}");
+    let outer = format!(
+        "X-Odd: 1\nContent-Type: application/octet-stream\n\
+         Content-Transfer-Encoding: quoted-printable\n\n{}",
+        inner.replace('=', "=3D")
+    );
+
+    let found = objects(&directory, &compiled.image, outer.as_bytes());
+
+    let parts: Vec<&Value> = found
+        .iter()
+        .filter(|object| object["sha256"] == sha256(DECODED_PART))
+        .collect();
+    assert_eq!(parts.len(), 1, "opened once");
+    assert_eq!(parts[0]["depth"], 2);
+    assert_eq!(distinct(parts[0]), ["Test.InPart.UNOFFICIAL"]);
+}
+
+#[test]
+fn a_header_search_that_added_scan_time_ends_leaves_the_file_incomplete_naming_it() {
+    let (directory, compiled) = databases("mail-search-out-of-time");
+    let input = directory.join("input");
+    for (contents, limits) in [
+        (format!("X-Mailer: words\n{PART_IN_BASE64}"), 1),
+        ("words of a text\nand no field\n".to_owned(), 0),
+    ] {
+        write_file(&input, contents.as_bytes()).unwrap();
+        let settings = ["--limits.added-scan-time=0ms"];
+        let result = native_scan(&compiled.image, &settings, &input).unwrap();
+        let named: Vec<&Value> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == "added-scan-time")
+            .collect();
+        assert_eq!(named.len(), limits, "{result}");
+        assert_eq!(result["verdict"] == "incomplete", limits == 1, "{result}");
+    }
+}
+
+#[test]
+fn an_executable_its_signature_trusts_is_not_read_again_as_a_message() {
+    const HEADER: &[u8] = b"MZ:\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW4=";
+    let directory = scratch_directory("mail-in-a-trusted-executable").unwrap();
+    let mut unsigned = unsigned_executable();
+    unsigned[..HEADER.len()].copy_from_slice(HEADER);
+    let trusted = RootTrustedExecutable::signing(unsigned, &directory).unwrap();
+    let mut changed = std::fs::read(trusted.executable()).unwrap();
+    changed[0x400] ^= 1;
+    let changed_at = directory.join("changed");
+    write_file(&changed_at, &changed).unwrap();
+    let of_the_changed = trusted.objects_scanned(&changed_at, &directory).unwrap();
+    let of_the_trusted = trusted
+        .objects_scanned(trusted.executable(), &directory)
+        .unwrap();
+
+    assert_eq!(of_the_changed.len(), 2, "{of_the_changed:?}");
+    let part = &of_the_changed[1]["sha256"];
+    assert_eq!(of_the_trusted[0]["verdict"], "trusted");
+    assert!(
+        of_the_trusted
+            .iter()
+            .all(|object| object["sha256"] != *part),
+        "{of_the_trusted:?}"
     );
 }
 

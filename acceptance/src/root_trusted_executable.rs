@@ -12,7 +12,10 @@ use crate::signed_executable::{
     Certificate, SHA1_WITH_RSA, SignedData, executable_signed_by, name_contents,
     unsigned_executable,
 };
-use crate::{Failure, Outcome, compile, lowercase_hex, release_binaries, write_file};
+use crate::{
+    Failure, Outcome, comparison_report_objects, compile, lowercase_hex, release_binaries,
+    write_file,
+};
 
 pub const MARKER: &str = "Test.Marker.UNOFFICIAL";
 
@@ -29,6 +32,10 @@ pub struct RootTrustedExecutable {
 
 impl RootTrustedExecutable {
     pub fn written_into(directory: &Path) -> Outcome<Self> {
+        Self::signing(unsigned_executable(), directory)
+    }
+
+    pub fn signing(unsigned: Vec<u8>, directory: &Path) -> Outcome<Self> {
         let authority = || vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)];
         let root = signed_certificate(ROOT, ROOT, ROOT_KEY, ROOT_KEY, authority());
         let mut intermediate =
@@ -61,13 +68,23 @@ impl RootTrustedExecutable {
             &executable_signed_by(
                 SignedData::embedding(&[&leaf, &intermediate]),
                 &Signing::by(&leaf, LEAF_KEY),
-                unsigned_executable(),
+                unsigned,
             ),
         )?;
         Ok(Self {
             image: compiled.image,
             executable,
         })
+    }
+
+    #[must_use]
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    pub fn objects_scanned(&self, input: &Path, into: &Path) -> Outcome<Vec<Value>> {
+        let options = ["--certificate-validity-time", WHILE_VALID, "--every-match"];
+        comparison_report_objects(&self.image, &options, input, into)
     }
 
     pub fn scanned_holding(&self, produced_bytes: &str) -> Outcome<Value> {

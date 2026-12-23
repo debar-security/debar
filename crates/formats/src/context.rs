@@ -13,6 +13,7 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
+use crate::module::HandsOn;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -58,6 +59,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
+    read_again_handing_on: Option<HandsOn>,
     unpackers_switched_on: UnpackersSwitchedOn,
 }
 
@@ -291,8 +293,20 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
+            read_again_handing_on: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
+    }
+
+    #[must_use]
+    pub const fn reading_again(mut self, hands_on: Option<HandsOn>) -> Self {
+        self.read_again_handing_on = hands_on;
+        self
+    }
+
+    #[must_use]
+    pub const fn read_again_handing_on(&self) -> Option<HandsOn> {
+        self.read_again_handing_on
     }
 
     #[must_use]
