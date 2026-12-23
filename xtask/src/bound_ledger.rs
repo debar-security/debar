@@ -12,6 +12,27 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/apple_disk_image/encoding_names.rs",
+        name: "LONGEST_ENCODING_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "LARGEST_RUN_KEPT",
+        basis: Basis::Security {
+            risk: "a decoded block is kept in memory between reads, two at a time, so a setting would let a scan hold more than the memory counted for a disk image; a larger block is decoded again when it is read backwards, and that work is charged",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "LARGEST_BZIP2_BLOCK",
+        basis: Basis::Format {
+            fact: "a bzip2 stream states its block size as one digit of 100,000 bytes, and the largest digit is 9",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/apple_disk_image/listed_data.rs",
         name: "DEEPEST_ELEMENT_THE_REFERENCE_READS",
         basis: Basis::Observed {

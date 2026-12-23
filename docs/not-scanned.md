@@ -223,11 +223,11 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Apple disk images that are encrypted, sparse or not whole
+## Apple disk images that are encrypted, sparse, not whole or not known as one
 
-- **What**: Encrypted DMG images, sparse images and sparse bundles, one segment of a DMG in several, and a DMG with other bytes after its trailer.
-- **What Debar does instead**: A segment is opened as far as it goes, naming `missing-volume`, and is `incomplete` with nothing detected (`specs/apple-disk-images.lazyspec.md`, "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It"). The others are not recognised: they are matched as their own bytes, and nothing says they were not opened.
-- **Why**: The scanner the signatures were written for knows a DMG only by the last 512 bytes of the file.
+- **What**: Encrypted DMG images, sparse images and sparse bundles, one segment of a DMG in several, a DMG whose trailer is cut off, damaged at its mark, followed by other bytes or at the front of the file, and a DMG whose first bytes are those of another format.
+- **What Debar does instead**: A segment is opened as far as it goes, naming `missing-volume`, and is `incomplete` with nothing detected (`specs/apple-disk-images.lazyspec.md`, "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It"). The others are not recognised as disk images: they are matched as their own bytes, a DMG that starts as another format is opened as that format, and nothing says the image was not opened. The checksum tables of a DMG are matched as part of it, and nothing says when one is damaged.
+- **Why**: The scanner the signatures were written for knows a DMG only by the last 512 bytes of the file, and only where its first bytes are of no other format.
 - **Status**: Not yet.
 
 ## Objects found in a file after ten others

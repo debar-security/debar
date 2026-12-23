@@ -504,20 +504,21 @@ mod tests {
 
     #[test]
     fn decoding_is_charged_by_what_it_takes_and_starting_again_by_what_it_makes_ready() {
-        let work = WorkMeter::unlimited();
-        let image = zlib_run(40, &work);
-        let packed = image.runs.as_slice()[0].run.length;
-        image.read_at(0, &mut [0u8; 100]).unwrap();
-        assert!(work.spent() > packed);
-
         let literals: Vec<u8> = [vec![0xff], vec![b'x'; 128]].concat();
-        let blocks = usize::try_from(LARGEST_RUN_KEPT / 128).unwrap() + 4;
+        let blocks = usize::try_from(LARGEST_RUN_KEPT / 128).unwrap();
+        let packed = literals.repeat(blocks);
+        let taken = packed.as_slice().length();
+        let work = WorkMeter::unlimited();
+        let image = image_of(vec![(Holding::Adc, LARGEST_RUN_KEPT, packed)], &work);
+        image.read_at(0, &mut [0u8; 100]).unwrap();
+        assert!(work.spent() > taken);
+
         let work = WorkMeter::unlimited();
         let image = image_of(
             vec![(
                 Holding::Adc,
-                LARGEST_RUN_KEPT + 512,
-                literals.repeat(blocks),
+                LARGEST_RUN_KEPT + SECTOR_BYTES,
+                literals.repeat(blocks + 4),
             )],
             &work,
         );
@@ -526,7 +527,9 @@ mod tests {
             image.read_at(200, &mut [0u8; 100]).unwrap();
             image.read_at(0, &mut [0u8; 100]).unwrap();
         }
-        assert!(work.spent() - before > 49 * ADC_STATE_BYTES / 256);
+        let decoded_each_time = 300;
+        let made_ready = ADC_STATE_BYTES / 256;
+        assert!(work.spent() - before > 49 * (decoded_each_time + made_ready));
     }
 
     #[test]

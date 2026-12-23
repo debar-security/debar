@@ -77,6 +77,11 @@ fn a_block_that_decodes_to_less_than_its_sectors_is_filled_up_with_zeros() {
     short = short.followed_by(Holding::Zlib, 3, zlib(&text(2, 3)));
     let expected = [text(1, 2), vec![0; 4 * SECTOR], text(2, 3)].concat();
     assert_eq!(one(short).times_holding(&expected), 1);
+    let mut last = holding(1, Holding::Lzfse, 2);
+    last.runs[0].sectors = 6;
+    last.runs.truncate(1);
+    let expected = [text(1, 2), vec![0; 4 * SECTOR]].concat();
+    assert_eq!(one(last).times_holding(&expected), 1);
 }
 
 #[test]
@@ -222,6 +227,24 @@ fn a_block_table_of_a_checksum_that_does_not_hold_leaves_no_byte_unnamed() {
 }
 
 #[test]
+fn a_table_without_its_own_checksum_leaves_the_bytes_beside_the_blocks_unproved() {
+    let contents = text(1, 6);
+    let mut image = DiskImage::of(vec![
+        summed(holding(1, Holding::Zlib, 6), &contents),
+        holding(2, Holding::Zlib, 6),
+    ]);
+    let hidden = Partition::named("hidden").followed_by(Holding::Comment, 0, text(9, 1));
+    image.partitions[0].runs.insert(1, hidden.runs[0].clone());
+    let mut file = written(&image);
+    let at = file.len() - 512 + 352;
+    let sum_of_the_first = sum_of(&sum_of(&contents).to_be_bytes());
+    for (field, value) in [2, 32, sum_of_the_first].into_iter().enumerate() {
+        file[at + 4 * field..at + 4 * field + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    assert!(!is_clean(&scanned(&file)));
+}
+
+#[test]
 fn a_property_list_the_trailer_does_not_place_is_named() {
     let mut image = DiskImage::of(vec![holding(1, Holding::Zlib, 6)]);
     image.without_a_property_list = true;
@@ -358,4 +381,8 @@ fn a_block_without_data_leaves_its_sectors_as_zeros() {
     let seen = one(partition);
     assert_eq!(seen.times_holding(&expected), 1);
     assert!(names_damage(&seen));
+    let last = Partition::named("last")
+        .followed_by(Holding::Stored, 3, text(2, 3))
+        .followed_by(Holding::Zlib, 2, Vec::new());
+    assert!(names_damage(&one(last)));
 }

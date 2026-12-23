@@ -21,13 +21,14 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 - A block table is the text of the `data` element after a `Data` key, inside the array or dictionary after the `blkx` key, inside the dictionary after a key of the list's own dictionary.
 - Its text is base64, and characters base64 does not use are passed over.
 - A block table too short for its header, without its mark, or shorter than the count of its blocks says is passed over, and the ones after it are read.
-- A property list that is not well formed gives the block tables some way before the damage; one whose text ends within about 512 bytes of it may be lost.
+- A property list that is not well formed gives the block tables some way before the damage; a table whose text ends less than about 512 bytes before the damage may be among those lost.
+- A property list is read in the encodings the reference scanner reads: the single-byte and multi-byte ones that agree with ASCII, UTF-16, big-endian UCS-4, and EBCDIC. One that declares an encoding its text is not in gives no block tables.
 
 ## A DMG Ends At The First Partition That Cannot Be Unpacked
 
 - The partitions before it are still scanned.
-- A block outside the bytes before the property list, compressed data that does not decode, or one that unpacks to more than its sectors hold ends the image.
-- A scan names `damaged-structure` for bytes that are not there or do not decode, and is not wholly scanned. Data that unpacks to more than its sectors hold is scanned whole.
+- A block outside the bytes before the property list, compressed data that does not decode, or one that unpacks to more than its sectors hold ends the image. A zlib block that is cut short does not, even before its first byte.
+- A scan names `damaged-structure` for bytes that are not there or do not decode, for data that unpacks to more than its sectors hold, and for a block that starts before the one before it ends, and is not wholly scanned. All that such a block unpacks to is scanned.
 
 ## A DMG Ends At The First Partition A Scan Limit Refuses
 
@@ -37,13 +38,13 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 ## What The Reference Scanner Passes Over In A DMG Is Scanned Too
 
 - A scan also scans, and `debar comparison-report` leaves out, each of these:
-- A partition with blocks compressed with LZFSE or LZMA, or with gaps between its blocks, or whose blocks unpack to another size than they declare, with every block at the place its first sector says.
+- A partition with blocks compressed with LZFSE or LZMA, or with gaps between its blocks, or whose blocks unpack to another size than they declare, each block at the place its first sector says, or right after the block before it where the two overlap.
 - The partitions after the one that ends the image, and those of block tables the reference scanner does not read, in a damaged property list or in the image's resource fork.
-- The other data of the property list, such as a licence.
+- The other data of the property list and of the resource fork, such as a licence, each once.
 - A partition's content as a file of its own, so that a file system or an archive it starts with is opened, or named when Debar does not open it.
 
 ## A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It
 
 - `undecoded-compression` is named for a block compressed by a method Debar does not know, `damaged-structure` for a block or property list that is damaged, and `missing-volume` for one segment of an image of several.
-- `bytes-in-use` is named, with the cause `not-accounted-for`, for bytes of the image's data fork no scanned partition was read from, unless they are left over: each table's checksum is that of what its blocks hold, and the image's checksum that of its tables. Bytes left over are scanned as an object of their own.
+- `bytes-in-use` is named, with the cause `not-accounted-for`, for bytes of the image's data fork no scanned partition was read from, unless they are left over: each table's checksum is that of what its blocks hold, and the image's checksum that of its tables. Bytes left over are scanned as objects of their own, and so are all bytes before the trailer that lie outside the data fork and the property list, whatever the checksums say.
 - An image that is whole, with nothing detected, is `clean`.
