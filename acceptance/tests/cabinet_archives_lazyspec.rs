@@ -1874,6 +1874,7 @@ fn a_cab_file_of_a_quantum_folder_that_fails_to_decode_keeps_the_whole_windows_b
     a_file_ending_inside_a_match_over_a_window_boundary(&directory, &compiled, REQUIREMENT);
     a_quantum_file_of_bytes_its_folder_does_not_hold(&directory, &compiled, REQUIREMENT);
     quantum_data_passed_over_between_frames(&directory, &compiled, REQUIREMENT);
+    a_quantum_block_declaring_less_than_is_decoded(&directory, &compiled, REQUIREMENT);
 }
 
 fn a_quantum_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
@@ -2040,6 +2041,40 @@ fn quantum_data_passed_over_between_frames(
             );
         }
     }
+}
+
+fn a_quantum_block_declaring_less_than_is_decoded(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const DECODED_LENGTH_AT: usize = 6;
+    let first = noise(43, 911);
+    let second = noise(44, BLOCK_BYTES);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::quantum(18, QuantumMatches::None),
+            vec![
+                File::new("first.bin", &first),
+                File::new("second.bin", &second),
+            ],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let mut archive = built.bytes;
+    let declared_at = built.layout.blocks_at[0][0] + DECODED_LENGTH_AT;
+    archive[declared_at..declared_at + 2]
+        .copy_from_slice(&u16::try_from(first.len()).unwrap().to_le_bytes());
+    let found = objects(directory, &compiled.image, &archive, &[]);
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (
+            vec![sha256(&first), sha256(&second)],
+            names(&["damaged-structure"])
+        ),
+        "{requirement}: a file past the length its data block declares"
+    );
 }
 
 fn a_quantum_file_of_bytes_its_folder_does_not_hold(

@@ -209,11 +209,7 @@ impl<'o> QuantumDecoder<'o> {
         work.charge_setup_within_the_budget(SetupWork::QuantumSymbol)?;
         let mut interval = match self.interval.take() {
             Some(interval) => interval,
-            None => Interval {
-                low: 0,
-                high: REGISTER_MASK,
-                code: self.input.first_word_of_a_frame()?,
-            },
+            None => self.started_frame()?,
         };
         let model = chosen(&mut self.models);
         let total = model.total();
@@ -254,11 +250,34 @@ impl<'o> QuantumDecoder<'o> {
             .wrapping_sub(1);
         interval.low = interval.low.wrapping_add(part_up_to(share.below));
         if interval.code.missing != 0 && !interval.holds_whatever_was_missing() {
-            self.unsure_from.get_or_insert(self.decoded);
+            self.is_unsure_from(self.decoded);
         }
         interval.widen(&mut self.input)?;
         self.interval = Some(interval);
         Ok(share.symbol)
+    }
+
+    fn started_frame(&mut self) -> Step<Interval> {
+        let frame = self.input.first_word_of_a_frame()?;
+        let whole_frame = u64::try_from(FRAME_BYTES).unwrap_or(u64::MAX);
+        if frame.declared_length != whole_frame {
+            self.is_unsure_from(
+                self.decoded
+                    .saturating_add(frame.declared_length.min(whole_frame)),
+            );
+        }
+        Ok(Interval {
+            low: 0,
+            high: REGISTER_MASK,
+            code: frame.word,
+        })
+    }
+
+    fn is_unsure_from(&mut self, position: u64) {
+        self.unsure_from = Some(
+            self.unsure_from
+                .map_or(position, |before| before.min(position)),
+        );
     }
 
     fn offset(&mut self, slot: u8) -> Step<usize> {
@@ -280,7 +299,7 @@ impl<'o> QuantumDecoder<'o> {
     fn number(&mut self, bits: u32) -> Step<usize> {
         let number = self.input.number(bits)?;
         if number.missing != 0 {
-            self.unsure_from.get_or_insert(self.decoded);
+            self.is_unsure_from(self.decoded);
         }
         Ok(usize::try_from(number.value).unwrap_or(0))
     }
@@ -296,7 +315,7 @@ impl<'o> QuantumDecoder<'o> {
     fn copy_match(&mut self, offset: usize, length: usize, take: Taking<'_>) -> Step<Wanted> {
         self.input.cabinet().charge_decoded(length)?;
         if u64::try_from(offset).unwrap_or(u64::MAX) > self.decoded {
-            self.unsure_from.get_or_insert(self.decoded);
+            self.is_unsure_from(self.decoded);
         }
         let to_the_window_end = self
             .window

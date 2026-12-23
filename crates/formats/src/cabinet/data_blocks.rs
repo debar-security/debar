@@ -77,6 +77,10 @@ impl DataBlocks {
         }
     }
 
+    pub const fn declared_decoded_so_far(&self) -> u64 {
+        self.declared_decoded
+    }
+
     pub const fn unread_in_the_block(&self) -> u64 {
         self.unread.length
     }

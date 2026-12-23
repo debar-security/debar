@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
@@ -18,6 +20,12 @@ pub struct ReadBits {
     pub missing: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameStart {
+    pub word: ReadBits,
+    pub declared_length: u64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BitsWaiting {
     value: u32,
@@ -30,6 +38,7 @@ pub struct QuantumInput<'o> {
     held: Vec<u8>,
     held_from_the_file: Vec<bool>,
     used: usize,
+    declared_lengths: VecDeque<u64>,
     block_end_due: bool,
     what_follows_is_missing: bool,
     ended: bool,
@@ -45,6 +54,7 @@ impl<'o> QuantumInput<'o> {
             held: Vec::new(),
             held_from_the_file: Vec::new(),
             used: 0,
+            declared_lengths: VecDeque::new(),
             block_end_due: false,
             what_follows_is_missing: false,
             ended: false,
@@ -64,11 +74,14 @@ impl<'o> QuantumInput<'o> {
         self.blocks.read_up_to()
     }
 
-    pub fn first_word_of_a_frame(&mut self) -> Result<ReadBits, InputHalt> {
+    pub fn first_word_of_a_frame(&mut self) -> Result<FrameStart, InputHalt> {
         if self.bits_waiting < WORD_BITS {
             self.refill()?;
         }
-        Ok(self.taken(WORD_BITS))
+        Ok(FrameStart {
+            word: self.taken(WORD_BITS),
+            declared_length: self.declared_lengths.pop_front().unwrap_or(0),
+        })
     }
 
     pub fn shifted_in(&mut self, count: u32) -> Result<ReadBits, InputHalt> {
@@ -194,8 +207,18 @@ impl<'o> QuantumInput<'o> {
                 self.cabinet
                     .work()
                     .charge_setup_within_the_budget(SetupWork::QuantumBlock)?;
+                let declared_before = self.blocks.declared_decoded_so_far();
                 match self.blocks.open_next(&self.cabinet)? {
-                    BlockOpened::Opened => self.block_end_due = true,
+                    BlockOpened::Opened => {
+                        self.block_end_due = true;
+                        if !self.what_follows_is_missing {
+                            self.declared_lengths.push_back(
+                                self.blocks
+                                    .declared_decoded_so_far()
+                                    .saturating_sub(declared_before),
+                            );
+                        }
+                    }
                     BlockOpened::NoneLeft => break,
                     BlockOpened::Unreadable => return Ok(false),
                 }

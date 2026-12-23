@@ -205,6 +205,15 @@ const fn listed(offset: usize, length: usize) -> Listed {
 }
 
 fn cabinet_of(window_bits: u32, folders: &[Vec<Vec<u8>>], files: &[Listed]) -> Vec<u8> {
+    cabinet_declaring(window_bits, folders, files, |_| FRAME_BYTES)
+}
+
+fn cabinet_declaring(
+    window_bits: u32,
+    folders: &[Vec<Vec<u8>>],
+    files: &[Listed],
+    decoded_length: impl Fn(usize) -> usize,
+) -> Vec<u8> {
     let compression = QUANTUM | u16::try_from(window_bits).unwrap() << 8;
     let files_at = 36 + 8 * folders.len();
     let mut data_at = files_at + 18 * files.len();
@@ -226,10 +235,10 @@ fn cabinet_of(window_bits: u32, folders: &[Vec<Vec<u8>>], files: &[Listed]) -> V
         cabinet.extend_from_slice(&file.folder.to_le_bytes());
         cabinet.extend_from_slice(b"\0\0\0\0\0\0f\0");
     }
-    for block in folders.iter().flatten() {
+    for (index, block) in folders.iter().flatten().enumerate() {
         cabinet.extend_from_slice(&[0; 4]);
         cabinet.extend_from_slice(&u16::try_from(block.len()).unwrap().to_le_bytes());
-        cabinet.extend_from_slice(&0x8000u16.to_le_bytes());
+        cabinet.extend_from_slice(&u16::try_from(decoded_length(index)).unwrap().to_le_bytes());
         cabinet.extend_from_slice(block);
     }
     let length = u32::try_from(cabinet.len()).unwrap().to_le_bytes();
@@ -1063,4 +1072,68 @@ fn a_block_of_zero_bytes_passed_over_is_named_though_the_frame_after_it_decodes(
         }
     }
     assert!(passed_over > 0);
+}
+
+#[test]
+fn bytes_decoded_past_the_length_their_data_block_declares_are_named() {
+    const LAST: usize = 500;
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents = text(2 * FRAME_BYTES + LAST);
+    let files = [
+        listed(0, 911),
+        listed(900, 12),
+        listed(911, 5_000),
+        listed(FRAME_BYTES, 20_000),
+        listed(2 * FRAME_BYTES, LAST),
+    ];
+    for window_bits in QUANTUM_WINDOW_BITS {
+        let steps = quantum_steps(
+            &contents,
+            QuantumSettings {
+                window_bits,
+                matches: QuantumMatches::None,
+            },
+        );
+        let frames = quantum_frames(&steps, window_bits).unwrap();
+        for (declared, named) in [
+            ([FRAME_BYTES, FRAME_BYTES, LAST], [false; 5]),
+            ([911, FRAME_BYTES, LAST], [false, true, true, true, true]),
+            (
+                [FRAME_BYTES + 1, FRAME_BYTES, LAST],
+                [false, false, false, true, true],
+            ),
+            (
+                [FRAME_BYTES, 19_999, LAST],
+                [false, false, false, true, true],
+            ),
+            (
+                [FRAME_BYTES, 20_000, LAST],
+                [false, false, false, false, true],
+            ),
+            (
+                [FRAME_BYTES, FRAME_BYTES, LAST - 1],
+                [false, false, false, false, true],
+            ),
+        ] {
+            let cabinet = cabinet_declaring(window_bits, &[frames.clone()], &files, |block| {
+                declared[block]
+            });
+            for history in [HISTORY_FOR_EVERY_WINDOW, NO_HISTORY] {
+                let decoded = files_of(&cabinet, history);
+                assert_eq!(
+                    decoded
+                        .iter()
+                        .map(File::is_named_damaged)
+                        .collect::<Vec<_>>(),
+                    named,
+                    "window 2^{window_bits}, blocks declaring {declared:?}"
+                );
+                for (file, listed) in decoded.iter().zip(&files) {
+                    assert!(file.bytes == contents[listed.offset..listed.offset + listed.length]);
+                }
+            }
+        }
+    }
 }
