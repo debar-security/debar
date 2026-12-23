@@ -26,6 +26,7 @@ const TERMINATOR: u8 = 0xff;
 const SECTORS_THAT_MAY_HOLD_DESCRIPTORS: u64 = 84;
 const RECORDS_OF_A_DIRECTORY_ITSELF: u32 = 2;
 const UNITS_FOR_A_RECORD: u64 = 40;
+const UNITS_FOR_A_BOOT_IMAGE: u64 = 40;
 const UNITS_FOR_A_SECTOR: u64 = 16;
 const UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 
@@ -422,6 +423,9 @@ impl VolumeListing {
             a_catalog_was_read = true;
             self.left.something_was_damaged |= catalog.goes_on_past_what_was_read();
             for image in catalog.images() {
+                object
+                    .work()
+                    .charge_within_the_budget(UNITS_FOR_A_BOOT_IMAGE)?;
                 match image.lies_in(&counted_in, &self.files, object)? {
                     BootImageThere::AsAFile => {}
                     BootImageThere::Beside { run, is_cut_short } => {
