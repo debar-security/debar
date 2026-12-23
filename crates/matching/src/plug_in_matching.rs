@@ -769,24 +769,18 @@ fn automata_starts<'m>(
     let forward = in_place(image, forward_bytes, &forward_copy, work)?;
     let mut reverse = None;
     matched_starts(record, subject, length, work, |from, work| {
-        let (end, mut searched) =
-            match std::mem::replace(&mut known_first_end, FirstMatchEnd::Unknown) {
-                FirstMatchEnd::Known {
-                    end,
-                    searched_bytes,
-                } => (end, SearchedWork::already_charged(work, searched_bytes)),
-                FirstMatchEnd::Unknown => {
-                    let mut searched = SearchedWork::charging(work);
-                    let end = first_end_in_place(
-                        &forward,
-                        searched_bytes,
-                        from,
-                        anchored,
-                        &mut searched,
-                    )?;
-                    (end, searched)
-                }
-            };
+        let (end, searched) = match std::mem::replace(&mut known_first_end, FirstMatchEnd::Unknown)
+        {
+            FirstMatchEnd::Known {
+                end,
+                searched_bytes,
+            } => (end, SearchedWork::already_charged(work, searched_bytes)),
+            FirstMatchEnd::Unknown => {
+                let searched = SearchedWork::charging(work);
+                let end = first_end_in_place(&forward, searched_bytes, from, anchored, &searched)?;
+                (end, searched)
+            }
+        };
         let found = match end {
             None => None,
             Some(end) if starts_where_it_is_searched_from(&forward, anchored, from, end) => {
@@ -799,13 +793,8 @@ fn automata_starts<'m>(
                     automaton_opened(work)?;
                     reverse.insert(in_place(image, reverse_bytes, &reverse_copy, work)?)
                 };
-                let start = start_of_the_match_ending_at(
-                    reverse,
-                    searched_bytes,
-                    from,
-                    end,
-                    &mut searched,
-                )?;
+                let start =
+                    start_of_the_match_ending_at(reverse, searched_bytes, from, end, &searched)?;
                 Some((start, end))
             }
         };
@@ -831,13 +820,13 @@ fn compiled_text_starts<'m>(
         automaton_opened(work)?;
         let copy = OnceCell::new();
         let wider = in_place(image, wider, &copy, work)?;
-        let mut searched = SearchedWork::charging(work);
+        let searched = SearchedWork::charging(work);
         if !matches_in_place(
             &wider,
             searched_bytes,
             subject.searched_from,
             anchored,
-            &mut searched,
+            &searched,
         )? {
             return Ok(Vec::new());
         }
@@ -857,8 +846,8 @@ fn compiled_text_starts<'m>(
         search = search.in_a_held_object(held, inner.as_ref(), subject.searched_from);
     }
     matched_starts(record, subject, length, work, |from, work| {
-        let mut searched = SearchedWork::charging(work);
-        let found = search.first_match_from(searched_bytes, from, &mut searched)?;
+        let searched = SearchedWork::charging(work);
+        let found = search.first_match_from(searched_bytes, from, &searched)?;
         settled(searched, from, found, length)?;
         Ok(found)
     })

@@ -284,7 +284,7 @@ impl ThreadSearch {
         from: usize,
         anchored: Anchored,
         searched_for: SearchedFor,
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
         let mut before = match from.checked_sub(1) {
             Some(before) => subject.byte(before)?,
@@ -330,7 +330,7 @@ impl ThreadSearch {
         walk: &mut Walk,
         (at, before): (&mut usize, &mut Option<u8>),
         bytes: &[u8],
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<(), InputError> {
         searched.searched(bytes.len())?;
         let mut ahead = bytes;

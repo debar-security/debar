@@ -1,56 +1,56 @@
 use debar_image::LazyExpression;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, HeldSubject, LazyExpressionCache, MatchEnd,
+    ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, MatchEnd,
     end_of_the_match_starting_at,
 };
 use crate::expression_threads::bytes_a_match_may_start_with;
 use crate::searched_work::SearchedWork;
-use crate::walk_allowance::WalkAllowance;
 use crate::wanted_bytes::WantedBytes;
-use crate::work_meter::ExpressionWork;
+use crate::waste_allowance::WasteAllowance;
+use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
 
-const BYTES_WALKED_FOR_A_BYTE_REACHED: u64 = 2;
-const BYTES_A_START_TRIED_STANDS_FOR: u64 = 8;
+const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
 const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum StartsTriedEnd {
-    Known(Option<(usize, usize)>),
-    NoneBefore(usize),
-}
 
 pub(crate) struct StartsTried<'a> {
     object: &'a [u8],
     may_start: Option<WantedBytes>,
-    allowance: WalkAllowance,
+    allowance: WasteAllowance,
 }
 
 impl<'a> StartsTried<'a> {
-    pub(crate) fn of(expression: &LazyExpression, object: &'a [u8]) -> Self {
+    pub(crate) fn of(expression: &LazyExpression, object: &'a [u8], parts_at_first: u64) -> Self {
         Self {
             object,
             may_start: bytes_a_match_may_start_with(expression.forward().get_nfa()),
-            allowance: WalkAllowance::of(BYTES_WALKED_FOR_A_BYTE_REACHED, object.len()),
+            allowance: WasteAllowance::of(
+                parts_at_first,
+                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
+            ),
         }
+    }
+
+    pub(crate) const fn allow_what_going_without_cost(&mut self, parts: u64) {
+        self.allowance.allow_what_going_without_cost(parts);
     }
 
     pub(crate) fn first_match_from(
         &mut self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
         from: usize,
-        searched: &mut SearchedWork<'_>,
-    ) -> Result<StartsTriedEnd, ExpressionSearchFailure> {
+        searched: &SearchedWork<'_>,
+    ) -> Result<FirstMatch, ExpressionSearchFailure> {
         let Some(may_start) = self.may_start else {
-            return Ok(StartsTriedEnd::NoneBefore(from));
+            return Ok(FirstMatch::NoneBefore(from));
         };
         let mut from = from;
+        self.allowance.goes_on_after(searched.charged_parts());
         self.allowance.reach(from);
         while !self.allowance.is_spent() {
             let Some(start) = self.next_start(may_start, from, searched)? else {
-                return Ok(StartsTriedEnd::Known(None));
+                return Ok(FirstMatch::Known(None));
             };
-            let charged_before = searched.charged_bytes();
             let end = end_of_the_match_starting_at(
                 expression,
                 cache,
@@ -58,17 +58,15 @@ impl<'a> StartsTried<'a> {
                 start,
                 searched,
             )?;
-            let walked = searched.charged_bytes().saturating_sub(charged_before);
-            self.allowance.reach(start);
-            self.allowance
-                .walk(walked.saturating_add(BYTES_A_START_TRIED_STANDS_FOR));
             match end {
-                MatchEnd::At(end) => return Ok(StartsTriedEnd::Known(Some((start, end)))),
+                MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
+                MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
                 MatchEnd::Nowhere => from = start.saturating_add(1),
-                MatchEnd::NotKnown => return Ok(StartsTriedEnd::NoneBefore(start)),
             }
+            self.allowance.reach(start);
+            self.allowance.wasted_up_to(searched.charged_parts());
         }
-        Ok(StartsTriedEnd::NoneBefore(from))
+        Ok(FirstMatch::NoneBefore(from))
     }
 
     fn next_start(
@@ -102,8 +100,8 @@ mod tests {
     use debar_image::{compile_text, compile_text_lazily};
     use regex_automata::Input;
 
-    use super::{StartsTried, StartsTriedEnd};
-    use crate::expression_search::LazyExpressionCache;
+    use super::StartsTried;
+    use crate::expression_search::{FirstMatch, LazyExpressionCache};
     use crate::searched_work::SearchedWork;
     use crate::work_meter::WorkMeter;
 
@@ -116,26 +114,21 @@ mod tests {
                 let object: Vec<u8> = (0..6)
                     .map(|place| b"abc \nA"[number / 3usize.pow(place) % 3 + number % 4])
                     .collect();
-                for walked_before in [0, 1_000, 1_015, 1_023] {
-                    let mut starts = StartsTried::of(&lazy, &object);
-                    starts.allowance.walk(walked_before);
+                for parts_allowed in [1, 40_000, u64::MAX] {
+                    let mut starts = StartsTried::of(&lazy, &object, parts_allowed);
                     let mut cache = LazyExpressionCache::of(&lazy);
                     let work = WorkMeter::unlimited();
                     let ended = starts
-                        .first_match_from(
-                            (&lazy, &mut cache),
-                            0,
-                            &mut SearchedWork::charging(&work),
-                        )
+                        .first_match_from((&lazy, &mut cache), 0, &SearchedWork::charging(&work))
                         .unwrap();
                     let expected = whole
                         .search(&Input::new(&object))
                         .map(|found| (found.start(), found.end()));
                     match ended {
-                        StartsTriedEnd::Known(found) => {
+                        FirstMatch::Known(found) => {
                             assert_eq!(found, expected, "{text} {object:?}");
                         }
-                        StartsTriedEnd::NoneBefore(from) => {
+                        FirstMatch::NoneBefore(from) | FirstMatch::ByThreadsFrom(from) => {
                             assert!(
                                 expected.is_none_or(|(start, _)| start >= from),
                                 "{text} {object:?}: {expected:?} before {from}"

@@ -2,12 +2,13 @@ use debar_image::{InnerText, LazyExpression};
 use regex_automata::Anchored;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, LazyExpressionCache, SearchedBytes, ends_only_at_the_end,
-    search_lazily,
+    ExpressionSearchFailure, FirstMatch, LazyExpressionCache, SearchedBytes, ends_only_at_the_end,
+    search_by_threads, search_lazily,
 };
 use crate::searched_work::SearchedWork;
-use crate::starts_before_text::{MatchAroundText, StartsBeforeText};
-use crate::starts_tried::{StartsTried, StartsTriedEnd};
+use crate::starts_before_text::StartsBeforeText;
+use crate::starts_tried::StartsTried;
+use crate::work_meter::ExpressionWork;
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
@@ -37,9 +38,15 @@ impl<'a> CompiledTextSearch<'a> {
         if self.anchored != Anchored::No || ends_only_at_the_end(self.expression) {
             return self;
         }
+        let states = self.expression.forward().get_nfa().states().len();
+        let parts_compiling_it = ExpressionWork::TextCompiled {
+            states: u32::try_from(states).unwrap_or(u32::MAX),
+        }
+        .parts();
         Self {
-            around_text: inner.map(|inner| StartsBeforeText::of(inner, object, from)),
-            at_each_start: Some(StartsTried::of(self.expression, object)),
+            around_text: inner
+                .map(|inner| StartsBeforeText::of(inner, object, from, parts_compiling_it)),
+            at_each_start: Some(StartsTried::of(self.expression, object, parts_compiling_it)),
             ..self
         }
     }
@@ -48,50 +55,112 @@ impl<'a> CompiledTextSearch<'a> {
         &mut self,
         subject: &mut impl SearchedBytes,
         from: usize,
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-        let text_is_first = self
-            .around_text
-            .as_ref()
-            .is_some_and(StartsBeforeText::reaches_a_bounded_way_back);
-        if text_is_first
-            && let MatchAroundText::Known(found) = self.around(subject, from, searched)?
-        {
-            return Ok(found);
-        }
-        let mut from = from;
-        if let Some(starts) = &mut self.at_each_start {
-            match starts.first_match_from((self.expression, &mut self.cache), from, searched)? {
-                StartsTriedEnd::Known(found) => return Ok(found),
-                StartsTriedEnd::NoneBefore(start) => from = start,
+        let from = match self.first_match_by_shortcuts(from, searched)? {
+            FirstMatch::Known(found) => return Ok(found),
+            FirstMatch::NoneBefore(start) => start,
+            FirstMatch::ByThreadsFrom(start) => {
+                return self.first_match_by_threads(subject, start, searched);
             }
-        }
-        if !text_is_first
-            && let MatchAroundText::Known(found) = self.around(subject, from, searched)?
-        {
-            return Ok(found);
-        }
-        search_lazily(
+        };
+        let charged_before = searched.charged_parts();
+        let lazily = search_lazily(
             self.expression,
             &mut self.cache,
             subject,
             from,
             self.anchored,
             searched,
-        )
+        )?;
+        self.went_without_shortcuts_since(charged_before, searched);
+        if let FirstMatch::Known(found) = lazily {
+            return Ok(found);
+        }
+        match self.first_match_by_shortcuts(from, searched)? {
+            FirstMatch::Known(found) => Ok(found),
+            FirstMatch::NoneBefore(start) | FirstMatch::ByThreadsFrom(start) => {
+                self.first_match_by_threads(subject, start, searched)
+            }
+        }
     }
 
-    fn around(
+    fn first_match_by_shortcuts(
+        &mut self,
+        from: usize,
+        searched: &SearchedWork<'_>,
+    ) -> Result<FirstMatch, ExpressionSearchFailure> {
+        let text_is_first = self
+            .around_text
+            .as_ref()
+            .is_some_and(StartsBeforeText::reaches_a_bounded_way_back);
+        let shortcuts = if text_is_first {
+            [Self::around_the_text, Self::at_each_start]
+        } else {
+            [Self::at_each_start, Self::around_the_text]
+        };
+        let mut from = from;
+        for first_match_by in shortcuts {
+            match first_match_by(self, from, searched)? {
+                FirstMatch::NoneBefore(start) => from = start,
+                ended => return Ok(ended),
+            }
+        }
+        Ok(FirstMatch::NoneBefore(from))
+    }
+
+    fn first_match_by_threads(
         &mut self,
         subject: &mut impl SearchedBytes,
         from: usize,
-        searched: &mut SearchedWork<'_>,
-    ) -> Result<MatchAroundText, ExpressionSearchFailure> {
+        searched: &SearchedWork<'_>,
+    ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
+        let charged_before = searched.charged_parts();
+        let found = search_by_threads(
+            self.expression,
+            &mut self.cache,
+            subject,
+            from,
+            self.anchored,
+            searched,
+        )?;
+        self.went_without_shortcuts_since(charged_before, searched);
+        Ok(found)
+    }
+
+    fn went_without_shortcuts_since(&mut self, charged_before: u64, searched: &SearchedWork<'_>) {
+        let parts = searched.charged_parts().saturating_sub(charged_before);
+        if let Some(around_text) = &mut self.around_text {
+            around_text.allow_what_going_without_cost(parts);
+        }
+        if let Some(at_each_start) = &mut self.at_each_start {
+            at_each_start.allow_what_going_without_cost(parts);
+        }
+    }
+
+    fn around_the_text(
+        &mut self,
+        from: usize,
+        searched: &SearchedWork<'_>,
+    ) -> Result<FirstMatch, ExpressionSearchFailure> {
         match &mut self.around_text {
             Some(starts) => {
-                starts.first_match_from((self.expression, &mut self.cache), subject, from, searched)
+                starts.first_match_from((self.expression, &mut self.cache), from, searched)
             }
-            None => Ok(MatchAroundText::NotKnown),
+            None => Ok(FirstMatch::NoneBefore(from)),
+        }
+    }
+
+    fn at_each_start(
+        &mut self,
+        from: usize,
+        searched: &SearchedWork<'_>,
+    ) -> Result<FirstMatch, ExpressionSearchFailure> {
+        match &mut self.at_each_start {
+            Some(starts) => {
+                starts.first_match_from((self.expression, &mut self.cache), from, searched)
+            }
+            None => Ok(FirstMatch::NoneBefore(from)),
         }
     }
 }

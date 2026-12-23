@@ -59,6 +59,8 @@ const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
 const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP: u64 = 14;
+pub(crate) const PARTS_OF_A_LAZY_STEP: u64 =
+    parts_for_instructions(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP);
 const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP: u64 = 60;
 const INSTRUCTIONS_FOR_A_POSITION_OF_THREADS: u64 = 80;
 const INSTRUCTIONS_FOR_A_THREAD_VISITED: u64 = 60;
@@ -554,7 +556,7 @@ impl ExpressionWork {
         self.parts() / PARTS_OF_A_UNIT
     }
 
-    fn parts(self) -> u64 {
+    pub(crate) fn parts(self) -> u64 {
         parts_for_instructions(match self {
             Self::Considered { alternatives } => as_count(alternatives)
                 .saturating_mul(INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR)

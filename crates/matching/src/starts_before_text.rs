@@ -1,24 +1,17 @@
 use debar_image::{ByteSet, InnerText, LazyExpression};
 
 use crate::expression_search::{
-    ExpressionSearchFailure, HeldSubject, LazyExpressionCache, MatchEnd, SearchedBytes,
+    ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, MatchEnd,
     end_of_the_match_starting_at, start_furthest_back_from,
 };
 use crate::measured_cache::MeasuredCache;
 use crate::searched_work::SearchedWork;
-use crate::walk_allowance::WalkAllowance;
 use crate::wanted_bytes::WantedBytes;
-use crate::work_meter::ExpressionWork;
+use crate::waste_allowance::WasteAllowance;
+use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
 
-const BYTES_WALKED_FOR_A_BYTE_REACHED: u64 = 8;
-const BYTES_A_TEXT_GONE_OVER_STANDS_FOR: usize = 4;
+const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
 const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum MatchAroundText {
-    Known(Option<(usize, usize)>),
-    NotKnown,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EarliestStart {
@@ -40,20 +33,28 @@ pub(crate) struct StartsBeforeText<'a> {
     next_text_from: usize,
     met: Vec<TextMet>,
     cache: MeasuredCache,
-    allowance: WalkAllowance,
+    allowance: WasteAllowance,
     gave_up: bool,
 }
 
 impl<'a> StartsBeforeText<'a> {
-    pub(crate) fn of(inner: &'a InnerText, object: &'a [u8], searched_from: usize) -> Self {
+    pub(crate) fn of(
+        inner: &'a InnerText,
+        object: &'a [u8],
+        searched_from: usize,
+        parts_at_first: u64,
+    ) -> Self {
         Self {
             inner,
             first_letters: first_letters_of(&inner.one_of),
             object,
             next_text_from: searched_from,
             met: Vec::new(),
-            cache: MeasuredCache::of_a_first_try(&inner.before, object.len()),
-            allowance: WalkAllowance::of(BYTES_WALKED_FOR_A_BYTE_REACHED, object.len()),
+            cache: MeasuredCache::of(&inner.before),
+            allowance: WasteAllowance::of(
+                parts_at_first,
+                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
+            ),
             gave_up: false,
         }
     }
@@ -62,42 +63,49 @@ impl<'a> StartsBeforeText<'a> {
         self.inner.longest_before.is_some()
     }
 
+    pub(crate) const fn allow_what_going_without_cost(&mut self, parts: u64) {
+        self.allowance.allow_what_going_without_cost(parts);
+    }
+
     pub(crate) fn first_match_from(
         &mut self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
-        searched_bytes: &mut impl SearchedBytes,
         from: usize,
-        searched: &mut SearchedWork<'_>,
-    ) -> Result<MatchAroundText, ExpressionSearchFailure> {
+        searched: &SearchedWork<'_>,
+    ) -> Result<FirstMatch, ExpressionSearchFailure> {
+        self.allowance.goes_on_after(searched.charged_parts());
         self.allowance.reach(from);
-        self.gave_up = self.allowance.is_spent() || self.cache.makes_too_many();
+        self.cache.search_begun();
+        self.gave_up = self.allowance.is_spent() || self.cache.gave_up();
         if self.gave_up {
-            return Ok(MatchAroundText::NotKnown);
+            return Ok(FirstMatch::NoneBefore(from));
         }
         loop {
             let start = match self.earliest_from(from, searched)? {
-                EarliestStart::Nowhere => return Ok(MatchAroundText::Known(None)),
-                EarliestStart::NotKnown => return Ok(MatchAroundText::NotKnown),
+                EarliestStart::Nowhere => return Ok(FirstMatch::Known(None)),
+                EarliestStart::NotKnown => return Ok(FirstMatch::NoneBefore(from)),
                 EarliestStart::At(start) => start,
             };
-            let walked_before = searched.charged_bytes();
-            match end_of_the_match_starting_at(expression, cache, searched_bytes, start, searched)?
-            {
-                MatchEnd::At(end) => return Ok(MatchAroundText::Known(Some((start, end)))),
-                MatchEnd::NotKnown => return Ok(MatchAroundText::NotKnown),
-                MatchEnd::Nowhere => self.no_match_starts_at(
-                    start,
-                    searched.charged_bytes().saturating_sub(walked_before),
-                    searched,
-                )?,
+            let end = end_of_the_match_starting_at(
+                expression,
+                cache,
+                &mut HeldSubject(self.object),
+                start,
+                searched,
+            )?;
+            match end {
+                MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
+                MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
+                MatchEnd::Nowhere => self.no_match_starts_at(start, searched)?,
             }
+            self.wasted_up_to_now(searched);
         }
     }
 
     fn earliest_from(
         &mut self,
         from: usize,
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<EarliestStart, ExpressionSearchFailure> {
         let mut number = self.met.partition_point(|text| text.at < from);
         let first = number;
@@ -112,7 +120,8 @@ impl<'a> StartsBeforeText<'a> {
             }
             number = number.saturating_add(1);
         }
-        self.texts_gone_over(number.saturating_sub(first), searched)?;
+        texts_gone_over(number.saturating_sub(first), searched)?;
+        self.wasted_up_to_now(searched);
         Ok(match earliest {
             _ if self.gave_up => EarliestStart::NotKnown,
             Some(start) => EarliestStart::At(start),
@@ -123,10 +132,8 @@ impl<'a> StartsBeforeText<'a> {
     fn no_match_starts_at(
         &mut self,
         start: usize,
-        bytes_walked: u64,
         searched: &SearchedWork<'_>,
     ) -> Result<(), ExpressionSearchFailure> {
-        self.walked(bytes_walked);
         let first = self.met.partition_point(|text| text.at < start);
         let texts = self.met.get_mut(first..).unwrap_or_default();
         for text in &mut *texts {
@@ -134,27 +141,12 @@ impl<'a> StartsBeforeText<'a> {
                 text.furthest_back = None;
             }
         }
-        let gone_over = texts.len();
-        self.texts_gone_over(gone_over, searched)
+        texts_gone_over(texts.len(), searched)
     }
 
-    fn texts_gone_over(
-        &mut self,
-        texts: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<(), ExpressionSearchFailure> {
-        let as_bytes = texts.saturating_mul(BYTES_A_TEXT_GONE_OVER_STANDS_FOR);
-        self.walked(u64::try_from(as_bytes).unwrap_or(u64::MAX));
-        searched.expression_worked(ExpressionWork::TextLookedFor {
-            units_passing_over: texts,
-            places_tried: 0,
-        })?;
-        Ok(())
-    }
-
-    fn walked(&mut self, bytes: u64) {
-        self.allowance.walk(bytes);
-        self.gave_up |= self.allowance.is_spent() || self.cache.makes_too_many();
+    fn wasted_up_to_now(&mut self, searched: &SearchedWork<'_>) {
+        self.allowance.wasted_up_to(searched.charged_parts());
+        self.gave_up |= self.allowance.is_spent() || self.cache.gave_up();
     }
 
     fn starts_no_earlier_than(&self, text: TextMet, earliest: Option<usize>) -> bool {
@@ -169,7 +161,7 @@ impl<'a> StartsBeforeText<'a> {
         &mut self,
         number: usize,
         from: usize,
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<Option<TextMet>, ExpressionSearchFailure> {
         while self.met.len() <= number {
             let Some(at) = self.next_text(searched)? else {
@@ -211,13 +203,8 @@ impl<'a> StartsBeforeText<'a> {
         &mut self,
         from: usize,
         at: usize,
-        searched: &mut SearchedWork<'_>,
+        searched: &SearchedWork<'_>,
     ) -> Result<EarliestStart, ExpressionSearchFailure> {
-        if self.gave_up || self.cache.makes_too_many() {
-            self.gave_up = true;
-            return Ok(EarliestStart::NotKnown);
-        }
-        let walked_before = searched.charged_bytes();
         let start = start_furthest_back_from(
             &self.inner.before,
             &mut self.cache,
@@ -225,7 +212,7 @@ impl<'a> StartsBeforeText<'a> {
             (from, at),
             searched,
         );
-        self.walked(searched.charged_bytes().saturating_sub(walked_before));
+        self.wasted_up_to_now(searched);
         if self.gave_up {
             return Ok(EarliestStart::NotKnown);
         }
@@ -271,6 +258,17 @@ impl<'a> StartsBeforeText<'a> {
     }
 }
 
+fn texts_gone_over(
+    texts: usize,
+    searched: &SearchedWork<'_>,
+) -> Result<(), ExpressionSearchFailure> {
+    searched.expression_worked(ExpressionWork::TextLookedFor {
+        units_passing_over: texts,
+        places_tried: 0,
+    })?;
+    Ok(())
+}
+
 fn first_letters_of(texts: &[Vec<u8>]) -> WantedBytes {
     WantedBytes::in_the_set(&ByteSet::of(
         texts
@@ -286,10 +284,9 @@ mod tests {
     use debar_image::{compile_text, compile_text_lazily, text_inside};
     use regex_automata::Input;
 
-    use super::{MatchAroundText, StartsBeforeText};
-    use crate::expression_search::{HeldSubject, LazyExpressionCache};
+    use super::StartsBeforeText;
+    use crate::expression_search::{FirstMatch, LazyExpressionCache};
     use crate::searched_work::SearchedWork;
-    use crate::walk_allowance::WalkAllowance;
     use crate::work_meter::WorkMeter;
 
     const EXPRESSIONS: [&str; 10] = [
@@ -331,43 +328,31 @@ mod tests {
                 let letters = LETTERS.get(round % LETTERS.len()).unwrap();
                 let object = drawn(letters, round % 40, &mut seed);
                 let mut cache = LazyExpressionCache::of(&lazy);
-                let mut starts = StartsBeforeText::of(&inner, &object, 0);
-                starts.allowance = WalkAllowance::of(u64::MAX, usize::MAX);
-                let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0);
-                soon_gives_up.allowance = WalkAllowance::of(3, 0);
-                soon_gives_up.allowance.walk(1_000);
+                let mut starts = StartsBeforeText::of(&inner, &object, 0, u64::MAX);
+                let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0, 90_000);
                 let work = WorkMeter::unlimited();
                 for from in 0..=object.len() {
                     let found = starts
-                        .first_match_from(
-                            (&lazy, &mut cache),
-                            &mut HeldSubject(&object),
-                            from,
-                            &mut SearchedWork::charging(&work),
-                        )
+                        .first_match_from((&lazy, &mut cache), from, &SearchedWork::charging(&work))
                         .unwrap();
                     let found_or_not_known = soon_gives_up
-                        .first_match_from(
-                            (&lazy, &mut cache),
-                            &mut HeldSubject(&object),
-                            from,
-                            &mut SearchedWork::charging(&work),
-                        )
+                        .first_match_from((&lazy, &mut cache), from, &SearchedWork::charging(&work))
                         .unwrap();
                     let expected = whole
                         .search(&Input::new(&object).range(from..))
                         .map(|found| (found.start(), found.end()));
                     assert_eq!(
                         found,
-                        MatchAroundText::Known(expected),
+                        FirstMatch::Known(expected),
                         "{text} in {object:?} from {from}"
                     );
-                    given_up += usize::from(found_or_not_known == MatchAroundText::NotKnown);
-                    assert!(
-                        found_or_not_known == MatchAroundText::NotKnown
-                            || found_or_not_known == found,
-                        "{text} in {object:?} from {from}: {found_or_not_known:?}"
-                    );
+                    match found_or_not_known {
+                        FirstMatch::Known(_) => assert_eq!(found_or_not_known, found),
+                        FirstMatch::NoneBefore(start) | FirstMatch::ByThreadsFrom(start) => {
+                            given_up += 1;
+                            assert!(expected.is_none_or(|(first, _)| first >= start));
+                        }
+                    }
                 }
             }
         }

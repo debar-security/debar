@@ -10,6 +10,8 @@ pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
 const REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON: [u32; 4] = [64, 16, 4, 1];
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
 const LARGEST_COMPILED_EXPRESSION: usize = 16 * 1024 * 1024;
+const TIMES_CLEARED_BEFORE_GIVING_UP: usize = 3;
+const FEWEST_BYTES_SEARCHED_FOR_A_STATE: usize = 10;
 pub const AUTOMATON_ALIGNMENT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +168,8 @@ pub(crate) fn lazily_built() -> hybrid::dfa::Config {
     hybrid::dfa::Config::new()
         .match_kind(MatchKind::LeftmostFirst)
         .byte_classes(true)
-        .minimum_cache_clear_count(None)
+        .minimum_cache_clear_count(Some(TIMES_CLEARED_BEFORE_GIVING_UP))
+        .minimum_bytes_per_state(Some(FEWEST_BYTES_SEARCHED_FOR_A_STATE))
         .skip_cache_capacity_check(true)
 }
 

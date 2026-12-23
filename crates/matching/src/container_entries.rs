@@ -256,7 +256,7 @@ fn found_in(
         &mut HeldSubject(name),
         0,
         Anchored::No,
-        &mut SearchedWork::charging(work),
+        &SearchedWork::charging(work),
     )?)
 }
 
@@ -274,6 +274,6 @@ fn compiled_text_matches(
     Ok(matches_lazily(
         &compile_text_for_one_search(text)?,
         &mut HeldSubject(name),
-        &mut SearchedWork::charging(work),
+        &SearchedWork::charging(work),
     )?)
 }

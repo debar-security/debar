@@ -6,14 +6,10 @@ use regex_automata::nfa::thompson::{NFA, State};
 use regex_automata::util::start;
 
 use crate::steps_met::StepsMet;
+use crate::work_meter::ExpressionWork;
 
 const BYTES_KEPT_BESIDE_A_STATE: usize = 2 * size_of::<&[u8]>() + size_of::<LazyStateID>();
 
-const TIMES_CLEARED_BEFORE_STATES_ARE_TOO_MANY: usize = 4;
-const WORK_OF_ANY_FIRST_TRY: u64 = 500_000;
-const WORK_OF_A_FIRST_TRY_FOR_AN_OBJECT_BYTE: u64 = 4;
-const WORK_OF_MAKING_ANY_STATE: u64 = 27;
-const WORK_OF_THREADS_AT_ANY_PLACE: u64 = 1;
 const END_OF_INPUT: u32 = u32::MAX;
 
 struct Grown {
@@ -32,18 +28,60 @@ pub(crate) struct StateReached {
     pub made: Option<StateMade>,
 }
 
+#[derive(Default)]
+struct SinceCleared {
+    steps: u64,
+    states_made: u64,
+    held_by_both_ends: u64,
+    parts_making: u64,
+}
+
+impl SinceCleared {
+    fn make(&mut self, made: StateMade) {
+        self.states_made = self.states_made.saturating_add(1);
+        self.held_by_both_ends = self.held_by_both_ends.saturating_add(made.of_states);
+        self.parts_making = self
+            .parts_making
+            .saturating_add(ExpressionWork::StateMade(made).parts());
+    }
+
+    fn cost_less_than_threads(&self) -> bool {
+        let visits = u128::from(self.steps)
+            .saturating_mul(u128::from(self.held_by_both_ends))
+            .checked_div(u128::from(self.states_made).saturating_mul(2))
+            .unwrap_or(0);
+        let threads = ExpressionWork::ThreadsWalked {
+            positions: self.steps,
+            visits: u64::try_from(visits).unwrap_or(u64::MAX),
+            units_passing_over: 0,
+        };
+        self.parts_making < threads.parts()
+    }
+}
+
+fn report_searched(cache: &mut Cache, bytes: usize) {
+    cache.search_start(0);
+    cache.search_finish(bytes);
+}
+
+fn enough_bytes_to_go_on(automaton: &DFA) -> usize {
+    let config = automaton.get_config();
+    config
+        .get_minimum_bytes_per_state()
+        .unwrap_or(0)
+        .saturating_mul(config.get_cache_capacity())
+}
+
 pub(crate) struct MeasuredCache {
     cache: Cache,
     states_in: BTreeMap<LazyStateID, u64>,
     states_in_a_start: u64,
     after_a_tagged_state: StepsMet,
-    steps_taken: u64,
-    transitions_made: u64,
-    work_of_making: u64,
-    work_left: u64,
+    since_cleared: SinceCleared,
+    bytes_not_reported: usize,
     needs_more_than_it_holds: bool,
-    never_makes_too_many: bool,
-    makes_too_many: bool,
+    never_gives_up: bool,
+    gave_up: bool,
     ranges_of_a_state: u64,
 }
 
@@ -77,30 +115,18 @@ impl MeasuredCache {
             states_in: BTreeMap::new(),
             states_in_a_start: 0,
             after_a_tagged_state: StepsMet::default(),
-            steps_taken: 0,
-            transitions_made: 0,
-            work_of_making: 0,
-            work_left: u64::MAX,
+            since_cleared: SinceCleared::default(),
+            bytes_not_reported: 0,
             needs_more_than_it_holds,
-            never_makes_too_many: false,
-            makes_too_many: needs_more_than_it_holds,
+            never_gives_up: false,
+            gave_up: needs_more_than_it_holds,
             ranges_of_a_state: ranges_of_an_average_state(automaton.get_nfa()),
-        }
-    }
-
-    pub(crate) fn of_a_first_try(automaton: &DFA, object_length: usize) -> Self {
-        let for_the_object = u64::try_from(object_length)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(WORK_OF_A_FIRST_TRY_FOR_AN_OBJECT_BYTE);
-        Self {
-            work_left: WORK_OF_ANY_FIRST_TRY.saturating_add(for_the_object),
-            ..Self::of(automaton)
         }
     }
 
     #[cfg(test)]
     pub(crate) fn go_on_however_many_states_it_makes(&mut self) {
-        self.never_makes_too_many = true;
+        self.never_gives_up = true;
     }
 
     #[cfg(test)]
@@ -144,9 +170,7 @@ impl MeasuredCache {
             state = next;
             steps = steps.saturating_add(1);
         }
-        self.steps_taken = self
-            .steps_taken
-            .saturating_add(u64::try_from(steps).unwrap_or(u64::MAX));
+        self.stepped(steps);
         (steps, state)
     }
 
@@ -157,7 +181,7 @@ impl MeasuredCache {
         state: LazyStateID,
         byte: u8,
     ) -> Option<LazyStateID> {
-        self.steps_taken = self.steps_taken.saturating_add(1);
+        self.stepped(1);
         if state.is_tagged() {
             let class = u32::from(automaton.byte_classes().get(byte));
             return self.after_a_tagged_state.after(state, class);
@@ -172,8 +196,7 @@ impl MeasuredCache {
         state: LazyStateID,
         byte: u8,
     ) -> Option<StateReached> {
-        self.steps_taken = self.steps_taken.saturating_add(1);
-        if self.makes_too_many {
+        if self.gave_up {
             return None;
         }
         let class = u32::from(automaton.byte_classes().get(byte));
@@ -200,32 +223,49 @@ impl MeasuredCache {
     }
 
     pub(crate) const fn search_begun(&mut self) {
-        self.makes_too_many = self.needs_more_than_it_holds;
+        self.gave_up = self.needs_more_than_it_holds;
     }
 
-    pub(crate) const fn makes_too_many(&self) -> bool {
-        self.makes_too_many
+    pub(crate) const fn gave_up(&self) -> bool {
+        self.gave_up
     }
 
-    fn note_the_cache_cleared(&mut self) {
-        let steps = std::mem::take(&mut self.steps_taken);
-        let made = std::mem::take(&mut self.transitions_made);
-        let work = std::mem::take(&mut self.work_of_making);
-        let threads_at_a_place = work
-            .checked_div(made.saturating_mul(2))
-            .unwrap_or(0)
-            .saturating_add(WORK_OF_THREADS_AT_ANY_PLACE);
-        let work_of_threads = steps.saturating_mul(threads_at_a_place);
-        self.makes_too_many |= !self.never_makes_too_many
-            && self.cache.clear_count() >= TIMES_CLEARED_BEFORE_STATES_ARE_TOO_MANY
-            && work.saturating_add(made.saturating_mul(WORK_OF_MAKING_ANY_STATE)) > work_of_threads;
+    #[inline]
+    const fn stepped(&mut self, steps: usize) {
+        self.bytes_not_reported = self.bytes_not_reported.saturating_add(steps);
+    }
+
+    fn report_the_bytes_searched(&mut self) {
+        let bytes = std::mem::take(&mut self.bytes_not_reported);
+        self.since_cleared.steps = self
+            .since_cleared
+            .steps
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        report_searched(&mut self.cache, bytes);
+    }
+
+    fn made(
+        &mut self,
+        automaton: &DFA,
+        make: impl Fn(&mut Cache) -> Option<LazyStateID>,
+    ) -> Option<LazyStateID> {
+        self.report_the_bytes_searched();
+        if let Some(state) = make(&mut self.cache) {
+            return Some(state);
+        }
+        if self.never_gives_up || self.since_cleared.cost_less_than_threads() {
+            report_searched(&mut self.cache, enough_bytes_to_go_on(automaton));
+            return make(&mut self.cache);
+        }
+        self.gave_up = true;
+        None
     }
 
     fn left(
         &mut self,
         automaton: &DFA,
         (from, class): (LazyStateID, u32),
-        make: impl FnOnce(&mut Cache) -> Option<LazyStateID>,
+        make: impl Fn(&mut Cache) -> Option<LazyStateID>,
     ) -> Option<StateReached> {
         let left = self.states_held_in(from);
         let (state, grown) = self.growing(automaton, make)?;
@@ -236,18 +276,14 @@ impl MeasuredCache {
             self.after_a_tagged_state.meet(from, class, state);
         }
         let made_of = left.saturating_add(self.states_held_in(state));
-        self.transitions_made = self.transitions_made.saturating_add(1);
-        self.work_of_making = self.work_of_making.saturating_add(made_of);
-        self.work_left = self
-            .work_left
-            .saturating_sub(made_of.saturating_add(WORK_OF_MAKING_ANY_STATE));
-        self.makes_too_many |= self.work_left == 0;
+        let made = StateMade {
+            of_states: made_of,
+            ranges_compared: left.saturating_mul(self.ranges_of_a_state),
+        };
+        self.since_cleared.make(made);
         Some(StateReached {
             state,
-            made: Some(StateMade {
-                of_states: made_of,
-                ranges_compared: left.saturating_mul(self.ranges_of_a_state),
-            }),
+            made: Some(made),
         })
     }
 
@@ -264,13 +300,13 @@ impl MeasuredCache {
     fn growing(
         &mut self,
         automaton: &DFA,
-        make: impl FnOnce(&mut Cache) -> Option<LazyStateID>,
+        make: impl Fn(&mut Cache) -> Option<LazyStateID>,
     ) -> Option<(LazyStateID, Grown)> {
         let (times_cleared, held) = (self.cache.clear_count(), self.cache.memory_usage());
-        let state = make(&mut self.cache)?;
+        let state = self.made(automaton, make)?;
         let cleared = self.cache.clear_count() != times_cleared;
         let states = if cleared {
-            self.note_the_cache_cleared();
+            self.since_cleared = SinceCleared::default();
             self.states_in.clear();
             self.after_a_tagged_state.clear();
             automaton.get_nfa().states().len()

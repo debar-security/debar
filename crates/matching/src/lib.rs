@@ -37,8 +37,8 @@ mod text_present;
 mod types_found;
 
 mod verification;
-mod walk_allowance;
 mod wanted_bytes;
+mod waste_allowance;
 mod whole_object;
 mod work_meter;
 
