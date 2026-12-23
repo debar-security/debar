@@ -33,6 +33,7 @@ build() {
     head -c 17825792 /dev/zero > "$context/too-large-to-stream"
     { cat "$context/too-large-to-stream"; echo detected; } > "$context/detected-too-large-to-stream"
     head -c 419430400 /dev/zero | gzip -9 > "$context/bomb"
+    cat "$context/bomb" "$context/too-large-to-stream" > "$context/bomb-too-large-to-stream"
     printf '0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n' > "$context/databases/types.ftm"
     for object in detected detected-too-large-to-stream; do
         printf '%s:%s:%s\n' \
@@ -183,6 +184,30 @@ kill_an_invocation_while_it_spills() {
     fi
 }
 
+kill_an_invocation_while_it_scans_an_object() {
+    outcome=0
+    docker exec --interactive --env "LENGTH=$(length_of "$context/bomb-too-large-to-stream")" \
+        --env "BLOCKS_OF_ONE_SPILL_STEP=$blocks_of_one_spill_step" "$sandbox" \
+        timeout --kill-after 1 30 sh -c "$space_of_the_sandbox"'
+        exec 3<&0
+        setsid /var/task/handler --memory.produced-bytes=0B \
+            --limits.file-size=800MiB --limits.scan-size=800MiB <&3 3<&- &
+        while [ $((free_before - $(free_blocks))) -lt $((LENGTH / 4096 + BLOCKS_OF_ONE_SPILL_STEP)) ]; do
+            kill -0 $! || exit 1
+        done
+        kill -s KILL -- -$!
+        killed=0
+        wait $! || killed=$?
+        printf x | LENGTH=1 /var/task/handler > /dev/null || exit 1
+        its_space_returns || exit 1
+        exit "$killed"
+    ' < "$context/bomb-too-large-to-stream" > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    report "an invocation killed while it scans an object leaves nothing once the next has run" 137 ""
+    if [ -s "$context/stdout" ]; then
+        fail "the invocation gave a result before it was killed"
+    fi
+}
+
 check_recipe() {
     runtime="$1"
     echo "the serverless recipe under $runtime"
@@ -233,14 +258,7 @@ check_recipe() {
         kill -s KILL -- -$!
         its_space_returns
     '
-    expect_in_sandbox "an invocation killed while it scans an object leaves nothing of it" "$space_of_the_sandbox"'
-        LENGTH=17825792 setsid sh -c "head -c 17825792 /dev/zero | /var/task/handler" > /dev/null 2>&1 &
-        until cat /proc/[0-9]*/comm 2> /dev/null | grep -qx -e debar -e exe; do
-            kill -0 $! || exit 1
-        done
-        kill -s KILL -- -$!
-        its_space_returns
-    '
+    kill_an_invocation_while_it_scans_an_object
     expect "the invocation after it is unaffected" 1 "$detected_name" detected
     stop_sandbox
 
