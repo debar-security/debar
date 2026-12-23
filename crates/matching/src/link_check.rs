@@ -193,6 +193,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         work: &mut WorkOnALink,
     ) -> Result<Option<LinkFinding>, LinkCheckError> {
         let goes_to: &[u8] = &link.goes_to;
+        work.cleaned(goes_to.len());
         if read_as_an_address(goes_to, SchemesTaken::OnlyKnown, self.domains) == ReadAs::NoAddress {
             return Ok(None);
         }
@@ -381,6 +382,7 @@ impl AddressList<'_> {
     }
 
     fn fixed_ends(&self, looked_up: &[u8], work: &mut WorkOnALink) -> bool {
+        work.cleaned(looked_up.len());
         let starts = looked_up
             .iter()
             .enumerate()

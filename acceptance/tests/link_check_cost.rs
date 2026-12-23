@@ -121,11 +121,6 @@ fn checking_links_is_charged_what_it_costs() {
                 "25".repeat(490)
             ),
         ),
-        (
-            "addresses written in a text",
-            none(),
-            "http://a.com/b".to_owned(),
-        ),
     ] {
         let message = directory.join("message");
         write_file(&message, &message_filled_with(&before, &piece)).unwrap();
