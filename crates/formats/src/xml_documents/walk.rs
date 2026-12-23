@@ -28,6 +28,7 @@ pub struct Run {
     pub asides: Asides,
     ends_with_a_tag_at: u64,
     handed_on_in: HandedOnIn,
+    texts_that_ended: TextsThatEnded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,13 +68,38 @@ struct OpenRun {
     kept: Kept,
     from: u64,
     holds_markup: bool,
-    texts_that_ended: Option<TextsThatEnded>,
+    texts_that_ended: TextsThatEnded,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct TextsThatEnded {
+struct TextsEnded {
     before: u64,
     seen_in: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TextsThatEnded {
+    in_the_last_push: Option<TextsEnded>,
+    in_an_earlier_push: Option<TextsEnded>,
+}
+
+impl TextsThatEnded {
+    fn note(&mut self, ended: TextsEnded) {
+        if self
+            .in_the_last_push
+            .is_some_and(|last| last.seen_in < ended.seen_in)
+        {
+            self.in_an_earlier_push = self.in_the_last_push;
+        }
+        self.in_the_last_push = Some(ended);
+    }
+
+    fn seen_before(self, push: u64) -> Option<TextsEnded> {
+        [self.in_the_last_push, self.in_an_earlier_push]
+            .into_iter()
+            .flatten()
+            .find(|ended| ended.seen_in < push)
+    }
 }
 
 enum Reader<'o> {
@@ -96,7 +122,7 @@ pub struct Walk<'o> {
     pub encoding: Encoding,
     pub numbers: NumbersOfReferences,
     pub chunks_were_left_out: bool,
-    is_broken: bool,
+    broken_at: Option<u64>,
     content_was_sighted: bool,
     content_holds_elements: bool,
 }
@@ -121,14 +147,14 @@ impl<'o> Walk<'o> {
             encoding: Encoding::Utf8,
             numbers,
             chunks_were_left_out: false,
-            is_broken: false,
+            broken_at: None,
             content_was_sighted: false,
             content_holds_elements: false,
         }
     }
 
     pub const fn left_content_it_may_have_misread(&self) -> bool {
-        (self.is_broken && self.content_was_sighted) || self.content_holds_elements
+        (self.broken_at.is_some() && self.content_was_sighted) || self.content_holds_elements
     }
 
     pub fn next_found(&mut self) -> Result<Option<Found>, InputError> {
@@ -197,7 +223,7 @@ impl<'o> Walk<'o> {
             Event::Text => {}
             Event::TextBesideMarkup => self.note_markup(),
             Event::Finished => {
-                self.release_what_waits(|_| true);
+                self.released.extend(self.waiting.drain(..).map(Found::Run));
                 self.reader = Reader::Ended;
             }
             Event::Broken(fault) => self.go_on_tolerantly(fault),
@@ -300,6 +326,7 @@ impl<'o> Walk<'o> {
                 asides: Asides::EndWhereTheyShould,
                 ends_with_a_tag_at: tag.ends_at,
                 handed_on_in: HandedOnIn::TheEnd,
+                texts_that_ended: TextsThatEnded::default(),
             }));
         }
         Ok(Level {
@@ -321,7 +348,7 @@ impl<'o> Walk<'o> {
             kept,
             from,
             holds_markup: false,
-            texts_that_ended: None,
+            texts_that_ended: TextsThatEnded::default(),
         });
     }
 
@@ -332,44 +359,40 @@ impl<'o> Walk<'o> {
         let before = reader.position();
         if let Some(run) = &mut self.run {
             run.holds_markup = true;
-            run.texts_that_ended = Some(TextsThatEnded {
+            run.texts_that_ended.note(TextsEnded {
                 before,
                 seen_in: push_of(before.saturating_sub(1)),
             });
         }
     }
 
-    fn texts_that_ended_before(&mut self, fault: Fault, fault_seen_in: u64) {
-        let Some(open) = self.run else {
+    fn release_the_texts_that_ended_before(&mut self, push: u64, run: &Run) {
+        let Some(ended) = run.texts_that_ended.seen_before(push) else {
             return;
         };
-        let character_data = fault.is_in_character_data.then(|| TextsThatEnded {
-            before: fault.construct_at,
-            seen_in: open_character_data_seen_in(fault.construct_at),
-        });
-        let Some(ended) = character_data
-            .into_iter()
-            .chain(open.texts_that_ended)
-            .find(|ended| ended.seen_in < fault_seen_in && ended.before > open.from)
-        else {
-            return;
-        };
-        if self.language == Language::DataPackage || !open.kept.read_by_the_reference {
+        let length = ended.before.saturating_sub(run.window.offset);
+        if self.language == Language::DataPackage || !run.read_by_the_reference || length == 0 {
             return;
         }
-        self.waiting.push_back(Run {
-            content: open.kept.content,
-            declared: open.kept.declared,
-            read_by_the_reference: true,
+        self.released.push_back(Found::Run(Run {
             window: ObjectWindow {
-                offset: open.from,
-                length: ended.before.saturating_sub(open.from),
+                offset: run.window.offset,
+                length,
             },
-            holds_markup: open.holds_markup,
-            asides: Asides::EndWhereTheyShould,
-            ends_with_a_tag_at: ended.before,
-            handed_on_in: HandedOnIn::Push(ended.seen_in),
-        });
+            holds_markup: true,
+            ..*run
+        }));
+    }
+
+    fn what_ends_at(&self, fault: Fault) -> Option<Run> {
+        let mut open = self.run?;
+        if fault.is_in_character_data {
+            open.texts_that_ended.note(TextsEnded {
+                before: fault.construct_at,
+                seen_in: open_character_data_seen_in(fault.construct_at),
+            });
+        }
+        Some(self.run_from(open, fault.construct_at, fault.construct_at))
     }
 
     fn end_the_run(&mut self, tag: &Tag) {
@@ -383,19 +406,27 @@ impl<'o> Walk<'o> {
         if ends_at <= open.from {
             return;
         }
-        let strictly = matches!(self.reader, Reader::Strict(_));
-        let window = ObjectWindow {
-            offset: open.from,
-            length: ends_at.saturating_sub(open.from),
-        };
-        if open.kept.content == Content::PdfChunk && !self.chunks.pushed(window) {
+        let run = self.run_from(open, ends_at, tag_ends_at);
+        if run.content == Content::PdfChunk && !self.chunks.pushed(run.window) {
             self.chunks_were_left_out = true;
         }
-        let run = Run {
+        if matches!(self.reader, Reader::Strict(_)) {
+            self.waiting.push_back(run);
+        } else {
+            self.released.push_back(Found::Run(run));
+        }
+    }
+
+    fn run_from(&self, open: OpenRun, ends_at: u64, tag_ends_at: u64) -> Run {
+        let strictly = matches!(self.reader, Reader::Strict(_));
+        Run {
             content: open.kept.content,
             declared: open.kept.declared,
             read_by_the_reference: open.kept.read_by_the_reference && strictly,
-            window,
+            window: ObjectWindow {
+                offset: open.from,
+                length: ends_at.saturating_sub(open.from),
+            },
             holds_markup: open.holds_markup,
             asides: if strictly {
                 Asides::EndWhereTheyShould
@@ -404,11 +435,7 @@ impl<'o> Walk<'o> {
             },
             ends_with_a_tag_at: tag_ends_at,
             handed_on_in: HandedOnIn::Push(push_of(tag_ends_at.saturating_sub(1))),
-        };
-        if strictly {
-            self.waiting.push_back(run);
-        } else {
-            self.released.push_back(Found::Run(run));
+            texts_that_ended: open.texts_that_ended,
         }
     }
 
@@ -422,22 +449,27 @@ impl<'o> Walk<'o> {
         }
     }
 
-    fn release_what_waits(&mut self, was_handed_on: impl Fn(&Run) -> bool) {
+    fn release_what_waits_at_the_fault_in(&mut self, push: u64) {
         while let Some(mut run) = self.waiting.pop_front() {
-            run.read_by_the_reference &= was_handed_on(&run);
+            if !run.handed_on_in.is_before(push) {
+                self.release_the_texts_that_ended_before(push, &run);
+                run.read_by_the_reference = false;
+            }
             self.released.push_back(Found::Run(run));
         }
     }
 
     fn go_on_tolerantly(&mut self, fault: Fault) {
-        self.is_broken = true;
+        self.broken_at = Some(fault.construct_at);
         let push = if fault.seen_in == SeenIn::TheEnd && self.language == Language::DataPackage {
             u64::MAX
         } else {
             fault.seen_in.push_of_a_document_of(self.length)
         };
-        self.texts_that_ended_before(fault, push);
-        self.release_what_waits(|run| run.handed_on_in.is_before(push));
+        self.release_what_waits_at_the_fault_in(push);
+        if let Some(run) = self.what_ends_at(fault) {
+            self.release_the_texts_that_ended_before(push, &run);
+        }
         if let Reader::Strict(reader) = std::mem::replace(&mut self.reader, Reader::Ended) {
             self.reader = Reader::Tolerant(TolerantReader::going_on_from(
                 fault.construct_at,
@@ -468,7 +500,7 @@ impl<'o> Walk<'o> {
                         },
                         from: self.last_tag_ended_at,
                         holds_markup: true,
-                        texts_that_ended: None,
+                        texts_that_ended: TextsThatEnded::default(),
                     });
                 }
                 self.end_the_run(&tag);
