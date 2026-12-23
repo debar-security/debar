@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Seed &amp; sample page</title>
+<link rel="stylesheet" href="style.css">
+<style type="text/css">
+body { font-family: sans-serif; margin: 1em; }
+.note { color: #336699; }
+</style>
+<script src="https://example.com/lib/app.js"></script>
+</head>
+<body onload="init()">
+<h1>Welcome &mdash; caf&eacute; &#169; 2026</h1>
+<p class="note">See the <a href="https://example.com/docs">docs</a>, the <a href="/about.html">about page</a>
+or <a href="mailto:info@example.com">write to us</a>. 5 &lt; 6 &amp;&amp; 7 &gt; 3.</p>
+<img src="logo.png" alt="logo" width="32" height="32">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="dot">
+<form action="/submit" method="post">
+  <label>Name <input type="text" name="name" value="Ada"></label>
+  <input type="password" name="pw">
+  <select name="kind"><option>one</option><option selected>two</option></select>
+  <textarea name="msg">Hello</textarea>
+  <input type="submit" value="Send">
+</form>
+<iframe src="https://example.com/frame.html" width="100" height="50"></iframe>
+<script type="text/javascript">
+  function init() {
+    var el = document.getElementById("out");
+    el.innerHTML = "loaded " + new Date().getFullYear();
+  }
+</script>
+<div id="out"></div>
+</body>
+</html>

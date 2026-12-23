@@ -122,16 +122,39 @@ fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32) {
     }
 }
 
+fn rotations_in_order(block: &[u8]) -> Vec<usize> {
+    let length = block.len();
+    let mut ranks: Vec<usize> = block.iter().map(|byte| usize::from(*byte)).collect();
+    let mut sorted: Vec<usize> = (0..length).collect();
+    let mut compared = 1usize;
+    loop {
+        let ranks_of = |start: usize| {
+            let after = start.wrapping_add(compared).checked_rem(length);
+            (ranks.get(start), after.and_then(|after| ranks.get(after)))
+        };
+        sorted.sort_by_key(|start| (ranks_of(*start), *start));
+        let mut ranked = vec![0usize; length];
+        let mut rank = 0usize;
+        for (one, next) in sorted.iter().zip(sorted.iter().skip(1)) {
+            if ranks_of(*one) != ranks_of(*next) {
+                rank = rank.wrapping_add(1);
+            }
+            if let Some(held) = ranked.get_mut(*next) {
+                *held = rank;
+            }
+        }
+        if compared >= length || rank.wrapping_add(1) >= length {
+            return sorted;
+        }
+        ranks = ranked;
+        compared = compared.wrapping_mul(2);
+    }
+}
+
 fn burrows_wheeler(block: &[u8]) -> (usize, Vec<u8>) {
     let length = block.len();
     let doubled = [block, block].concat();
-    let rotation = |start: usize| {
-        doubled
-            .get(start..start.wrapping_add(length))
-            .unwrap_or_default()
-    };
-    let mut sorted: Vec<usize> = (0..length).collect();
-    sorted.sort_by(|first, second| rotation(*first).cmp(rotation(*second)));
+    let sorted = rotations_in_order(block);
     let origin = sorted.iter().position(|start| *start == 0).unwrap_or(0);
     let last_column = sorted
         .iter()

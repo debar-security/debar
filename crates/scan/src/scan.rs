@@ -1,14 +1,14 @@
 use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, ItsMember, Limit, ModuleContext, ModuleError, ModuleOutput,
-    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
-    program_executable_facts, recognised_picture, run_program_charged,
+    Fact, FormatModule, HeaderCheck, ItsMember, Limit, LinksInMail, ModuleContext, ModuleError,
+    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
+    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    links_in, program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -18,10 +18,10 @@ use debar_image::{
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
-    ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
-    ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
-    ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason, Trust,
-    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
+    ExecutableSection, GroupSelection, IconLikeness, LinkFinding, LinkRules, LogicalEvent,
+    MatchedGroups, MeasuredIcon, ObjectContext, ObjectDigests, PatternDetection, PatternRequest,
+    PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason,
+    Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
     executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
@@ -269,6 +269,7 @@ fn scan_stopped_by(
         extra_outputs: UncountedOutputs::allowing(0),
         observer,
         blocking_rules: None,
+        link_rules: None,
         signature_trust: TrustingRulesLoaded::NotYet,
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
@@ -645,6 +646,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     extra_outputs: UncountedOutputs,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
+    link_rules: Option<LinkRules<'i, 'm>>,
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
@@ -1349,6 +1351,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
             }
+            Ok(Some(ModuleOutput::TextWithLinks(text))) => self.links_checked(text)?,
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
                 Flow::Continue
@@ -1381,6 +1384,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleOutput::Part(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
+            | ModuleOutput::TextWithLinks(_)
             | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
                 .work()
@@ -1484,6 +1488,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Fact(_)
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
+                    | ModuleOutput::TextWithLinks(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
             }
@@ -1813,6 +1818,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
+        .checking_links(if self.image.monitors_addresses()? {
+            LinksInMail::Checked
+        } else {
+            LinksInMail::NotChecked
+        })
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
             context
@@ -2499,6 +2509,40 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .image
             .engine_features()?
             .is_some_and(|features| features.contains(needed)))
+    }
+
+    fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
+        let rules = match self.link_rules.take() {
+            Some(rules) => rules,
+            None => LinkRules::of(self.image, &self.ledger.shared_work())?,
+        };
+        let checked = self.links_checked_against(&rules, text);
+        self.link_rules = Some(rules);
+        checked
+    }
+
+    fn links_checked_against(
+        &mut self,
+        rules: &LinkRules<'i, 'm>,
+        text: Vec<u8>,
+    ) -> Result<Flow, ScanFailure> {
+        let work = self.ledger.shared_work();
+        let mut alerted = Vec::new();
+        for link in links_in(text, &work)? {
+            let Some(finding) = rules.finding_in(&link, &work)? else {
+                continue;
+            };
+            if alerted.contains(&finding) {
+                continue;
+            }
+            alerted.push(finding);
+            if let Some(name) = self.image.engine_alert_name(alerted_for_a_link(finding))?
+                && self.alert_once_until_the_next_pass(name.text, name.indicator)? == Flow::Abort
+            {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
@@ -4140,12 +4184,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     const fn as_reached(&self, limit: Limit) -> Limit {
-        match (self.content, limit) {
-            (Content::Extra, Limit::ScanTime) => Limit::AddedScanTime,
-            (Content::Extra, Limit::MostFiles) => Limit::ExtraFiles,
-            (Content::Extra, Limit::MostProducedBytesHeld) => Limit::ExtraSize,
-            (Content::Extra, Limit::DeepestLevel) => Limit::ExtraDepth,
-            (Content::Required | Content::Extra, limit) => limit,
+        match self.content {
+            Content::Required => limit,
+            Content::Extra => limit.of_extra_content(),
         }
     }
 
@@ -4422,6 +4463,17 @@ fn checked_extent(from: Object<'_>, length: u64) -> Object<'_> {
     }
     let within = length.min(from.length());
     from.window(0, within).unwrap_or(from)
+}
+
+const fn alerted_for_a_link(finding: LinkFinding) -> EngineAlert {
+    match finding {
+        LinkFinding::BlockedAddress => EngineAlert::BlockedAddress,
+        LinkFinding::SuspectedPhishingAddress => EngineAlert::SuspectedPhishingAddress,
+        LinkFinding::SuspectedMalwareAddress => EngineAlert::SuspectedMalwareAddress,
+        LinkFinding::ShownAsAMonitoredDomain => EngineAlert::LinkShownAsAMonitoredDomain,
+        LinkFinding::ShownAsSecure => EngineAlert::LinkShownAsSecure,
+        LinkFinding::HoldsANullByte => EngineAlert::LinkHoldingANullByte,
+    }
 }
 
 const fn alerted_for(fact: Fact) -> Option<EngineAlert> {

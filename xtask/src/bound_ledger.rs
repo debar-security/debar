@@ -12,10 +12,38 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_SHOWN_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_GROUPED_HIGH_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "LONGEST_ADDRESS_IN_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/inflater/end_of_block_check.rs",
         name: "LONGEST_CODE_LENGTH_CODE",
         basis: Basis::Format {
             fact: "a Deflate block gives each code of its code lengths in 3 bits, so the longest is 7 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail.rs",
+        name: "LARGEST_TEXT_CHECKED_FOR_LINKS",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
         },
     },
     RecordedBound {
@@ -814,6 +842,13 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LARGEST_BASIC_HEADER",
         basis: Basis::Format {
             fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/instruction_decoding.rs",
+        name: "LONGEST_INSTRUCTION",
+        basis: Basis::Observed {
+            note: "knowledge/disassembly-and-emulation.md",
         },
     },
     RecordedBound {

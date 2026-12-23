@@ -49,6 +49,7 @@ use crate::plug_in_subsignatures::{
 use crate::selection_filters::{self, GroupAnchors};
 use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::top_level_domains::{self, TopLevelDomain};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -250,6 +251,7 @@ pub struct ImageBuilder {
     certificate_rules: Vec<CertificateRule>,
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
+    top_level_domains: Vec<Section>,
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
@@ -568,6 +570,17 @@ impl ImageBuilder {
         self.url_rules.push(rule);
     }
 
+    pub fn set_top_level_domains(
+        &mut self,
+        domains: &[TopLevelDomain<'_>],
+    ) -> Result<(), BuildError> {
+        let kind = SectionKind::TopLevelDomains;
+        let entries =
+            top_level_domains::build(domains).map_err(|_| BuildError::CarriedSection(kind))?;
+        self.top_level_domains = vec![carried_section(kind, domains.len(), entries)?];
+        Ok(())
+    }
+
     pub fn set_program_rules(&mut self, rules: ProgramRules) {
         self.program_rules = Some(rules);
     }
@@ -779,6 +792,7 @@ impl ImageBuilder {
             certificate_rules,
             icon_groups,
             url_rules,
+            top_level_domains,
             programs,
             program_rules,
             normalised_text_groups,
@@ -829,6 +843,7 @@ impl ImageBuilder {
             program_rules.as_ref(),
             &programs,
         )?);
+        sections.extend(top_level_domains);
         if !engine_alerts.is_empty() {
             let named = engine_alerts
                 .iter()
