@@ -11,7 +11,7 @@ mod distribution;
 
 use acceptance::hangul_document::{
     BYTES_BEFORE_THE_CIPHERED, COMPRESSED, DISTRIBUTED, PASSWORD, RIGHTS_MANAGED,
-    document_information, header, raw_deflate,
+    document_information, header, raw_deflate, zlib,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{
@@ -28,6 +28,8 @@ const FILE_TYPES: &str = "\
 ";
 const SIGNATURES: &str = "Test.Body:0:*:424f4459544f46494e44\n";
 const DAMAGED: &str = "damaged-structure";
+const MARKER: &[u8] = b"BODYTOFIND";
+const BYTES_INFLATED_AT_ONCE: usize = 8_192;
 const MOST_TIMES_THE_WORK_FOR_TWICE_THE_FILE: f64 = 2.5;
 
 struct Scanned {
@@ -76,9 +78,13 @@ impl Scanned {
     }
 
     fn findings(&self, document: &[u8]) -> Vec<String> {
+        self.findings_under(&[], document)
+    }
+
+    fn findings_under(&self, settings: &[&str], document: &[u8]) -> Vec<String> {
         let input = self.directory.join("input");
         write_file(&input, document).unwrap();
-        let result = native_scan(&self.compiled.image, &[], &input).unwrap();
+        let result = native_scan(&self.compiled.image, settings, &input).unwrap();
         result["findings"]
             .as_array()
             .unwrap()
@@ -91,6 +97,13 @@ impl Scanned {
                     .to_owned()
             })
             .collect()
+    }
+
+    fn detects(&self, document: &[u8]) -> bool {
+        let input = self.directory.join("input");
+        write_file(&input, document).unwrap();
+        let result = native_scan(&self.compiled.image, &[], &input).unwrap();
+        !result["detections"].as_array().unwrap().is_empty()
     }
 
     fn work(&self, document: &[u8]) -> f64 {
@@ -315,6 +328,107 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         &section,
         "beside a stream of a Word document",
     );
+    holds(
+        &ole2_document(&nodes(header(COMPRESSED))[1..]),
+        &history,
+        "without a header, beside two entries of a document",
+    );
+    assert!(
+        scanned
+            .findings(&ole2_document(&[
+                header_stream(COMPRESSED),
+                Node::storage(
+                    "DocHistory",
+                    vec![Node::stream("VersionLog0", &[0xff; 300])],
+                ),
+            ]))
+            .contains(&DAMAGED.to_owned()),
+        "{REQUIREMENT}: a history that does not inflate"
+    );
+    let inflates_past_the_largest_file = ole2_document(&[
+        header_stream(COMPRESSED),
+        Node::stream("Section0", &raw_deflate(&vec![0; 3_000_000])),
+    ]);
+    assert_eq!(
+        scanned.findings_under(
+            &["--limits.file-size=1MiB"],
+            &inflates_past_the_largest_file
+        ),
+        ["file-size"],
+        "{REQUIREMENT}: a section larger than the largest file"
+    );
+    a_whole_stream_is_whole_wherever_its_last_copy_ends(&scanned, REQUIREMENT);
+    what_inflates_before_the_damage_is_scanned_and_the_damage_named(&scanned, REQUIREMENT);
+}
+
+fn in_a_section_and_in_another_stream(flags: u32, stream: &[u8]) -> [(&'static str, Vec<u8>); 2] {
+    [
+        (
+            "Section0",
+            ole2_document(&[
+                header_stream(flags),
+                Node::storage("BodyText", vec![Node::stream("Section0", stream)]),
+            ]),
+        ),
+        (
+            "MemoExtended",
+            ole2_document(&[header_stream(flags), Node::stream("MemoExtended", stream)]),
+        ),
+    ]
+}
+
+fn a_whole_stream_is_whole_wherever_its_last_copy_ends(scanned: &Scanned, requirement: &str) {
+    let ending_at = |length: usize| {
+        let mut contents = text("a section", 300);
+        contents.resize(length, 0);
+        contents
+    };
+    for length in [0, 1, 7, 63, 64, 129, 130, 200, 257].map(|past| BYTES_INFLATED_AT_ONCE + past) {
+        let contents = ending_at(length);
+        for (name, document) in
+            in_a_section_and_in_another_stream(COMPRESSED, &raw_deflate(&contents))
+        {
+            assert!(
+                scanned
+                    .natively(&document)
+                    .contains(&hashes(&[&contents])[0]),
+                "{requirement}: {length} bytes of {name}"
+            );
+            assert_eq!(
+                scanned.findings(&document),
+                Vec::<String>::new(),
+                "{requirement}: {length} bytes of {name}"
+            );
+        }
+    }
+}
+
+fn what_inflates_before_the_damage_is_scanned_and_the_damage_named(
+    scanned: &Scanned,
+    requirement: &str,
+) {
+    let contents = [
+        text("a section", 3_000).as_slice(),
+        MARKER,
+        &noise("a section", 9_000),
+    ]
+    .concat();
+    let cut_short = &raw_deflate(&contents)[..6_000];
+    for flags in [COMPRESSED, 0, COMPRESSED | PASSWORD] {
+        for (name, document) in in_a_section_and_in_another_stream(flags, cut_short) {
+            assert!(
+                scanned.detects(&document),
+                "{requirement}: {name} under flags {flags:#x}"
+            );
+        }
+        let unmarked = &raw_deflate(&noise("a section", 9_000))[..6_000];
+        for (name, document) in in_a_section_and_in_another_stream(flags, unmarked) {
+            assert!(
+                scanned.findings(&document).contains(&DAMAGED.to_owned()),
+                "{requirement}: {name} under flags {flags:#x} is damaged"
+            );
+        }
+    }
 }
 
 #[test]
@@ -335,6 +449,25 @@ fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
         ])
     };
     let picture = bitmap(7_000);
+    let begins_with = |beginning: &[u8]| [beginning, &noise("a file", 3_000)].concat();
+    let files = [
+        begins_with(b"\xff\xd8\xff\xe0"),
+        begins_with(b"\x89PNG\r\n\x1a\n"),
+        begins_with(b"GIF89a"),
+        [
+            &9u32.to_le_bytes()[..],
+            &ole2_document(&[Node::stream("Contents", &noise("an object", 5_000))]),
+        ]
+        .concat(),
+    ];
+    for file in &files {
+        assert_eq!(
+            scanned.findings(&document(&[], "BIN0001.xyz", file)),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: a file begins as {:?}",
+            &file[..8]
+        );
+    }
     let of_no_known_kind = [&[0x01u8][..], &noise("a picture", 7_000)].concat();
     for (items, name, contents) in [
         (&[0x1a][..], "BIN001A.xyz", &of_no_known_kind),
@@ -359,6 +492,44 @@ fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
             scanned.findings(&document(items, name, &of_no_known_kind)),
             [DAMAGED],
             "{REQUIREMENT}: {name} is compressed by what the document says"
+        );
+    }
+    let behind_a_long_record = [
+        &(0x10u32 | (0xfff << 20)).to_le_bytes()[..],
+        &5_000u32.to_le_bytes(),
+        &[7; 5_000],
+        &document_information(&[0x1a]),
+    ]
+    .concat();
+    assert_eq!(
+        scanned.findings(&ole2_document(&[
+            header_stream(COMPRESSED),
+            Node::stream("DocInfo", &raw_deflate(&behind_a_long_record)),
+            Node::storage(
+                "BinData",
+                vec![Node::stream("BIN001A.xyz", &of_no_known_kind)]
+            ),
+        ])),
+        Vec::<String>::new(),
+        "{REQUIREMENT}: an item listed behind a long record"
+    );
+    let begins_as_a_whole_stream =
+        [raw_deflate(b"x").as_slice(), &noise("a program", 900)].concat();
+    for items in [&[0x1a][..], &[]] {
+        assert!(
+            scanned
+                .natively(&document(items, "BIN001A.xyz", &begins_as_a_whole_stream))
+                .contains(&hashes(&[&begins_as_a_whole_stream])[0]),
+            "{REQUIREMENT}: an item that begins as a whole compressed stream"
+        );
+    }
+    let behind_its_size = [&9u32.to_le_bytes()[..], &zlib(&picture)].concat();
+    for items in [&[0x1a][..], &[]] {
+        assert!(
+            scanned
+                .natively(&document(items, "BIN001A.xyz", &behind_its_size))
+                .contains(&hashes(&[&picture])[0]),
+            "{REQUIREMENT}: zlib data behind its size"
         );
     }
 }
@@ -406,6 +577,20 @@ fn the_streams_of_a_distribution_copy_are_scanned_deciphered_in_native_mode() {
                 "{REQUIREMENT}: a comparison report"
             );
         }
+    }
+    for behind in [&b"behind"[..], &noise("behind", 5_000)] {
+        let plain = [raw_deflate(&contents).as_slice(), MARKER, behind].concat();
+        let document = ole2_document(&[
+            header_stream(COMPRESSED | DISTRIBUTED),
+            Node::storage(
+                "ViewText",
+                vec![Node::stream("Section0", &distributed(&plain, 7))],
+            ),
+        ]);
+        assert!(
+            scanned.detects(&document),
+            "{REQUIREMENT}: what lies behind the compressed data"
+        );
     }
     let mut damaged = distributed(&raw_deflate(&contents), 7);
     damaged[BYTES_BEFORE_THE_CIPHERED + 3] ^= 1;

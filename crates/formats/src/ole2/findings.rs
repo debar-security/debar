@@ -8,6 +8,7 @@ use crate::ole2::folders::PACKAGE_STREAM;
 use crate::ole2::hangul_documents::{
     DOCUMENT_INFORMATION_STREAM, HANGUL_HEADER_BYTES_READ, HANGUL_HEADER_STREAM, HangulHeader,
 };
+use crate::ole2::raw_deflate_stream::StopsAt;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{CompressedAs, carries_the_compressed_stream_mark};
@@ -85,7 +86,7 @@ impl Findings {
         Ok(match self.hangul {
             Some(header) => header
                 .the_reference_inflates(name)
-                .then_some(CompressedAs::RawDeflate),
+                .then_some(CompressedAs::RawDeflate(StopsAt::TheLastByteRead)),
             None => carries_the_compressed_stream_mark(stream)?
                 .then_some(CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::LeftOut)),
         })

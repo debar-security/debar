@@ -2,7 +2,7 @@ use crate::context::ModuleContext;
 use crate::held_bytes::GrowingRoom;
 use crate::little_endian::Fields;
 use crate::module::ModuleError;
-use crate::ole2::raw_deflate_stream::{AfterTheStep, RawDeflateStream};
+use crate::ole2::raw_deflate_stream::{AfterTheStep, RawDeflateStream, StopsAt};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use std::rc::Rc;
@@ -56,7 +56,7 @@ impl ItemsNeverCompressed {
         else {
             return Ok(items);
         };
-        let mut stream = RawDeflateStream::of(&document)?;
+        let mut stream = RawDeflateStream::of(&document, StopsAt::TheEndOfWhatWasRead)?;
         let mut records = Records::default();
         loop {
             let (inflated, after) = stream.next_step()?;

@@ -26,8 +26,8 @@ use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, Compressed, CompressedAs, NotWhole,
-    carries_the_compressed_stream_mark, child, file_of_the_package, inflated_stream,
+    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, Compressed, CompressedAs, InflatedUpTo, NotWhole,
+    carries_the_compressed_stream_mark, child, child_owed, file_of_the_package, inflated_stream,
     listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
@@ -72,22 +72,24 @@ impl ReadByTheReference {
 }
 
 pub struct RawStreamsInflated {
-    whole_up_to: BTreeMap<StreamChain, u64>,
+    up_to: BTreeMap<StreamChain, InflatedUpTo>,
     held: GrowingRoom,
 }
 
 impl RawStreamsInflated {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
-            whole_up_to: BTreeMap::new(),
+            up_to: BTreeMap::new(),
             held: memory.growing_room(),
         }
     }
 
-    pub fn note(&mut self, chain: StreamChain, up_to: u64) {
-        if self.held.grown_by(HANDED_OVER_HELD_BYTES) {
-            self.whole_up_to.insert(chain, up_to);
+    pub fn noted(&mut self, chain: StreamChain, up_to: InflatedUpTo) -> bool {
+        let has_room = self.held.grown_by(HANDED_OVER_HELD_BYTES);
+        if has_room {
+            self.up_to.insert(chain, up_to);
         }
+        has_room
     }
 }
 
@@ -193,6 +195,7 @@ struct LeftToHandOver {
     as_stored: bool,
     inflated: bool,
     decoded: bool,
+    is_read_as_raw: bool,
 }
 
 impl Drop for StreamsLeftOut<'_> {
@@ -503,8 +506,10 @@ impl<'o> StreamsLeftOut<'o> {
         let reached = !self.reached.first_visit(entry.index.0);
         let named_alike = entry.name.as_deref() == name;
         let inflated_as_raw = self.the_reference_inflates_as_raw(entry);
-        let the_reference_inflated_it =
-            inflated_as_raw && reached && self.read_otherwise_by_the_reference.is_none();
+        let the_reference_inflated_it = inflated_as_raw
+            && self.raw_stream_inflated(entry.chain) != Some(InflatedUpTo::ByteTheReferenceStopsAt)
+            && reached
+            && self.read_otherwise_by_the_reference.is_none();
         self.hangul_streams
             .note(&self.sectors, entry.chain, name, the_reference_inflated_it)?;
         let is_a_presentation = name == Some(PRESENTATION_STREAM);
@@ -594,6 +599,7 @@ impl<'o> StreamsLeftOut<'o> {
                     (name == PACKAGE_STREAM || Findings::are_read_from_a_stream_named(name))
                         && !self.decoded.contains(&(entry.chain, name.to_owned()))
                 }),
+            is_read_as_raw: left.is_read_as_raw,
         }
     }
 
@@ -648,6 +654,15 @@ impl<'o> StreamsLeftOut<'o> {
             || handed_over.lies_where_the_other_reading_puts_it
     }
 
+    fn raw_stream_inflated(&self, chain: StreamChain) -> Option<InflatedUpTo> {
+        self.by_the_reference
+            .raw_streams
+            .as_ref()
+            .filter(|_| self.read_otherwise_by_the_reference.is_none())
+            .and_then(|inflated| inflated.up_to.get(&chain))
+            .copied()
+    }
+
     fn the_reference_inflates_as_raw(&self, entry: &DirectoryEntry) -> bool {
         self.by_the_reference.streams == StreamsHandedOver::AsRead
             && self
@@ -677,8 +692,9 @@ impl<'o> StreamsLeftOut<'o> {
         };
         LeftToHandOver {
             as_stored: !as_stored,
-            inflated: is_compressed && !read_as_raw && !inflated,
+            inflated: is_compressed && !inflated,
             decoded: !(read_alike && named_alike),
+            is_read_as_raw: read_as_raw,
         }
     }
 
@@ -713,18 +729,21 @@ impl<'o> StreamsLeftOut<'o> {
             .filter(|name| *name == PACKAGE_STREAM)
             .and_then(|_| stream.read_apart());
         if left.as_stored {
-            let raw_streams = self
-                .by_the_reference
-                .raw_streams
-                .as_ref()
-                .filter(|_| self.read_otherwise_by_the_reference.is_none());
-            match raw_streams.and_then(|inflated| inflated.whole_up_to.get(&chain)) {
-                Some(up_to) => {
-                    if let Some(tail) = stream.tail_from(*up_to, context.accounts())? {
-                        pending.push_back(child(PartBytes::Regenerable(Box::new(tail))));
-                    }
-                }
-                None => pending.push_back(child(PartBytes::Regenerable(Box::new(stream)))),
+            let ended_before = match self.raw_stream_inflated(chain) {
+                Some(InflatedUpTo::TheEnd(up_to)) => Some(up_to),
+                Some(InflatedUpTo::ByteTheReferenceStopsAt) | None => None,
+            };
+            if let Some(up_to) = ended_before
+                && let Some(whole) = stream.read_apart()
+                && let Some(tail) = whole.tail_from(up_to, context.accounts())?
+            {
+                pending.push_back(child_owed(PartBytes::Regenerable(Box::new(tail)), context));
+            }
+            if ended_before.is_none_or(|up_to| up_to < stream.length()) {
+                pending.push_back(child_owed(
+                    PartBytes::Regenerable(Box::new(stream)),
+                    context,
+                ));
             }
         }
         if let Some(workbook) = workbook {
@@ -735,7 +754,12 @@ impl<'o> StreamsLeftOut<'o> {
         }
         match compressed {
             Some(stream) => {
-                let mut not_whole = |_: &mut ModuleContext| Ok(NotWhole::Damaged);
+                let not_as_the_reference = if left.is_read_as_raw {
+                    NotWhole::NeverCompressed
+                } else {
+                    NotWhole::Damaged
+                };
+                let mut not_whole = |_: &mut ModuleContext| Ok(not_as_the_reference);
                 let compressed = Compressed::from_its_start(
                     CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::HandedOut),
                     &mut not_whole,

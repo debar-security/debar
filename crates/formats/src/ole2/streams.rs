@@ -22,8 +22,8 @@ use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    Compressed, CompressedAs, NotWhole, child, file_of_the_package, found_by_debar_alone,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    Compressed, CompressedAs, InflatedUpTo, NotWhole, child, file_of_the_package,
+    found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, RawStreamsInflated, ReadByTheReference, StoragesHandedOver,
@@ -435,28 +435,35 @@ impl<'o> Pass<'o> {
             .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
         if let Some(method) = method {
             let beginning = StreamsBeginning::of(&stream)?;
-            let is_distributed =
-                method == CompressedAs::RawDeflate && starts_as_a_distributed_stream(&beginning);
+            let is_raw = matches!(method, CompressedAs::RawDeflate(_));
+            let is_distributed = is_raw && starts_as_a_distributed_stream(&beginning);
             let mut not_whole = |context: &mut ModuleContext| {
                 Ok(
                     if is_distributed && context.beyond_the_reference().is_some()
                         || self.is_never_compressed(entry, &beginning, context)?
                     {
-                        NotWhole::NeverCompressedButHandedOn
+                        NotWhole::NeverCompressed
                     } else {
                         NotWhole::Damaged
                     },
                 )
             };
             let compressed = Compressed::from_its_start(method, &mut not_whole);
-            let whole_up_to = inflated_stream(Box::new(stream), compressed, context, pending)?;
-            if method == CompressedAs::RawDeflate
-                && let Some(up_to) = whole_up_to
-                && let Some(beyond) = context.beyond_the_reference()
+            let up_to = inflated_stream(Box::new(stream), compressed, context, pending)?;
+            if is_raw
+                && let Some(up_to) = up_to
+                && context.beyond_the_reference().is_some()
+                && !self.is_never_compressed(entry, &beginning, context)?
             {
-                self.raw_streams
-                    .get_or_insert_with(|| RawStreamsInflated::within(beyond.regenerated_reading()))
-                    .note(entry.chain, up_to);
+                let memory = context.regenerated_reading();
+                if !self
+                    .raw_streams
+                    .get_or_insert_with(|| RawStreamsInflated::within(memory))
+                    .noted(entry.chain, up_to)
+                    && up_to == InflatedUpTo::ByteTheReferenceStopsAt
+                {
+                    self.sectors.note_reading_refused();
+                }
             }
             return Ok(());
         }

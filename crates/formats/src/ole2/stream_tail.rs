@@ -4,16 +4,15 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::object::Regenerable;
-use crate::ole2::stream_bytes::ChainedStream;
 
-pub struct StreamTail<'o> {
-    stream: ChainedStream<'o>,
+pub struct StreamTail<S> {
+    stream: S,
     from: u64,
     lies: RefCell<Option<Box<WhereItLies>>>,
 }
 
-impl<'o> StreamTail<'o> {
-    pub const fn of(stream: ChainedStream<'o>, from: u64, lies: Option<Box<WhereItLies>>) -> Self {
+impl<S: Regenerable> StreamTail<S> {
+    pub const fn of(stream: S, from: u64, lies: Option<Box<WhereItLies>>) -> Self {
         Self {
             stream,
             from,
@@ -22,7 +21,7 @@ impl<'o> StreamTail<'o> {
     }
 }
 
-impl ObjectBytes for StreamTail<'_> {
+impl<S: Regenerable> ObjectBytes for StreamTail<S> {
     fn length(&self) -> u64 {
         self.stream.length().saturating_sub(self.from)
     }
@@ -37,7 +36,7 @@ impl ObjectBytes for StreamTail<'_> {
     }
 }
 
-impl Regenerable for StreamTail<'_> {
+impl<S: Regenerable> Regenerable for StreamTail<S> {
     fn release_reading_state(&self) {
         self.stream.release_reading_state();
     }
