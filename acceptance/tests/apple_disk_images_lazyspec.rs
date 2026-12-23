@@ -13,6 +13,7 @@ use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
 };
 use acceptance::bzip2_files::bzip2_file;
+use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
 use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -114,6 +115,16 @@ fn one_run(name: &str, holding: Holding, contents: &[u8]) -> Partition {
         Holding::Zlib => zlib(contents),
         Holding::Bzip2 => bzip2_file(contents),
         Holding::Adc => adc_run(contents),
+        Holding::Lzfse => lzfse_stream(
+            contents,
+            &[
+                BlockKind::PackedWeights,
+                BlockKind::Lzvn,
+                BlockKind::PlainWeights,
+                BlockKind::Stored,
+            ],
+            700,
+        ),
         Holding::Lzma => compressed_xz_file(contents, Check::Crc32).unwrap(),
         _ => contents.to_vec(),
     };
@@ -402,6 +413,10 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
     only_a_resource_fork.in_a_resource_fork_too = true;
     only_a_resource_fork.without_a_property_list = true;
     for (case, image) in [
+        (
+            "LZFSE",
+            DiskImage::of(vec![one_run("first", Holding::Lzfse, &first)]),
+        ),
         ("LZMA", DiskImage::of(vec![across_a_gap])),
         (
             "after the end",

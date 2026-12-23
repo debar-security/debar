@@ -7,6 +7,7 @@ use crate::bzip2_stream::Bzip2;
 use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
 use crate::limits::Limit;
+use crate::lzfse::Lzfse;
 use crate::object::Object;
 use crate::xz::Unpacked;
 
@@ -16,6 +17,7 @@ pub enum RunDecoder<'o> {
     Adc(Object<'o>, Box<Adc<'o>>),
     Zlib(Object<'o>, Box<ZlibRun<'o>>),
     Bzip2(Object<'o>, Box<Bzip2<'o>>),
+    Lzfse(Object<'o>, Box<Lzfse<'o>>),
     Lzma(Box<Unpacked<'o>>),
 }
 
@@ -32,11 +34,12 @@ impl<'o> RunDecoder<'o> {
             Holding::Adc => Self::Adc(held.clone(), Box::new(Adc::new(held, memory)?)),
             Holding::Zlib => Self::Zlib(held.clone(), Box::new(ZlibRun::new(held))),
             Holding::Bzip2 => Self::Bzip2(held.clone(), Box::new(Bzip2::new(held))),
+            Holding::Lzfse => Self::Lzfse(held.clone(), Box::new(Lzfse::new(held, memory)?)),
             Holding::Lzma => Self::Lzma(Box::new(Unpacked::holding_its_history(
                 &held,
                 memory.clone(),
             ))),
-            Holding::Lzfse | Holding::Nothing | Holding::Unknown => return Ok(None),
+            Holding::Nothing | Holding::Unknown => return Ok(None),
         }))
     }
 
@@ -58,6 +61,7 @@ impl<'o> RunDecoder<'o> {
             Self::Adc(packed, decoder) => (packed, decoder.fill(into)?),
             Self::Zlib(packed, decoder) => (packed, decoder.fill(into)?),
             Self::Bzip2(packed, decoder) => (packed, decoder.fill(into)?),
+            Self::Lzfse(packed, decoder) => (packed, decoder.fill(into)?),
         };
         packed.charge_decoded(filled.written)?;
         Ok(filled)

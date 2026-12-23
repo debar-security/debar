@@ -141,6 +141,7 @@ fn length_decoded(
         RunDecoder::Adc(..)
         | RunDecoder::Zlib(..)
         | RunDecoder::Bzip2(..)
+        | RunDecoder::Lzfse(..)
         | RunDecoder::Lzma(_) => {}
     }
     let mut piece = vec![0u8; PIECE_BYTES];

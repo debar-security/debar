@@ -10,6 +10,9 @@
 mod apple_disk_image;
 #[path = "modules/disk_image_scans.rs"]
 mod disk_image_scans;
+#[path = "../../../acceptance/src/lzfse_stream.rs"]
+#[allow(dead_code)]
+mod lzfse_stream;
 #[path = "../../../acceptance/src/xz_files.rs"]
 #[allow(dead_code)]
 mod xz_files;
@@ -19,6 +22,7 @@ use std::io::Write as _;
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
 use debar_scan::{NotScannedCause, Verdict};
 use disk_image_scans::{MARK, Scanned, scanned, scanned_forgetting};
+use lzfse_stream::{BlockKind, lzfse_stream};
 use xz_files::{Check, compressed_xz_file};
 
 const DAMAGED: &str = "DamagedStructure";
@@ -43,6 +47,16 @@ fn holding(name: usize, how: Holding, sectors: usize) -> Partition {
     let packed = match how {
         Holding::Zlib => zlib(&contents),
         Holding::Adc => adc_run(&contents),
+        Holding::Lzfse => lzfse_stream(
+            &contents,
+            &[
+                BlockKind::PackedWeights,
+                BlockKind::Lzvn,
+                BlockKind::PlainWeights,
+                BlockKind::Stored,
+            ],
+            700,
+        ),
         Holding::Lzma => compressed_xz_file(&contents, Check::Crc32).unwrap(),
         _ => contents,
     };
@@ -61,7 +75,13 @@ fn written(image: &DiskImage) -> Vec<u8> {
     apple_disk_image::apple_disk_image(&image).bytes
 }
 
-const EVERY_WAY: [Holding; 4] = [Holding::Stored, Holding::Zlib, Holding::Adc, Holding::Lzma];
+const EVERY_WAY: [Holding; 5] = [
+    Holding::Stored,
+    Holding::Zlib,
+    Holding::Adc,
+    Holding::Lzfse,
+    Holding::Lzma,
+];
 
 #[test]
 fn a_part_a_module_forgets_is_named_whichever_it_is() {
