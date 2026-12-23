@@ -19,8 +19,10 @@ step() {
     name="$1"
     shift
     began="$(date +%s)"
+    starting=yes
     "$@" </dev/null >"$logs/$name.log" 2>&1 &
     started="$!"
+    starting=
     if wait "$started"; then
         echo "passed $name in $(($(date +%s) - began)) s: $*"
     else
@@ -29,6 +31,24 @@ step() {
         return 1
     fi
     started=
+}
+
+beside_others() {
+    started=
+    starting=
+    trap 'name_the_starting; stop_started; exit 143' HUP TERM
+    step "$@"
+}
+
+stop_started() {
+    kill $started 2>/dev/null || true
+    for process in $started; do
+        wait "$process" || true
+    done
+}
+
+name_the_starting() {
+    [ -z "$starting" ] || started="$started ${!:-}"
 }
 
 in_checkout() {
@@ -46,7 +66,7 @@ bring_checkout_to_the_commit() {
 
 stop_containers() {
     for _ in 1 2 3 4 5; do
-        containers="$(docker ps --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null || true)"
+        containers="$(docker ps --all --quiet --filter "label=debar.worktree=$checkout" 2>/dev/null || true)"
         [ -n "$containers" ] || return 0
         docker rm --force $containers >/dev/null 2>&1 || sleep 1
     done
@@ -54,10 +74,16 @@ stop_containers() {
 }
 
 finish() {
-    trap '' HUP INT TERM
-    kill $started 2>/dev/null || true
-    stop_containers || true
-    wait
+    trap '' HUP INT PIPE TERM
+    name_the_starting
+    if [ -n "$started" ]; then
+        while stop_containers; do sleep 0.2; done &
+        stopping="$!"
+        stop_started
+        kill -KILL "$stopping"
+        wait
+        sleep 1
+    fi
     if stop_containers; then
         rmdir "$running"
     else
@@ -85,8 +111,9 @@ mkdir -p "$logs"
 mkdir "$running" 2>/dev/null ||
     refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
 started=
+starting=
 trap finish EXIT
-trap 'exit 130' HUP INT TERM
+trap 'exit 130' HUP INT PIPE TERM
 
 stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
 bring_checkout_to_the_commit ||
@@ -115,13 +142,17 @@ step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed 
 step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
 step tests-2 ./in-toolchain cargo xtask tests --shard 2/2 || failed="$failed tests-2"
 
-step miri ./in-toolchain cargo xtask miri &
+starting=yes
+beside_others miri ./in-toolchain cargo xtask miri &
 miri="$!"
-step fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
+started="$miri"
+beside_others fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
 fuzz_1="$!"
-step fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
+started="$miri $fuzz_1"
+beside_others fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
 fuzz_2="$!"
 started="$miri $fuzz_1 $fuzz_2"
+starting=
 wait "$miri" || failed="$failed miri"
 wait "$fuzz_1" || failed="$failed fuzz-1"
 wait "$fuzz_2" || failed="$failed fuzz-2"

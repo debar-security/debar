@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
@@ -89,7 +90,11 @@ fn commands_ci_runs() -> BTreeSet<String> {
 fn commands_the_script_runs() -> BTreeSet<String> {
     read(SCRIPT)
         .lines()
-        .filter_map(|line| line.strip_prefix("step ")?.split_once(' '))
+        .filter_map(|line| {
+            line.strip_prefix("step ")
+                .or_else(|| line.strip_prefix("beside_others "))?
+                .split_once(' ')
+        })
         .map(|(_, command)| {
             command
                 .split(" || failed=")
@@ -394,6 +399,81 @@ fn an_interrupted_run_stops_its_containers_and_leaves_the_next_free_to_start() {
 }
 
 #[test]
+fn a_container_that_appears_only_after_the_interruption_is_stopped_too() {
+    for (name, interrupting) in [
+        ("late-container-early", "check --without-tests"),
+        ("late-container-late", "cargo xtask miri"),
+    ] {
+        let checkout = Checkout::new(name);
+        checkout.stand_in(
+            "in-toolchain",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n*'{interrupting}'*)\ntrap '' TERM\nkill -TERM \"$(cat \"$CONTAINER.script\")\"\nsleep 0.5\n: > \"$CONTAINER\"\nfor _ in $(seq 50); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n"
+            ),
+        );
+        checkout.stand_in(
+            "../stand-ins/python3",
+            "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
+        );
+        checkout.commit("a container that is slow to start");
+        let began = Instant::now();
+
+        let output = checkout.check("nothing fails");
+
+        assert_eq!(output.status.code(), Some(130), "{name}: {output:?}");
+        assert!(!checkout.container().exists(), "{name}");
+        assert!(!checkout.lock().exists(), "{name}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{name}");
+    }
+}
+
+#[test]
+fn a_closed_output_leaves_the_next_free_to_start() {
+    let checkout = Checkout::new("closed-output");
+    checkout.stand_in("../stand-ins/python3", "#!/bin/sh\nsleep 0.5\n");
+
+    let mut run = checkout
+        .command("nothing fails")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(run.stdout.take());
+
+    assert!(!run.wait().unwrap().success());
+    assert!(!checkout.lock().exists());
+}
+
+#[test]
+fn a_shallow_clone_is_checked_too() {
+    let checkout = Checkout::new("shallow");
+    checkout.commit("the work");
+    let shallow = checkout.stand_ins.with_file_name("shallow-clone");
+    let origin = checkout.stand_ins.with_file_name("origin.git");
+    checkout.git(&["push", "--quiet", "origin", "the-work"]);
+    checkout.git(&[
+        "clone",
+        "--quiet",
+        "--depth=2",
+        "--branch=the-work",
+        &format!("file://{}", origin.display()),
+        shallow.to_str().unwrap(),
+    ]);
+
+    let output = Command::new(shallow.join(SCRIPT))
+        .envs(
+            checkout
+                .command("nothing fails")
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .env_remove("DEBAR_TOOLCHAIN_IMAGE")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
 fn containers_a_killed_run_left_are_stopped_before_the_checkout_changes() {
     let checkout = Checkout::new("left-containers");
     fs::write(checkout.container(), "").unwrap();
@@ -405,7 +485,7 @@ fn containers_a_killed_run_left_are_stopped_before_the_checkout_changes() {
     let asked = fs::read_to_string(&checkout.commands_run).unwrap();
     let used = checkout.used().canonicalize().unwrap();
     assert!(asked.contains(&format!(
-        "docker ps --quiet --filter label=debar.worktree={}\n",
+        "docker ps --all --quiet --filter label=debar.worktree={}\n",
         used.display()
     )));
 }
@@ -557,8 +637,11 @@ fn a_hook_or_line_ending_setting_changes_nothing_in_what_is_checked() {
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "#!/bin/sh\necho hooked > needed\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    checkout.stand_in("another", "");
-    checkout.commit("another commit");
+    checkout.stand_in("needed", "changed\n");
+    checkout.commit("a change of the file");
+    checkout.stand_in("needed", "committed\n");
+    checkout.commit("the file as it was");
+    fs::write(checkout.used().join("needed"), "").unwrap();
 
     let output = checkout
         .command("nothing fails")

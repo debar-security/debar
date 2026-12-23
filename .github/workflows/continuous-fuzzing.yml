@@ -9,7 +9,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -73,6 +73,7 @@ jobs:
             --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u)"
           open_issues="$(gh api --paginate "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             | jq --slurp 'add // [] | map(select(.pull_request == null))')"
+          unreported=0
           for target in ${found:-no-target}; do
             if [ "$target" = no-target ]; then
               title="The night's fuzzing of main did not finish"
@@ -89,12 +90,14 @@ jobs:
             known="$(jq --raw-output --arg marker "$marker" \
               'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
             if [ -n "$known" ]; then
-              gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md
+              gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md || unreported=1
             else
               gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md --label bug --label "$GOAL_LABEL" \
-                || gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md
+                || gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md \
+                || unreported=1
             fi
           done
+          exit "$unreported"
 
   prune:
     name: clusterfuzzlite (prune the corpus)

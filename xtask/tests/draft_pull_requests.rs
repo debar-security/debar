@@ -232,6 +232,9 @@ fn a_pull_request_leaves_fuzzing_from_the_kept_corpus_and_codeql_for_rust_to_mai
     assert!(scanning.contains(
         "language: ${{ fromJSON(github.event_name == 'pull_request' && '[\"actions\"]' || '[\"rust\", \"actions\"]') }}"
     ));
+    assert!(scanning.contains(
+        "\n    name: codeql (${{ matrix.language }})\n    if: ${{ !github.event.pull_request.draft }}\n"
+    ));
     assert!(triggers(&scanning).contains("  push:\n    branches: [main]\n"));
     assert!(triggers(&scanning).contains("  schedule:\n"));
 }
