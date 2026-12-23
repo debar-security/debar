@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T03:48:21Z",
+ "generatedAt": "2026-12-23T03:51:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -611,7 +611,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -920,10 +920,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 27,
-    "closed14d": 9,
+    "open": 26,
+    "closed14d": 10,
     "active": 4,
-    "waiting": 9
+    "waiting": 8
    },
    "measurement": null,
    "issues": [
@@ -1020,7 +1020,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1064,7 +1064,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pending",
        "harness": "pending"
       }
@@ -1088,27 +1088,6 @@
        "ci": "pass",
        "review": "pending",
        "harness": "stale"
-      }
-     }
-    },
-    {
-     "number": 789,
-     "title": "A real UDF disk image is reported clean",
-     "url": "https://github.com/debar-security/debar/issues/789",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 798,
-      "title": "Name every disk image and whole-file volume as not opened, wherever its mark lies",
-      "url": "https://github.com/debar-security/debar/pull/798",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
       }
      }
     },
@@ -1326,6 +1305,16 @@
      "pr": null
     },
     {
+     "number": 789,
+     "title": "A real UDF disk image is reported clean",
+     "url": "https://github.com/debar-security/debar/issues/789",
+     "state": "closed",
+     "closedAt": "2026-12-23T03:51:17Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 809,
      "title": "Small gaps in how left-out and damaged signatures are reported",
      "url": "https://github.com/debar-security/debar/issues/809",
@@ -1356,7 +1345,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
@@ -1633,7 +1622,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1654,7 +1643,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2383,10 +2372,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "b0ed532eea80367926c168c92e2d60a6e802e888",
-     "committedAt": "2026-12-22T22:30:42Z",
+     "sha": "0ed9969adc18954fd02e5b817c5c43875e86060e",
+     "committedAt": "2026-12-23T01:21:35Z",
      "commitsBehindMain": 1,
-     "mainHead": "396124b21bf0ec02930bb59174c8cfa0ce7ba99d"
+     "mainHead": "1a30c7dab12c5d29249d6476ad2d6af940500266"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2454,7 +2443,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2495,7 +2484,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3090,7 +3079,20 @@
   }
  ],
  "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [],
+ "pullRequestsWithoutGoal": [
+  {
+   "number": 843,
+   "title": "Scan PDF streams the reference reads from the wrong place",
+   "url": "https://github.com/debar-security/debar/pull/843",
+   "draft": false,
+   "conflicts": false,
+   "gates": {
+    "ci": "pending",
+    "review": "none",
+    "harness": "none"
+   }
+  }
+ ],
  "problems": [
   "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed"
  ]
