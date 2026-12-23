@@ -1137,3 +1137,34 @@ fn bytes_decoded_past_the_length_their_data_block_declares_are_named() {
         }
     }
 }
+
+#[test]
+fn a_model_halved_or_sorted_is_charged_for_its_symbols() {
+    const LONGEST: usize = 1_300;
+    const UNITS_TO_HALVE_AT_LEAST: u64 = 15;
+    const UNITS_TO_SORT_AT_LEAST: u64 = 500;
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = quantum_frames(&vec![QuantumStep::Literal(7); LONGEST], 15).unwrap();
+    let spent: Vec<u64> = (1..=LONGEST)
+        .map(|length| {
+            let work = WorkMeter::unlimited();
+            let cabinet = cabinet_of(15, std::slice::from_ref(&frames), &[listed(0, length)]);
+            files_within(&cabinet, work.clone(), AMPLE).unwrap();
+            work.spent()
+        })
+        .collect();
+    let for_each_literal: Vec<u64> = spent.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let ordinary = *for_each_literal.iter().min().unwrap();
+    let over = |units: u64| {
+        for_each_literal
+            .iter()
+            .filter(|charged| **charged >= ordinary + units)
+            .count()
+    };
+    assert_eq!(
+        (over(UNITS_TO_HALVE_AT_LEAST), over(UNITS_TO_SORT_AT_LEAST)),
+        (4, 1)
+    );
+}
