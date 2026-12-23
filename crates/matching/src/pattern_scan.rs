@@ -36,7 +36,9 @@ use crate::released_bytes::{
 };
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::settled_bytes::{BytesBeside, FedBytes, ObjectStart, SettledPositions, oldest_beside};
-use crate::types_found::{AdmitsBeyondTheReference, MarkStarts, TypeFindsHeld, TypesFound};
+use crate::types_found::{
+    AdmitsBeyondTheReference, MarkFound, MarkStarts, TypeFindsHeld, TypesFound,
+};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
@@ -1929,6 +1931,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 break;
             }
         }
+        let (image, matched_as) = (self.image, self.kind);
+        self.types_found
+            .record_all_waiting(|| image.type_reorder_reach(matched_as));
         let types_found_ended = self.types_found.ended();
         let types_found = self.types_found.in_offset_order();
         if self.stopped || self.stop_once_past.is_some() {
@@ -3046,7 +3051,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             }
             RecordedOutcome::Detection(_) | RecordedOutcome::Subsignature { .. } => first_start,
         }..earliest_end;
-        self.matched(candidate.group, signature, &record, order, &matched)
+        self.matched(candidate, signature, &record, order, &matched)
     }
 
     #[inline(never)]
@@ -3637,12 +3642,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn matched(
         &mut self,
-        group_index: usize,
+        candidate: &Candidate,
         signature: u32,
         record: &PatternSignatureRecord,
         order: ReportOrder,
         matched: &Range<u64>,
     ) -> Result<(), PatternScanError> {
+        let group_index = candidate.group;
         let type_found = matches!(record.outcome, RecordedOutcome::TypeFound(_))
             && self
                 .groups
@@ -3707,17 +3713,23 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         .get(group_index)
                         .map_or(SignatureGroup(u32::MAX), |group| group.id);
                     let (image, matched_as) = (self.image, self.kind);
-                    let starts = match &held_part_starts {
-                        Some(held) => MarkStarts::EachHeld {
-                            starts: held,
+                    let starts = match held_part_starts {
+                        Some(starts) => MarkStarts::EachHeld {
+                            starts,
                             recognised_at: matched.start,
                         },
                         None => MarkStarts::OnePart(matched.start),
                     };
                     self.types_found.found_where_admitted(
                         image,
-                        group,
-                        finding.found,
+                        MarkFound {
+                            group,
+                            signature,
+                            kind: finding.found,
+                            no_later_mark_starts_before: candidate
+                                .anchor
+                                .saturating_sub(image.type_anchor_reach()),
+                        },
                         starts,
                         || image.type_reorder_reach(matched_as),
                         self.admits_beyond_the_reference.as_deref_mut(),

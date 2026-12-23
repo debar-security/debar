@@ -239,6 +239,93 @@ fn a_longer_mark_that_starts_before_a_shorter_one_it_holds_is_found_before_it() 
     );
 }
 
+#[test]
+fn marks_are_recorded_by_where_they_start_and_the_first_loaded_of_those_at_one_start() {
+    let over_a_range = Placement::FromStart {
+        distance: 0,
+        shift: 32_768,
+    };
+    let archive = (
+        Placement::Anywhere,
+        exactly(b"RSFX\x1a\x07\0"),
+        CAPPED_BY_THE_FILE_COUNT,
+    );
+    let recorded = |marks: &[(Placement, Vec<PatternElement>, ObjectKind)]| {
+        let image_bytes = image_finding_each_at(marks, MOST_FOUND_AT_OFFSETS);
+        let image = Image::open(&image_bytes).unwrap();
+        let mut object = vec![0u8; 50_000];
+        object[5_000..5_007].copy_from_slice(b"RSFX\x1a\x07\0");
+        let recorded = |fed_at_once| -> Vec<(ObjectKind, u64)> {
+            types_found_in_pieces(&image, &object, fed_at_once)
+                .into_iter()
+                .filter(|(_, _, recording)| *recording == Recording::WithinTheCount)
+                .map(|(kind, at, _)| (kind, at))
+                .collect()
+        };
+        let whole = recorded(object.len());
+        for fed_at_once in [1, 7, 4_096] {
+            assert_eq!(recorded(fed_at_once), whole, "{fed_at_once} at a time");
+        }
+        whole
+    };
+    let mut any_byte_before = vec![PatternElement::Byte(MaskedByte::ANY)];
+    any_byte_before.extend(exactly(b"RSFX\x1a\x07\0"));
+    for placement in [over_a_range, Placement::Anywhere] {
+        for (mark, starts_at) in [
+            (exactly(b"RSFX"), 5_000),
+            (exactly(b"RSFX\x1a"), 5_000),
+            (exactly(b"SFX\x1a\x07"), 5_001),
+            (exactly(b"FX\x1a\x07"), 5_002),
+            (any_byte_before.clone(), 4_999),
+        ] {
+            let beside = (placement, mark, CAPPED_BY_THE_TYPING_RULES);
+            let archive_find = (CAPPED_BY_THE_FILE_COUNT, 5_000);
+            let beside_find = (CAPPED_BY_THE_TYPING_RULES, starts_at);
+            let both = |loaded_first| match starts_at {
+                5_000 => vec![loaded_first],
+                4_999 => vec![beside_find, archive_find],
+                _ => vec![archive_find, beside_find],
+            };
+            assert_eq!(
+                recorded(&[archive.clone(), beside.clone()]),
+                both(archive_find),
+                "{beside:?} loaded after"
+            );
+            assert_eq!(
+                recorded(&[beside.clone(), archive.clone()]),
+                both(beside_find),
+                "{beside:?} loaded before"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mark_at_the_last_start_of_each_block_of_a_range_is_found() {
+    let placed = Placement::FromStart {
+        distance: 0,
+        shift: 9_000,
+    };
+    let marks = [(exactly(b"RSFX"), CAPPED_BY_THE_TYPING_RULES)];
+    let image_bytes = image_finding_at(placed, &marks, MOST_FOUND_AT_OFFSETS);
+    let image = Image::open(&image_bytes).unwrap();
+    for start in [4_094, 4_095, 4_096, 8_190, 8_191, 8_192, 8_999, 9_000] {
+        let mut object = vec![0u8; 50_000];
+        object[start..start + 4].copy_from_slice(b"RSFX");
+        for fed_at_once in [1, 4_096, 50_000] {
+            assert_eq!(
+                types_found_in_pieces(&image, &object, fed_at_once),
+                [(
+                    CAPPED_BY_THE_TYPING_RULES,
+                    start as u64,
+                    Recording::WithinTheCount
+                )],
+                "at {start}, {fed_at_once} bytes at a time"
+            );
+        }
+    }
+}
+
 fn exactly(mark: &[u8]) -> Vec<PatternElement> {
     mark.iter()
         .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))

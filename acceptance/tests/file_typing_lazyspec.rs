@@ -395,6 +395,8 @@ impl OwnFolder {
 const UDF_MARK: &[u8] = b"\0BEA01\x01";
 const LAST_START_OF_A_UDF_MARK: usize = 32_768;
 const LENGTH_BESIDE_A_UDF_MARK: usize = 100_000;
+const ARCHIVE_MARKS: &str = "1:*:526172211a0700:RAR:CL_TYPE_ANY:CL_TYPE_RARSFX\n\
+                             1:*:377abcaf271c:7z:CL_TYPE_ANY:CL_TYPE_7ZSFX\n";
 
 fn binary_file_holding(parts: &[(usize, &[u8])]) -> Vec<u8> {
     let mut file = vec![0x90u8; LENGTH_BESIDE_A_UDF_MARK];
@@ -457,6 +459,29 @@ fn a_mark_looked_for_over_a_range_of_starts_types_the_file_and_hides_nothing_in_
                     folder.detects_inside(name, &binary_file_holding(&parts)),
                     "{REQUIREMENT}: {name} {place}, among {} parts",
                     parts.len()
+                );
+            }
+        }
+    }
+
+    for places in ["0,60000", "*"] {
+        for (beside, marks) in [
+            ("the same byte", ["52617221", "377abcaf"]),
+            ("the byte before", ["??52617221", "??377abcaf"]),
+            ("the byte after", ["6172211a", "7abcaf27"]),
+            (
+                "the byte after, to the mark's end",
+                ["6172211a0700", "7abcaf271c"],
+            ),
+        ] {
+            let own_marks =
+                marks.map(|mark| format!("1:{places}:{mark}:Own:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n"));
+            let types = ARCHIVE_MARKS.to_owned() + &own_marks.concat();
+            let folder = own_folder("typing-marks-beside-an-archives", Some(&types));
+            for (name, archive) in &archives {
+                assert!(
+                    folder.detects_inside(name, &binary_file_holding(&[(5_000, archive)])),
+                    "{REQUIREMENT}: {name} beside a mark over {places} that starts at {beside}"
                 );
             }
         }

@@ -24,6 +24,7 @@ The type a scan reports for a file, from the file-type databases loaded with the
 
 - A file whose UDF mark starts anywhere in its first 32,768 bytes, that one included, is typed as a UDF image; one whose mark starts later is not.
 - A ZIP, RAR, 7z or cabinet archive before the mark, ending or starting beside it, or after it is scanned as it is in the same file without the mark.
+- Marks count in the order they start, wherever in them they are recognised, and those that start at one byte in the order the databases list them. So an archive is scanned beside a mark that starts at the byte before its own mark or at the byte after, and beside one listed after it that starts at the same byte.
 
 ## A File Typed As Never Scanned Has No Detection
 
