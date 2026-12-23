@@ -3118,6 +3118,13 @@ fn pdf_naming_its_flate_filter_twice(stream: &[u8]) -> Vec<u8> {
     )
 }
 
+fn pdf_naming_a_second_filter_key(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream(
+        "/Filter /ASCIIHexDecode /Type /XObject /Filter /FlateDecode",
+        format!("{}>", lowercase_hex(stream)).as_bytes(),
+    )
+}
+
 fn pdf_with_a_stream(filter_keys: &str, stream: &[u8]) -> Vec<u8> {
     [
         format!(
@@ -3765,6 +3772,11 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             whole,
         },
         DamagedAndWhole {
+            name: "ole2-compressed-stream-failing-its-check",
+            damaged: ole2_document_holding_compressed(&with_its_last_byte_flipped(zlib.clone()))?,
+            whole: ole2_document_holding_compressed(&cut_short_by(zlib, ZLIB_CHECK_BYTES))?,
+        },
+        DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-records-are-cut-short",
             damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir.clone(), 3))),
             whole: whole_project.clone(),
@@ -3792,6 +3804,24 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let files = scratch_directory("scan-results-encrypted-pdf")?;
+    let path = files.join("encrypted.pdf");
+    let stored_as_encrypted = pdf_with_a_flate_stream(b"what no reader can inflate");
+    let trailer = b"trailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n0\n%%EOF\n";
+    write_file(&path, &[stored_as_encrypted.as_slice(), trailer].concat())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
 fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     Ok(vec![
@@ -3814,6 +3844,11 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             whole: pdf_with_a_flate_stream(b""),
         },
         DamagedAndWhole {
+            name: "pdf-whose-flate-stream-holds-white-space",
+            damaged: pdf_with_a_flate_stream(b"\0 \0x"),
+            whole: pdf_with_a_flate_stream(b"\0 \0"),
+        },
+        DamagedAndWhole {
             name: "pdf-naming-its-flate-filter-twice",
             damaged: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
                 &contents,
@@ -3823,6 +3858,11 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
                 &contents,
                 LAST_EMPTY_BLOCK,
             )?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-second-filter-key-names-another-filter",
+            damaged: pdf_naming_a_second_filter_key(&zlib_refused_at_its_first_block()),
+            whole: pdf_naming_a_second_filter_key(&zlib_stream(&contents)?),
         },
         DamagedAndWhole {
             name: "pdf-whose-flate-stream-ends-before-its-data",
@@ -3985,6 +4025,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
 -> Checked<()> {
     const REQUIREMENT: &str = "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure";
     let official = acceptance::official_image()?;
+    an_encrypted_pdf_names_its_encryption_and_no_damage(REQUIREMENT)?;
     let files = scratch_directory("scan-results-damaged-structure")?;
     let mut damaged = Vec::new();
     let mut whole = Vec::new();

@@ -416,7 +416,35 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
         );
     }
 
+    what_the_limits_leave_of_a_damaged_member_is_named(REQUIREMENT);
     a_member_cut_inside_a_block_header_is_scanned_as_any_cut_short(REQUIREMENT);
+}
+
+fn what_the_limits_leave_of_a_damaged_member_is_named(requirement: &str) {
+    let (directory, compiled) = databases("zip-damage-and-the-limits", "");
+    let input = directory.join("archive");
+    let limits_named_for = |before_the_damage: &[u8], setting: &str| {
+        let member = &members_damaged_after(before_the_damage)[0];
+        let coded = Member::coded("m.txt", member.code, 0, &member.data, before_the_damage);
+        let scanned = {
+            write_file(&input, &zip_archive(&[coded])).unwrap();
+            native_scan(&compiled.image, &input, &[setting])
+        };
+        named_limits(&scanned)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        limits_named_for(b"small", "--limits.extra-files=0"),
+        ["damaged-structure"],
+        "{requirement}: too few bytes to scan"
+    );
+    assert_eq!(
+        limits_named_for(&b"words, ".repeat(1800), "--limits.file-size=10KiB"),
+        ["damaged-structure", "file-size"],
+        "{requirement}: more than a file may hold"
+    );
 }
 
 fn a_member_cut_inside_a_block_header_is_scanned_as_any_cut_short(requirement: &str) {
