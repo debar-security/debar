@@ -102,6 +102,18 @@ impl<T> ChargedList<T> {
         sort_stably_in_place(&mut self.items, &key);
     }
 
+    pub fn sort_from_by_key<K: Ord>(&mut self, start: usize, key: impl Fn(&T) -> K) {
+        if let Some(items) = self.items.get_mut(start..) {
+            sort_stably_in_place(items, &key);
+        }
+    }
+
+    pub fn reverse_from(&mut self, start: usize) {
+        if let Some(items) = self.items.get_mut(start..) {
+            items.reverse();
+        }
+    }
+
     pub fn into_items(self) -> ChargedItems<T> {
         ChargedItems {
             items: self.items.into_iter(),
