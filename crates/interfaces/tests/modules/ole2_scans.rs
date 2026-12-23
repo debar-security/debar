@@ -8,9 +8,10 @@ use debar_scan::{
     scan_with_modules,
 };
 
+const HANGUL_3_MAGIC: &[u8] = b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05";
 const OLE2_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 
-fn image_knowing_ole2_documents() -> Vec<u8> {
+fn image_knowing_ole2_and_hangul_documents() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -22,7 +23,9 @@ fn image_knowing_ole2_documents() -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    builder.add_type_magic(MagicTable::Files, 0, HANGUL_3_MAGIC, ObjectKind::Hangul3);
     for kind in [
+        ObjectKind::Hangul3,
         ObjectKind::Ole2,
         ObjectKind::Text,
         ObjectKind::Script,
@@ -65,7 +68,7 @@ pub fn scanned_keeping(
     document: &[u8],
     longest_scan: Option<ScanTime>,
 ) -> ScanReport {
-    let image = image_knowing_ole2_documents();
+    let image = image_knowing_ole2_and_hangul_documents();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
         not_scanned,

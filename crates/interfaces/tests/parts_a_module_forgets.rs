@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../../acceptance/src/hangul3_document.rs"]
+#[allow(dead_code)]
+mod hangul3_document;
 #[path = "../../../acceptance/src/hangul_document.rs"]
 #[allow(dead_code)]
 mod hangul_document;
@@ -16,19 +19,25 @@ mod ole2_document;
 mod ole2_scans;
 
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, Stage,
+    AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS, ModuleContext, ModuleError, ModuleOutput,
+    OLE2_DOCUMENTS, Object, PartSource, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use hangul_document::{COMPRESSED, document_information, header, raw_deflate};
+use hangul3_document::{
+    Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK,
+    background_picture, block, body, checksum_and_length, drawing, links, paragraph, picture,
+};
 use ole2_document::{Node, ole2_document};
 use ole2_scans::scanned_by;
 
 const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 8;
+const PARTS_OF_THE_HANGUL_3_DOCUMENT: usize = 12;
 const THE_HISTORY_AS_STORED: usize = 4;
 
 struct Forgetting {
+    module: &'static dyn FormatModule,
     the_part: Option<usize>,
 }
 
@@ -39,15 +48,15 @@ struct Forgotten<'o> {
 
 impl FormatModule for Forgetting {
     fn kinds(&self) -> &[ObjectKind] {
-        OLE2_DOCUMENTS.kinds()
+        self.module.kinds()
     }
 
     fn stage(&self) -> Stage {
-        OLE2_DOCUMENTS.stage()
+        self.module.stage()
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        OLE2_DOCUMENTS.accounts_for_itself()
+        self.module.accounts_for_itself()
     }
 
     fn open<'o>(
@@ -56,7 +65,7 @@ impl FormatModule for Forgetting {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
-            parts: OLE2_DOCUMENTS.open(object, context)?,
+            parts: self.module.open(object, context)?,
             to_the_part: self.the_part,
         }))
     }
@@ -91,8 +100,12 @@ fn text(name: u32, length: usize) -> Vec<u8> {
         .collect()
 }
 
-fn scanned(document: &[u8], the_part: Option<usize>) -> ScanReport {
-    scanned_by(&Forgetting { the_part }, document, None)
+fn scanned(
+    module: &'static dyn FormatModule,
+    document: &[u8],
+    the_part: Option<usize>,
+) -> ScanReport {
+    scanned_by(&Forgetting { module, the_part }, document, None)
 }
 
 #[test]
@@ -103,7 +116,7 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
         .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
         .collect();
     assert_eq!(
-        silent_when_forgotten(&ole2_document(&streams), lengths.len()),
+        silent_when_forgotten(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len()),
         []
     );
 }
@@ -132,18 +145,58 @@ fn a_stream_of_a_hangul_document_a_module_forgets_is_named_whichever_it_is() {
     ]);
 
     assert_eq!(
-        silent_when_forgotten(&document, PARTS_OF_THE_HANGUL_DOCUMENT),
+        silent_when_forgotten(&OLE2_DOCUMENTS, &document, PARTS_OF_THE_HANGUL_DOCUMENT),
         [THE_HISTORY_AS_STORED]
     );
 }
 
-fn silent_when_forgotten(document: &[u8], parts: usize) -> Vec<usize> {
-    let whole = scanned(document, None);
+#[test]
+fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
+    let link = text(2, LINK_MACRO_BYTES).try_into().unwrap();
+    let whole = [
+        body(
+            &[paragraph(&drawing(&text(3, 90)))],
+            &[
+                picture(&text(4, 700)),
+                block(OLE2_BLOCK, &text(1, 900)),
+                links(&[link]),
+                block(PRESENTATION_BLOCK, &text(5, 80)),
+                background_picture(&text(6, 90)),
+            ],
+        ),
+        text(7, 60),
+    ]
+    .concat();
+    let document = Hangul3Document {
+        first_block: text(8, 50),
+        behind_the_body: [
+            checksum_and_length(&whole),
+            block(PREVIEW_PICTURE_BLOCK, &text(9, 300)),
+        ]
+        .concat(),
+        ..Hangul3Document::compressed(whole)
+    };
+
+    let silent = silent_when_forgotten(
+        &HANGUL_3_DOCUMENTS,
+        &document.file(),
+        PARTS_OF_THE_HANGUL_3_DOCUMENT,
+    );
+
+    assert_eq!(silent, []);
+}
+
+fn silent_when_forgotten(
+    module: &'static dyn FormatModule,
+    document: &[u8],
+    parts: usize,
+) -> Vec<usize> {
+    let whole = scanned(module, document, None);
     assert_eq!(whole.verdict, Verdict::NothingFound);
     assert_eq!(whole.not_scanned, []);
     (0..parts)
         .filter(|the_part| {
-            let report = scanned(document, Some(*the_part));
+            let report = scanned(module, document, Some(*the_part));
             let causes: Vec<_> = report.not_scanned.iter().map(|left| left.cause).collect();
             let named = report.verdict == Verdict::NotWhollyScanned
                 && causes == [NotScannedCause::NotAccountedFor];

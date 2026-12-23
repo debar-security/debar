@@ -31,6 +31,7 @@ mod flash;
 mod folder_kept;
 mod fsg_packed_executables;
 mod gzip;
+mod hangul3_documents;
 mod held_bytes;
 mod html;
 mod in_place_sort;
@@ -64,6 +65,7 @@ mod prefix_codes;
 mod program_buffers;
 mod pulled;
 mod rar;
+mod raw_deflate_stream;
 mod rtf;
 mod scan_room;
 mod seven_zip;
@@ -131,6 +133,7 @@ pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
+pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
@@ -176,6 +179,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &OLE2_DOCUMENTS_BEHIND_THEIR_SIZE,
+    &HANGUL_3_DOCUMENTS,
     &PDF_DOCUMENTS,
     &FLASH_FILES,
     &RTF_DOCUMENTS,

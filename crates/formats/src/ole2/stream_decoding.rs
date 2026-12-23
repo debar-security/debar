@@ -22,11 +22,11 @@ use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
 };
-use crate::ole2::raw_deflate_stream;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
 use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, Inflation, inflate};
 use crate::pulled::{Reading, pull_into};
+use crate::raw_deflate_stream::{self, AfterTheStep, RawInflated};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -64,9 +64,36 @@ impl CompressedAs {
     ) -> Result<InflatedStream, ModuleError> {
         match self {
             Self::ZlibBehindItsSize(held) => inflate(compressed, largest_file, held, production),
-            Self::RawDeflate => raw_deflate_stream::inflate(compressed, largest_file, production),
+            Self::RawDeflate => inflated_from_raw_deflate(compressed, largest_file, production),
         }
     }
+}
+
+fn inflated_from_raw_deflate(
+    compressed: &Object<'_>,
+    largest_file: Option<u64>,
+    production: &mut dyn Production,
+) -> Result<InflatedStream, ModuleError> {
+    let RawInflated {
+        produced,
+        ended,
+        extent,
+        read,
+    } = raw_deflate_stream::inflate(compressed, largest_file, production)?;
+    let inflation = match (&extent, ended) {
+        (Extent::Cut { .. }, _) | (Extent::Whole, AfterTheStep::Ended | AfterTheStep::More) => {
+            Inflation::Whole
+        }
+        (Extent::Whole, AfterTheStep::CutShort | AfterTheStep::Damaged) if produced == 0 => {
+            Inflation::Failed
+        }
+        (Extent::Whole, AfterTheStep::CutShort | AfterTheStep::Damaged) => Inflation::InPart,
+    };
+    Ok(InflatedStream {
+        inflation,
+        extent,
+        read,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

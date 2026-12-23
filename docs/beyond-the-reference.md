@@ -116,6 +116,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode" and "The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode".
 - **Never a false positive because**: the bytes are those the word processor itself reads from the streams, by the format's own published rules. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Everything an HWP 3 document holds is scanned
+
+- **Debar reports**: in native mode, the detections in every part of an HWP 3 document that holds data of its own: its headers and first information block, the data behind the special characters of its text, its presentation, table and press blocks, what follows the blocks in its body, and what follows the body in the file, such as the preview picture. Where the paragraphs or blocks are not as the format says, the detections in the whole body, and `damaged-structure`. In both modes, the detections in the blocks behind an embedded object after which the reference scanner stops reading.
+- **The reference scanner reports**: the pictures, embedded objects and links among the blocks, and the body up to the end of the blocks, only where every paragraph and block is as the format says. In a compressed document it can take the bytes just behind an embedded object for zeros, which end the blocks: it then passes over the blocks that follow, and sees the body end there with eight zero bytes. This was so in 6 of 45 whole documents.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` for what native mode adds, which is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/hangul-3-documents.lazyspec.md`, "What An HWP 3 Document Holds Is Scanned As Objects Of Their Own" and "Everything An HWP 3 Document Holds Is Scanned Or Named In Native Mode".
+- **Never a false positive because**: the bytes are those the document holds and the word processor reads, by the format's own published layout. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## The storages of every PowerPoint document are scanned
 
 - **Debar reports**: in native mode, the detections in the storages embedded in a PowerPoint 97 to 2003 document, also where the reference scanner reads none of them or loses its place among them.

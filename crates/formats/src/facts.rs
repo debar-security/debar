@@ -55,6 +55,7 @@ pub enum Unsupported {
     MacroSheetInABookStream,
     RtfContentOutsideObjectData,
     RtfDocument,
+    Hangul3Document,
     UpxPackedImage,
     UpackPackedImage,
     FsgPackedImage,

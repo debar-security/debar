@@ -1500,7 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 30] = [
+const UNOPENED_TYPES: [(&str, &str); 29] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1524,7 +1524,6 @@ const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
     ("CL_TYPE_XDP", "xdp-package"),
-    ("CL_TYPE_HWP3", "hwp-document"),
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
     ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),

@@ -2,9 +2,9 @@ use crate::context::ModuleContext;
 use crate::held_bytes::GrowingRoom;
 use crate::little_endian::Fields;
 use crate::module::ModuleError;
-use crate::ole2::raw_deflate_stream::{AfterTheStep, RawDeflateStream};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
+use crate::raw_deflate_stream::{AfterTheStep, RawDeflateStream};
 use std::rc::Rc;
 
 const NUMBERS_OF_BINARY_ITEMS: usize = 0x1_0000;

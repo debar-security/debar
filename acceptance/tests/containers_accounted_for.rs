@@ -14,6 +14,10 @@ mod distribution;
 use acceptance::hangul_document::{
     BYTES_BEFORE_THE_CIPHERED, COMPRESSED, document_information, header, raw_deflate,
 };
+use acceptance::hangul3_document::{
+    HEADERS_END_AT, Hangul3Document, OLE2_BLOCK, SIGNATURE, block, body, drawing, paragraph,
+    picture,
+};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
@@ -28,6 +32,7 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
@@ -145,6 +150,28 @@ fn planted_hangul_document() -> Planted {
     }
 }
 
+fn planted_hangul_3_document() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let starting_with = |marker: &[u8]| text_starting_with(marker, 300);
+    let ole2 = ole2_document(&[Node::stream("Contents", &starting_with(second))]);
+    let document = Hangul3Document {
+        first_block: starting_with(fourth),
+        behind_the_body: starting_with(fifth),
+        ..Hangul3Document::compressed(body(
+            &[
+                paragraph(&drawing(&starting_with(first))),
+                paragraph(b"m o r e "),
+            ],
+            &[picture(&starting_with(third)), block(OLE2_BLOCK, &ole2)],
+        ))
+    };
+    Planted {
+        name: "hangul-3",
+        file: document.file(),
+        structure: std::iter::once(SIGNATURE.len()..HEADERS_END_AT).collect(),
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -234,4 +261,9 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
     no_part_is_lost_silently("hangul-accounted-for", &planted_hangul_document());
+}
+
+#[test]
+fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    no_part_is_lost_silently("hangul-3-accounted-for", &planted_hangul_3_document());
 }

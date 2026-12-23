@@ -6,7 +6,7 @@
 
 # Hangul documents
 
-What a scan finds inside a document of the Hangul word processor, as a user of the supported signature format observes it. An HWP 5 document is an OLE2 compound file whose `FileHeader` stream starts with `HWP Document File`; what `specs/ole2-documents.lazyspec.md` says of OLE2 documents holds for it too, except where a requirement here says otherwise.
+What a scan finds inside an HWP 5 document of the Hangul word processor, as a user of the supported signature format observes it. An HWP 5 document is an OLE2 compound file whose `FileHeader` stream starts with `HWP Document File`; what `specs/ole2-documents.lazyspec.md` says of OLE2 documents holds for it too, except where a requirement here says otherwise.
 
 ## A Compressed HWP 5 Document's Streams Are Scanned As Their Inflated Bytes
 
