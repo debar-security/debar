@@ -852,13 +852,6 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/arj/headers.rs",
-        name: "LONGEST_HEADER_AND_THE_NEXT_MARK",
-        basis: Basis::Format {
-            fact: "the longest ARJ header with its mark, size, check and end, and the next mark, are 2,612 bytes, so a header that follows a damaged one starts within them",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/arj/huffman_decoder.rs",
         name: "LONGEST_SHORT_LENGTH",
         basis: Basis::Format {

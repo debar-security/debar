@@ -218,9 +218,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## ARJ archives no type signature recognises
 
-- **What**: An archive whose first two bytes are damaged, and an archive behind a program whose main header lacks one of the bytes the type signature asks for: its mark, its type and its security version.
-- **What Debar does instead**: The file is matched as its own bytes; the archive is neither opened nor named, as in the scanner whose signatures Debar supports.
-- **Why**: Debar finds archives by the type signatures.
+- **What**: An archive whose first two bytes are damaged, and an archive behind a program whose main header lacks one of the bytes the type signature asks for: its mark, its type and its security version. Of an ARJ that is recognised but whose own main header is damaged, and behind the end mark of any that is recognised, only what has no header left whose check holds: the main header and every file header are damaged. For an archive of one file two changed bytes are enough, one in each header; one changed byte is not.
+- **What Debar does instead**: The file is matched as its own bytes; the archive is neither opened nor named, as in the scanner whose signatures Debar supports. Any other archive or file behind the end mark of a recognised one is opened or named, however far behind, unless it lies within the size another embedded file, such as a cabinet, declares for itself: no scan of the outer file looks there.
+- **Why**: Debar finds archives by the type signatures, and what stands behind an end mark by a header whose check holds.
 - **Status**: Not yet.
 
 ## Other archive and compressed-file formats

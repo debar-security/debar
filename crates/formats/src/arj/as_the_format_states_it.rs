@@ -1,8 +1,8 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::arj::header_searches::ArjHeaderSearches;
 use crate::arj::headers::{
-    HeaderFound, Read, Stated, a_header_without_its_size_stands_at, first_header_that_holds_near,
-    read_as_the_format_states_it,
+    Read, Stated, a_header_without_its_size_stands_at, read_as_the_format_states_it,
 };
 use crate::object::Object;
 
@@ -30,7 +30,6 @@ pub enum Stands {
     AMember(Stated),
     TheEnd,
     Damage,
-    DamageBefore(HeaderFound),
 }
 
 pub struct Step {
@@ -38,7 +37,11 @@ pub struct Step {
     pub next: Option<Place>,
 }
 
-pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
+pub fn step_at(
+    archive: &Object<'_>,
+    place: Place,
+    searches: &mut ArjHeaderSearches,
+) -> Result<Step, InputError> {
     let damage = Step {
         stands: Stands::Damage,
         next: None,
@@ -47,17 +50,12 @@ pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
         Read::Header(stated) => stated,
         Read::Broken { .. } => return Ok(damage),
         Read::EndOfTheArchive { ends_at } => {
-            if a_header_without_its_size_stands_at(archive, ends_at)? {
-                return Ok(damage);
-            }
             let next = another_archive_at(archive, ends_at)?;
             if next.is_none()
-                && let Some(found) = first_header_that_holds_near(archive, ends_at)?
+                && (a_header_without_its_size_stands_at(archive, ends_at)?
+                    || searches.a_header_holds_from(archive, ends_at)?)
             {
-                return Ok(Step {
-                    stands: Stands::DamageBefore(found),
-                    next: None,
-                });
+                return Ok(damage);
             }
             return Ok(Step {
                 stands: Stands::TheEnd,

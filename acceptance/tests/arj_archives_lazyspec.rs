@@ -14,7 +14,7 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
-use arj_archive::{END_MARK, Entry, arj_archive, main_header};
+use arj_archive::{END_MARK, Entry, arj_archive, crc32, main_header};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -22,6 +22,7 @@ const FILE_TYPES: &str = "\
 0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 ";
 const BODIES: &str = "\
 Test.First:0:*:4649525354424f4459
@@ -179,6 +180,33 @@ fn unremarkable(length: usize) -> Vec<u8> {
     text_holding(b"nothing", "a file with nothing in it", length)
 }
 
+fn with_its_check_made_again(header: &[u8]) -> Vec<u8> {
+    const MARK_AND_SIZE: usize = 4;
+    let size = usize::from(u16::from_le_bytes([header[2], header[3]]));
+    let basic = &header[MARK_AND_SIZE..MARK_AND_SIZE + size];
+    let mut whole = header.to_vec();
+    whole[MARK_AND_SIZE + size..][..4].copy_from_slice(&crc32(basic).to_le_bytes());
+    whole
+}
+
+fn main_header_extended_by(extended: &[u8]) -> Vec<u8> {
+    let mut header = main_header(b"");
+    header.truncate(header.len() - 2);
+    header.extend_from_slice(&u16::try_from(extended.len()).unwrap().to_le_bytes());
+    header.extend_from_slice(extended);
+    header.extend_from_slice(&crc32(extended).to_le_bytes());
+    header.extend_from_slice(&[0, 0]);
+    header
+}
+
+fn recognised_without_a_header() -> Vec<u8> {
+    b"\x60\xeaaimless\x00\x02 and words".to_vec()
+}
+
+fn marks_close_together(length: usize) -> Vec<u8> {
+    b"\x60\xea\x00\x0a".repeat(length / 4)
+}
+
 fn program() -> Vec<u8> {
     let mut program = b"MZ".to_vec();
     program.resize(600, 0);
@@ -301,6 +329,34 @@ fn an_arj_behind_a_program_is_opened_as_an_object_of_its_own() {
         "{REQUIREMENT}"
     );
 
+    for (behind_the_file, its_bytes, how) in [
+        (
+            [&[0x60, 0xea, 10, 0][..], &[29; 60]].concat(),
+            4 + 30,
+            "a short size and a short first part",
+        ),
+        (
+            [&[0x60, 0xea, 40, 0][..], &[40; 60]].concat(),
+            4 + 41,
+            "a first part as long as the header",
+        ),
+    ] {
+        let ended_by_it = [&archive[..archive.len() - END_MARK.len()], &behind_the_file].concat();
+        let as_far_as_read = &ended_by_it[..archive.len() - END_MARK.len() + its_bytes];
+        assert_eq!(
+            fixture.seen(&behind(&ended_by_it)).members(),
+            [sha256(as_far_as_read)],
+            "{REQUIREMENT}: {how}"
+        );
+    }
+    let without_a_comment = 30 + b"first.txt".len() + 2;
+    let longest_header =
+        arj_archive(&[Entry::compressed("first.txt", 1, &first)
+            .commented(&vec![b'a'; 2_600 - without_a_comment])]);
+    let seen = fixture.seen(&behind(&longest_header));
+    assert_eq!(seen.members(), [sha256(&longest_header)], "{REQUIREMENT}");
+    assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}");
+
     let mut unreadable = archive;
     let first_file_header = main_header(b"").len();
     unreadable[first_file_header + 1] = 0;
@@ -313,70 +369,208 @@ fn an_arj_behind_a_program_is_opened_as_an_object_of_its_own() {
     );
 }
 
+fn behind_a_program(parts: &[&[u8]]) -> Vec<u8> {
+    [&[&program()[..]], parts].concat().concat()
+}
+
+fn file_without_a_finding() -> Entry {
+    Entry::compressed("a", 1, &unremarkable(900))
+}
+
+fn archive_of_two_files() -> Vec<u8> {
+    arj_archive(&[file_without_a_finding(), file_without_a_finding()])
+}
+
+fn archive_no_signature_recognises() -> Vec<u8> {
+    let mut unmarked = archive_of_two_files();
+    unmarked[4 + 5] = 3;
+    with_its_check_made_again(&unmarked)
+}
+
+fn assert_each_is_named(fixture: &Fixture, requirement: &str, all: &[(Vec<u8>, &str)]) {
+    for (left, how) in all {
+        let seen = fixture.seen(left);
+        assert_eq!(
+            seen.content_named(),
+            [(&json!("arj-archive"), &json!("damage"))],
+            "{requirement}: {how}"
+        );
+        assert_eq!(seen.verdict(), "incomplete", "{requirement}: {how}");
+    }
+}
+
 #[test]
 fn what_an_arj_behind_a_program_holds_beyond_the_reference_s_end_is_named() {
     const REQUIREMENT: &str =
         "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
     let fixture = Fixture::new("arj-self-extracting-left", "");
-    let contents = unremarkable(900);
-    let entry = Entry::compressed("a", 1, &contents);
-    let whole = arj_archive(&[entry.clone(), entry.clone()]);
-    let second_file_at = main_header(b"").len() + entry.bytes().len();
+    let entry = file_without_a_finding();
+    let whole = archive_of_two_files();
+    let main_length = main_header(b"").len();
+    let second_file_at = main_length + entry.bytes().len();
     let mut size_lost = whole.clone();
     size_lost[second_file_at + 2..second_file_at + 4].fill(0);
-    let mut unmarked = whole.clone();
-    unmarked[4 + 5] = 3;
-    let mut check_changed = whole.clone();
-    check_changed[main_header(b"").len() - 3] ^= 1;
-    let mut size_changed_and_name_lost = check_changed.clone();
+    let with_bytes_behind_its_texts = entry.clone().commented(b"some words\0and more");
+    let mut size_of_a_longer_header_lost =
+        arj_archive(&[entry.clone(), with_bytes_behind_its_texts]);
+    size_of_a_longer_header_lost[second_file_at + 2..second_file_at + 4].fill(0);
+    let mut size_changed_and_name_lost = whole.clone();
     size_changed_and_name_lost[2] = 31;
     let of_no_files = arj_archive(&[]);
-    let behind = |parts: &[&[u8]]| [&[&program()[..]], parts].concat().concat();
-    let main_length = main_header(b"").len();
     let shifted = [&whole[..20], b"x", &whole[20..]].concat();
     let cut_out = [&whole[..main_length - 4], &whole[main_length - 3..]].concat();
     let mut runs_off = main_header(b"");
-    let extended_size_at = runs_off.len() - 2;
-    runs_off[extended_size_at] = 200;
-    for (left, how) in [
+    runs_off[main_length - 2] = 200;
+    let named = [
         (
-            behind(&[&runs_off, &entry.bytes()]),
+            behind_a_program(&[&runs_off, &entry.bytes()]),
             "extended headers past the end",
         ),
-        (behind(&[&whole, &shifted]), "a byte too many in a second"),
         (
-            behind(&[&whole, b"x", &entry.bytes()]),
+            behind_a_program(&[&whole, &shifted]),
+            "a byte too many in a second",
+        ),
+        (
+            behind_a_program(&[&whole, b"x", &entry.bytes()]),
             "a file behind a byte",
         ),
-        (behind(&[&cut_out]), "a byte of the check missing"),
-        (behind(&[&size_lost]), "a file header without its size"),
-        (behind(&[&whole, &entry.bytes(), &END_MARK]), "a file"),
+        (behind_a_program(&[&cut_out]), "a byte of the check missing"),
         (
-            behind(&[&whole, &unmarked]),
+            behind_a_program(&[&size_lost]),
+            "a file header without its size",
+        ),
+        (
+            behind_a_program(&[&size_of_a_longer_header_lost]),
+            "a header of more than its texts without its size",
+        ),
+        (
+            behind_a_program(&[&whole, &entry.bytes(), &END_MARK]),
+            "a file",
+        ),
+        (
+            behind_a_program(&[&whole, &archive_no_signature_recognises()]),
             "an archive nothing recognises",
         ),
         (
-            behind(&[&of_no_files, &entry.bytes(), &END_MARK]),
+            behind_a_program(&[&of_no_files, &entry.bytes(), &END_MARK]),
             "a file behind an archive of none",
         ),
         (
-            behind(&[&size_changed_and_name_lost]),
+            behind_a_program(&[&size_changed_and_name_lost]),
             "an archive whose own header is damaged",
         ),
-    ] {
-        let seen = fixture.seen(&left);
-        assert_eq!(
-            seen.content_named(),
-            [(&json!("arj-archive"), &json!("damage"))],
-            "{REQUIREMENT}: {how}"
-        );
-        assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}: {how}");
-    }
+    ];
+    assert_each_is_named(&fixture, REQUIREMENT, &named);
+}
+
+#[test]
+fn what_stands_far_behind_an_arj_behind_a_program_is_named() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-self-extracting-far", "");
+    let entry = file_without_a_finding();
+    let whole = archive_of_two_files();
+    let unmarked = archive_no_signature_recognises();
+    let filler = unremarkable(70_000);
+    let long = main_header_extended_by(&unremarkable(4_000));
+    let mut long_size_changed = long.clone();
+    long_size_changed[2] = 31;
+    let mut long_unmarked = long;
+    long_unmarked[0] = 0;
+    let holding_two_finds = main_header_extended_by(
+        &[
+            &recognised_without_a_header()[..],
+            &filler[..5_000],
+            &entry.bytes(),
+        ]
+        .concat(),
+    );
+    let named = [
+        (
+            behind_a_program(&[&whole, &filler, &unmarked]),
+            "an archive nothing recognises far behind",
+        ),
+        (
+            behind_a_program(&[&whole, &unmarked, &filler, &whole]),
+            "an archive nothing recognises before one a signature does",
+        ),
+        (
+            behind_a_program(&[&whole, &filler, &entry.bytes(), &END_MARK]),
+            "a file far behind",
+        ),
+        (
+            behind_a_program(&[&whole, b"MSCF\0\0\0\0 and words", &filler, &entry.bytes()]),
+            "a file behind the mark of another kind",
+        ),
+        (
+            behind_a_program(&[&long_size_changed, &entry.bytes(), &END_MARK]),
+            "a long main header of another size",
+        ),
+        (
+            behind_a_program(&[&whole, &long_unmarked, &entry.bytes(), &END_MARK]),
+            "a long main header without its mark",
+        ),
+        (
+            behind_a_program(&[
+                &recognised_without_a_header(),
+                &filler,
+                &recognised_without_a_header(),
+                &filler,
+                &entry.bytes(),
+            ]),
+            "a file behind the second of two that are no archives",
+        ),
+        (
+            behind_a_program(&[
+                &recognised_without_a_header(),
+                &filler,
+                &entry.bytes(),
+                &whole,
+            ]),
+            "a file before an archive",
+        ),
+        (
+            behind_a_program(&[&holding_two_finds, &END_MARK, b" and words"]),
+            "a file in a header another find lies in",
+        ),
+    ];
+    assert_each_is_named(&fixture, REQUIREMENT, &named);
+}
+
+#[test]
+fn archives_a_type_signature_recognises_behind_an_arj_leave_no_finding() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-self-extracting-many", "");
+    let whole = archive_of_two_files();
+    let of_no_files = arj_archive(&[]);
+    let filler = unremarkable(70_000);
     for (read, how) in [
-        (behind(&[&whole, &whole]), "a second archive"),
-        (behind(&[&whole, b"x", &whole]), "a byte before a second"),
-        (behind(&[&of_no_files, &of_no_files]), "two of no files"),
-        (behind(&[&whole, b"\x60\xea and words"]), "a mark alone"),
+        (behind_a_program(&[&whole, &whole]), "a second archive"),
+        (
+            behind_a_program(&[&whole, b"x", &whole]),
+            "a byte before a second",
+        ),
+        (
+            behind_a_program(&[&of_no_files, &of_no_files]),
+            "two of no files",
+        ),
+        (
+            behind_a_program(&[&whole, b"\x60\xea and words"]),
+            "a mark alone",
+        ),
+        (
+            behind_a_program(&[&whole, &filler, &whole]),
+            "a second archive far behind",
+        ),
+        (
+            behind_a_program(&[&recognised_without_a_header(), &filler, &whole]),
+            "an archive behind one that is none",
+        ),
+        (
+            behind_a_program(&[&whole, &marks_close_together(9_000)]),
+            "marks close together",
+        ),
     ] {
         assert_eq!(
             fixture.seen(&read).verdict(),
@@ -384,34 +578,106 @@ fn what_an_arj_behind_a_program_holds_beyond_the_reference_s_end_is_named() {
             "{REQUIREMENT}: {how}"
         );
     }
+}
+
+#[test]
+fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let whole = archive_of_two_files();
     let switched_off = Fixture::without_arj("arj-switched-off");
-    let seen = switched_off.seen(&behind(&[&whole]));
+    let seen = switched_off.seen(&behind_a_program(&[&whole]));
     assert_eq!(
         seen.content_named(),
         [(&json!("arj-archive"), &json!("not-built"))],
         "{REQUIREMENT}"
     );
+    let past_the_count = [
+        recognised_without_a_header().repeat(30),
+        unremarkable(3_000),
+        whole,
+    ]
+    .concat();
+    assert_eq!(
+        switched_off
+            .seen(&behind_a_program(&[&past_the_count]))
+            .content_named(),
+        [(
+            &json!("object-found-past-the-recorded-count"),
+            &json!("limit")
+        )],
+        "{REQUIREMENT}"
+    );
+    let fixture = Fixture::new("arj-self-extracting-limited", "");
+    let hostile = behind_a_program(&[
+        &recognised_without_a_header(),
+        &marks_close_together(1_000_000),
+        &file_without_a_finding().bytes(),
+    ]);
+    let seen = fixture.seen_with(&hostile, &[], &["--limits.added-scan-time=1ms"]);
+    assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+    assert!(
+        seen.native["findings"]
+            .to_string()
+            .contains("added-scan-time"),
+        "{REQUIREMENT}"
+    );
+}
 
+#[test]
+fn an_arj_with_one_byte_of_a_header_changed_is_never_clean() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-one-byte", "");
+    let long = main_header_extended_by(&unremarkable(4_000));
     let first = Entry::compressed("first.txt", 1, &first());
-    let archive = arj_archive(&[Entry::compressed("a", 1, &contents), first.clone()]);
+    let archive = arj_archive(&[file_without_a_finding(), first.clone()]);
     let first_at = archive.len() - END_MARK.len() - first.bytes().len();
+    let basic = 0..main_header(b"").len();
+    let headers: Vec<usize> = basic
+        .clone()
+        .chain(first_at..first_at + first.header_length())
+        .collect();
+    never_clean_with_a_byte_changed(&fixture, REQUIREMENT, &[], &archive, &headers);
+
+    let behind_a_long_header = [&long[..], &first.bytes(), &END_MARK].concat();
+    let long_header: Vec<usize> = basic
+        .chain([1_000, long.len() - 4, long.len() - 1])
+        .collect();
+    for before in [Vec::new(), archive_of_two_files()] {
+        never_clean_with_a_byte_changed(
+            &fixture,
+            REQUIREMENT,
+            &before,
+            &behind_a_long_header,
+            &long_header,
+        );
+    }
+}
+
+fn never_clean_with_a_byte_changed(
+    fixture: &Fixture,
+    requirement: &str,
+    before: &[u8],
+    archive: &[u8],
+    bytes: &[usize],
+) {
     for host in [Vec::new(), program()] {
-        let headers = (0..main_header(b"").len()).chain(first_at..first_at + first.header_length());
-        for at in headers {
+        for &at in bytes {
             for value in [0, 1, archive[at] ^ 1, archive[at] ^ 0x80] {
-                let recognised_only_by =
-                    matches!(at, 0 | 1) || (!host.is_empty() && matches!(at, 9 | 10));
+                let recognised_only_by = before.is_empty()
+                    && (matches!(at, 0 | 1) || (!host.is_empty() && matches!(at, 9 | 10)));
                 if value == archive[at] || recognised_only_by {
                     continue;
                 }
-                let mut changed = archive.clone();
+                let mut changed = archive.to_vec();
                 changed[at] = value;
-                let seen = fixture.seen(&[&host[..], &changed].concat());
+                let seen = fixture.seen(&[&host[..], before, &changed].concat());
                 assert_ne!(
                     seen.verdict(),
                     "clean",
-                    "{REQUIREMENT}: byte {at} as {value} behind {} bytes",
-                    host.len()
+                    "{requirement}: byte {at} as {value} behind {} bytes",
+                    host.len() + before.len()
                 );
             }
         }
@@ -584,15 +850,27 @@ fn what_an_arj_holds_beside_its_files_own_bytes_is_scanned() {
             "{REQUIREMENT}: {how}"
         );
     }
-    let damaged_behind = [
-        arj_archive(&[Entry::stored("a", &contents)]),
-        b"x".to_vec(),
-        arj_archive(&[Entry::stored("a", &contents)]),
-    ]
-    .concat();
+    let entry = Entry::stored("a", &contents);
+    let archive = arj_archive(std::slice::from_ref(&entry));
+    for between in [1, 3_000, 65_506, 65_535, 65_536, 200_000] {
+        let damaged_behind = [
+            &archive[..],
+            &unremarkable(between)[..between],
+            &entry.bytes(),
+        ]
+        .concat();
+        assert_eq!(
+            fixture.seen(&damaged_behind).limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}: {between} bytes between"
+        );
+    }
+    let mut of_no_files_and_a_failing_check = arj_archive(&[]);
+    of_no_files_and_a_failing_check[main_header(b"").len() - 3] ^= 1;
+    let nothing_behind = [archive, of_no_files_and_a_failing_check].concat();
     assert_eq!(
-        fixture.seen(&damaged_behind).limits(),
-        ["damaged-structure"],
+        fixture.seen(&nothing_behind).verdict(),
+        "clean",
         "{REQUIREMENT}"
     );
     let other_bytes = [

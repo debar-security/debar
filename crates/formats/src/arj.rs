@@ -6,6 +6,7 @@ mod decoding;
 mod digest;
 mod extraction;
 mod fastest_decoder;
+mod header_searches;
 mod headers;
 mod huffman_decoder;
 mod members;
@@ -16,9 +17,10 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::arj::as_the_format_states_it::{Expected, Place, Stands, step_at};
+pub use crate::arj::header_searches::ArjHeaderSearches;
 use crate::arj::headers::{
-    HeaderFound, an_archive_s_own_header_holds, archive_length_the_reference_measures,
-    end_mark_ending_at, first_header_that_holds_near,
+    MARK_BYTES, an_archive_s_own_header_holds, archive_length_the_reference_measures,
+    end_mark_ending_at,
 };
 use crate::arj::members::Members;
 use crate::context::ModuleContext;
@@ -67,64 +69,59 @@ impl FormatModule for ArjArchives {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeftOfAnArj {
-    Nothing,
-    AnArchiveAt(u64),
-    PartsOfIt,
-}
-
-pub fn left_of_an_arj_the_reference_does_not_open(
-    from: &Object<'_>,
-) -> Result<LeftOfAnArj, InputError> {
-    if !an_archive_s_own_header_holds(from, Place::THE_START.at)? {
-        return Ok(first_header_that_holds_near(from, Place::THE_START.at)?
-            .map_or(LeftOfAnArj::Nothing, |found| left_where(&found)));
+pub fn an_arj_the_reference_does_not_open_holds_more(
+    object: &Object<'_>,
+    archive_at: u64,
+    searches: &mut ArjHeaderSearches,
+) -> Result<bool, InputError> {
+    if !an_archive_s_own_header_holds(object, archive_at)? {
+        return searches.a_header_holds_from(object, archive_at.saturating_add(MARK_BYTES));
     }
-    match step_at(from, Place::THE_START)?.next {
-        Some(first) => left_from(from, first),
-        None => Ok(LeftOfAnArj::PartsOfIt),
+    let start = Place {
+        at: archive_at,
+        expected: Expected::AnArchive,
+    };
+    match step_at(object, start, searches)?.next {
+        Some(first) => more_is_held_from(object, first, searches),
+        None => Ok(true),
     }
 }
 
-pub fn left_of_an_arj_the_reference_ends_at(
-    from: &Object<'_>,
-    end: u64,
-) -> Result<LeftOfAnArj, InputError> {
-    match end_mark_ending_at(from, end)? {
-        Some(at) => left_from(
-            from,
+pub fn an_arj_holds_more_behind_the_reference_s_end(
+    object: &Object<'_>,
+    ends_at: u64,
+    searches: &mut ArjHeaderSearches,
+) -> Result<bool, InputError> {
+    match end_mark_ending_at(object, ends_at)? {
+        Some(at) => more_is_held_from(
+            object,
             Place {
                 at,
                 expected: Expected::AMember,
             },
+            searches,
         ),
-        None => Ok(LeftOfAnArj::Nothing),
+        None => Ok(false),
     }
 }
 
-fn left_from(from: &Object<'_>, place: Place) -> Result<LeftOfAnArj, InputError> {
-    let step = step_at(from, place)?;
+fn more_is_held_from(
+    object: &Object<'_>,
+    place: Place,
+    searches: &mut ArjHeaderSearches,
+) -> Result<bool, InputError> {
+    let step = step_at(object, place, searches)?;
     Ok(match (step.stands, step.next) {
-        (Stands::TheEnd, None) => LeftOfAnArj::Nothing,
+        (Stands::TheEnd, None) => false,
         (
             Stands::TheEnd,
             Some(Place {
                 at,
                 expected: Expected::AnArchive,
             }),
-        ) => LeftOfAnArj::AnArchiveAt(at),
-        (Stands::DamageBefore(found), _) => left_where(&found),
-        _ => LeftOfAnArj::PartsOfIt,
+        ) => !searches.judged_by_itself(at),
+        _ => true,
     })
-}
-
-const fn left_where(found: &HeaderFound) -> LeftOfAnArj {
-    if found.describes_an_archive {
-        LeftOfAnArj::AnArchiveAt(found.at)
-    } else {
-        LeftOfAnArj::PartsOfIt
-    }
 }
 
 impl StatesBytesInUse for ArjArchives {
