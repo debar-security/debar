@@ -27,6 +27,7 @@ use crate::auto_from_the_environment::{
 };
 use crate::comparison_report::lowercase_hex;
 use crate::following::Followed;
+use crate::most_scans_at_once::{MostScansAtOnce, ScansAtOnceSetBy};
 use crate::setting_values::{
     Amount, MOST_SCANS_AT_ONCE, MemoryBudget, OutputFormat, SpillSpace, Threads, Value,
     ValueNotTaken, WebAddress, WrittenValue,
@@ -507,7 +508,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
 pub struct SpillSpaceShortfall {
     pub steps_kept: u64,
     pub steps_one_scan_needs: StepsNeeded,
-    pub spill_space_written: SpillSpaceWritten,
+    pub shared_by: Option<MostScansAtOnce>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -545,10 +546,10 @@ impl std::error::Error for UnreadableSettingsFile {}
 impl SpillSpaceShortfall {
     const fn from_the_scan(
         shortfall: debar_scan::SpillSpaceShortfall,
-        spill_space_written: SpillSpaceWritten,
+        shared_by: Option<MostScansAtOnce>,
     ) -> Self {
         Self {
-            spill_space_written,
+            shared_by,
             steps_kept: shortfall.steps_kept,
             steps_one_scan_needs: match shortfall.steps_one_scan_needs {
                 debar_scan::StepsNeeded::Bounded(needed) => StepsNeeded::Bounded(needed),
@@ -596,12 +597,18 @@ impl fmt::Display for SettingsWarning {
                     1 => "1 spill step".to_owned(),
                     steps => format!("{steps} spill steps"),
                 };
-                let at_auto = match shortfall.spill_space_written {
-                    SpillSpaceWritten::Auto => {
-                        "spill.space at auto takes an equal share of 7/8 of spill.directory's free space for each scan at once, so more free space there or fewer threads.scans keeps it, as "
-                    }
-                    SpillSpaceWritten::Bounded => "",
-                };
+                let at_auto = shortfall.shared_by.map_or_else(String::new, |shared_by| {
+                    let or_fewer_scans = match (shared_by.scans, shared_by.set_by) {
+                        (0 | 1, _) => String::new(),
+                        (_, ScansAtOnceSetBy::ThreadsScans) => {
+                            " or fewer threads.scans".to_owned()
+                        }
+                        (scans, ScansAtOnceSetBy::MemoryBudget { .. }) => {
+                            format!(", a smaller memory.budget or threads.scans below {scans}")
+                        }
+                    };
+                    format!("spill.space at auto takes an equal share of 7/8 of spill.directory's free space for {shared_by}, so more free space there{or_fewer_scans} keeps it, as ")
+                });
                 match shortfall.steps_one_scan_needs {
                     StepsNeeded::Bounded(needed) => write!(
                         formatter,
@@ -1265,11 +1272,11 @@ impl EffectiveSettings {
     #[must_use]
     pub fn warnings_in(&self, environment: &impl Environment) -> Vec<SettingsWarning> {
         let scan = self.scan_settings();
-        let spill_space_written = self.spill_space_written();
+        let shared_by = self.scans_sharing_the_spill_directory();
         scan.spill_space_shortfall()
             .map(|shortfall| {
                 SettingsWarning::SpillSpaceBelowOneScansWorstCase(
-                    SpillSpaceShortfall::from_the_scan(shortfall, spill_space_written),
+                    SpillSpaceShortfall::from_the_scan(shortfall, shared_by),
                 )
             })
             .into_iter()
@@ -1505,6 +1512,13 @@ fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), 
     entry.resolved = None;
     entry.followed = None;
     Ok(())
+}
+
+pub fn refusal_of_a_setting_no_longer_taken(name: &str) -> Option<String> {
+    match no_such_setting(name, &Source::CommandLine) {
+        refused @ SettingsError::SettingNoLongerTaken { .. } => Some(refused.to_string()),
+        _ => None,
+    }
 }
 
 fn no_such_setting(name: &str, source: &Source) -> SettingsError {

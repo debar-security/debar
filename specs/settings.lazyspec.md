@@ -88,6 +88,7 @@ How each setting is named and set, and what `debar settings` shows.
 
 - Given in the settings file, the environment or on the command line, `spill.mode`, `limits.regular-expression-instructions-per-step`, `limits.vba-module-size`, `update.disk-space`, `update.program-proof-values` and `update.program-proof-steps` are each refused, naming the setting, where it was given and what to do instead: the setting that does its work, or to leave it out.
 - The refusal exits 4 and nothing is listed.
+- `debar matched-content`, which takes some of the settings, refuses them with the same words.
 
 ## A Setting At auto That Follows Another Takes Its Value And Says So
 

@@ -1310,20 +1310,38 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
         };
         write_file(&files.join(format!("file-{index}")), &contents)?;
     }
-    let sorted = |threads: &str| -> Checked<Vec<Value>> {
+    let sorted = |threads: &str, spill_space: &str| -> Checked<Vec<Value>> {
         let (_, mut records) = scanned(
             debar_scan(&compiled.image)?
                 .arg(format!("--threads.scans={threads}"))
+                .arg(format!("--spill.space={spill_space}"))
                 .arg("--matching.every-match=true")
                 .arg(&files),
         )?;
         records.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
         Ok(records)
     };
-    let one = sorted("1")?;
+    let one = sorted("1", "1GiB")?;
     assert_eq!(one.len(), 12, "{REQUIREMENT}");
-    assert_eq!(sorted("4")?, one, "{REQUIREMENT}");
-    assert_eq!(sorted("auto")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("4", "1GiB")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("auto", "1GiB")?, one, "{REQUIREMENT}");
+    let but_for_the_digest = |mut records: Vec<Value>| -> Checked<Vec<Value>> {
+        for record in &mut records {
+            let digest = record
+                .as_object_mut()
+                .and_then(|record| record.remove("settings"));
+            assert!(digest.is_some_and(|digest| digest.is_string()));
+        }
+        Ok(records)
+    };
+    let one = but_for_the_digest(one)?;
+    for threads in ["1", "4", "auto"] {
+        assert_eq!(
+            but_for_the_digest(sorted(threads, "auto")?)?,
+            one,
+            "{REQUIREMENT}: spill.space at auto, {threads} scans at once"
+        );
+    }
     for count in ["0", "4097", "99999999999999999999999"] {
         let refused = output_within(
             debar_scan(&compiled.image)?

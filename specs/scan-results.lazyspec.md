@@ -142,5 +142,6 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 ## debar scan Gives Each File The Same Result At Any threads.scans
 
-- The set of results for the same paths is the same with `threads.scans` at 1 and at 4.
+- The set of results for the same paths, their settings digest included, is the same with `threads.scans` at 1, at 4 and at `auto` where `spill.space` is a size.
+- With `spill.space` at `auto`, its size depends on `threads.scans` and on what is free in `spill.directory` as the process starts. The results are then the same but for the settings digest, which differs where that size does, for files whose produced content fits it.
 - `threads.scans` takes `auto`, the cores this process may use, or a count from 1 to 4096; a larger count is refused.
