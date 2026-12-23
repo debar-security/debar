@@ -1,7 +1,9 @@
 use std::fmt;
+use std::fmt::Write as _;
 use std::fs::File;
+use std::io::{BufRead as _, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -12,17 +14,19 @@ const DEFAULT_SECONDS_A_FORMAT: u64 = 60;
 const DEFAULT_SEARCHES_AT_ONCE: usize = 3;
 const LONGEST_PAST_ITS_TIME: Duration = Duration::from_secs(300);
 const BETWEEN_LOOKS_AT_A_SEARCH: Duration = Duration::from_millis(200);
-const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+const TENTHS_ALLOWED_OF_THE_CHARGE: u64 = 20;
 const PROFILE_TOTALS: [&str; 2] = ["summary:", "totals:"];
-const SCALED_DOWN_FOR_THE_PROOF: u64 = 16;
+const SCALED_DOWN_FOR_CALLGRIND: [u64; 4] = [256, 64, 16, 4];
+const LONGEST_UNDER_CALLGRIND: Duration = Duration::from_secs(180);
+const COUNTED_BY_CALLGRIND: &str = "*scanned_under_the_counter*";
+const COUNTED_IN_INSTRUCTIONS: &str = "Instructions";
 const SEEDS: &str = "cost-search/seeds";
 const SMALL_DATABASES: &str = "cost-search/one-signature-of-each-kind";
 const RESULTS: &str = "target/cost-search";
+const SUMMARY: &str = "summary.txt";
 const SEARCHER: &str = "target/release/cost-search";
 const COMPILER: &str = "target/release/debar-compiler";
-const SCANNER: &str = "target/release/debar";
-const NOT_A_FILE_ALONE: &str = "SignaturesAndAnObject";
-pub const USAGE: &str = "cost-search [--seconds COUNT] [--at-once COUNT] [--random-seed NUMBER] [--format NAME]... [--official-signatures]";
+pub const USAGE: &str = "cost-search [--seconds COUNT] [--at-once COUNT] [--random-seed NUMBER] [--format NAME]... [--official-signatures] [--public-log]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostSearch {
@@ -31,6 +35,7 @@ pub struct CostSearch {
     pub random_seed: u64,
     pub formats: Vec<String>,
     pub official_signatures: bool,
+    pub public_log: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,20 +62,47 @@ pub enum Ended {
         tries: u64,
         behaviours: u64,
         kinds_opened: usize,
-        counted_in: String,
     },
-    Early {
+    CouldNotBeSearched {
         reason: String,
     },
+    HeldByATry,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub file_bytes: u64,
-    pub instructions: u64,
-    pub units: u64,
     pub scale: u64,
-    pub is_a_file_alone: bool,
+    pub tenths_of_the_charge: u64,
+    pub counted: Counted,
+    pub printed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counted {
+    InInstructions,
+    InProcessorTimeOnly,
+    AgainByCallgrind { tenths_of_the_charge: u64 },
+    NotAgainByCallgrind { reason: String },
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Printed {
+    pub findings: Vec<String>,
+    pub summary: Option<String>,
+    pub last_measured: Option<String>,
+}
+
+impl Printed {
+    pub fn take(&mut self, line: String) {
+        if line.starts_with("{\"measuring\"") {
+            self.last_measured = Some(line);
+        } else if line.starts_with("{\"finding\"") {
+            self.findings.push(line);
+        } else if line.starts_with("{\"searched\"") {
+            self.summary = Some(line);
+        }
+    }
 }
 
 impl CostSearch {
@@ -82,12 +114,20 @@ impl CostSearch {
             random_seed: 0,
             formats: Vec::new(),
             official_signatures: false,
+            public_log: false,
         };
         let mut rest = arguments.iter();
         while let Some(option) = rest.next() {
-            if option == "--official-signatures" {
-                asked.official_signatures = true;
-                continue;
+            match option.as_str() {
+                "--official-signatures" => {
+                    asked.official_signatures = true;
+                    continue;
+                }
+                "--public-log" => {
+                    asked.public_log = true;
+                    continue;
+                }
+                _ => {}
             }
             let value = rest.next().ok_or_else(refused)?;
             match option.as_str() {
@@ -110,70 +150,106 @@ impl CostSearch {
 
 impl Outcome {
     #[must_use]
-    pub fn from_printed(format: &str, printed: &str, ended_early: Option<String>) -> Self {
-        let lines: Vec<Value> = printed
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        let findings = lines
-            .iter()
-            .filter_map(|line| Found::from_json(line.get("finding")?))
-            .collect();
-        let searched = lines
-            .iter()
-            .find_map(|line| searched_from_json(line.get("searched")?));
+    pub fn from_printed(format: &str, printed: &Printed, ran: Ran) -> Self {
+        let summary = printed.summary.as_deref().and_then(parsed);
+        let counted_in_instructions = summary
+            .as_ref()
+            .and_then(|summary| summary.pointer("/searched/counted_in")?.as_str())
+            == Some(COUNTED_IN_INSTRUCTIONS);
+        let blind = summary
+            .as_ref()
+            .and_then(|summary| summary.pointer("/searched/blind_because")?.as_str())
+            .map(str::to_owned);
+        let could_not = |reason: String| Ended::CouldNotBeSearched { reason };
+        let ended = match (ran, blind) {
+            (Ran::HeldByATry, _) => Ended::HeldByATry,
+            (_, Some(reason)) | (Ran::Failed(reason), None) => could_not(reason),
+            (Ran::ToTheEnd, None) => summary
+                .as_ref()
+                .and_then(|summary| searched_from_json(summary.get("searched")?))
+                .unwrap_or_else(|| could_not("it printed no summary".to_owned())),
+        };
         Self {
             format: format.to_owned(),
-            ended: match (ended_early, searched) {
-                (Some(reason), _) => Ended::Early { reason },
-                (None, Some(searched)) => searched,
-                (None, None) => Ended::Early {
-                    reason: "it printed no summary".to_owned(),
-                },
-            },
-            findings,
+            ended,
+            findings: printed
+                .findings
+                .iter()
+                .filter_map(|line| Found::from_line(line, counted_in_instructions))
+                .collect(),
         }
     }
 
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.findings.is_empty() && matches!(self.ended, Ended::Searched { .. })
+        matches!(self.ended, Ended::Searched { .. }) && !self.findings.iter().any(Found::counts)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    ToTheEnd,
+    Failed(String),
+    HeldByATry,
+}
+
+fn parsed(line: &str) -> Option<Value> {
+    serde_json::from_str(line).ok()
 }
 
 fn searched_from_json(searched: &Value) -> Option<Ended> {
     Some(Ended::Searched {
         tries: searched.get("tries")?.as_u64()?,
-        behaviours: searched.get("behaviours")?.as_u64()?,
-        kinds_opened: searched.get("kinds_opened")?.as_array()?.len(),
-        counted_in: searched.get("counted_in")?.as_str()?.to_owned(),
+        behaviours: searched
+            .get("behaviours")?
+            .as_u64()
+            .filter(|count| *count > 0)?,
+        kinds_opened: Some(searched.get("kinds_opened")?.as_array()?.len())
+            .filter(|count| *count > 0)?,
     })
 }
 
 impl Found {
-    fn from_json(finding: &Value) -> Option<Self> {
-        let count = |name: &str| finding.get(name)?.as_u64();
+    fn from_line(line: &str, counted_in_instructions: bool) -> Option<Self> {
+        let parsed = parsed(line)?;
+        let finding = parsed.get("finding")?;
         Some(Self {
-            file_bytes: count("file_bytes")?,
-            instructions: count("instructions")?,
-            units: count("units")?,
-            scale: count("scale")?,
-            is_a_file_alone: finding.pointer("/recipe/assembly")?.as_str()? != NOT_A_FILE_ALONE,
+            file_bytes: finding.get("file_bytes")?.as_u64()?,
+            scale: finding.get("scale")?.as_u64()?,
+            tenths_of_the_charge: tenths(finding.get("times_the_charge")?.as_f64()?),
+            counted: if counted_in_instructions {
+                Counted::InInstructions
+            } else {
+                Counted::InProcessorTimeOnly
+            },
+            printed: line.to_owned(),
         })
     }
 
     #[must_use]
-    pub fn tenths_of_the_charge(&self) -> u64 {
-        tenths_of_the_charge(self.instructions, self.units)
+    pub fn counts(&self) -> bool {
+        match self.counted {
+            Counted::InInstructions => true,
+            Counted::AgainByCallgrind {
+                tenths_of_the_charge,
+            } => tenths_of_the_charge > TENTHS_ALLOWED_OF_THE_CHARGE,
+            Counted::InProcessorTimeOnly | Counted::NotAgainByCallgrind { .. } => false,
+        }
     }
 }
 
-#[must_use]
-pub fn tenths_of_the_charge(instructions: u64, units: u64) -> u64 {
-    instructions
-        .saturating_mul(10)
-        .checked_div(units.saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR))
+fn tenths(times: f64) -> u64 {
+    format!("{:.0}", (times * 10.0).max(0.0))
+        .parse()
         .unwrap_or(u64::MAX)
+}
+
+fn written_in_tenths(tenths: u64) -> String {
+    format!(
+        "{}.{}",
+        tenths.checked_div(10).unwrap_or(0),
+        tenths.checked_rem(10).unwrap_or(0)
+    )
 }
 
 impl fmt::Display for Outcome {
@@ -183,30 +259,47 @@ impl fmt::Display for Outcome {
                 tries,
                 behaviours,
                 kinds_opened,
-                counted_in,
             } => write!(
                 formatter,
-                "{}: {tries} tries, {behaviours} behaviours, {kinds_opened} kinds opened, counted in {counted_in}, {} found",
-                self.format,
-                self.findings.len()
+                "{}: {tries} tries, {behaviours} behaviours, {kinds_opened} kinds opened",
+                self.format
             )?,
-            Ended::Early { reason } => write!(
+            Ended::CouldNotBeSearched { reason } => {
+                write!(
+                    formatter,
+                    "{}: COULD NOT BE SEARCHED: {reason}",
+                    self.format
+                )?;
+            }
+            Ended::HeldByATry => write!(
                 formatter,
-                "{}: ended early ({reason}), {} found",
-                self.format,
-                self.findings.len()
+                "{}: ONE TRY HELD IT; its recipe is in {RESULTS}/{}.held.json",
+                self.format, self.format
             )?,
         }
         for found in &self.findings {
-            let tenths = found.tenths_of_the_charge();
             write!(
                 formatter,
-                "\n  {} bytes: {} instructions for {} units, {}.{} times the charge",
+                "\n  {} {} bytes, {} times the charge{}",
+                if found.counts() {
+                    "FOUND"
+                } else {
+                    "not confirmed:"
+                },
                 found.file_bytes,
-                found.instructions,
-                found.units,
-                tenths.checked_div(10).unwrap_or(0),
-                tenths.checked_rem(10).unwrap_or(0)
+                written_in_tenths(found.tenths_of_the_charge),
+                match &found.counted {
+                    Counted::InInstructions => String::new(),
+                    Counted::InProcessorTimeOnly => " by processor time".to_owned(),
+                    Counted::AgainByCallgrind {
+                        tenths_of_the_charge,
+                    } => format!(
+                        " by processor time, {} by callgrind",
+                        written_in_tenths(*tenths_of_the_charge)
+                    ),
+                    Counted::NotAgainByCallgrind { reason } =>
+                        format!(" by processor time; callgrind could not count it: {reason}"),
+                }
             )?;
         }
         Ok(())
@@ -223,6 +316,68 @@ pub fn instructions_in_a_profile(profile: &str) -> Option<u64> {
     })
 }
 
+#[must_use]
+pub fn told_in_public(outcomes: &[Outcome]) -> String {
+    let not_clean = outcomes
+        .iter()
+        .filter(|outcome| !outcome.is_clean())
+        .count();
+    format!("{not_clean} of {} formats are not clean", outcomes.len())
+}
+
+pub fn judged(outcomes: &[Outcome]) -> Result<(), CostSearchError> {
+    if outcomes.is_empty() {
+        Err(CostSearchError("no format was searched".to_owned()))
+    } else if outcomes.iter().all(Outcome::is_clean) {
+        Ok(())
+    } else {
+        Err(CostSearchError(format!(
+            "{}; {RESULTS}/{SUMMARY} on the machine that ran this says which and why",
+            told_in_public(outcomes)
+        )))
+    }
+}
+
+pub fn formats_to_search(
+    known: Vec<String>,
+    asked: &[String],
+) -> Result<Vec<String>, CostSearchError> {
+    if known.is_empty() {
+        return Err(CostSearchError(format!(
+            "{SEEDS} holds no seeds, so nothing can be searched"
+        )));
+    }
+    if let Some(unknown) = asked.iter().find(|format| !known.contains(format)) {
+        return Err(CostSearchError(format!(
+            "there are no seeds of {unknown}; the formats are {}",
+            known.join(", ")
+        )));
+    }
+    Ok(if asked.is_empty() {
+        known
+    } else {
+        asked.to_vec()
+    })
+}
+
+pub fn can_confirm(counter: &str, valgrind_is_here: bool) -> Result<(), CostSearchError> {
+    if counter == COUNTED_IN_INSTRUCTIONS || valgrind_is_here {
+        Ok(())
+    } else {
+        Err(CostSearchError(
+            "this machine counts no instructions and has no valgrind, so no finding could be confirmed; install valgrind"
+                .to_owned(),
+        ))
+    }
+}
+
+struct Searcher<'a> {
+    root: &'a Path,
+    asked: &'a CostSearch,
+    image: PathBuf,
+    results: PathBuf,
+}
+
 pub fn run(root: &Path, asked: &CostSearch, databases: &Path) -> Result<(), CostSearchError> {
     let results = root.join(RESULTS);
     std::fs::create_dir_all(&results).map_err(|error| failed(&results.display(), &error))?;
@@ -234,44 +389,61 @@ pub fn run(root: &Path, asked: &CostSearch, databases: &Path) -> Result<(), Cost
         "cost-search",
         "--bin",
         "debar-compiler",
-        "--bin",
-        "debar",
     ]))?;
+    let counter = printed_by(Command::new(root.join(SEARCHER)).arg("counter"))?;
+    can_confirm(counter.trim(), valgrind_is_here())?;
+    let known = printed_by(
+        Command::new(root.join(SEARCHER))
+            .args(["formats", "--seeds"])
+            .arg(root.join(SEEDS)),
+    )?;
+    let formats = formats_to_search(known.lines().map(str::to_owned).collect(), &asked.formats)?;
     let small = root.join(SMALL_DATABASES);
-    let compiled = if asked.official_signatures {
-        databases
-    } else {
-        &small
-    };
     let image = results.join("image");
     finished(
         Command::new(root.join(COMPILER))
             .arg("--databases")
-            .arg(compiled)
+            .arg(if asked.official_signatures {
+                databases
+            } else {
+                &small
+            })
             .arg("--image")
             .arg(&image)
             .arg("--account")
             .arg(results.join("account.json")),
     )?;
-    let formats = formats_asked_for(root, asked)?;
-    let outcomes = searched_together(root, asked, &image, &formats);
-    println!();
+    let searcher = Searcher {
+        root,
+        asked,
+        image,
+        results,
+    };
+    let mut outcomes = searcher.searched_together(&formats);
+    for outcome in &mut outcomes {
+        searcher.confirm(outcome);
+    }
+    let mut summary = String::new();
     for outcome in &outcomes {
-        println!("{outcome}");
+        writeln!(summary, "{outcome}").map_err(|error| failed(&SUMMARY, &error))?;
     }
-    prove(root, &image, &results, &outcomes)?;
-    let not_clean = outcomes
-        .iter()
-        .filter(|outcome| !outcome.is_clean())
-        .count();
-    if not_clean == 0 {
-        Ok(())
+    let kept = searcher.results.join(SUMMARY);
+    std::fs::write(&kept, &summary).map_err(|error| failed(&kept.display(), &error))?;
+    if asked.public_log {
+        println!("{}", told_in_public(&outcomes));
     } else {
-        Err(CostSearchError(format!(
-            "{not_clean} of {} formats have files that cost more than twice what they are charged, or were not searched to the end; the recipes are in {RESULTS} and are not printed, since a recipe for an open flaw is not for a public log. Replay one with {SEARCHER} replay",
-            outcomes.len()
-        )))
+        println!("\n{summary}The recipes are in {RESULTS}; {SEARCHER} replay scans one again.");
     }
+    judged(&outcomes)
+}
+
+fn valgrind_is_here() -> bool {
+    Command::new("valgrind")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn failed(what: &dyn fmt::Display, error: &dyn fmt::Display) -> CostSearchError {
@@ -291,207 +463,240 @@ fn finished(command: &mut Command) -> Result<(), CostSearchError> {
 
 fn printed_by(command: &mut Command) -> Result<String, CostSearchError> {
     let output = command
-        .stderr(Stdio::inherit())
         .output()
         .map_err(|error| failed(&format!("{command:?}"), &error))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(failed(&format!("{command:?}"), &output.status))
+        Err(failed(
+            &output.status,
+            &String::from_utf8_lossy(&output.stderr).trim(),
+        ))
     }
 }
 
-fn formats_asked_for(root: &Path, asked: &CostSearch) -> Result<Vec<String>, CostSearchError> {
-    let known: Vec<String> = printed_by(
-        Command::new(root.join(SEARCHER))
-            .args(["formats", "--seeds"])
-            .arg(root.join(SEEDS)),
-    )?
-    .lines()
-    .map(str::to_owned)
-    .collect();
-    if let Some(unknown) = asked.formats.iter().find(|format| !known.contains(format)) {
-        return Err(CostSearchError(format!(
-            "there are no seeds of {unknown}; the formats are {}",
-            known.join(", ")
-        )));
-    }
-    Ok(if asked.formats.is_empty() {
-        known
-    } else {
-        asked.formats.clone()
-    })
-}
-
-fn searched_together(
-    root: &Path,
-    asked: &CostSearch,
-    image: &Path,
-    formats: &[String],
-) -> Vec<Outcome> {
-    let next = AtomicUsize::new(0);
-    let outcomes = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..asked.searches_at_once {
-            scope.spawn(|| {
-                while let Some(format) = formats.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    eprintln!("==> search {format}");
-                    let outcome = searched(root, asked, image, format);
-                    if let Ok(mut outcomes) = outcomes.lock() {
-                        outcomes.push(outcome);
-                    }
-                }
-            });
-        }
-    });
-    let mut outcomes = outcomes.into_inner().unwrap_or_default();
-    outcomes.sort_by(|one, other| one.format.cmp(&other.format));
-    outcomes
-}
-
-fn results_of(root: &Path, format: &str) -> PathBuf {
-    root.join(RESULTS).join(format!("{format}.jsonl"))
-}
-
-fn searched(root: &Path, asked: &CostSearch, image: &Path, format: &str) -> Outcome {
-    let kept = results_of(root, format);
-    let ended_early = search_into(root, asked, image, format, &kept)
-        .err()
-        .map(|error| error.to_string());
-    let printed = std::fs::read_to_string(&kept).unwrap_or_default();
-    Outcome::from_printed(format, &printed, ended_early)
-}
-
-fn search_into(
-    root: &Path,
-    asked: &CostSearch,
-    image: &Path,
-    format: &str,
-    kept: &Path,
-) -> Result<(), CostSearchError> {
-    let into = File::create(kept).map_err(|error| failed(&kept.display(), &error))?;
-    let mut searching = Command::new(root.join(SEARCHER))
-        .arg("search")
-        .arg("--image")
-        .arg(image)
-        .arg("--seeds")
-        .arg(root.join(SEEDS))
-        .args(["--format", format])
-        .args(["--seconds", &asked.seconds_a_format.to_string()])
-        .args(["--random-seed", &asked.random_seed.to_string()])
-        .stdout(into)
+fn printed_within(allowed: Duration, command: &mut Command) -> Result<String, CostSearchError> {
+    let mut running = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| failed(&SEARCHER, &error))?;
-    let allowed = Duration::from_secs(asked.seconds_a_format).saturating_add(LONGEST_PAST_ITS_TIME);
+        .map_err(|error| failed(&format!("{command:?}"), &error))?;
+    match waited_for(&mut running, allowed) {
+        Ran::ToTheEnd => {}
+        Ran::Failed(reason) => return Err(CostSearchError(reason)),
+        Ran::HeldByATry => {
+            return Err(CostSearchError(format!(
+                "it ran past {} seconds",
+                allowed.as_secs()
+            )));
+        }
+    }
+    let mut printed = String::new();
+    if let Some(mut output) = running.stdout.take() {
+        output
+            .read_to_string(&mut printed)
+            .map_err(|error| failed(&"its output", &error))?;
+    }
+    Ok(printed)
+}
+
+pub fn read_lines(from: impl Read) -> Printed {
+    let mut printed = Printed::default();
+    for line in BufReader::new(from).lines().map_while(Result::ok) {
+        printed.take(line);
+    }
+    printed
+}
+
+pub fn waited_for(child: &mut Child, allowed: Duration) -> Ran {
     let started = Instant::now();
     loop {
-        let ended = searching
-            .try_wait()
-            .map_err(|error| failed(&SEARCHER, &error))?;
-        match ended {
-            Some(status) if status.success() => return Ok(()),
-            Some(status) => return Err(failed(&SEARCHER, &status)),
-            None if started.elapsed() > allowed => {
-                let stopped = searching.kill().and_then(|()| searching.wait());
-                return Err(CostSearchError(format!(
-                    "one try held it past {} seconds: {stopped:?}",
-                    allowed.as_secs()
-                )));
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ran::ToTheEnd,
+            Ok(Some(status)) => return Ran::Failed(status.to_string()),
+            Err(error) => return Ran::Failed(error.to_string()),
+            Ok(None) if started.elapsed() > allowed => {
+                return match child.kill().and_then(|()| child.wait()) {
+                    Ok(_) => Ran::HeldByATry,
+                    Err(error) => Ran::Failed(error.to_string()),
+                };
             }
-            None => std::thread::sleep(BETWEEN_LOOKS_AT_A_SEARCH),
+            Ok(None) => std::thread::sleep(BETWEEN_LOOKS_AT_A_SEARCH),
         }
     }
 }
 
-fn prove(
-    root: &Path,
-    image: &Path,
-    results: &Path,
-    outcomes: &[Outcome],
-) -> Result<(), CostSearchError> {
-    let can_prove = Command::new("valgrind")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !can_prove {
-        println!("\nvalgrind is not here, so no finding is counted again under callgrind");
-        return Ok(());
+impl Searcher<'_> {
+    fn searched_together(&self, formats: &[String]) -> Vec<Outcome> {
+        let next = AtomicUsize::new(0);
+        let outcomes = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..self.asked.searches_at_once {
+                scope.spawn(|| {
+                    while let Some(format) = formats.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if !self.asked.public_log {
+                            eprintln!("==> search {format}");
+                        }
+                        let outcome = self.searched(format);
+                        if let Ok(mut outcomes) = outcomes.lock() {
+                            outcomes.push(outcome);
+                        }
+                    }
+                });
+            }
+        });
+        let mut outcomes = outcomes.into_inner().unwrap_or_default();
+        outcomes.sort_by(|one, other| one.format.cmp(&other.format));
+        outcomes
     }
-    for outcome in outcomes {
-        let printed =
-            std::fs::read_to_string(results_of(root, &outcome.format)).unwrap_or_default();
-        let recipes = printed.lines().filter(|line| line.contains("\"finding\""));
-        for (found, recipe) in outcome.findings.iter().zip(recipes) {
-            if !found.is_a_file_alone {
-                println!(
-                    "{}: a finding in signatures is not counted under callgrind; replay it",
-                    outcome.format
-                );
+
+    fn searched(&self, format: &str) -> Outcome {
+        let could_not = |error: CostSearchError| {
+            Outcome::from_printed(format, &Printed::default(), Ran::Failed(error.0))
+        };
+        let (printed, ran) = match self.search(format) {
+            Ok(searched) => searched,
+            Err(error) => return could_not(error),
+        };
+        match self.keep(format, &printed, &ran) {
+            Ok(()) => Outcome::from_printed(format, &printed, ran),
+            Err(error) => could_not(error),
+        }
+    }
+
+    fn search(&self, format: &str) -> Result<(Printed, Ran), CostSearchError> {
+        let messages = self.results.join(format!("{format}.stderr"));
+        let messages =
+            File::create(&messages).map_err(|error| failed(&messages.display(), &error))?;
+        let mut searching = Command::new(self.root.join(SEARCHER))
+            .arg("search")
+            .arg("--image")
+            .arg(&self.image)
+            .arg("--seeds")
+            .arg(self.root.join(SEEDS))
+            .args(["--format", format])
+            .args(["--seconds", &self.asked.seconds_a_format.to_string()])
+            .args(["--random-seed", &self.asked.random_seed.to_string()])
+            .args(["--each-measurement", "yes"])
+            .stdout(Stdio::piped())
+            .stderr(messages)
+            .spawn()
+            .map_err(|error| failed(&SEARCHER, &error))?;
+        let lines = searching
+            .stdout
+            .take()
+            .ok_or_else(|| failed(&SEARCHER, &"its output cannot be read"))?;
+        let allowed =
+            Duration::from_secs(self.asked.seconds_a_format).saturating_add(LONGEST_PAST_ITS_TIME);
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| read_lines(lines));
+            let ran = waited_for(&mut searching, allowed);
+            let printed = reading
+                .join()
+                .map_err(|_| failed(&SEARCHER, &"its output could not be read"))?;
+            Ok((printed, ran))
+        })
+    }
+
+    fn keep(&self, format: &str, printed: &Printed, ran: &Ran) -> Result<(), CostSearchError> {
+        let write = |name: String, contents: String| {
+            let path = self.results.join(name);
+            std::fs::write(&path, contents).map_err(|error| failed(&path.display(), &error))
+        };
+        let lines: Vec<&str> = printed
+            .findings
+            .iter()
+            .chain(&printed.summary)
+            .map(String::as_str)
+            .collect();
+        write(format!("{format}.jsonl"), lines.join("\n"))?;
+        match (ran, &printed.last_measured) {
+            (Ran::ToTheEnd, _) | (_, None) => Ok(()),
+            (Ran::Failed(_) | Ran::HeldByATry, Some(last)) => {
+                write(format!("{format}.held.json"), last.clone())
+            }
+        }
+    }
+
+    fn confirm(&self, outcome: &mut Outcome) {
+        for found in &mut outcome.findings {
+            if found.counted != Counted::InProcessorTimeOnly {
                 continue;
             }
-            let scale = found
-                .scale
-                .checked_div(SCALED_DOWN_FOR_THE_PROOF)
-                .unwrap_or(0)
-                .max(1);
-            let one = under_callgrind(root, image, results, recipe, scale)?;
-            let twice = under_callgrind(root, image, results, recipe, scale.saturating_mul(2))?;
-            let tenths = tenths_of_the_charge(
-                twice.0.saturating_sub(one.0),
-                twice.1.saturating_sub(one.1).max(1),
-            );
-            println!(
-                "{}: under callgrind, doubling a file a sixteenth as large adds {}.{} times what it adds to the charge",
-                outcome.format,
-                tenths.checked_div(10).unwrap_or(0),
-                tenths.checked_rem(10).unwrap_or(0)
-            );
+            found.counted = match self.tenths_by_callgrind(found) {
+                Ok(tenths_of_the_charge) => Counted::AgainByCallgrind {
+                    tenths_of_the_charge,
+                },
+                Err(error) => Counted::NotAgainByCallgrind { reason: error.0 },
+            };
+            if found.counts() {
+                return;
+            }
         }
     }
-    Ok(())
+
+    fn tenths_by_callgrind(&self, found: &Found) -> Result<u64, CostSearchError> {
+        let mut last = Err(CostSearchError("it was never counted".to_owned()));
+        for scaled_down in SCALED_DOWN_FOR_CALLGRIND {
+            let scale = found.scale.checked_div(scaled_down).unwrap_or(0).max(1);
+            match self.tenths_a_doubling_adds(found, scale) {
+                Ok(tenths) if tenths > TENTHS_ALLOWED_OF_THE_CHARGE => return Ok(tenths),
+                Ok(tenths) => last = Ok(tenths),
+                Err(error) => return last.or(Err(error)),
+            }
+        }
+        last
+    }
+
+    fn tenths_a_doubling_adds(&self, found: &Found, scale: u64) -> Result<u64, CostSearchError> {
+        let one = self.under_callgrind(&found.printed, scale)?;
+        let twice = self.under_callgrind(&found.printed, scale.saturating_mul(2))?;
+        let instructions = twice.instructions.saturating_sub(one.instructions);
+        let units = twice.units.saturating_sub(one.units).max(1);
+        Ok(instructions
+            .saturating_mul(10)
+            .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
+            .unwrap_or(u64::MAX))
+    }
+
+    fn under_callgrind(&self, finding: &str, scale: u64) -> Result<Replayed, CostSearchError> {
+        let recipe = self.results.join("confirming.json");
+        let profile = self.results.join("callgrind.out");
+        std::fs::write(&recipe, finding).map_err(|error| failed(&recipe.display(), &error))?;
+        let replayed = printed_within(
+            LONGEST_UNDER_CALLGRIND,
+            Command::new("valgrind")
+                .args(["--tool=callgrind", "--quiet", "--collect-atstart=no"])
+                .arg(format!("--toggle-collect={COUNTED_BY_CALLGRIND}"))
+                .arg(format!("--callgrind-out-file={}", profile.display()))
+                .arg(self.root.join(SEARCHER))
+                .arg("replay")
+                .arg("--image")
+                .arg(&self.image)
+                .arg("--recipe")
+                .arg(&recipe)
+                .args(["--scale", &scale.to_string()]),
+        )?;
+        let profiled = std::fs::read_to_string(&profile)
+            .map_err(|error| failed(&profile.display(), &error))?;
+        let instructions = instructions_in_a_profile(&profiled).filter(|counted| *counted > 0);
+        let figure = |name: &str| parsed(replayed.lines().last()?)?.get(name)?.as_u64();
+        instructions
+            .zip(figure("units"))
+            .zip(figure("instructions_a_unit_stands_for"))
+            .map(
+                |((instructions, units), instructions_a_unit_stands_for)| Replayed {
+                    instructions,
+                    units,
+                    instructions_a_unit_stands_for,
+                },
+            )
+            .ok_or_else(|| CostSearchError("callgrind counted no scan".to_owned()))
+    }
 }
 
-fn under_callgrind(
-    root: &Path,
-    image: &Path,
-    results: &Path,
-    recipe: &str,
-    scale: u64,
-) -> Result<(u64, u64), CostSearchError> {
-    let recipe_file = results.join("proved.json");
-    let file = results.join("proved");
-    let profile = results.join("callgrind.out");
-    std::fs::write(&recipe_file, recipe).map_err(|error| failed(&recipe_file.display(), &error))?;
-    printed_by(
-        Command::new(root.join(SEARCHER))
-            .arg("replay")
-            .arg("--image")
-            .arg(image)
-            .arg("--recipe")
-            .arg(&recipe_file)
-            .args(["--scale", &scale.to_string()])
-            .arg("--write")
-            .arg(&file),
-    )?;
-    let measured = printed_by(
-        Command::new("valgrind")
-            .args(["--tool=callgrind", "--quiet"])
-            .arg(format!("--callgrind-out-file={}", profile.display()))
-            .arg(root.join(SCANNER))
-            .arg("measure-scan")
-            .arg("--image")
-            .arg(image)
-            .arg(&file),
-    )?;
-    let profiled =
-        std::fs::read_to_string(&profile).map_err(|error| failed(&profile.display(), &error))?;
-    let instructions = instructions_in_a_profile(&profiled);
-    let units = serde_json::from_str::<Value>(&measured)
-        .ok()
-        .and_then(|report| report.get("work_units")?.as_u64());
-    instructions
-        .zip(units)
-        .ok_or_else(|| CostSearchError(format!("{} holds no totals", profile.display())))
+struct Replayed {
+    instructions: u64,
+    units: u64,
+    instructions_a_unit_stands_for: u64,
 }

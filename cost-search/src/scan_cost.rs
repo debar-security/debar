@@ -5,12 +5,15 @@ use std::io;
 use debar_clamav_signatures::{DatabaseError, DatabaseFile, compile};
 use debar_image::{BuildError, Image, ImageBuilder, ImageError};
 use debar_platform::processor_work::{ProcessorWork, WorkCountedIn};
-use debar_scan::{Completion, FinishedObject, Limit, ObjectObserver, ScanSettings, scan};
+use debar_scan::{
+    Completion, FinishedObject, INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, Limit, ObjectObserver,
+    ScanReport, ScanSettings, scan,
+};
 
 use crate::assembling::{Assembly, FilePart};
 use crate::recipe::{Recipe, TooLarge};
 
-pub const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+pub const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 const INSTRUCTIONS_IN_A_NANOSECOND: u64 = 12;
 const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
 const SCANS_BEFORE_THE_FIRST_MEASURED: usize = 20;
@@ -34,6 +37,7 @@ pub enum CostNotMeasured {
     TooLarge,
     NotAssembled,
     Counter(io::Error),
+    CounterReadsNothing,
     Signatures(DatabaseError),
     SignaturesNotBuilt(BuildError),
     SignaturesNotOpened(ImageError),
@@ -46,6 +50,10 @@ impl fmt::Display for CostNotMeasured {
             Self::TooLarge => write!(formatter, "the file would be larger than allowed"),
             Self::NotAssembled => write!(formatter, "the parts do not make a file"),
             Self::Counter(error) => write!(formatter, "the processor's work is unread: {error}"),
+            Self::CounterReadsNothing => write!(
+                formatter,
+                "the processor's work reads as nothing over a scan, so no cost can be seen"
+            ),
             Self::Signatures(error) => write!(formatter, "the signatures do not load: {error}"),
             Self::SignaturesNotBuilt(error) => {
                 write!(formatter, "the signatures do not compile: {error}")
@@ -131,6 +139,9 @@ impl<'i> ScanMeter<'i> {
         for _ in 0..SCANS_BEFORE_THE_FIRST_MEASURED {
             meter.of_file(SMALL_CLEAN_FILE)?;
         }
+        if meter.of_file(SMALL_CLEAN_FILE)?.instructions == 0 {
+            return Err(CostNotMeasured::CounterReadsNothing);
+        }
         Ok(meter)
     }
 
@@ -195,6 +206,15 @@ fn measured(
     }
 }
 
+#[inline(never)]
+fn scanned_under_the_counter(
+    image: &Image<'_>,
+    file: &[u8],
+    opened: &mut ObjectsOpened,
+) -> ScanReport {
+    scan(image, &file, &ScanSettings::default(), opened)
+}
+
 fn measured_once(
     work: &mut ProcessorWork,
     image: &Image<'_>,
@@ -202,7 +222,7 @@ fn measured_once(
 ) -> Result<Cost, CostNotMeasured> {
     let mut opened = ObjectsOpened::default();
     let before = work.so_far().map_err(CostNotMeasured::Counter)?;
-    let report = scan(image, &file, &ScanSettings::default(), &mut opened);
+    let report = scanned_under_the_counter(image, file, &mut opened);
     let after = work.so_far().map_err(CostNotMeasured::Counter)?;
     if let Completion::Incomplete(failure) = report.completion {
         return Err(CostNotMeasured::ScanFailed(failure.to_string()));

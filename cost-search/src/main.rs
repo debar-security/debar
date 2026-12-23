@@ -11,8 +11,10 @@ use cost_search::projection::{as_float, times_the_charge};
 use cost_search::random_choices::RandomChoices;
 use cost_search::recipe::Recipe;
 use cost_search::recipe_json::{recipe_from_json, recipe_to_json};
-use cost_search::scan_cost::{Cost, CostNotMeasured, RecipeMeter as _, ScanMeter};
-use cost_search::search::{Finding, Search, SearchFor, Searched};
+use cost_search::scan_cost::{
+    Cost, CostNotMeasured, INSTRUCTIONS_A_UNIT_STANDS_FOR, RecipeMeter as _, ScanMeter,
+};
+use cost_search::search::{Announcer, Finding, Search, SearchFor, Searched};
 use debar_image::Image;
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::{read_file, regular_files_under, write_file_atomically};
@@ -20,13 +22,18 @@ use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
     Overlay, SharedFolder,
 };
+use debar_platform::processor_work::ProcessorWork;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage: cost-search formats --seeds DIRECTORY\n\
   Lists the formats DIRECTORY holds seeds of, one to a line.\n\
-       cost-search search --image IMAGE --seeds DIRECTORY --format FORMAT [--seconds COUNT] [--random-seed NUMBER]\n\
+       cost-search search --image IMAGE --seeds DIRECTORY --format FORMAT [--seconds COUNT] [--random-seed NUMBER] [--each-measurement yes]\n\
   Searches for COUNT seconds (default 60) for files of FORMAT whose scan costs more than twice what\n\
-  it is charged, and prints each finding, then what was covered, as one JSON line each.\n\
+  it is charged, and prints each finding, then what was covered, as one JSON line each. It fails when\n\
+  it could not see: no work counted, most tries not measured, or no kind of file opened.\n\
+  --each-measurement also prints each recipe before it is scanned, so one that never ends is known.\n\
+       cost-search counter\n\
+  Prints what this machine lets the search count: Instructions or ProcessorNanoseconds.\n\
        cost-search replay --image IMAGE --recipe FILE [--scale NUMBER] [--write FILE]\n\
   Scans the file the recipe in FILE makes at 64, 128, 256... until the scan is long, or only at\n\
   NUMBER, and prints what each scan cost and was charged. --write keeps the last file made.\n\
@@ -106,9 +113,19 @@ fn run() -> Result<(), Box<dyn Error>> {
     let options = Options::from(rest)?;
     match task.as_str() {
         "formats" => {
-            for format in formats_of(&seeds_in(Path::new(options.needed("--seeds")?))?) {
+            let formats = formats_of(&seeds_in(Path::new(options.needed("--seeds")?))?);
+            if formats.is_empty() {
+                return Err(
+                    Refused("there are no seeds, so nothing can be searched".to_owned()).into(),
+                );
+            }
+            for format in formats {
                 println!("{format}");
             }
+            Ok(())
+        }
+        "counter" => {
+            println!("{:?}", ProcessorWork::most_exact_here().counted_in());
             Ok(())
         }
         "search" => search(&options),
@@ -171,20 +188,49 @@ fn search(options: &Options) -> Result<(), Box<dyn Error>> {
     let mapped = mapped(options.needed("--image")?)?;
     let mut meter = ScanMeter::over(opened(&mapped)?)?;
     let counted_in = format!("{:?}", meter.counted_in());
+    let mut announcer = LinesPrinted {
+        format,
+        each_measurement: options.given("--each-measurement") == Some("yes"),
+    };
     let searched = Search::new(
         &mut meter,
+        &mut announcer,
         RandomChoices::from_seed(random_seed),
         own,
         donors,
     )
-    .run(SearchFor::ATime(Duration::from_secs(seconds)), |finding| {
-        println!("{}", json!({"finding": finding_to_json(format, finding)}));
-    })?;
+    .run(SearchFor::ATime(Duration::from_secs(seconds)))?;
     println!(
         "{}",
         json!({"searched": searched_to_json(format, seconds, random_seed, &counted_in, &searched)})
     );
-    Ok(())
+    match searched.blind_because() {
+        Some(reason) => Err(Refused(format!("{format} was not searched: {reason}")).into()),
+        None => Ok(()),
+    }
+}
+
+struct LinesPrinted<'f> {
+    format: &'f str,
+    each_measurement: bool,
+}
+
+impl Announcer for LinesPrinted<'_> {
+    fn about_to_measure(&mut self, recipe: &Recipe, scale: u32) {
+        if self.each_measurement {
+            println!(
+                "{}",
+                json!({"measuring": {"recipe": recipe_to_json(recipe), "scale": scale}})
+            );
+        }
+    }
+
+    fn found(&mut self, finding: &Finding) {
+        println!(
+            "{}",
+            json!({"finding": finding_to_json(self.format, finding)})
+        );
+    }
 }
 
 fn finding_to_json(format: &str, finding: &Finding) -> Value {
@@ -196,6 +242,8 @@ fn finding_to_json(format: &str, finding: &Finding) -> Value {
         "written_bytes": finding.cost.written,
         "instructions": finding.cost.instructions,
         "units": finding.cost.units,
+        "times_the_charge": as_float(finding.cost.instructions)
+            / (as_float(finding.cost.units).max(1.0) * as_float(INSTRUCTIONS_A_UNIT_STANDS_FOR)),
         "stopped_by_the_scan_time_limit": finding.cost.stopped_by_the_scan_time_limit,
         "kinds": finding.cost.kinds,
         "projected_times_the_charge": finding.projection.times_the_charge,
@@ -219,6 +267,7 @@ fn searched_to_json(
         "counted_in": counted_in,
         "tries": searched.tries,
         "not_measured": searched.not_measured,
+        "blind_because": searched.blind_because(),
         "of_another_kind": searched.of_another_kind,
         "like_a_finding": searched.like_a_finding,
         "behaviours": searched.behaviours.len(),
@@ -237,6 +286,7 @@ fn replay(options: &Options) -> Result<(), Box<dyn Error>> {
     let kept: Value = serde_json::from_slice(&read_file(Path::new(options.needed("--recipe")?))?)?;
     let recipe = recipe_from_json(
         kept.pointer("/finding/recipe")
+            .or_else(|| kept.pointer("/measuring/recipe"))
             .or_else(|| kept.get("recipe"))
             .unwrap_or(&kept),
     )?;
@@ -279,6 +329,7 @@ fn replayed_to_json(scale: u32, cost: &Cost, small: &Cost) -> Value {
         "instructions": cost.instructions,
         "units": cost.units,
         "instructions_a_unit": as_float(cost.instructions) / as_float(cost.units).max(1.0),
+        "instructions_a_unit_stands_for": INSTRUCTIONS_A_UNIT_STANDS_FOR,
         "times_the_charge": times_the_charge(cost, small),
         "stopped_by_the_scan_time_limit": cost.stopped_by_the_scan_time_limit,
     })

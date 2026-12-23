@@ -33,13 +33,13 @@ fn files_in(name: &str) -> Vec<(String, Vec<u8>)> {
 fn seeds() -> Vec<SeedFile> {
     files_in("seeds")
         .into_iter()
-        .map(|(path, contents)| {
-            let (format, name) = path.split_once('/').unwrap();
-            SeedFile {
+        .filter_map(|(path, contents)| {
+            let (format, name) = path.split_once('/')?;
+            Some(SeedFile {
                 format: format.to_owned(),
                 name: name.to_owned(),
                 contents,
-            }
+            })
         })
         .collect()
 }

@@ -11,13 +11,22 @@ use cost_search::projection::{Belief, Projection};
 use cost_search::random_choices::RandomChoices;
 use cost_search::recipe::{Piece, Recipe};
 use cost_search::scan_cost::{Cost, CostNotMeasured, INSTRUCTIONS_A_UNIT_STANDS_FOR, RecipeMeter};
-use cost_search::search::{Search, SearchFor, Searched};
+use cost_search::search::{Announcer, Finding, Search, SearchFor, Searched};
 
 const TRIES: u64 = 400;
 const TRIES_TO_FIND_THE_SQUARE: u64 = 40;
 const SEED: &str = "first line = one\nsecond line = {two, three}\nthird line = four\n";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    Clear,
+    CounterReadsNothing,
+    EveryScanButTheFirstFails,
+}
+
 struct ModelMeter {
+    sight: Sight,
+    measured: u64,
     uncharged_square_of: Option<u8>,
 }
 
@@ -26,7 +35,7 @@ fn cost(instructions: u64, units: u64, bytes: usize) -> Cost {
         instructions,
         units,
         objects: 1,
-        kinds: BTreeSet::new(),
+        kinds: BTreeSet::from(["Model".to_owned()]),
         kind_of_the_file: None,
         stopped_by_the_scan_time_limit: false,
         written: bytes,
@@ -41,12 +50,19 @@ impl RecipeMeter for ModelMeter {
         scale: u32,
         most_bytes: usize,
     ) -> Result<Cost, CostNotMeasured> {
+        self.measured += 1;
+        if self.sight == Sight::EveryScanButTheFirstFails && self.measured > 1 {
+            return Err(CostNotMeasured::ScanFailed("planted".to_owned()));
+        }
         let built = recipe.built(scale, most_bytes)?;
         let file = recipe.assembly.file(&built.parts);
         let bytes = u64::try_from(file.len()).unwrap();
         let marks = self.uncharged_square_of.map_or(0, |mark| {
             u64::try_from(file.iter().filter(|byte| **byte == mark).count()).unwrap()
         });
+        if self.sight == Sight::CounterReadsNothing {
+            return Ok(cost(0, 1_000 + bytes, built.written));
+        }
         Ok(cost(
             1_000_000 + bytes * INSTRUCTIONS_A_UNIT_STANDS_FOR + marks * marks * 20,
             1_000 + bytes,
@@ -55,18 +71,41 @@ impl RecipeMeter for ModelMeter {
     }
 }
 
+#[derive(Default)]
+struct Announced {
+    last: Option<(Recipe, u32)>,
+    findings: usize,
+}
+
+impl Announcer for Announced {
+    fn about_to_measure(&mut self, recipe: &Recipe, scale: u32) {
+        self.last = Some((recipe.clone(), scale));
+    }
+
+    fn found(&mut self, _finding: &Finding) {
+        self.findings += 1;
+    }
+}
+
 fn searched(uncharged_square_of: Option<u8>, tries: u64) -> Searched {
+    searched_seeing(Sight::Clear, uncharged_square_of, tries)
+}
+
+fn searched_seeing(sight: Sight, uncharged_square_of: Option<u8>, tries: u64) -> Searched {
     let seed = Recipe::of_one_file(vec![Piece::Literal(SEED.as_bytes().to_vec())]);
     let mut meter = ModelMeter {
+        sight,
+        measured: 0,
         uncharged_square_of,
     };
     Search::new(
         &mut meter,
+        &mut Announced::default(),
         RandomChoices::from_seed(1),
         vec![seed.clone()],
         vec![seed],
     )
-    .run(SearchFor::Tries(tries), |_| {})
+    .run(SearchFor::Tries(tries))
     .unwrap()
 }
 
@@ -95,6 +134,94 @@ fn work_charged_as_it_grows_is_no_finding() {
 
     assert_eq!(searched.tries, TRIES);
     assert!(searched.findings.is_empty(), "{:?}", searched.findings);
+}
+
+#[test]
+fn a_search_that_can_see_is_not_blind() {
+    assert_eq!(searched(None, TRIES).blind_because(), None);
+}
+
+#[test]
+fn a_counter_that_always_reads_nothing_makes_a_search_blind() {
+    let searched = searched_seeing(Sight::CounterReadsNothing, Some(b'{'), TRIES);
+
+    assert_eq!(
+        searched.blind_because(),
+        Some("the counter read no work over any scan")
+    );
+}
+
+#[test]
+fn scans_that_all_fail_but_the_first_make_a_search_blind() {
+    let searched = searched_seeing(Sight::EveryScanButTheFirstFails, Some(b'{'), TRIES);
+
+    assert_eq!(
+        searched.blind_because(),
+        Some("most of its tries could not be measured")
+    );
+}
+
+#[test]
+fn no_seeds_make_a_search_blind() {
+    let mut meter = ModelMeter {
+        sight: Sight::Clear,
+        measured: 0,
+        uncharged_square_of: None,
+    };
+    let searched = Search::new(
+        &mut meter,
+        &mut Announced::default(),
+        RandomChoices::from_seed(1),
+        Vec::new(),
+        Vec::new(),
+    )
+    .run(SearchFor::Tries(TRIES))
+    .unwrap();
+
+    assert!(searched.blind_because().is_some());
+}
+
+struct HangingMeter<'h> {
+    hung_on: &'h mut Option<(Recipe, u32)>,
+    before: u32,
+}
+
+impl RecipeMeter for HangingMeter<'_> {
+    fn cost_of(
+        &mut self,
+        recipe: &Recipe,
+        scale: u32,
+        _most_bytes: usize,
+    ) -> Result<Cost, CostNotMeasured> {
+        if self.before == 0 {
+            *self.hung_on = Some((recipe.clone(), scale));
+            return Err(CostNotMeasured::Counter(std::io::Error::other("hung")));
+        }
+        self.before -= 1;
+        Ok(cost(1_000_000, 100_000, 1_000))
+    }
+}
+
+#[test]
+fn a_recipe_is_announced_before_it_is_measured_so_one_that_never_ends_is_known() {
+    let seed = Recipe::of_one_file(vec![Piece::Literal(SEED.as_bytes().to_vec())]);
+    let mut hung_on = None;
+    let mut announced = Announced::default();
+    let ended = Search::new(
+        &mut HangingMeter {
+            hung_on: &mut hung_on,
+            before: 7,
+        },
+        &mut announced,
+        RandomChoices::from_seed(1),
+        vec![seed.clone()],
+        vec![seed],
+    )
+    .run(SearchFor::Tries(TRIES));
+
+    assert!(ended.is_err());
+    assert!(hung_on.is_some());
+    assert_eq!(announced.last, hung_on);
 }
 
 #[test]

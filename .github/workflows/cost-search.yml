@@ -26,4 +26,4 @@ jobs:
       - name: Search every format, each run from its own random seed
         env:
           RUN_NUMBER: ${{ github.run_number }}
-        run: ./in-toolchain cargo xtask cost-search --seconds 180 --random-seed "$RUN_NUMBER"
+        run: ./in-toolchain cargo xtask cost-search --seconds 180 --random-seed "$RUN_NUMBER" --public-log

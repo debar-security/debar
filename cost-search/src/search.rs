@@ -41,6 +41,7 @@ pub struct Finding {
 pub struct Searched {
     pub tries: u64,
     pub not_measured: u64,
+    pub most_work_seen: u64,
     pub of_another_kind: u64,
     pub like_a_finding: u64,
     pub behaviours: BTreeSet<Behaviour>,
@@ -55,8 +56,15 @@ pub enum SearchFor {
     Tries(u64),
 }
 
+pub trait Announcer {
+    fn about_to_measure(&mut self, recipe: &Recipe, scale: u32);
+
+    fn found(&mut self, finding: &Finding);
+}
+
 pub struct Search<'m, M> {
     meter: &'m mut M,
+    announcer: &'m mut dyn Announcer,
     random: RandomChoices,
     seeds: Vec<Recipe>,
     donors: Vec<Recipe>,
@@ -64,6 +72,26 @@ pub struct Search<'m, M> {
     elites: Elites,
     found: Vec<FoundStretches>,
     searched: Searched,
+}
+
+impl Searched {
+    #[must_use]
+    pub fn blind_because(&self) -> Option<&'static str> {
+        let measuring = self.tries.saturating_sub(self.like_a_finding);
+        if self.most_work_seen == 0 {
+            Some("the counter read no work over any scan")
+        } else if self.tries == 0 {
+            Some("nothing was tried")
+        } else if self.not_measured.saturating_mul(2) > measuring {
+            Some("most of its tries could not be measured")
+        } else if self.behaviours.is_empty() {
+            Some("no try was kept, so nothing steered it")
+        } else if self.kinds_opened.is_empty() {
+            Some("no scan opened a file of any kind")
+        } else {
+            None
+        }
+    }
 }
 
 struct Doublings {
@@ -75,12 +103,14 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
     #[must_use]
     pub fn new(
         meter: &'m mut M,
+        announcer: &'m mut dyn Announcer,
         random: RandomChoices,
         seeds: Vec<Recipe>,
         donors: Vec<Recipe>,
     ) -> Self {
         Self {
             meter,
+            announcer,
             random,
             seeds,
             donors,
@@ -90,6 +120,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             searched: Searched {
                 tries: 0,
                 not_measured: 0,
+                most_work_seen: 0,
                 of_another_kind: 0,
                 like_a_finding: 0,
                 behaviours: BTreeSet::new(),
@@ -100,13 +131,9 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         }
     }
 
-    pub fn run(
-        mut self,
-        length: SearchFor,
-        mut report: impl FnMut(&Finding),
-    ) -> Result<Searched, CostNotMeasured> {
-        for seed in &self.seeds {
-            if let Ok(cost) = self.meter.cost_of(seed, 1, MOST_BYTES_TO_PROVE) {
+    pub fn run(mut self, length: SearchFor) -> Result<Searched, CostNotMeasured> {
+        for seed in self.seeds.clone() {
+            if let Ok(cost) = self.cost_of(&seed, 1, MOST_BYTES_TO_PROVE) {
                 self.kinds_searched.insert(cost.kind_of_the_file);
             }
         }
@@ -118,7 +145,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             self.searched.tries = self.searched.tries.saturating_add(1);
             match self.tried(&child) {
                 Ok(Some(finding)) => {
-                    report(&finding);
+                    self.announcer.found(&finding);
                     self.searched.findings.push(finding);
                 }
                 Ok(None) => {}
@@ -132,6 +159,18 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         }
         self.searched.worst_not_a_finding = self.elites.worst().cloned();
         Ok(self.searched)
+    }
+
+    fn cost_of(
+        &mut self,
+        recipe: &Recipe,
+        scale: u32,
+        most_bytes: usize,
+    ) -> Result<Cost, CostNotMeasured> {
+        self.announcer.about_to_measure(recipe, scale);
+        let cost = self.meter.cost_of(recipe, scale, most_bytes)?;
+        self.searched.most_work_seen = self.searched.most_work_seen.max(cost.instructions);
+        Ok(cost)
     }
 
     fn is_over(&self, length: SearchFor, watch: &Stopwatch) -> bool {
@@ -219,13 +258,13 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
     ) -> Result<Doublings, CostNotMeasured> {
         let most = aim.saturating_mul(LARGEST_WRITTEN_OVER_THE_AIM);
         let mut scale = scale;
-        let mut first = self.meter.cost_of(recipe, scale, most)?;
+        let mut first = self.cost_of(recipe, scale, most)?;
         while first.instructions > most_work_to_start && scale > LEAST_SCALE {
             scale = (scale >> 2).max(LEAST_SCALE);
-            first = self.meter.cost_of(recipe, scale, most)?;
+            first = self.cost_of(recipe, scale, most)?;
         }
-        let second = self.meter.cost_of(recipe, scale.saturating_mul(2), most)?;
-        let third = self.meter.cost_of(recipe, scale.saturating_mul(4), most)?;
+        let second = self.cost_of(recipe, scale.saturating_mul(2), most)?;
+        let third = self.cost_of(recipe, scale.saturating_mul(4), most)?;
         Ok(Doublings {
             scale,
             costs: [first, second, third],
@@ -245,9 +284,7 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             {
                 break;
             }
-            let next = self
-                .meter
-                .cost_of(recipe, scale.saturating_mul(2), MOST_BYTES_TO_PROVE);
+            let next = self.cost_of(recipe, scale.saturating_mul(2), MOST_BYTES_TO_PROVE);
             let next = match next {
                 Ok(next) => next,
                 Err(CostNotMeasured::Counter(error)) => {
