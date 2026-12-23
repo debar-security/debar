@@ -48,6 +48,7 @@ pub fn first_encoded_after_its_header(
 ) -> Result<Option<Mark>, InputError> {
     let mut lines = StoredLines::new(object, text, Reading::Again);
     let mut nothing_escaped_from_here = false;
+    let mut a_header_may_end_until = 0;
     while let Some(line) = lines.next_line()? {
         if !names_an_encoding(line.text()) {
             continue;
@@ -55,6 +56,12 @@ pub fn first_encoded_after_its_header(
         let Some(message) = message_from(object, line.mark, text.to)? else {
             continue;
         };
+        if message.body.is_none() && line.mark.position >= a_header_may_end_until {
+            let Some(empty_line) = first_empty_line(object, line.mark, text.to)? else {
+                return Ok(None);
+            };
+            a_header_may_end_until = empty_line;
+        }
         let is_quoted_printable = message.headers.encodings == [TransferEncoding::QuotedPrintable];
         if is_quoted_printable && nothing_escaped_from_here {
             continue;
@@ -63,6 +70,16 @@ pub fn first_encoded_after_its_header(
             return Ok(Some(line.mark));
         }
         nothing_escaped_from_here |= is_quoted_printable && message.body.is_some();
+    }
+    Ok(None)
+}
+
+fn first_empty_line(object: &Object<'_>, from: Mark, to: u64) -> Result<Option<u64>, InputError> {
+    let mut lines = StoredLines::new(object, Span { from, to }, Reading::Again);
+    while let Some(line) = lines.next_line()? {
+        if line.text.is_none() {
+            return Ok(Some(line.mark.position));
+        }
     }
     Ok(None)
 }
