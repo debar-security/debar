@@ -4,6 +4,7 @@ use std::rc::Rc;
 use debar_platform::input::InputError;
 use debar_platform::spill::PAGE_BYTES;
 
+use crate::measured_cache::StateMade;
 use crate::scan_stop::{ScanStop, StopReason};
 use crate::verification::Examined;
 
@@ -43,7 +44,7 @@ const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
-const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 6_500;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 17_000;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
 const INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED: u64 = 450;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
@@ -55,12 +56,18 @@ const INSTRUCTIONS_FOR_A_POSITION_OF_THREADS: u64 = 80;
 const INSTRUCTIONS_FOR_A_THREAD_VISITED: u64 = 60;
 const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
-const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
+const INSTRUCTIONS_FOR_A_BACKTRACKING_SEARCH_STARTED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
 const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED: u64 = 10;
+const INSTRUCTIONS_FOR_A_PLACE_OF_A_RUN_TRIED: u64 = 30;
+const INSTRUCTIONS_FOR_A_PLACE_OF_TEXT_TRIED: u64 = 100;
+const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_LOOKED_AT: u64 = 8;
+const INSTRUCTIONS_FOR_AN_ALTERNATIVE_COMPARED: u64 = 2;
 const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_NOTED: u64 = 10;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
@@ -446,17 +453,41 @@ impl EntryWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpressionWork {
-    Considered { alternatives: usize },
-    RunLookedFor { examined: usize },
-    TextNoted { bytes: usize },
+    Considered {
+        alternatives: usize,
+    },
+    RunLookedFor {
+        examined: usize,
+        places_tried: usize,
+    },
+    PieceLookedFor {
+        bytes: usize,
+        alternatives: usize,
+    },
+    TextLookedFor {
+        units_passing_over: usize,
+        places_tried: usize,
+    },
+    TextNoted {
+        bytes: usize,
+    },
     AutomatonOpened,
-    AutomatonCopied { bytes: usize },
-    TextCompiled { states: u32 },
+    AutomatonCopied {
+        bytes: usize,
+    },
+    TextCompiled {
+        states: u32,
+    },
     SearchStarted,
     LazySearchStarted,
+    BacktrackingSearchStarted,
     Walked(Walked),
-    StateMade { of_states: u64 },
-    ThreadsWalked { positions: u64, visits: u64 },
+    StateMade(StateMade),
+    ThreadsWalked {
+        positions: u64,
+        visits: u64,
+        units_passing_over: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,9 +513,30 @@ impl ExpressionWork {
             Self::Considered { alternatives } => as_count(alternatives)
                 .saturating_mul(INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR)
                 .saturating_add(INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED),
-            Self::RunLookedFor { examined } => {
-                as_count(examined).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED)
-            }
+            Self::RunLookedFor {
+                examined,
+                places_tried,
+            } => as_count(examined)
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED)
+                .saturating_add(
+                    as_count(places_tried).saturating_mul(INSTRUCTIONS_FOR_A_PLACE_OF_A_RUN_TRIED),
+                ),
+            Self::TextLookedFor {
+                units_passing_over,
+                places_tried,
+            } => as_count(units_passing_over)
+                .saturating_mul(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
+                .saturating_add(
+                    as_count(places_tried).saturating_mul(INSTRUCTIONS_FOR_A_PLACE_OF_TEXT_TRIED),
+                ),
+            Self::PieceLookedFor {
+                bytes,
+                alternatives,
+            } => as_count(bytes).saturating_mul(
+                as_count(alternatives)
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_ALTERNATIVE_COMPARED)
+                    .saturating_add(INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_LOOKED_AT),
+            ),
             Self::TextNoted { bytes } => {
                 as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_NOTED)
             }
@@ -497,6 +549,7 @@ impl ExpressionWork {
             }
             Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
             Self::LazySearchStarted => INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED,
+            Self::BacktrackingSearchStarted => INSTRUCTIONS_FOR_A_BACKTRACKING_SEARCH_STARTED,
             Self::Walked(Walked::InPlace(StepsWalked {
                 stepped,
                 leaps,
@@ -508,11 +561,22 @@ impl ExpressionWork {
             Self::Walked(Walked::Lazily(StepsWalked { stepped, stops, .. })) => stepped
                 .saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP)
                 .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP)),
-            Self::ThreadsWalked { positions, visits } => positions
+            Self::ThreadsWalked {
+                positions,
+                visits,
+                units_passing_over,
+            } => positions
                 .saturating_mul(INSTRUCTIONS_FOR_A_POSITION_OF_THREADS)
+                .saturating_add(
+                    units_passing_over.saturating_mul(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS),
+                )
                 .saturating_add(visits.saturating_mul(INSTRUCTIONS_FOR_A_THREAD_VISITED)),
-            Self::StateMade { of_states } => of_states
+            Self::StateMade(StateMade {
+                of_states,
+                ranges_compared,
+            }) => of_states
                 .saturating_mul(INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE)
+                .saturating_add(ranges_compared.saturating_mul(INSTRUCTIONS_FOR_A_RANGE_COMPARED))
                 .saturating_add(INSTRUCTIONS_FOR_A_STATE_MADE),
         })
     }

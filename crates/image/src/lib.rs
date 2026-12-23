@@ -15,6 +15,7 @@ mod fuse_filter;
 mod hash_partition;
 mod icon_signatures;
 mod image;
+mod inner_text;
 mod layout;
 mod logical_expression;
 mod logical_group;
@@ -68,6 +69,7 @@ pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
     SelectionShape, declared_image_length,
 };
+pub use inner_text::{InnerText, text_inside};
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{

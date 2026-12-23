@@ -3,8 +3,9 @@ use std::cell::OnceCell;
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
-    ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily,
+    InPlaceAutomaton, InnerText, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed,
+    RecordedForm, ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily,
+    text_inside,
 };
 use debar_platform::input::InputError;
 use regex_automata::Anchored;
@@ -15,17 +16,18 @@ use crate::backtracking_search::{
 use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
+use crate::compiled_text_search::CompiledTextSearch;
 use crate::executable_layout::{LayoutState, placed_starts};
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatchEnd, HeldSubject, LazyExpressionCache, SearchedBytes,
-    SharedSearch, first_end_in_place, first_match_ends_sharing_one_read, matches_in_place,
-    search_lazily, start_of_the_match_ending_at, starts_where_it_is_searched_from,
+    ExpressionSearchFailure, FirstMatchEnd, HeldSubject, SearchedBytes, SharedSearch,
+    first_end_in_place, first_match_ends_sharing_one_read, matches_in_place,
+    start_of_the_match_ending_at, starts_where_it_is_searched_from,
 };
 use crate::logical_state::ObjectContext;
 use crate::logical_state::{CountedMatches, LogicalState};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, units_searching};
-use crate::text_present::TextPresent;
+use crate::text_present::{TextPresent, first_piece_of_one_of};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
 use crate::work_meter::{ExpressionWork, WorkMeter};
 
@@ -226,36 +228,53 @@ impl RulingOut {
         let WholeObject::Held(held) = object else {
             return Ok(MayMatch::From(0));
         };
+        let longest_match = usize::try_from(record.longest_match).unwrap_or(usize::MAX);
         let mut first_start = 0;
         if record.required_run.is_required() {
             let looked_for = record.required_run.looked_for_in(held);
             work.charge_expression_within_the_budget(ExpressionWork::RunLookedFor {
                 examined: looked_for.examined,
+                places_tried: looked_for.places_tried,
             })
             .map_err(PatternScanError::Input)?;
             let Some(ends_at) = looked_for.first_ends_at else {
                 return Ok(MayMatch::Nowhere);
             };
-            first_start =
-                ends_at.saturating_sub(usize::try_from(record.longest_match).unwrap_or(usize::MAX));
+            first_start = ends_at.saturating_sub(longest_match);
         }
         if record.required_text.is_empty() {
             return Ok(MayMatch::From(first_start));
         }
-        let present = match &self.present {
-            Some(present) => present,
-            None if self.units_searching_alone < TextPresent::units_to_note(held.len()) => {
-                return Ok(MayMatch::From(first_start));
+        if self.is_worth_noting_what(held) {
+            let present = match &self.present {
+                Some(present) => present,
+                None => self
+                    .present
+                    .insert(TextPresent::in_object(held, work).map_err(PatternScanError::Input)?),
+            };
+            if !present.may_hold_one_of(record.required_text) {
+                return Ok(MayMatch::Nowhere);
             }
-            None => self
-                .present
-                .insert(TextPresent::in_object(held, work).map_err(PatternScanError::Input)?),
-        };
-        Ok(if present.may_hold_one_of(record.required_text) {
-            MayMatch::From(first_start)
-        } else {
-            MayMatch::Nowhere
+        }
+        if !matches!(record.form, RecordedForm::Text { .. }) || longest_match >= held.len() {
+            return Ok(MayMatch::From(first_start));
+        }
+        let looked_for = first_piece_of_one_of(record.required_text, held);
+        work.charge_expression_within_the_budget(ExpressionWork::PieceLookedFor {
+            bytes: looked_for.bytes,
+            alternatives: record.required_text.len(),
         })
+        .map_err(PatternScanError::Input)?;
+        Ok(looked_for
+            .first_ends_at
+            .map_or(MayMatch::Nowhere, |ends_at| {
+                MayMatch::From(first_start.max(ends_at.saturating_sub(longest_match)))
+            }))
+    }
+
+    fn is_worth_noting_what(&self, held: &[u8]) -> bool {
+        self.present.is_some()
+            || self.units_searching_alone >= TextPresent::units_to_note(held.len())
     }
 }
 
@@ -710,7 +729,7 @@ fn held_starts<'m>(
         RecordedForm::Text { wider } => Starts::without_giving_up(compiled_text_starts(
             (request.image, record, subject),
             wider,
-            &mut HeldSubject(haystack),
+            (&mut HeldSubject(haystack), Some(haystack)),
             anchored,
             work,
         )?),
@@ -718,6 +737,8 @@ fn held_starts<'m>(
             let program = BacktrackingProgram::read(bytes).map_err(|_| AutomatonMalformed)?;
             let mut gave_up = None;
             let found = matched_starts(record, subject, haystack.len(), work, |from, work| {
+                work.charge_expression_within_the_budget(ExpressionWork::BacktrackingSearchStarted)
+                    .map_err(ExpressionFailure::Input)?;
                 let searched = search_subject(
                     &program,
                     &mut &*haystack,
@@ -801,7 +822,7 @@ fn automaton_opened(work: &WorkMeter) -> Result<(), ExpressionFailure> {
 fn compiled_text_starts<'m>(
     (image, record, subject): (&Image<'m>, &ExpressionRecord<'m>, &Subject),
     wider: Option<&'m [u8]>,
-    searched_bytes: &mut impl SearchedBytes,
+    (searched_bytes, held): (&mut impl SearchedBytes, Option<&[u8]>),
     anchored: Anchored,
     work: &mut WorkMeter,
 ) -> Result<Vec<usize>, ExpressionFailure> {
@@ -826,20 +847,36 @@ fn compiled_text_starts<'m>(
     })
     .map_err(ExpressionFailure::Input)?;
     let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
-    let mut cache = LazyExpressionCache::of(&expression);
+    let inner = if anchored == Anchored::No && held.is_some() {
+        inner_text_compiled(record, work)?
+    } else {
+        None
+    };
+    let mut search = CompiledTextSearch::of(&expression, anchored);
+    if let Some(held) = held {
+        search = search.in_a_held_object(held, inner.as_ref(), subject.searched_from);
+    }
     matched_starts(record, subject, length, work, |from, work| {
         let mut searched = SearchedWork::charging(work);
-        let found = search_lazily(
-            &expression,
-            &mut cache,
-            searched_bytes,
-            from,
-            anchored,
-            &mut searched,
-        )?;
+        let found = search.first_match_from(searched_bytes, from, &mut searched)?;
         settled(searched, from, found, length)?;
         Ok(found)
     })
+}
+
+fn inner_text_compiled(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<Option<InnerText>, ExpressionFailure> {
+    let inner = text_inside(record.text().map_err(|_| AutomatonMalformed)?)?;
+    if let Some(inner) = &inner {
+        let states = inner.before.get_nfa().states().len();
+        work.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
+            states: u32::try_from(states).unwrap_or(u32::MAX),
+        })
+        .map_err(ExpressionFailure::Input)?;
+    }
+    Ok(inner)
 }
 
 fn paged_starts<'m>(
@@ -867,7 +904,7 @@ fn paged_starts<'m>(
         RecordedForm::Text { wider } => Starts::without_giving_up(compiled_text_starts(
             (request.image, record, subject),
             wider,
-            &mut searched_bytes,
+            (&mut searched_bytes, None),
             anchored,
             work,
         )?),
@@ -876,6 +913,8 @@ fn paged_starts<'m>(
             let mut gave_up = None;
             let length = SubjectBytes::length(&searched_bytes);
             let found = matched_starts(record, subject, length, work, |from, work| {
+                work.charge_expression_within_the_budget(ExpressionWork::BacktrackingSearchStarted)
+                    .map_err(ExpressionFailure::Input)?;
                 let searched = search_subject(
                     &program,
                     &mut searched_bytes,

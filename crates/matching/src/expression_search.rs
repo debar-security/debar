@@ -143,8 +143,6 @@ pub(crate) enum SearchedFor {
     AnyMatch,
 }
 
-const WORK_BY_THREADS_BEFORE_ANOTHER_TRY: u64 = 8;
-
 trait Stepping {
     type State: Copy;
 
@@ -260,10 +258,10 @@ impl<'a> LazyStepping<'a> {
 
     fn once_charged(&mut self, reached: Option<StateReached>) -> Option<LazyStateID> {
         let reached = reached?;
-        if let Some(of_states) = reached.made_of_states {
+        if let Some(made) = reached.made {
             self.refused = self
                 .charged_to
-                .charge_expression_within_the_budget(ExpressionWork::StateMade { of_states })
+                .charge_expression_within_the_budget(ExpressionWork::StateMade(made))
                 .err();
         }
         self.refused.is_none().then_some(reached.state)
@@ -385,6 +383,10 @@ pub(crate) fn start_of_the_match_ending_at(
         .ok_or(ExpressionSearchFailure::Unsearchable)
 }
 
+pub(crate) fn ends_only_at_the_end(expression: &LazyExpression) -> bool {
+    expression.reverse().get_nfa().is_always_start_anchored()
+}
+
 pub(crate) fn search_lazily(
     expression: &LazyExpression,
     cache: &mut LazyExpressionCache,
@@ -393,10 +395,20 @@ pub(crate) fn search_lazily(
     anchored: Anchored,
     searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    let anchored_at_from =
-        anchored == Anchored::Yes || expression.forward().get_nfa().is_always_start_anchored();
     searched.expression_worked(ExpressionWork::LazySearchStarted)?;
-    cache.try_the_automata_again_once_threads_cost_as_much();
+    cache.forward.search_begun();
+    cache.reverse.search_begun();
+    let states = expression.forward().get_nfa();
+    let anchored_at_from = anchored == Anchored::Yes || states.is_always_start_anchored();
+    if !anchored_at_from && !cache.reverse.makes_too_many() && ends_only_at_the_end(expression) {
+        let end = subject.length();
+        let mut reverse =
+            LazyStepping::charging(expression.reverse(), &mut cache.reverse, searched);
+        let start = match_start(&mut reverse, subject, from, end, searched);
+        if !cache.reverse.makes_too_many() {
+            return Ok(start?.map(|start| (start, end)));
+        }
+    }
     if !cache.makes_too_many() {
         let found = search(
             &mut LazyStepping::charging(expression.forward(), &mut cache.forward, searched),
@@ -411,18 +423,58 @@ pub(crate) fn search_lazily(
             return found;
         }
     }
-    let states = expression.forward().get_nfa();
     cache
         .threads
         .get_or_insert_with(|| ThreadSearch::of(states))
         .search(
-            states,
             subject,
             from,
             anchored,
             SearchedFor::WhereTheMatchEnds,
             searched,
         )
+}
+
+pub(crate) enum MatchEnd {
+    At(usize),
+    Nowhere,
+    NotKnown,
+}
+
+pub(crate) fn end_of_the_match_starting_at(
+    expression: &LazyExpression,
+    cache: &mut LazyExpressionCache,
+    subject: &mut impl SearchedBytes,
+    from: usize,
+    searched: &mut SearchedWork<'_>,
+) -> Result<MatchEnd, ExpressionSearchFailure> {
+    cache.anchored.search_begun();
+    if cache.anchored.makes_too_many() {
+        return Ok(MatchEnd::NotKnown);
+    }
+    let end = match_end(
+        &mut LazyStepping::charging(expression.forward(), &mut cache.anchored, searched),
+        subject,
+        from,
+        Anchored::Yes,
+        SearchedFor::WhereTheMatchEnds,
+        searched,
+    );
+    if cache.anchored.makes_too_many() {
+        return Ok(MatchEnd::NotKnown);
+    }
+    Ok(end?.map_or(MatchEnd::Nowhere, MatchEnd::At))
+}
+
+pub(crate) fn start_furthest_back_from(
+    before: &DFA,
+    cache: &mut MeasuredCache,
+    subject: &mut impl SearchedBytes,
+    (from, end): (usize, usize),
+    searched: &mut SearchedWork<'_>,
+) -> Result<Option<usize>, ExpressionSearchFailure> {
+    let mut reverse = LazyStepping::charging(before, cache, searched);
+    match_start(&mut reverse, subject, from, end, searched)
 }
 
 pub(crate) fn matches_in_place(
@@ -449,9 +501,8 @@ pub(crate) fn matches_lazily(
     searched: &mut SearchedWork<'_>,
 ) -> Result<bool, ExpressionSearchFailure> {
     let mut cache = MeasuredCache::of(expression);
-    let mut stepping = LazyStepping::charging(expression, &mut cache, searched);
     let end = match_end(
-        &mut stepping,
+        &mut LazyStepping::charging(expression, &mut cache, searched),
         subject,
         0,
         Anchored::No,
@@ -463,7 +514,6 @@ pub(crate) fn matches_lazily(
     }
     let states = expression.get_nfa();
     let found = ThreadSearch::of(states).search(
-        states,
         subject,
         0,
         Anchored::No,
@@ -475,6 +525,7 @@ pub(crate) fn matches_lazily(
 
 pub(crate) struct LazyExpressionCache {
     forward: MeasuredCache,
+    anchored: MeasuredCache,
     reverse: MeasuredCache,
     threads: Option<ThreadSearch>,
 }
@@ -483,26 +534,9 @@ impl LazyExpressionCache {
     pub(crate) fn of(expression: &LazyExpression) -> Self {
         Self {
             forward: MeasuredCache::of(expression.forward()),
+            anchored: MeasuredCache::of(expression.forward()),
             reverse: MeasuredCache::of(expression.reverse()),
             threads: None,
-        }
-    }
-
-    fn try_the_automata_again_once_threads_cost_as_much(&mut self) {
-        let Some(threads) = &mut self.threads else {
-            return;
-        };
-        let most_work = self
-            .forward
-            .most_work_of_making()
-            .max(self.reverse.most_work_of_making());
-        if self.forward.makes_too_many() || self.reverse.makes_too_many() {
-            if threads.work_done() < most_work.saturating_mul(WORK_BY_THREADS_BEFORE_ANOTHER_TRY) {
-                return;
-            }
-            threads.forget_the_work_done();
-            self.forward.try_again();
-            self.reverse.try_again();
         }
     }
 
@@ -979,7 +1013,7 @@ mod tests {
         "ba+$|^ab",
         r"(?m)a$\n",
     ];
-    const ALPHABET: &[u8] = b"ab\n xcd";
+    const ALPHABET: &[u8] = b"ab\n xcd\r";
     const PAGE_LENGTHS: [usize; 4] = [1, 2, 3, 7];
     const SUBJECT_STARTS: [usize; 3] = [0, 1, 4];
 
@@ -1317,6 +1351,11 @@ mod tests {
             "(?m)^(a|b)*$",
             "a.{0,6}c",
             "x|",
+            "[ab]|[ab]c",
+            "[ab]c|[ab]|[ab]cd",
+            "x[ab]|[ab]|[ab]c",
+            "(?mR)^[ab]*$",
+            "(?R)b$",
         ];
         for pattern in PATTERNS.into_iter().chain(more) {
             let held = compile_text(pattern).unwrap();
@@ -1334,7 +1373,6 @@ mod tests {
                 let work = WorkMeter::unlimited();
                 let through_pages = threads
                     .search(
-                        expression,
                         &mut subject,
                         from,
                         anchored,
@@ -1348,7 +1386,6 @@ mod tests {
                 );
                 let any = threads
                     .search(
-                        expression,
                         &mut HeldSubject(haystack),
                         from,
                         anchored,
@@ -1366,10 +1403,45 @@ mod tests {
     }
 
     #[test]
+    fn a_place_numbered_as_one_before_it_was_is_not_taken_for_it() {
+        for pattern in ["[ab]*c", "(a|b.)*c|x", "[ab]{2,4}c"] {
+            let lazy = compile_text_lazily(pattern).unwrap();
+            let mut threads = ThreadSearch::of(lazy.forward().get_nfa());
+            let work = WorkMeter::unlimited();
+            let mut found = || {
+                threads
+                    .search(
+                        &mut HeldSubject(b"xbabac"),
+                        1,
+                        Anchored::No,
+                        SearchedFor::WhereTheMatchEnds,
+                        &mut SearchedWork::charging(&work),
+                    )
+                    .unwrap()
+            };
+            let first = found();
+            assert!(first.is_some());
+            threads.number_places_from(u32::MAX);
+            let mut found_again = || {
+                threads
+                    .search(
+                        &mut HeldSubject(b"xbabac"),
+                        1,
+                        Anchored::No,
+                        SearchedFor::WhereTheMatchEnds,
+                        &mut SearchedWork::charging(&work),
+                    )
+                    .unwrap()
+            };
+            assert_eq!(found_again(), first, "{pattern}");
+        }
+    }
+
+    #[test]
     fn a_lazy_search_that_makes_too_many_states_goes_on_by_threads_and_finds_the_same() {
         const EXPRESSION: &str = "a[ab]{0,300}b[ab]{250}c";
-        let object: Vec<u8> = letters(6_000)
-            .chunks(700)
+        let object: Vec<u8> = letters(40_000)
+            .chunks(5_000)
             .flat_map(|run| [run, b"cd"].concat())
             .collect();
         let lazy = compile_text_lazily(EXPRESSION).unwrap();
@@ -1377,18 +1449,9 @@ mod tests {
 
         let found = found_one_after_another(&lazy, &mut cache, &object);
 
-        assert!(cache.makes_too_many());
-        assert!(found.len() > 5);
+        assert!(cache.threads.is_some());
+        assert!(found.len() > 2);
         assert_eq!(found, found_by_the_compiled_text(EXPRESSION, &object));
-
-        let steady = [b"ab".repeat(4_000).as_slice(), b"cd"].concat();
-        for _ in 0..20 {
-            assert_eq!(
-                found_one_after_another(&lazy, &mut cache, &steady),
-                found_by_the_compiled_text(EXPRESSION, &steady)
-            );
-        }
-        assert!(!cache.makes_too_many());
     }
 
     #[test]

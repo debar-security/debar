@@ -832,12 +832,9 @@ fn container_detections(
     entry: &ContainerEntry<'_>,
     every_match: bool,
 ) -> Vec<String> {
-    let tested = ContainerSignatureTests::default().of_entry(
-        &Image::open(image).unwrap(),
-        entry,
-        every_match,
-        &WorkMeter::unlimited(),
-    );
+    let opened = Image::open(image).unwrap();
+    let tested =
+        ContainerSignatureTests::of(&opened).of_entry(entry, every_match, &WorkMeter::unlimited());
     tested.ended.unwrap();
     tested
         .detections
@@ -891,7 +888,7 @@ fn an_entry_name_expression_too_large_for_the_image_matches_the_names_it_describ
         signature.entry_name.unwrap().automaton,
         EntryNameAutomaton::MatchesMore(_)
     ));
-    let mut tests = ContainerSignatureTests::default();
+    let mut tests = ContainerSignatureTests::of(&opened);
     for name in [
         "parcel.exe".to_owned(),
         "PARCEL.scr".to_owned(),
@@ -903,12 +900,7 @@ fn an_entry_name_expression_too_large_for_the_image_matches_the_names_it_describ
         "letter.exe".to_owned(),
         String::new(),
     ] {
-        let tested = tests.of_entry(
-            &opened,
-            &entry(name.as_bytes()),
-            true,
-            &WorkMeter::unlimited(),
-        );
+        let tested = tests.of_entry(&entry(name.as_bytes()), true, &WorkMeter::unlimited());
         tested.ended.unwrap();
         assert_eq!(
             !tested.detections.is_empty(),
@@ -930,8 +922,7 @@ fn an_entrys_test_stopped_by_the_limit_keeps_what_it_had_found() {
     let opened = Image::open(&image).unwrap();
     let long_name = vec![b'a'; 1 << 20];
 
-    let tested = ContainerSignatureTests::default().of_entry(
-        &opened,
+    let tested = ContainerSignatureTests::of(&opened).of_entry(
         &entry(&long_name),
         true,
         &WorkMeter::allowing(100),
@@ -952,7 +943,7 @@ fn named(expression: &str) -> Vec<u8> {
 }
 
 fn tested_by_name(image: &Image<'_>, name: &[u8], work: &WorkMeter) -> (bool, bool) {
-    let tested = ContainerSignatureTests::default().of_entry(image, &entry(name), true, work);
+    let tested = ContainerSignatureTests::of(image).of_entry(&entry(name), true, work);
     let ran_out = matches!(
         tested.ended,
         Err(ContainerEntryError::Input(InputError::WorkSpent))
@@ -1050,13 +1041,10 @@ fn each_container_signature_read_and_each_tested_is_charged() {
             .collect();
         let image = container_image(&rules);
         let opened = Image::open(&image).unwrap();
-        let mut tests = ContainerSignatureTests::default();
+        let mut tests = ContainerSignatureTests::of(&opened);
         let mut of_an_entry = || {
             let work = WorkMeter::unlimited();
-            tests
-                .of_entry(&opened, &entry(b"a"), true, &work)
-                .ended
-                .unwrap();
+            tests.of_entry(&entry(b"a"), true, &work).ended.unwrap();
             work.spent()
         };
         let (first, second) = (of_an_entry(), of_an_entry());
@@ -1100,11 +1088,11 @@ fn an_automaton_copied_out_of_an_unaligned_image_is_charged_by_its_size_at_every
         }
     };
     let second_entry = |image: &Image<'_>| {
-        let mut tests = ContainerSignatureTests::default();
+        let mut tests = ContainerSignatureTests::of(image);
         let mut charged = 0;
         for _ in 0..2 {
             let work = WorkMeter::unlimited();
-            let tested = tests.of_entry(image, &entry(b"parcel1.exe"), true, &work);
+            let tested = tests.of_entry(&entry(b"parcel1.exe"), true, &work);
             tested.ended.unwrap();
             assert_eq!(tested.detections.len(), 1);
             charged = work.spent();
@@ -1124,13 +1112,10 @@ fn a_scan_reads_the_container_signatures_and_opens_their_automata_once() {
         ..rule("Test.Name")
     }]);
     let opened = Image::open(&image).unwrap();
-    let mut tests = ContainerSignatureTests::default();
+    let mut tests = ContainerSignatureTests::of(&opened);
     let mut charged_for_the_next = || {
         let work = WorkMeter::unlimited();
-        tests
-            .of_entry(&opened, &entry(b"a"), true, &work)
-            .ended
-            .unwrap();
+        tests.of_entry(&entry(b"a"), true, &work).ended.unwrap();
         work.spent()
     };
 

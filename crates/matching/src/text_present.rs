@@ -75,10 +75,36 @@ impl TextPresent {
     }
 }
 
+pub(crate) struct TextLookedFor {
+    pub first_ends_at: Option<usize>,
+    pub bytes: usize,
+}
+
+pub(crate) fn first_piece_of_one_of(alternatives: &[Alternative], object: &[u8]) -> TextLookedFor {
+    let pieces: Vec<u32> = alternatives
+        .iter()
+        .filter_map(|pieces| pieces.first().copied().map(u32::from_be_bytes))
+        .collect();
+    let mut last_bytes = 0u32;
+    for (byte, looked_at) in object.iter().zip(1usize..) {
+        last_bytes = (last_bytes << 8) | u32::from(byte.to_ascii_lowercase());
+        if pieces.contains(&last_bytes) && looked_at >= REQUIRED_PIECE_BYTES {
+            return TextLookedFor {
+                first_ends_at: Some(looked_at),
+                bytes: looked_at,
+            };
+        }
+    }
+    TextLookedFor {
+        first_ends_at: None,
+        bytes: object.len(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::TextPresent;
+    use super::{TextPresent, first_piece_of_one_of};
     use crate::work_meter::WorkMeter;
 
     #[test]
@@ -96,5 +122,17 @@ mod tests {
         let present = TextPresent::in_object(b"inv", &WorkMeter::unlimited()).unwrap();
 
         assert!(!present.may_hold_one_of(&[[*b"\0inv"; 4]]));
+    }
+
+    #[test]
+    fn the_first_piece_of_any_alternative_is_found_in_any_case_and_no_part_of_one_is() {
+        let ends_at = |object: &[u8]| {
+            first_piece_of_one_of(&[[*b"eval"; 4], [*b"\0abc"; 4]], object).first_ends_at
+        };
+
+        assert_eq!(ends_at(b"(EvAl eval"), Some(5));
+        assert_eq!(ends_at(b"eva l eval"), Some(10));
+        assert_eq!(ends_at(b"abc"), None);
+        assert_eq!(ends_at(b"\0abc"), Some(4));
     }
 }

@@ -113,6 +113,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Testing An Archive's Entries Against Container Signatures Never Costs More Than Twice What It Is Charged
 
 - Twice as many entries add at most twice the instructions that the work units they add to `limits.scan-time` stand for.
+- Reading 2,000 container signatures, once a scan, costs at most twice the instructions it is charged.
 - This holds for the entries of ZIP, TAR, cpio, CAB, 7z, RAR 4 and RAR 5 archives, and of ZIPs found inside another file.
 - This holds for entries with names of 4,000 bytes, for names that keep little and names that keep most of a signature's regular expression in play, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
 

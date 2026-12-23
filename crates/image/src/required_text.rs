@@ -94,7 +94,7 @@ impl Runs {
     }
 }
 
-fn only_letter_of(class: &Class) -> Option<u8> {
+pub(crate) fn only_letter_of(class: &Class) -> Option<u8> {
     let Class::Bytes(bytes) = class else {
         return None;
     };

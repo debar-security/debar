@@ -155,14 +155,14 @@ pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalfor
         .map_err(|_| AutomatonMalformed)
 }
 
-fn lazily_compiled() -> thompson::Config {
+pub(crate) fn lazily_compiled() -> thompson::Config {
     thompson::Config::new()
         .utf8(false)
         .which_captures(WhichCaptures::None)
         .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION))
 }
 
-fn lazily_built() -> hybrid::dfa::Config {
+pub(crate) fn lazily_built() -> hybrid::dfa::Config {
     hybrid::dfa::Config::new()
         .match_kind(MatchKind::LeftmostFirst)
         .byte_classes(true)

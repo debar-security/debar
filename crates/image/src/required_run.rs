@@ -62,11 +62,14 @@ impl RequiredRun {
         let length = usize::try_from(self.length.get()).unwrap_or(usize::MAX);
         let mut run_start = 0usize;
         let mut examined = 0usize;
+        let mut places_tried = 0usize;
         while let Some(run) = bytes.get(run_start..).and_then(|from| from.get(..length)) {
+            places_tried = places_tried.saturating_add(1);
             let Some(outside) = run.iter().rposition(|byte| !self.holds(*byte)) else {
                 return RunLookedFor {
                     first_ends_at: Some(run_start.saturating_add(length)),
                     examined: examined.saturating_add(length),
+                    places_tried,
                 };
             };
             examined = examined.saturating_add(length.saturating_sub(outside));
@@ -75,6 +78,7 @@ impl RequiredRun {
         RunLookedFor {
             first_ends_at: None,
             examined,
+            places_tried,
         }
     }
 }
@@ -83,6 +87,7 @@ impl RequiredRun {
 pub struct RunLookedFor {
     pub first_ends_at: Option<usize>,
     pub examined: usize,
+    pub places_tried: usize,
 }
 
 fn longest_run(expression: &Hir) -> Option<RequiredRun> {
@@ -165,7 +170,8 @@ mod tests {
             run.looked_for_in(&vec![b'.'; 1000]),
             RunLookedFor {
                 first_ends_at: None,
-                examined: 10
+                examined: 10,
+                places_tried: 10
             }
         );
     }
