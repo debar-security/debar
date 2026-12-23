@@ -83,6 +83,13 @@ impl ObjectHeads {
             .is_some_and(|at| *at < end)
     }
 
+    pub fn whose_value_starts_at(&self, start: u64) -> Option<&Head> {
+        let heads = self.heads.as_slice();
+        heads
+            .get(heads.partition_point(|head| head.start < start))
+            .filter(|head| head.start == start)
+    }
+
     pub fn next_after(&self, start: u64) -> Option<&Head> {
         let heads = self.heads.as_slice();
         heads.get(heads.partition_point(|head| head.start <= start))

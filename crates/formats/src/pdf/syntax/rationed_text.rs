@@ -26,6 +26,11 @@ impl Ration {
         )
     }
 
+    pub fn grown_by_a_text_of(&self, length: u64) {
+        let more = length.saturating_mul(TIMES_A_DOCUMENT_IS_READ_AGAIN);
+        self.left.set(self.left.get().saturating_add(more));
+    }
+
     pub const fn is_spent(&self) -> bool {
         self.spent.get()
     }

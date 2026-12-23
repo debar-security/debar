@@ -123,6 +123,7 @@ struct Alternatives<'o> {
     waiting: Vec<StreamByTheFormat<'o>>,
     one_was_decoded_whole: bool,
     one_was_refused_outright: bool,
+    the_reference_met_damage: bool,
 }
 
 pub struct ReadingByTheFormat<'o> {
@@ -242,6 +243,8 @@ impl<'o> Extraction<'_, 'o> {
                 context,
             },
         );
+        let members_read = objects.failure_to_read_members();
+        contained_beyond_the_reference(FoundBy::DebarAlone, members_read, context)?;
         match contained_beyond_the_reference(FoundBy::DebarAlone, attached, context)? {
             Some(Some(candidate)) => {
                 self.object_read_by_the_format(&candidate, Attached::Shown, context)?;
@@ -302,19 +305,22 @@ impl<'o> Extraction<'_, 'o> {
     ) -> Result<(), ModuleError> {
         let read = self.streams_read_otherwise(candidate, attached, context);
         let read = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?;
+        if let ObjectsFound::Found(objects) = &mut self.by_the_format.found {
+            let members_read = objects.failure_to_read_members();
+            contained_beyond_the_reference(FoundBy::DebarAlone, members_read, context)?;
+        }
         let by_the_reference = candidate.by_the_reference;
         let damage_by_the_reference = by_the_reference.is_some_and(|read| read.damaged);
         let mut the_reference_s_stands = read.as_ref().is_none_or(Vec::is_empty);
-        let mut alternatives = Alternatives::default();
+        let mut alternatives = Alternatives {
+            one_was_decoded_whole: by_the_reference.is_some_and(|read| read.decoded_whole),
+            the_reference_met_damage: damage_by_the_reference,
+            ..Alternatives::default()
+        };
         for read in read.into_iter().flatten() {
             match read {
                 ReadAgain::Otherwise(stream) => alternatives.waiting.push(*stream),
-                ReadAgain::TheSame => {
-                    the_reference_s_stands = true;
-                    alternatives.one_was_decoded_whole |=
-                        by_the_reference.is_some_and(|read| read.decoded_whole);
-                }
-                ReadAgain::OnlyIfAttached => the_reference_s_stands = true,
+                ReadAgain::TheSame | ReadAgain::OnlyIfAttached => the_reference_s_stands = true,
                 ReadAgain::Unreadable => {
                     context.reached_silently(Limit::DamagedStructure);
                 }
@@ -337,6 +343,12 @@ impl<'o> Extraction<'_, 'o> {
         Ok(())
     }
 
+    fn name_damage_met_by_the_reference(&self, context: &mut ModuleContext) {
+        if self.by_the_format.alternatives.the_reference_met_damage {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+    }
+
     fn part_of(
         &mut self,
         stream: &StreamByTheFormat<'o>,
@@ -344,6 +356,7 @@ impl<'o> Extraction<'_, 'o> {
     ) -> Result<Option<Part<'o>>, ModuleError> {
         if let Some(limit) = context.no_place_beyond_the_reference() {
             context.reached_beyond_the_reference(limit);
+            self.name_damage_met_by_the_reference(context);
             return Ok(None);
         }
         name_what_is_left(stream, context);
@@ -386,6 +399,7 @@ impl<'o> Extraction<'_, 'o> {
         let decoded = decoded_beyond_the_reference(window, &decoding, context);
         let Some(decoded) = contained_beyond_the_reference(FoundBy::DebarAlone, decoded, context)?
         else {
+            self.name_damage_met_by_the_reference(context);
             return Ok(None);
         };
         let verdict = decoded.verdict;
@@ -400,7 +414,7 @@ impl<'o> Extraction<'_, 'o> {
             }
         } else {
             alternatives.one_was_decoded_whole |=
-                verdict.refused_by.is_none() && !decoding.is_empty();
+                verdict.refused_by.is_none() && is_checked_as_it_decodes(&decoding);
         }
         Ok(decoded.decoded.map(PartBytes::Kept))
     }
@@ -639,6 +653,10 @@ pub fn decoding_of(filters: &[FilterRead]) -> Vec<Decoding> {
         })
         .flatten()
         .collect()
+}
+
+fn is_checked_as_it_decodes(decoding: &[Decoding]) -> bool {
+    decoding.contains(&Decoding::AsTheFormatDefines(Filter::Flate))
 }
 
 fn name_what_is_left(found: &StreamByTheFormat<'_>, context: &mut ModuleContext) {

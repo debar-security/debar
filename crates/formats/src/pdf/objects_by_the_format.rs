@@ -118,6 +118,10 @@ impl<'o> ObjectsByTheFormat<'o> {
         self.a_stream_was_left_out || self.attached.one_was_refused() || self.ration.is_spent()
     }
 
+    pub fn failure_to_read_members(&mut self) -> Result<(), ModuleError> {
+        self.members.failure_taken()
+    }
+
     pub const fn ration_is_spent(&self) -> bool {
         self.ration.is_spent()
     }

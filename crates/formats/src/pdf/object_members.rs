@@ -22,7 +22,6 @@ use crate::pdf::syntax::{
 const BYTES_HELD_FOR_A_NUMBER: u64 = 128;
 const BYTES_HELD_FOR_A_HOLDER: u64 = 1024;
 const BYTES_COUNTED_FOR_A_ROW: u64 = 16;
-const FARTHEST_VALUE_FROM_WHERE_A_ROW_POINTS: u64 = 64;
 
 pub struct Surroundings<'s> {
     pub decryption: Option<&'s Decryption>,
@@ -103,6 +102,7 @@ pub struct ObjectMembers<'o> {
     is_complete: bool,
     one_is_unknown: bool,
     last_read: Option<(usize, DocumentBytes<'o>)>,
+    failure: Option<ModuleError>,
 }
 
 struct HeadsAlone<'h, 'o> {
@@ -153,7 +153,12 @@ impl<'o> ObjectMembers<'o> {
             is_complete: false,
             one_is_unknown: false,
             last_read: None,
+            failure: None,
         }
+    }
+
+    pub fn failure_taken(&mut self) -> Result<(), ModuleError> {
+        self.failure.take().map_or(Ok(()), Err)
     }
 
     pub const fn one_is_unknown(&self) -> bool {
@@ -287,11 +292,12 @@ impl<'o> ObjectMembers<'o> {
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
     ) -> Result<(), ModuleError> {
-        self.is_read(holder, searched, surroundings)?;
+        self.is_read(holder, searched, surroundings);
         let (Some(held), Some((_, text))) = (self.holders.get(holder), &self.last_read) else {
             self.one_is_unknown = true;
             return Ok(());
         };
+        searched.ration.grown_by_a_text_of(Searchable::length(text));
         let had_room = match &held.holding {
             Holding::Members { first_at } => {
                 self.one_is_unknown |= first_at.is_empty();
@@ -328,34 +334,37 @@ impl<'o> ObjectMembers<'o> {
         holder: usize,
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
-    ) -> Result<(), ModuleError> {
+    ) {
         if self
             .last_read
             .as_ref()
             .is_some_and(|(read, _)| *read == holder)
         {
-            return Ok(());
+            return;
         }
         self.last_read = None;
         let (Some(held), Some(work)) = (
             self.holders.get(holder),
             surroundings.context.work_beyond_the_reference(),
         ) else {
-            return Ok(());
+            return;
         };
         let window = &held.window;
         if !searched.ration.covers(window.length) {
-            return Ok(());
+            return;
         }
         let text = if held.decoding.is_empty() && !window.is_deciphered() {
             window.document.window(window.offset, window.length)
         } else {
-            decoded_beyond_the_reference(window, &held.decoding, surroundings.context)?
-                .decoded
-                .map(|decoded| Object::kept(decoded, work))
+            match decoded_beyond_the_reference(window, &held.decoding, surroundings.context) {
+                Ok(read) => read.decoded.map(|decoded| Object::kept(decoded, work)),
+                Err(failure) => {
+                    self.failure.get_or_insert(failure);
+                    None
+                }
+            }
         };
         self.last_read = text.map(|text| (holder, DocumentBytes::new(text)));
-        Ok(())
     }
 
     fn numbered(&self, number: u32) -> std::ops::Range<usize> {
@@ -375,7 +384,7 @@ impl<'o> ObjectMembers<'o> {
             let Some(member) = self.members.as_slice().get(index).copied() else {
                 continue;
             };
-            self.is_read(member.holder, searched, surroundings)?;
+            self.is_read(member.holder, searched, surroundings);
             let Some((_, text)) = &self.last_read else {
                 self.one_is_unknown = true;
                 continue;
@@ -423,25 +432,23 @@ fn object_listed_by(
             .filter(|_| searched.header > 0),
     ];
     text.count_an_object_read();
-    let next_head = |offset: u64| {
-        searched.heads.next_after(offset).filter(|head| {
-            head.start.saturating_sub(offset) <= FARTHEST_VALUE_FROM_WHERE_A_ROW_POINTS
+    let starts = offsets.map(|offset| {
+        offset.and_then(|at| {
+            value_of_the_object_at(&text, at)
+                .or_else(|| searched.heads.next_after(at).map(|head| head.start))
         })
-    };
-    let is_found_by_its_head = offsets
-        .into_iter()
+    });
+    let is_found_by_its_head = starts
+        .iter()
         .flatten()
-        .any(|offset| next_head(offset).is_some_and(|head| head.number == number));
+        .filter_map(|start| searched.heads.whose_value_starts_at(*start))
+        .any(|head| head.number == number);
     is_found_by_its_head
-        || offsets.into_iter().flatten().all(|offset| {
-            let start = value_of_the_object_at(&text, offset)
-                .or_else(|| next_head(offset).map(|head| head.start));
-            start.is_none_or(|start| {
-                listed.pushed(ListedObject {
-                    number,
-                    id: object_id(row.number, 0),
-                    start,
-                })
+        || starts.into_iter().flatten().all(|start| {
+            listed.pushed(ListedObject {
+                number,
+                id: object_id(row.number, 0),
+                start,
             })
         }) && !text.refused()
 }

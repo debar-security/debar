@@ -937,6 +937,7 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
     a_number_given_twice_is_read_as_each_object_that_has_it(REQUIREMENT);
     what_no_object_read_accounts_for_is_named(REQUIREMENT);
     a_dictionary_that_disagrees_with_itself_is_read_each_way(REQUIREMENT);
+    what_the_reference_reads_as_damaged_is_named_where_nothing_else_is_read(REQUIREMENT);
     an_object_is_read_as_the_number_a_table_gives_it(REQUIREMENT);
     a_file_is_attached_however_it_is_referred_to(REQUIREMENT);
     an_attached_file_is_scanned_whatever_it_claims_to_be(REQUIREMENT);
@@ -1272,6 +1273,7 @@ fn a_number_given_twice_is_read_as_each_object_that_has_it(requirement: &str) {
         );
     }
     more_objects_of_one_number_than_are_read_are_named(requirement, &input, &compiled);
+    more_readings_of_several_references_than_are_scanned_are_named(requirement, &input, &compiled);
 }
 
 fn more_objects_of_one_number_than_are_read_are_named(
@@ -1304,6 +1306,41 @@ fn more_objects_of_one_number_than_are_read_are_named(
             limits.contains(&&serde_json::json!("damaged-structure")),
             verdict == "incomplete",
             "{requirement}: {claimants} objects of one number: {scanned}"
+        );
+    }
+}
+
+fn more_readings_of_several_references_than_are_scanned_are_named(
+    requirement: &str,
+    input: &Path,
+    compiled: &CompiledImage,
+) {
+    const DIVIDED_BY_EVERY_WIDTH_TRIED: usize = 5040;
+    let quiet = zlib(&vec![b'q'; DIVIDED_BY_EVERY_WIDTH_TRIED]);
+    let twice_ended = [&quiet[..], b"\nendstream"].concat();
+    let attached = [
+        format!(
+            "<< {APPLICATION_TYPE} {FLATE} /DecodeParms << /Predictor 2 /Columns 3 0 R >> \
+             /Length 4 0 R >>\nstream\n"
+        )
+        .as_bytes(),
+        &twice_ended,
+        b"\nendstream",
+    ]
+    .concat();
+    for (widths, verdict) in [(8, "clean"), (9, "incomplete")] {
+        let mut document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        for width in 1..=widths {
+            write!(document, "3 0 obj\n{width}\nendobj\n").unwrap();
+        }
+        for length in [quiet.len(), twice_ended.len()] {
+            write!(document, "4 0 obj\n{length}\nendobj\n").unwrap();
+        }
+        write_file(input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[], input).unwrap();
+        assert_eq!(
+            scanned["verdict"], verdict,
+            "{requirement}: {widths} widths of two lengths: {scanned}"
         );
     }
 }
@@ -1417,6 +1454,34 @@ fn a_dictionary_that_disagrees_with_itself_is_read_each_way(requirement: &str) {
         scanned["findings"][0]["limit"], "damaged-structure",
         "{requirement}: two lengths that disagree: {scanned}"
     );
+}
+
+fn what_the_reference_reads_as_damaged_is_named_where_nothing_else_is_read(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-damaged-and-not-read-again");
+    let input = directory.join("damaged.pdf");
+    let mut damaged = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    damaged.truncate(damaged.len() / 2);
+    let attached = attachment(
+        &format!("{APPLICATION_TYPE} {FLATE}"),
+        "",
+        ON_ITS_OWN_LINE,
+        &damaged,
+    );
+    write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached])).unwrap();
+    for memory in ["1KiB", "2KiB", "4KiB", "64MiB"] {
+        let given = format!("--limits.extra-size={memory}");
+        let scanned = native_scan(&compiled.image, &[given.as_str()], &input).unwrap();
+        let limits: Vec<&Value> = scanned["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| &finding["limit"])
+            .collect();
+        assert!(
+            limits.contains(&&serde_json::json!("damaged-structure")),
+            "{requirement}: damage at {memory}: {scanned}"
+        );
+    }
 }
 
 fn an_object_is_read_as_the_number_a_table_gives_it(requirement: &str) {

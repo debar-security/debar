@@ -444,6 +444,21 @@ mod tests {
     }
 
     #[test]
+    fn an_end_that_is_not_found_is_sought_once_for_all_streams() {
+        let read_of = |streams: usize| {
+            let text = b"<</Filter/AHx>>stream\n4 ".repeat(streams);
+            let counted = CountedBytes::of(&text);
+            let mut reader = ObjectReader::default();
+            for start in (0..text.len()).step_by(text.len() / streams) {
+                let start = u64::try_from(start).unwrap();
+                let _ = read_with(&mut reader, &counted, start, start);
+            }
+            counted.read()
+        };
+        assert!(read_of(400) <= 3 * read_of(200));
+    }
+
+    #[test]
     fn no_text_is_read_out_of_proportion_to_its_ration_however_its_objects_overlap() {
         const MOST_READS_FOR_A_RATIONED_BYTE: u64 = 3;
         const TIMES_THE_TEXT_IS_RATIONED: u64 = 8;

@@ -118,16 +118,14 @@ fn attached(number: usize, keys: &str, data: &[u8]) -> Vec<u8> {
     object
 }
 
-fn documents_of_every_costly_shape() -> Vec<(&'static str, Vec<u8>)> {
-    let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
-    let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
-    let rows = zlib(&vec![0; 1 << 20]);
-    let runs = zlib(&b"\x81a".repeat(1 << 18));
-    let members: String = (0..2_000).map(|at| format!("{} {at} ", 10 + at)).collect();
+fn documents_costly_by_their_objects() -> Vec<(&'static str, Vec<u8>)> {
+    let members = (0..2_000_usize).fold(String::new(), |members, at| {
+        members + &format!("{} {at} ", at.saturating_add(10))
+    });
     let object_stream = [members.as_bytes(), &[b'1'; 4_000]].concat();
-    let listed: String = (0..20_000)
-        .map(|row| format!("{:010} 00000 n \n", row * 7))
-        .collect();
+    let listed = (0..20_000_usize).fold(String::new(), |listed, row| {
+        listed + &format!("{:010} 00000 n \n", row.saturating_mul(7))
+    });
     vec![
         (
             "heads of objects",
@@ -162,6 +160,40 @@ fn documents_of_every_costly_shape() -> Vec<(&'static str, Vec<u8>)> {
             .chain(attached(8, "/Length 7 0 R /Filter /FlateDecode", b"x"))
             .collect(),
         ),
+        (
+            "members of object streams",
+            repeated(20, |number| {
+                attached(
+                    number,
+                    &format!(
+                        "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
+                        members.len()
+                    ),
+                    &zlib(&object_stream),
+                )
+            }),
+        ),
+        (
+            "rows of a table",
+            repeated(1, |_| {
+                format!("1 0 obj << /EF 2 0 R >> endobj\nxref\n0 20000\n{listed}").into_bytes()
+            }),
+        ),
+        (
+            "brackets that never close",
+            repeated(1, |_| {
+                [b"1 0 obj << /A ".as_slice(), &b"[ ".repeat(60_000)].concat()
+            }),
+        ),
+    ]
+}
+
+fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
+    let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
+    let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
+    let rows = zlib(&vec![0; 1 << 20]);
+    let runs = zlib(&b"\x81a".repeat(1 << 18));
+    vec![
         (
             "small streams",
             repeated(500, |number| {
@@ -200,31 +232,6 @@ fn documents_of_every_costly_shape() -> Vec<(&'static str, Vec<u8>)> {
                 attached(number, "/Filter [/FlateDecode /RunLengthDecode]", &runs)
             }),
         ),
-        (
-            "members of object streams",
-            repeated(20, |number| {
-                attached(
-                    number,
-                    &format!(
-                        "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
-                        members.len()
-                    ),
-                    &zlib(&object_stream),
-                )
-            }),
-        ),
-        (
-            "rows of a table",
-            repeated(1, |_| {
-                format!("1 0 obj << /EF 2 0 R >> endobj\nxref\n0 20000\n{listed}").into_bytes()
-            }),
-        ),
-        (
-            "brackets that never close",
-            repeated(1, |_| {
-                [b"1 0 obj << /A ".as_slice(), &b"[ ".repeat(60_000)].concat()
-            }),
-        ),
     ]
 }
 
@@ -232,11 +239,12 @@ fn documents_of_every_costly_shape() -> Vec<(&'static str, Vec<u8>)> {
 fn no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged() {
     let directory = scratch_directory("pdf-shape-cost").unwrap();
     let compiled = image_matching_nothing(&directory);
-    let too_costly = too_costly_for_their_charge(
-        &documents_of_every_costly_shape(),
-        &compiled.image,
-        &directory,
-    );
+    let documents = [
+        documents_costly_by_their_objects(),
+        documents_costly_by_their_filters(),
+    ]
+    .concat();
+    let too_costly = too_costly_for_their_charge(&documents, &compiled.image, &directory);
     assert_eq!(too_costly, Vec::<String>::new());
 }
 

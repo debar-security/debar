@@ -175,6 +175,9 @@ impl<'o> OpenDocument<'o> {
             let until = match self.next_output_by_the_reference(context)? {
                 Next::Output(output) => return Ok(Next::Output(output)),
                 Next::Stopped => Until::TheObjectAt(self.start_of_the_object_last_taken()),
+                Next::Ended if self.table.refused_for_memory() => {
+                    Until::TheObjectAt(self.start_after_the_last_object_found())
+                }
                 Next::Ended => Until::TheEnd,
             };
             self.read_by_the_format_until = Some(until);
@@ -187,9 +190,19 @@ impl<'o> OpenDocument<'o> {
             }
         }
         Ok(match until {
-            Until::TheObjectAt(_) => Next::Stopped,
-            Until::TheEnd => Next::Ended,
+            Until::TheObjectAt(_) if !self.table.refused_for_memory() => Next::Stopped,
+            Until::TheObjectAt(_) | Until::TheEnd => Next::Ended,
         })
+    }
+
+    fn start_after_the_last_object_found(&self) -> u64 {
+        self.table
+            .objects()
+            .iter()
+            .filter(|object| object.home == Home::Document)
+            .map(|object| object.start.saturating_add(1))
+            .max()
+            .unwrap_or(0)
     }
 
     fn start_of_the_object_last_taken(&self) -> u64 {

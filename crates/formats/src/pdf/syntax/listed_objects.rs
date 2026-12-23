@@ -7,7 +7,7 @@ const IN_USE: &[u8] = b"n";
 const FREE: &[u8] = b"f";
 const ROW_OF_AN_OBJECT_IN_USE: u64 = 1;
 const FIELDS_OF_A_ROW: usize = 3;
-const LONGEST_FIELD_READ: u64 = 8;
+const BYTES_OF_A_NUMBER: u64 = 8;
 const FIRST_ROW_IS_FREE_WITH: u64 = 65_535;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub fn rows_laid_out_by<T: Searchable + ?Sized>(text: &T, start: u64) -> Option<
 fn layout_of<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
 ) -> Result<Option<RowsOfAStream>, EndsInsideAToken> {
-    let mut widths = None;
+    let mut widths: Option<[u64; FIELDS_OF_A_ROW]> = None;
     let mut sections = Vec::new();
     if lexer.next()? != Some(Token::DictionaryOpen) {
         return Ok(None);
@@ -112,12 +112,8 @@ fn layout_of<T: Searchable + ?Sized>(
     if sections.is_empty() {
         sections.push((0, u64::MAX));
     }
-    let readable = |widths: &[u64; FIELDS_OF_A_ROW]| {
-        widths.iter().all(|width| *width <= LONGEST_FIELD_READ)
-            && widths.iter().any(|width| *width > 0)
-    };
     Ok(widths
-        .filter(readable)
+        .filter(|widths| widths.iter().any(|width| *width > 0))
         .map(|widths| RowsOfAStream { widths, sections }))
 }
 
@@ -163,7 +159,9 @@ impl RowsOfAStream {
 }
 
 fn field_at<T: Searchable + ?Sized>(text: &T, at: u64, width: u64) -> u64 {
-    (at..at.saturating_add(width)).fold(0u64, |field, at| {
+    let end = at.saturating_add(width);
+    let from = end.saturating_sub(BYTES_OF_A_NUMBER).max(at);
+    (from..end).fold(0u64, |field, at| {
         field
             .wrapping_shl(8)
             .saturating_add(u64::from(text.byte_or_nul(at)))
@@ -213,7 +211,7 @@ mod tests {
         });
         assert_eq!(all_taken, Some(true));
         assert_eq!(rows, [listed(4, 256), listed(9, 7)]);
-        assert_eq!(rows_laid_out_by(b"<</W[1 9 0]>>".as_slice(), 0), None);
+        assert_eq!(rows_laid_out_by(b"<</W[0 0 0]>>".as_slice(), 0), None);
         assert_eq!(data.length(), 12);
     }
 }
