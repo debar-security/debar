@@ -1,15 +1,16 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_image::FoundBy;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
-use crate::egg::as_the_format_states_it::{self as stated, Holder};
+use crate::egg::as_the_format_states_it::{self as stated, Bytes, Holder};
 use crate::egg::as_the_reference_reads_it::{self as listed, Step};
 use crate::egg::block_decoding::STORED;
 use crate::egg::blocks_of_a_file::{
-    AsStated, Assembled, Given, Unproved, UpTo, as_the_format_states_them,
+    AsStated, Assembled, Given, StatedBlock, Unproved, UpTo, as_the_format_states_them,
     as_the_reference_reads_them, next_block,
 };
 use crate::egg::listed_files::{
@@ -26,11 +27,13 @@ use crate::module::{
 use crate::object::Object;
 use crate::window_digest::crc_of;
 
+const UNITS_FOR_A_RUN_OF_FILES: u64 = 256;
+
 pub struct Files<'o> {
     archive: Object<'o>,
     opened: bool,
     comments_at: Option<listed::Place>,
-    comments_read_up_to: u64,
+    comments_read: Range<u64>,
     reference_at: Option<listed::Place>,
     listed: Option<ReferenceFile>,
     position: u64,
@@ -62,7 +65,7 @@ impl<'o> Files<'o> {
             archive,
             opened: false,
             comments_at: None,
-            comments_read_up_to: 0,
+            comments_read: 0..0,
             reference_at: None,
             listed: None,
             position: 0,
@@ -133,7 +136,7 @@ impl<'o> Files<'o> {
         }) = reading_of(&self.archive)?
         {
             self.comments_at = Some(starts_at);
-            self.comments_read_up_to = ends_at;
+            self.comments_read = starts_at.at..ends_at;
             self.reference_at = sees_files.then_some(starts_at);
         }
         Ok(())
@@ -242,13 +245,17 @@ impl<'o> Files<'o> {
     fn beside_the_files(&mut self, beside: Beside, context: &mut ModuleContext) {
         match beside {
             Beside::SeveralVolumes => context.reached_beyond_the_reference(Limit::MissingVolume),
-            Beside::Unreadable => context.reached_beyond_the_reference(Limit::DamagedStructure),
+            Beside::Unreadable
+            | Beside::Comment {
+                bytes: Bytes::InsideAnUnreadableRecord,
+                ..
+            } => context.reached_beyond_the_reference(Limit::DamagedStructure),
             Beside::Comment {
                 encrypted: true, ..
             } => context.reached_beyond_the_reference(Limit::EncryptedExtraContent),
             Beside::Comment { stored, of, .. } => {
                 let handed_on =
-                    of == Holder::TheArchive && stored.offset < self.comments_read_up_to;
+                    of == Holder::TheArchive && self.comments_read.contains(&stored.offset);
                 if !handed_on && stored.length > 0 {
                     self.pending.push_back(ModuleOutput::Part(child(
                         FoundBy::DebarAlone,
@@ -358,6 +365,10 @@ impl<'o> Files<'o> {
                 owed.handed_on_as(child(FoundBy::TheReference, window(stored.data))),
             ));
         }
+        if file.blocks.some_method_is_beyond_the_reference {
+            self.reading_as_stated(stated, owed, context);
+            return Ok(None);
+        }
         let read = as_the_reference_reads_them(&self.archive, file.blocks_at, context)?;
         let stated = stated.filter(|_| read.leaves_bytes_out);
         match read.given {
@@ -368,16 +379,11 @@ impl<'o> Files<'o> {
                 Ok(None)
             }
             Given::Nothing => {
-                match stated {
-                    Some(stated) => self.read_again = Some(ReadAgain { stated, owed }),
-                    None => context
-                        .left_out_under(Limit::DamagedStructure)
-                        .settles(owed),
-                }
+                self.reading_as_stated(stated, owed, context);
                 Ok(None)
             }
             Given::Assembled(assembled) => {
-                let ended = if assembled.each_block_is_proved {
+                let ended = if assembled.each_block_is_proved || stated.is_some() {
                     DecodingEnd::WhereTheFormatEndsIt
                 } else {
                     DecodingEnd::BeforeIt
@@ -392,6 +398,20 @@ impl<'o> Files<'o> {
                     decoded(assembled, ended),
                 ))))
             }
+        }
+    }
+
+    fn reading_as_stated(
+        &mut self,
+        stated: Option<StatedFile>,
+        owed: ContentOwed,
+        context: &mut ModuleContext,
+    ) {
+        match stated {
+            Some(stated) => self.read_again = Some(ReadAgain { stated, owed }),
+            None => context
+                .left_out_under(Limit::DamagedStructure)
+                .settles(owed),
         }
     }
 
@@ -455,11 +475,14 @@ impl<'o> Files<'o> {
         }
         let archive = read_beyond_the_reference(&self.archive, context);
         let stored = match next_block(&archive, stated.blocks_at) {
-            Ok(Some((block, _)))
-                if stated.blocks.count == 1
-                    && block.method == STORED
-                    && block.packed == block.unpacked
-                    && !block.is_cut_short_in(&archive) =>
+            Ok(Some(StatedBlock {
+                block,
+                bytes: Bytes::ReadHere,
+                ..
+            })) if stated.blocks.count == 1
+                && block.method == STORED
+                && block.packed == block.unpacked
+                && !block.is_cut_short_in(&archive) =>
             {
                 Ok(Some(Stored {
                     data: block.data_present_in(&archive),
@@ -480,15 +503,14 @@ impl<'o> Files<'o> {
                 UpTo::TheLastBlock,
                 context,
             )
-            .map(Read::Assembled),
+            .map(|read| Read::Assembled(Box::new(read))),
         });
+        let mut proved_to_hold_no_bytes = None;
         let (bytes, left_out) = match contained_beyond_the_reference(read, context)? {
             Some(Read::Stored(data)) => (Some(window(data)), None),
-            Some(Read::Assembled(AsStated {
-                assembled,
-                left_out,
-            })) => {
-                let bytes = assembled.map(|assembled| {
+            Some(Read::Assembled(read)) => {
+                proved_to_hold_no_bytes = read.proved_to_hold_no_bytes;
+                let bytes = read.assembled.map(|assembled| {
                     let ended = if assembled.each_block_is_proved {
                         DecodingEnd::WhereTheFormatEndsIt
                     } else {
@@ -496,7 +518,7 @@ impl<'o> Files<'o> {
                     };
                     decoded(assembled, ended)
                 });
-                (bytes, left_out)
+                (bytes, read.left_out)
             }
             None => (None, Some(Limit::ExtraContentFailed)),
         };
@@ -510,7 +532,13 @@ impl<'o> Files<'o> {
             (None, Some(limit)) => context
                 .left_out_where_found(FoundBy::DebarAlone, limit)
                 .settles(owed),
-            (None, None) => holds_no_bytes(owed),
+            (None, None) => {
+                if let (Some(accounts), Some(lies)) = (context.accounts(), proved_to_hold_no_bytes)
+                {
+                    accounts.scanned(lies);
+                }
+                holds_no_bytes(owed);
+            }
         }
         Ok(())
     }
@@ -545,10 +573,17 @@ impl<'o> Files<'o> {
             unproved_in(context),
             UpTo::TheFirstUnprovedBlock,
             context,
-        );
+        )
+        .and_then(|read| {
+            archive
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_RUN_OF_FILES)?;
+            Ok(read)
+        });
         let Some(AsStated {
             assembled,
             left_out,
+            ..
         }) = contained_beyond_the_reference(read, context)?
         else {
             context
@@ -642,7 +677,7 @@ struct Stored {
 
 enum Read {
     Stored(ObjectWindow),
-    Assembled(AsStated),
+    Assembled(Box<AsStated>),
 }
 
 fn unproved_in(context: &ModuleContext) -> Unproved {

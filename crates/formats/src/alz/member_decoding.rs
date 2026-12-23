@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_matching::SetupWork;
 use debar_platform::input::ObjectBytes;
 
-use crate::accounts::WhereItLies;
+use crate::accounts::{DecodingEnd, WhereItLies};
 use crate::alz::decoded_output::DecodedOutput;
 use crate::alz::records::{BZIP2, DEFLATE, Member};
 use crate::alz::{bzip2_member, deflate_member};
@@ -40,6 +40,16 @@ pub struct MemberDecoded {
     pub end: StreamEnd,
     pub is_proved: bool,
     pub refused: Option<Limit>,
+}
+
+impl MemberDecoded {
+    pub const fn ended(&self) -> DecodingEnd {
+        if self.is_proved {
+            DecodingEnd::WhereTheFormatEndsIt
+        } else {
+            DecodingEnd::BeforeIt
+        }
+    }
 }
 
 pub fn decoded(

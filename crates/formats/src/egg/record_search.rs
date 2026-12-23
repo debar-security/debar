@@ -2,6 +2,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::memmem;
 
+use crate::alz::records as alz;
 use crate::egg::records::{ARCHIVE, BLOCK, FILE, MAGIC_BYTES, block_at};
 use crate::object::Object;
 
@@ -9,6 +10,7 @@ const SMALL_PIECE_BYTES: u64 = 256;
 const LARGE_PIECE_BYTES: u64 = 64 * 1024;
 const UNITS_FOR_A_SEARCH: u64 = 48;
 const MAGICS: [u32; 3] = [FILE, BLOCK, ARCHIVE];
+const MAGICS_OF_EITHER_KIND: [u32; 5] = [FILE, BLOCK, ARCHIVE, alz::ARCHIVE, alz::MEMBER];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FoundRecord {
@@ -16,12 +18,33 @@ pub struct FoundRecord {
     pub magic: u32,
 }
 
+impl FoundRecord {
+    pub const fn is_of_an_alz(self) -> bool {
+        matches!(self.magic, alz::ARCHIVE | alz::MEMBER)
+    }
+}
+
 pub fn next_record_from(
     archive: &Object<'_>,
     from: u64,
 ) -> Result<Option<FoundRecord>, InputError> {
+    next_of(&MAGICS, archive, from)
+}
+
+pub fn next_record_of_either_kind_from(
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<FoundRecord>, InputError> {
+    next_of(&MAGICS_OF_EITHER_KIND, archive, from)
+}
+
+fn next_of(
+    magics: &[u32],
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<FoundRecord>, InputError> {
     let mut start = from;
-    while let Some(found) = next_magic_from(archive, start)? {
+    while let Some(found) = next_magic_from(magics, archive, start)? {
         if found.magic != BLOCK || block_at(archive, found.at)?.is_some() {
             return Ok(Some(found));
         }
@@ -30,7 +53,11 @@ pub fn next_record_from(
     Ok(None)
 }
 
-fn next_magic_from(archive: &Object<'_>, from: u64) -> Result<Option<FoundRecord>, InputError> {
+fn next_magic_from(
+    magics: &[u32],
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<FoundRecord>, InputError> {
     archive
         .work()
         .charge_within_the_budget(UNITS_FOR_A_SEARCH)?;
@@ -44,13 +71,13 @@ fn next_magic_from(archive: &Object<'_>, from: u64) -> Result<Option<FoundRecord
         }
         let length = left.min(searched);
         piece.resize(usize::try_from(length).unwrap_or(0), 0);
-        for _ in MAGICS {
+        for _ in magics {
             archive
                 .work()
                 .charge_bytes_within_the_budget(ByteWork::Searched, length)?;
         }
         archive.read_at(at, &mut piece)?;
-        let first = MAGICS
+        let first = magics
             .iter()
             .filter_map(|magic| {
                 memmem::find(&piece, &magic.to_le_bytes()).map(|found| (found, *magic))

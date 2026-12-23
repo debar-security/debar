@@ -1,9 +1,9 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
+pub const ARCHIVE: u32 = 0x015a_4c41;
 pub const MEMBER: u32 = 0x015a_4c42;
 pub const CENTRAL_PART: u32 = 0x015a_4c43;
 pub const END: u32 = 0x025a_4c43;
@@ -16,6 +16,7 @@ const VOLUME_NUMBER_AT: u64 = 6;
 const FIRST_VOLUME: [u8; 2] = [0, 0];
 const ENCRYPTION_HEADER_BYTES: u64 = 12;
 const UNITS_FOR_A_RECORD: u64 = 64;
+const UNITS_FOR_A_BYTE_OF_A_NAME: u64 = 2;
 
 const DIRECTORY: u8 = 0x10;
 const ENCRYPTED: u8 = 0x01;
@@ -130,9 +131,12 @@ pub fn belongs_to_several_volumes(archive: &Object<'_>) -> Result<bool, InputErr
 }
 
 pub fn name_of(archive: &Object<'_>, member: &Member) -> Result<Vec<u8>, InputError> {
-    archive
-        .work()
-        .charge_bytes_within_the_budget(ByteWork::Decoded, member.name.length)?;
+    archive.work().charge_within_the_budget(
+        member
+            .name
+            .length
+            .saturating_mul(UNITS_FOR_A_BYTE_OF_A_NAME),
+    )?;
     let mut bytes = vec![0u8; usize::try_from(member.name.length).unwrap_or(0)];
     archive.read_at(member.name.offset, &mut bytes)?;
     Ok(bytes)

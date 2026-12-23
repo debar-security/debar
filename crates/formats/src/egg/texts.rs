@@ -5,6 +5,7 @@ use crate::egg::as_the_reference_reads_it::{Comment, Name};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
+const UNITS_FOR_A_TEXT: u64 = 64;
 const READ_AT_ONCE: u64 = 64 * 1024;
 const READ_BACK_AT_ONCE: u64 = 256;
 const LARGEST_SIZE_IN_TWO_BYTES: u64 = 0xffff;
@@ -20,6 +21,7 @@ pub struct TestedName {
 }
 
 pub fn text_of(archive: &Object<'_>, comment: Comment) -> Result<ObjectWindow, InputError> {
+    archive.work().charge_within_the_budget(UNITS_FOR_A_TEXT)?;
     let stored = if comment.in_whole_characters {
         without_a_cut_character(archive, comment.stored)?
     } else {
@@ -29,6 +31,7 @@ pub fn text_of(archive: &Object<'_>, comment: Comment) -> Result<ObjectWindow, I
 }
 
 pub fn name_tested(archive: &Object<'_>, name: Name) -> Result<TestedName, InputError> {
+    archive.work().charge_within_the_budget(UNITS_FOR_A_TEXT)?;
     let stored = match name.code_page {
         Some(SYSTEM_CODE_PAGE | UTF_8) => without_a_cut_character(archive, name.stored)?,
         Some(_) | None => name.stored,
@@ -39,10 +42,11 @@ pub fn name_tested(archive: &Object<'_>, name: Name) -> Result<TestedName, Input
         .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
     let mut bytes = vec![0u8; usize::try_from(length).unwrap_or(0)];
     archive.read_at(stored.offset, &mut bytes)?;
-    if name.code_page == Some(UTF_16_LITTLE_ENDIAN)
-        && let Some(converted) = from_utf_16(&bytes)
-    {
-        bytes = converted;
+    if name.code_page == Some(UTF_16_LITTLE_ENDIAN) {
+        archive
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
+        bytes = from_utf_16(&bytes).unwrap_or(bytes);
     }
     if let Some(end) = memchr::memchr(0, &bytes) {
         bytes.truncate(end);

@@ -4,7 +4,7 @@ mod deflate_member;
 mod member_decoding;
 mod member_search;
 mod members;
-mod records;
+pub(crate) mod records;
 mod walk;
 
 use debar_image::ObjectKind;
@@ -12,7 +12,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::alz::members::Members;
-use crate::alz::walk::{Place, Stated, step_at};
+use crate::alz::walk::{Bytes, Place, Stated, step_at};
 use crate::context::ModuleContext;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
@@ -56,9 +56,13 @@ impl StatesBytesInUse for AlzArchives {
         while let Some(step) = step_at(archive, place)? {
             place = step.next;
             let in_use = match step.stated {
-                Stated::Member { member, .. } => member.data_in(archive),
+                Stated::Member {
+                    member,
+                    bytes: Bytes::ReadHere,
+                    ..
+                } => member.data_in(archive),
                 Stated::Unreadable(window) => window,
-                Stated::NoEnd => continue,
+                Stated::Member { .. } | Stated::NoEnd => continue,
             };
             if in_use.length > 0 && each(in_use) == AfterTheWindow::Stop {
                 break;

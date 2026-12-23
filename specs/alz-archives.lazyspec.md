@@ -12,6 +12,9 @@ What a scan finds inside an ALZ archive, and how each file in it is tested, as a
 
 - Each file is an object one level below the archive, whether it is stored (method 0), compressed by bzip2 (1), in the blocks ALZ writers make or as a whole bzip2 stream, or deflated (2), and whether its header gives its sizes in 1, 2, 4 or 8 bytes.
 - A directory and a file of five bytes or fewer are not objects.
+- A bzip2 stream whose code tables are not full is read as the scanner whose signatures Debar supports reads it.
+- A bzip2 stream with randomised blocks, which that scanner does not decode, is extra content: it comes after the other files and takes nothing from the limits on them.
+- A file whose packed bytes hold none names nothing.
 - A detection in a file is reported on the file.
 
 ## Each ALZ File Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
@@ -32,12 +35,15 @@ What a scan finds inside an ALZ archive, and how each file in it is tested, as a
 - An archive cut short, one holding a header that cannot be read, and a file that does not decode or does not give the size and check its header lists name `damaged-structure` among the limits reached.
 - The files before the damage are scanned, and those after it are when they give the size and check they list.
 - What decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on.
-- With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
+- A file with more packed bytes than its stream is long leaves the archive `incomplete`, and one without the bytes its header lists names `damaged-structure`.
+- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`.
+- Files that each list more bytes than are left are gone through in step with the size of the archive.
+- The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.
 
 ## An ALZ Behind Another's End Is Opened
 
 - The files of an ALZ archive behind another's end mark are scanned.
-- Other bytes behind the end mark leave no finding.
+- An EGG there, and the mark of an ALZ or of a file in one that cannot be read there, name `damaged-structure`; other bytes there leave no finding.
 
 ## An ALZ File A Limit Refuses Is Named
 

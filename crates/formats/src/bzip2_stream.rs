@@ -1,3 +1,4 @@
+mod codes_by_place;
 mod randomised_blocks;
 mod symbol_words;
 
@@ -6,6 +7,7 @@ use std::sync::LazyLock;
 use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::bzip2_stream::codes_by_place::CodesByPlace;
 use crate::bzip2_stream::randomised_blocks::FlippedBits;
 use crate::bzip2_stream::symbol_words::SymbolWords;
 use crate::compressed_bits::HighBitsFirst;
@@ -48,16 +50,52 @@ enum RandomisedBlocks {
     Decoded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockReading {
+    OfTheFormat,
+    ByTheReferenceInEgg,
+    ByTheReferenceInAlz,
+}
+
+impl BlockReading {
+    fn codes(self, lengths: &[u8], work: &WorkMeter) -> Result<Option<Codes>, InputError> {
+        Ok(match self {
+            Self::OfTheFormat | Self::ByTheReferenceInEgg => {
+                Some(Codes::Canonical(PrefixCode::canonical(lengths, work)?))
+            }
+            Self::ByTheReferenceInAlz => CodesByPlace::of(lengths, work)?.map(Codes::ByPlace),
+        })
+    }
+}
+
+enum Codes {
+    Canonical(PrefixCode),
+    ByPlace(CodesByPlace),
+}
+
+impl Codes {
+    fn decode(
+        &self,
+        next_bit: impl FnMut() -> Result<Option<bool>, InputError>,
+    ) -> Result<Decoded, InputError> {
+        match self {
+            Self::Canonical(codes) => codes.decode(next_bit),
+            Self::ByPlace(codes) => codes.decode(next_bit),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BlockRead {
     pub starts_at_bit: u64,
     pub ends_at_bit: u64,
     pub words_reach: u64,
-    pub randomised: bool,
+    randomised: bool,
 }
 
 pub struct Bzip2<'o> {
     heads: BlockHeads,
+    reading: BlockReading,
     last_block: BlockRead,
     bits: HighBitsFirst<'o>,
     largest_block: u32,
@@ -111,6 +149,8 @@ struct Block {
     crc: u32,
     stored_crc: Option<u32>,
     flipped: Option<FlippedBits>,
+    reading: BlockReading,
+    a_count_was_missing: bool,
 }
 
 enum Read<T> {
@@ -124,6 +164,7 @@ impl<'o> Bzip2<'o> {
             heads: BlockHeads::Bzip2 {
                 randomised: RandomisedBlocks::Refused,
             },
+            reading: BlockReading::OfTheFormat,
             last_block: BlockRead::default(),
             work: compressed.work(),
             bits: HighBitsFirst::new(compressed),
@@ -139,6 +180,21 @@ impl<'o> Bzip2<'o> {
             heads: BlockHeads::Bzip2 {
                 randomised: RandomisedBlocks::Decoded,
             },
+            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
+            ..Self::new(compressed)
+        }
+    }
+
+    pub fn as_the_reference_reads_egg(compressed: Object<'o>) -> Self {
+        Self {
+            reading: BlockReading::ByTheReferenceInEgg,
+            ..Self::decoding_randomised_blocks(compressed)
+        }
+    }
+
+    pub fn as_the_reference_reads_alz(compressed: Object<'o>) -> Self {
+        Self {
+            reading: BlockReading::ByTheReferenceInAlz,
             symbols_paid: SymbolsPaid::AsTheyAreDecoded,
             ..Self::new(compressed)
         }
@@ -172,12 +228,16 @@ impl<'o> Bzip2<'o> {
                 continue;
             }
             let rest = into.get_mut(written..).unwrap_or_default();
+            let written_before = written;
             written = written.saturating_add(self.emit(rest));
             if !self.block_emitted() {
                 return Ok(Filled {
                     written,
                     decoding: Decoding::Going,
                 });
+            }
+            if self.the_reference_loses_what_it_just_wrote() {
+                written = written_before;
             }
             self.close_block();
         }
@@ -209,6 +269,13 @@ impl<'o> Bzip2<'o> {
         match &mut self.state {
             State::Emitting(block) => block.emit(into),
             State::StreamHeader | State::BlockHeader | State::Ended(_) => 0,
+        }
+    }
+
+    const fn the_reference_loses_what_it_just_wrote(&self) -> bool {
+        match &self.state {
+            State::Emitting(block) => block.a_count_was_missing && block.flipped.is_none(),
+            State::StreamHeader | State::BlockHeader | State::Ended(_) => false,
         }
     }
 
@@ -361,17 +428,24 @@ impl<'o> Bzip2<'o> {
         if !(FEWEST_GROUPS..=MOST_GROUPS).contains(&groups) {
             return Ok(Some(Read::Invalid));
         }
-        let selectors = match self.selectors(groups)? {
+        let selectors_at = self.bits.bits_taken();
+        let selectors = self.selectors(groups)?;
+        self.charge_bits_since(selectors_at)?;
+        let selectors = match selectors {
             Some(Read::Value(selectors)) => selectors,
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
         let mut codes = Vec::new();
         for _ in 0..groups {
-            match self.code_lengths(alphabet)? {
-                Some(Read::Value(lengths)) => {
-                    codes.push(PrefixCode::canonical(&lengths, &self.work)?);
-                }
+            let lengths_at = self.bits.bits_taken();
+            let lengths = self.code_lengths(alphabet)?;
+            self.charge_bits_since(lengths_at)?;
+            match lengths {
+                Some(Read::Value(lengths)) => match self.reading.codes(&lengths, &self.work)? {
+                    Some(code) => codes.push(code),
+                    None => return Ok(Some(Read::Invalid)),
+                },
                 Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
                 None => return Ok(None),
             }
@@ -383,11 +457,18 @@ impl<'o> Bzip2<'o> {
         };
         self.last_block.ends_at_bit = self.bits.bits_taken();
         let flipped = self.last_block.randomised.then(FlippedBits::from_the_start);
-        Ok(Some(
-            inverted(vector, origin).map_or(Read::Invalid, |vector| {
-                Read::Value(Block::new(vector, origin, stored_crc, flipped))
-            }),
-        ))
+        Ok(Some(inverted(vector, origin).map_or(
+            Read::Invalid,
+            |vector| {
+                Read::Value(Block::new(
+                    vector,
+                    origin,
+                    stored_crc,
+                    flipped,
+                    self.reading,
+                ))
+            },
+        )))
     }
 
     fn used_bytes(&mut self) -> Result<Option<Vec<u8>>, InputError> {
@@ -474,6 +555,10 @@ impl<'o> Bzip2<'o> {
         Ok(Some(Read::Value(lengths)))
     }
 
+    fn charge_bits_since(&self, bit: u64) -> Result<(), InputError> {
+        self.charge_symbols(self.bits.bits_taken().saturating_sub(bit), 0)
+    }
+
     fn charge_symbols(&self, bits: u64, sorted_bytes: u32) -> Result<(), InputError> {
         match self.symbols_paid {
             SymbolsPaid::WithTheBytesScanned => Ok(()),
@@ -489,7 +574,7 @@ impl<'o> Bzip2<'o> {
         &mut self,
         used: &[u8],
         selectors: &[u8],
-        codes: &[PrefixCode],
+        codes: &[Codes],
     ) -> Result<Option<Read<Vec<u32>>>, InputError> {
         let end_of_block = u16::try_from(used.len().saturating_add(1)).unwrap_or(u16::MAX);
         let largest = usize::try_from(self.largest_block).unwrap_or(0);
@@ -599,6 +684,7 @@ impl Block {
         origin: u32,
         stored_crc: Option<u32>,
         flipped: Option<FlippedBits>,
+        reading: BlockReading,
     ) -> Self {
         let length = u32::try_from(vector.len()).unwrap_or(0);
         let at = vector
@@ -616,16 +702,31 @@ impl Block {
             crc: u32::MAX,
             stored_crc,
             flipped,
+            reading,
+            a_count_was_missing: false,
         }
     }
 
     fn crc_holds(&self) -> bool {
-        self.repeats != BYTES_BEFORE_A_COUNT
+        let may_lack_a_count = match self.reading {
+            BlockReading::ByTheReferenceInAlz => true,
+            BlockReading::OfTheFormat | BlockReading::ByTheReferenceInEgg => false,
+        };
+        (may_lack_a_count || !self.lacks_a_count())
+            && !self.a_count_was_missing
             && self.stored_crc.is_none_or(|stored| !self.crc == stored)
     }
 
+    const fn lacks_a_count(&self) -> bool {
+        self.fetched >= self.length && self.repeats == BYTES_BEFORE_A_COUNT
+    }
+
+    fn takes_a_byte_past_its_last(&self) -> bool {
+        self.reading == BlockReading::ByTheReferenceInEgg && self.lacks_a_count()
+    }
+
     fn finished(&self) -> bool {
-        self.run_left == 0 && self.fetched >= self.length
+        self.run_left == 0 && self.fetched >= self.length && !self.takes_a_byte_past_its_last()
     }
 
     fn fetch(&mut self) -> u8 {
@@ -642,6 +743,20 @@ impl Block {
             .map_or(byte, |flipped| byte ^ flipped.next_bit())
     }
 
+    const fn start_the_next_run(&mut self) {
+        match self.reading {
+            BlockReading::ByTheReferenceInAlz if self.run_left == 0 => {
+                self.repeats = 1;
+            }
+            BlockReading::OfTheFormat
+            | BlockReading::ByTheReferenceInEgg
+            | BlockReading::ByTheReferenceInAlz => {
+                self.repeats = 0;
+                self.previous = None;
+            }
+        }
+    }
+
     fn emit(&mut self, into: &mut [u8]) -> usize {
         let mut written = 0usize;
         while let Some(slot) = into.get_mut(written) {
@@ -652,15 +767,16 @@ impl Block {
                 written = written.saturating_add(1);
                 continue;
             }
-            if self.fetched >= self.length {
+            if self.takes_a_byte_past_its_last() {
+                self.a_count_was_missing = true;
+            } else if self.fetched >= self.length {
                 break;
             }
             let byte = self.fetch();
             if self.repeats == BYTES_BEFORE_A_COUNT {
                 self.run_byte = self.previous.unwrap_or(0);
                 self.run_left = u32::from(byte);
-                self.repeats = 0;
-                self.previous = None;
+                self.start_the_next_run();
                 continue;
             }
             if self.previous == Some(byte) {

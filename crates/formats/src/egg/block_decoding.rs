@@ -11,10 +11,43 @@ use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 
 pub const STORED: u8 = 0;
-pub const DEFLATE: u8 = 1;
-pub const BZIP2: u8 = 2;
-pub const LZMA: u8 = 4;
+const DEFLATE: u8 = 1;
+const BZIP2: u8 = 2;
+const LZMA: u8 = 4;
 pub const PIECE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodOfTheReference {
+    Stored,
+    Deflate,
+    Bzip2,
+}
+
+impl MethodOfTheReference {
+    pub const fn of(block: &Block) -> Option<Self> {
+        match block.method {
+            STORED => Some(Self::Stored),
+            DEFLATE => Some(Self::Deflate),
+            BZIP2 => Some(Self::Bzip2),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MethodOfTheFormat {
+    TheReferenceHasToo(MethodOfTheReference),
+    Lzma,
+}
+
+impl MethodOfTheFormat {
+    fn of(block: &Block) -> Option<Self> {
+        match block.method {
+            LZMA => Some(Self::Lzma),
+            _ => MethodOfTheReference::of(block).map(Self::TheReferenceHasToo),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -53,7 +86,16 @@ pub struct Produced<'t> {
     most: u64,
 }
 
-impl Produced<'_> {
+impl<'t> Produced<'t> {
+    fn at_most(most: u64, take: Take<'t>) -> Self {
+        Self {
+            take,
+            crc: Crc::new(),
+            length: 0,
+            most,
+        }
+    }
+
     pub fn more(&mut self, archive: &Object<'_>, bytes: &[u8]) -> Result<(), ModuleError> {
         archive
             .work()
@@ -72,61 +114,116 @@ impl Produced<'_> {
     }
 }
 
-pub fn decoded(
+pub fn as_the_reference_decodes_it(
     archive: &Object<'_>,
     block: &Block,
-    reading: Reading,
-    context: &ModuleContext,
+    method: MethodOfTheReference,
     take: Take<'_>,
-) -> Result<BlockOutcome, ModuleError> {
+) -> Result<Option<BlockDecoded>, ModuleError> {
     archive
         .work()
         .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
-    let present = block.data_present_in(archive);
-    let Some(packed) = archive.window(present.offset, present.length) else {
+    let Some(packed) = PackedBytes::of(block, archive) else {
+        return Ok(None);
+    };
+    let mut produced = Produced::at_most(u64::MAX, take);
+    let (taken, end) = by_a_method_of_the_reference(
+        &packed.bytes,
+        method,
+        Reading::AsTheReferenceReads,
+        &mut produced,
+    )?;
+    Ok(Some(packed.gave(block, taken, end, &produced)))
+}
+
+pub fn as_the_format_states_it(
+    archive: &Object<'_>,
+    block: &Block,
+    context: &ModuleContext,
+    take: Take<'_>,
+) -> Result<BlockOutcome, ModuleError> {
+    let Some(method) = MethodOfTheFormat::of(block) else {
+        return Ok(BlockOutcome::LeftOutUnder(Limit::UndecodedCompression));
+    };
+    archive
+        .work()
+        .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
+    let Some(packed) = PackedBytes::of(block, archive) else {
         return Ok(BlockOutcome::LeftOutUnder(Limit::DamagedStructure));
     };
-    let mut produced = Produced {
-        take,
-        crc: Crc::new(),
-        length: 0,
-        most: match reading {
-            Reading::AsTheReferenceReads => u64::MAX,
-            Reading::AsTheFormatStates => block.unpacked,
-        },
-    };
-    let (taken, end) = match block.method {
-        STORED => stored(&packed, &mut produced)?,
-        DEFLATE => called(
-            &mut InflateCalls::of(&packed),
-            &packed,
-            reading,
+    let mut produced = Produced::at_most(block.unpacked, take);
+    let (taken, end) = match method {
+        MethodOfTheFormat::TheReferenceHasToo(method) => by_a_method_of_the_reference(
+            &packed.bytes,
+            method,
+            Reading::AsTheFormatStates,
             &mut produced,
         )?,
-        BZIP2 => called(
-            &mut BunzipCalls::of(&packed),
-            &packed,
-            reading,
-            &mut produced,
-        )?,
-        LZMA => match lzma_block::decoded(&packed, block.unpacked, context, &mut produced)? {
-            Ok(decoded) => decoded,
-            Err(limit) => return Ok(BlockOutcome::LeftOutUnder(limit)),
-        },
-        _ => return Ok(BlockOutcome::LeftOutUnder(Limit::UndecodedCompression)),
+        MethodOfTheFormat::Lzma => {
+            match lzma_block::decoded(&packed.bytes, block.unpacked, context, &mut produced)? {
+                Ok(decoded) => decoded,
+                Err(limit) => return Ok(BlockOutcome::LeftOutUnder(limit)),
+            }
+        }
     };
-    Ok(BlockOutcome::Decoded(BlockDecoded {
-        read: ObjectWindow {
-            offset: present.offset,
-            length: taken,
-        },
-        produced: produced.length,
-        end,
-        gives_its_listed_bytes: end == BlockEnd::WhereItsStreamEnds
-            && present.length == block.packed
-            && produced.length == block.unpacked
-            && produced.crc.sum() == block.crc,
-    }))
+    Ok(BlockOutcome::Decoded(
+        packed.gave(block, taken, end, &produced),
+    ))
+}
+
+struct PackedBytes<'o> {
+    lie_at: ObjectWindow,
+    bytes: Object<'o>,
+}
+
+impl<'o> PackedBytes<'o> {
+    fn of(block: &Block, archive: &Object<'o>) -> Option<Self> {
+        let lie_at = block.data_present_in(archive);
+        archive
+            .window(lie_at.offset, lie_at.length)
+            .map(|bytes| Self { lie_at, bytes })
+    }
+
+    fn gave(
+        &self,
+        block: &Block,
+        taken: u64,
+        end: BlockEnd,
+        produced: &Produced<'_>,
+    ) -> BlockDecoded {
+        BlockDecoded {
+            read: ObjectWindow {
+                offset: self.lie_at.offset,
+                length: taken,
+            },
+            produced: produced.length,
+            end,
+            gives_its_listed_bytes: end == BlockEnd::WhereItsStreamEnds
+                && self.lie_at.length == block.packed
+                && produced.length == block.unpacked
+                && produced.crc.sum() == block.crc,
+        }
+    }
+}
+
+fn by_a_method_of_the_reference(
+    packed: &Object<'_>,
+    method: MethodOfTheReference,
+    reading: Reading,
+    produced: &mut Produced<'_>,
+) -> Result<(u64, BlockEnd), ModuleError> {
+    match method {
+        MethodOfTheReference::Stored => stored(packed, produced),
+        MethodOfTheReference::Deflate => {
+            called(&mut InflateCalls::of(packed), packed, reading, produced)
+        }
+        MethodOfTheReference::Bzip2 => called(
+            &mut BunzipCalls::of(packed, reading),
+            packed,
+            reading,
+            produced,
+        ),
+    }
 }
 
 fn stored(

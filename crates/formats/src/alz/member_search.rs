@@ -2,25 +2,41 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::memmem;
 
-use crate::alz::records::{MEMBER, SIGNATURE_BYTES, member_at};
+use crate::alz::records::{ARCHIVE, MEMBER, SIGNATURE_BYTES, member_at};
+use crate::egg::records as egg;
 use crate::object::Object;
 
 const UNITS_FOR_A_SEARCH: u64 = 48;
 const SMALL_PIECE_BYTES: u64 = 256;
 const LARGE_PIECE_BYTES: u64 = 64 * 1024;
+const MARKS_OF_EITHER_KIND: [u32; 4] = [MEMBER, ARCHIVE, egg::ARCHIVE, egg::FILE];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundMark {
+    pub at: u64,
+    pub signature: u32,
+}
+
+pub fn next_mark_from(archive: &Object<'_>, from: u64) -> Result<Option<FoundMark>, InputError> {
+    next_signature_from(&MARKS_OF_EITHER_KIND, archive, from)
+}
 
 pub fn next_member_from(archive: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
     let mut start = from;
-    while let Some(found) = next_signature_from(archive, start)? {
-        if member_at(archive, found)?.is_some() {
-            return Ok(Some(found));
+    while let Some(found) = next_signature_from(&[MEMBER], archive, start)? {
+        if member_at(archive, found.at)?.is_some() {
+            return Ok(Some(found.at));
         }
-        start = found.saturating_add(1);
+        start = found.at.saturating_add(1);
     }
     Ok(None)
 }
 
-fn next_signature_from(archive: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+fn next_signature_from(
+    signatures: &[u32],
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<FoundMark>, InputError> {
     archive
         .work()
         .charge_within_the_budget(UNITS_FOR_A_SEARCH)?;
@@ -34,12 +50,23 @@ fn next_signature_from(archive: &Object<'_>, from: u64) -> Result<Option<u64>, I
         }
         let length = left.min(searched);
         piece.resize(usize::try_from(length).unwrap_or(0), 0);
-        archive
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+        for _ in signatures {
+            archive
+                .work()
+                .charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+        }
         archive.read_at(at, &mut piece)?;
-        if let Some(found) = memmem::find(&piece, &MEMBER.to_le_bytes()) {
-            return Ok(Some(at.saturating_add(u64::try_from(found).unwrap_or(0))));
+        let first = signatures
+            .iter()
+            .filter_map(|signature| {
+                memmem::find(&piece, &signature.to_le_bytes()).map(|found| (found, *signature))
+            })
+            .min();
+        if let Some((found, signature)) = first {
+            return Ok(Some(FoundMark {
+                at: at.saturating_add(u64::try_from(found).unwrap_or(0)),
+                signature,
+            }));
         }
         if length == left {
             return Ok(None);

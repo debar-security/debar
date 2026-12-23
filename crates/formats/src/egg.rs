@@ -7,7 +7,7 @@ mod files;
 mod listed_files;
 mod lzma_block;
 mod record_search;
-mod records;
+pub(crate) mod records;
 mod solid_files;
 mod texts;
 
@@ -16,7 +16,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
-use crate::egg::as_the_format_states_it::{Place, Stated, step_at};
+use crate::egg::as_the_format_states_it::{Bytes, Place, Stated, step_at};
 use crate::egg::files::Files;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
@@ -60,10 +60,19 @@ impl StatesBytesInUse for EggArchives {
         while let Some(step) = step_at(archive, place)? {
             place = step.next;
             let in_use = match step.stated {
-                Stated::Comment { stored, .. } => stored,
-                Stated::Block(block) => block.data_present_in(archive),
+                Stated::Comment {
+                    stored,
+                    bytes: Bytes::ReadHere,
+                    ..
+                } => stored,
+                Stated::Block {
+                    block,
+                    bytes: Bytes::ReadHere,
+                } => block.data_present_in(archive),
                 Stated::Unreadable(window) => window,
-                Stated::File(_)
+                Stated::Comment { .. }
+                | Stated::Block { .. }
+                | Stated::File(_)
                 | Stated::TheFileIsEncrypted
                 | Stated::SeveralVolumes
                 | Stated::TheEnd => continue,

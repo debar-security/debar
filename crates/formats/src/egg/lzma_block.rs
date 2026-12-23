@@ -13,6 +13,7 @@ use crate::object::Object;
 const HEAD_BYTES: u64 = 9;
 const PROPERTIES_BYTES: u16 = 5;
 const OUTPUT_AT_ONCE: usize = 16 * 1024;
+const ROOM_TO_SEE_AN_END_MARKER: usize = 1;
 const RANGE_CODER_BYTES_LEFT_UNREAD: u64 = 5;
 const LITERAL_CONTEXT_VALUES: u8 = 9;
 const LITERAL_POSITION_VALUES: u8 = 5;
@@ -47,48 +48,84 @@ pub fn decoded(
         most_output: unpacked,
         history: memory,
     };
-    let Ok(mut decoder) = LzmaDecoder::new(properties, bounds) else {
+    let Ok(decoder) = LzmaDecoder::new(properties, bounds) else {
         return Ok(Err(Limit::LargestDecoderHistory));
     };
-    let mut input: Vec<u8> = Vec::new();
-    let mut piece = Vec::with_capacity(PIECE_BYTES);
+    let mut stream = LzmaStream {
+        packed,
+        decoder,
+        input: Vec::new(),
+        read_up_to: HEAD_BYTES,
+        consumed_up_to: HEAD_BYTES,
+    };
     let mut output = Vec::with_capacity(OUTPUT_AT_ONCE);
-    let mut read_up_to = HEAD_BYTES;
-    let mut consumed_up_to = HEAD_BYTES;
     while produced.length() < unpacked {
         let left = unpacked.saturating_sub(produced.length());
         let room = usize::try_from(left)
             .unwrap_or(usize::MAX)
             .min(OUTPUT_AT_ONCE);
-        output.clear();
-        let step = decoder.decode(&input, &mut output, room);
-        input.drain(..step.consumed.min(input.len()));
-        consumed_up_to =
-            consumed_up_to.saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
-        DecodedBy::Lzma.charge(packed, &output)?;
+        let stop = stream.decode(&mut output, room)?;
         produced.more(packed, &output)?;
-        match step.stop {
+        match stop {
             LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => {}
-            LzmaStop::InputShort if read_up_to < packed.length() => {
-                next_piece(packed, read_up_to, &mut piece)?;
-                charge_bytes_into_lzma(packed, &piece)?;
-                read_up_to = read_up_to.saturating_add(piece.as_slice().length());
-                input.extend_from_slice(&piece);
-            }
             LzmaStop::HistoryOutgrown => return Ok(Err(Limit::LargestDecoderHistory)),
             LzmaStop::InputShort
             | LzmaStop::EndMarker
             | LzmaStop::EndMarkerUnfinished
-            | LzmaStop::Corrupt => return Ok(Ok((consumed_up_to, BlockEnd::Broken))),
+            | LzmaStop::Corrupt => return Ok(Ok((stream.consumed_up_to, BlockEnd::Broken))),
         }
     }
-    let unread = packed.length().saturating_sub(consumed_up_to);
-    let taken = if unread <= RANGE_CODER_BYTES_LEFT_UNREAD {
-        packed.length()
-    } else {
-        consumed_up_to
-    };
-    Ok(Ok((taken, BlockEnd::WhereItsStreamEnds)))
+    Ok(Ok((
+        stream.where_its_bytes_end(&mut output)?,
+        BlockEnd::WhereItsStreamEnds,
+    )))
+}
+
+struct LzmaStream<'p, 'o> {
+    packed: &'p Object<'o>,
+    decoder: LzmaDecoder,
+    input: Vec<u8>,
+    read_up_to: u64,
+    consumed_up_to: u64,
+}
+
+impl LzmaStream<'_, '_> {
+    fn decode(&mut self, output: &mut Vec<u8>, room: usize) -> Result<LzmaStop, ModuleError> {
+        output.clear();
+        loop {
+            let left = room.saturating_sub(output.len());
+            let step = self.decoder.decode(&self.input, output, left);
+            self.input.drain(..step.consumed.min(self.input.len()));
+            self.consumed_up_to = self
+                .consumed_up_to
+                .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
+            if step.stop != LzmaStop::InputShort || self.read_up_to >= self.packed.length() {
+                DecodedBy::Lzma.charge(self.packed, output)?;
+                return Ok(step.stop);
+            }
+            let mut piece = Vec::with_capacity(PIECE_BYTES);
+            next_piece(self.packed, self.read_up_to, &mut piece)?;
+            charge_bytes_into_lzma(self.packed, &piece)?;
+            self.read_up_to = self.read_up_to.saturating_add(piece.as_slice().length());
+            self.input.extend_from_slice(&piece);
+        }
+    }
+
+    fn where_its_bytes_end(&mut self, output: &mut Vec<u8>) -> Result<u64, ModuleError> {
+        let ends_at = self.consumed_up_to;
+        if self.packed.length().saturating_sub(ends_at) <= RANGE_CODER_BYTES_LEFT_UNREAD {
+            return Ok(self.packed.length());
+        }
+        Ok(match self.decode(output, ROOM_TO_SEE_AN_END_MARKER)? {
+            LzmaStop::EndMarker => self.consumed_up_to,
+            LzmaStop::OutputFull
+            | LzmaStop::OutputFullInsideAMatch
+            | LzmaStop::InputShort
+            | LzmaStop::EndMarkerUnfinished
+            | LzmaStop::Corrupt
+            | LzmaStop::HistoryOutgrown => ends_at,
+        })
+    }
 }
 
 fn literal_coders(literals_and_positions: u8) -> u64 {

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 2] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
+    ("alz/members.rs", "a file of no bytes"),
     ("egg/files.rs", "a file of no bytes"),
     (
         "ole2/stream_decoding.rs",

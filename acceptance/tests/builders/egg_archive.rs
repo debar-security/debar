@@ -8,10 +8,19 @@ const BLOCK: u32 = 0x02b5_0c13;
 const END: u32 = 0x08e2_8222;
 const FILE_NAME: u32 = 0x0a85_91ac;
 const ENCRYPTION: u32 = 0x08d1_470f;
+const WINDOWS_INFORMATION: u32 = 0x2c86_950b;
+const UNIX_INFORMATION: u32 = 0x1ee9_22e5;
+const WINDOWS_DIRECTORY: u8 = 0x40;
+const UNIX_DIRECTORY: u32 = 0x4_0000;
 const COMMENT: u32 = 0x04c6_3672;
 const SPLIT: u32 = 0x24f5_a262;
 const SOLID: u32 = 0x24e5_a060;
+const UNKNOWN_RECORD: u32 = 0x1234_5678;
 const VERSION: u16 = 0x0100;
+const NAMES_A_CODE_PAGE: u8 = 0x08;
+const SIZE_IN_FOUR_BYTES: u8 = 0x01;
+const ENCRYPTED: u8 = 0x04;
+const KOREAN: u16 = 949;
 const ZIP_CRYPTO: u8 = 0;
 const ZIP_CRYPTO_BYTES: usize = 16;
 pub const END_MARK: [u8; 4] = END.to_le_bytes();
@@ -23,6 +32,12 @@ pub const DEFLATE: u8 = 1;
 pub enum EncryptionSize {
     OfTheWholeField,
     OfItsDataAlone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameSize {
+    OfTheNameAlone,
+    OfTheNameAndItsCodePage,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +92,12 @@ impl Block {
     }
 
     #[must_use]
+    pub const fn with_the_check_of_other_bytes(mut self) -> Self {
+        self.crc ^= 1;
+        self
+    }
+
+    #[must_use]
     pub const fn packed_size(&self) -> usize {
         self.packed.len()
     }
@@ -119,6 +140,49 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn named_at_length(mut self, name: &[u8]) -> Self {
+        let size = u32::try_from(name.len()).unwrap();
+        self.fields = [
+            FILE_NAME.to_le_bytes().as_slice(),
+            &[SIZE_IN_FOUR_BYTES],
+            &size.to_le_bytes(),
+            name,
+        ]
+        .concat();
+        self
+    }
+
+    #[must_use]
+    pub fn encrypted_by(mut self, method: u8, following: usize) -> Self {
+        let mut data = vec![method];
+        data.resize(1 + following, 0x5a);
+        self.fields.extend_from_slice(&field(ENCRYPTION, &data));
+        self
+    }
+
+    #[must_use]
+    pub fn named_in_a_code_page(mut self, name: &str, size: NameSize) -> Self {
+        let mut named = field(
+            FILE_NAME,
+            &[KOREAN.to_le_bytes().as_slice(), name.as_bytes()].concat(),
+        );
+        named[4] = NAMES_A_CODE_PAGE;
+        if size == NameSize::OfTheNameAlone {
+            let of_the_name = u16::try_from(name.len()).unwrap();
+            named[5..7].copy_from_slice(&of_the_name.to_le_bytes());
+        }
+        self.fields = named;
+        self
+    }
+
+    #[must_use]
+    pub fn holding_a_record_of_no_known_kind(mut self) -> Self {
+        self.fields
+            .extend_from_slice(&field(UNKNOWN_RECORD, b"unknown"));
+        self
+    }
+
+    #[must_use]
     pub fn encrypted(mut self, size: EncryptionSize) -> Self {
         let mut data = vec![ZIP_CRYPTO];
         data.resize(1 + ZIP_CRYPTO_BYTES, 0x5a);
@@ -128,6 +192,24 @@ impl Entry {
             encryption[5..7].copy_from_slice(&whole.to_le_bytes());
         }
         self.fields.extend_from_slice(&encryption);
+        self
+    }
+
+    #[must_use]
+    pub fn packed_on_windows(mut self, is_directory: bool) -> Self {
+        let attributes = if is_directory { WINDOWS_DIRECTORY } else { 0 };
+        let information = [[7; 8].as_slice(), &[attributes]].concat();
+        self.fields
+            .extend_from_slice(&field(WINDOWS_INFORMATION, &information));
+        self
+    }
+
+    #[must_use]
+    pub fn packed_on_unix(mut self, is_directory: bool) -> Self {
+        let mode = if is_directory { UNIX_DIRECTORY } else { 0 };
+        let information = [mode.to_le_bytes().as_slice(), &[7; 16]].concat();
+        self.fields
+            .extend_from_slice(&field(UNIX_INFORMATION, &information));
         self
     }
 
@@ -178,6 +260,13 @@ pub fn comment(text: &[u8]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn encrypted_comment(text: &[u8]) -> Vec<u8> {
+    let mut comment = field(COMMENT, text);
+    comment[4] = ENCRYPTED;
+    comment
+}
+
+#[must_use]
 pub fn dummy_record() -> Vec<u8> {
     field(0x0746_3307, b"a record of no use")
 }
@@ -208,6 +297,12 @@ pub fn egg_archive(entries: &[Entry]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn egg_archive_commented_in_its_head(text: &[u8], entries: &[Entry]) -> Vec<u8> {
+    let files: Vec<u8> = entries.iter().flat_map(Entry::bytes).collect();
+    [head_with(&comment(text)), files, END_MARK.to_vec()].concat()
+}
+
+#[must_use]
 pub fn volume_of_an_egg(before: u32, after: u32, entries: &[Entry]) -> Vec<u8> {
     let ids = [before.to_le_bytes(), after.to_le_bytes()].concat();
     let mut archive = head_with(&field(SPLIT, &ids));
@@ -220,15 +315,27 @@ pub fn volume_of_an_egg(before: u32, after: u32, entries: &[Entry]) -> Vec<u8> {
 
 #[must_use]
 pub fn solid_egg_archive(files: &[(&str, &[u8])], blocks: &[Block]) -> Vec<u8> {
+    let files: Vec<Entry> = files
+        .iter()
+        .map(|(name, contents)| {
+            let size = u64::try_from(contents.len()).unwrap();
+            Entry::of(name, Vec::new()).declaring(size)
+        })
+        .collect();
+    solid_egg_archive_of(&[], &files, blocks)
+}
+
+#[must_use]
+pub fn solid_egg_archive_of(comments: &[Vec<u8>], files: &[Entry], blocks: &[Block]) -> Vec<u8> {
+    let comments: Vec<u8> = comments.iter().flat_map(|text| comment(text)).collect();
     let mut archive = head_with(&field(SOLID, &[]));
-    for (name, contents) in files {
-        let entry = Entry::of(name, Vec::new());
-        let size = u64::try_from(contents.len()).unwrap();
-        archive.extend_from_slice(&entry.declaring(size).header());
+    for file in files {
+        archive.extend_from_slice(&file.header());
     }
     for block in blocks {
         archive.extend_from_slice(&block.bytes());
     }
+    archive.extend_from_slice(&comments);
     archive.extend_from_slice(&END_MARK);
     archive
 }

@@ -1,9 +1,9 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::alz::member_search::next_member_from;
+use crate::alz::member_search::{next_mark_from, next_member_from};
 use crate::alz::records::{
-    ARCHIVE_HEADER_BYTES, CENTRAL_PART, CENTRAL_PART_BYTES, END, END_OF_A_VOLUME, MEMBER, Member,
-    SIGNATURE_BYTES, member_at, signature_at,
+    ARCHIVE, ARCHIVE_HEADER_BYTES, CENTRAL_PART, CENTRAL_PART_BYTES, END, END_OF_A_VOLUME, MEMBER,
+    Member, SIGNATURE_BYTES, member_at, signature_at,
 };
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -13,6 +13,13 @@ pub struct Place {
     at: u64,
     inside: Inside,
     reference: Reference,
+    a_member_was_cut_short: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bytes {
+    ReadHere,
+    InsideAMemberCutShort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +40,7 @@ pub enum Stated {
     Member {
         member: Member,
         reference: Reference,
+        bytes: Bytes,
     },
     NoEnd,
     Unreadable(ObjectWindow),
@@ -48,13 +56,15 @@ impl Place {
         at: ARCHIVE_HEADER_BYTES,
         inside: Inside::TheRecords,
         reference: Reference::StillReads,
+        a_member_was_cut_short: false,
     };
 
-    const fn after_the_end_at(at: u64) -> Self {
+    const fn after_the_end_at(self, at: u64) -> Self {
         Self {
             at,
             inside: Inside::TheBytesAfterTheEnd,
             reference: Reference::HasStopped,
+            ..self
         }
     }
 
@@ -79,17 +89,14 @@ pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputE
                 continue;
             }
             Inside::UnreadableBytes { search_from } => search_from,
-            Inside::TheBytesAfterTheEnd => {
-                let Some(found) = next_member_from(archive, place.at)? else {
-                    return Ok(None);
-                };
-                place = Place {
-                    at: found,
-                    inside: Inside::TheRecords,
-                    ..place
-                };
-                continue;
-            }
+            Inside::TheBytesAfterTheEnd => match behind_the_end(archive, place)? {
+                Behind::Records(next) => {
+                    place = next;
+                    continue;
+                }
+                Behind::AnUnreadableMark(step) => return Ok(Some(step)),
+                Behind::Nothing => return Ok(None),
+            },
         };
         let found = next_member_from(archive, search_from)?;
         let goes_on_at = found.unwrap_or_else(|| archive.length());
@@ -111,6 +118,47 @@ pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputE
     }
 }
 
+enum Behind {
+    Records(Place),
+    AnUnreadableMark(Step),
+    Nothing,
+}
+
+fn behind_the_end(archive: &Object<'_>, place: Place) -> Result<Behind, InputError> {
+    let Some(mark) = next_mark_from(archive, place.at)? else {
+        return Ok(Behind::Nothing);
+    };
+    let records_at = match mark.signature {
+        MEMBER => Some(mark.at),
+        ARCHIVE => Some(mark.at.saturating_add(ARCHIVE_HEADER_BYTES)),
+        _ => None,
+    };
+    if let Some(at) = records_at
+        && a_record_is_readable_at(archive, at)?
+    {
+        return Ok(Behind::Records(Place {
+            at,
+            inside: Inside::TheRecords,
+            ..place
+        }));
+    }
+    Ok(Behind::AnUnreadableMark(Step {
+        stated: Stated::Unreadable(ObjectWindow {
+            offset: mark.at,
+            length: SIGNATURE_BYTES,
+        }),
+        next: place.after_the_end_at(mark.at.saturating_add(SIGNATURE_BYTES)),
+    }))
+}
+
+fn a_record_is_readable_at(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    Ok(match signature_at(archive, at)? {
+        Some(MEMBER) => member_at(archive, at)?.is_some(),
+        Some(CENTRAL_PART | END | END_OF_A_VOLUME) => true,
+        Some(_) | None => false,
+    })
+}
+
 enum Read {
     Stated(Step),
     OnlyStructure(Place),
@@ -122,7 +170,7 @@ fn record(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
     let Some(signature) = signature_at(archive, at)? else {
         return Ok(Read::Stated(Step {
             stated: Stated::NoEnd,
-            next: Place::after_the_end_at(at),
+            next: place.after_the_end_at(at),
         }));
     };
     Ok(match signature {
@@ -136,19 +184,26 @@ fn record(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
                 .min(archive.length()),
             ..place
         }),
-        END | END_OF_A_VOLUME => Read::OnlyStructure(Place::after_the_end_at(after)),
+        END | END_OF_A_VOLUME => Read::OnlyStructure(place.after_the_end_at(after)),
         _ => Read::OnlyStructure(place.unreadable_searched_from(after)),
     })
 }
 
 fn after_a_member(archive: &Object<'_>, place: Place, member: Member) -> Step {
+    let is_cut_short = member.is_cut_short_in(archive);
     let stated = Stated::Member {
         member,
         reference: place.reference,
+        bytes: if is_cut_short && place.a_member_was_cut_short {
+            Bytes::InsideAMemberCutShort
+        } else {
+            Bytes::ReadHere
+        },
     };
-    let next = if member.is_cut_short_in(archive) {
+    let next = if is_cut_short {
         Place {
             at: member.data_at,
+            a_member_was_cut_short: true,
             ..place
         }
         .unreadable_searched_from(place.at.saturating_add(SIGNATURE_BYTES))

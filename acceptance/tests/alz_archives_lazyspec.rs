@@ -7,10 +7,16 @@
 
 #[path = "builders/alz_archive.rs"]
 mod alz_archive;
+#[path = "builders/archive_damage.rs"]
+mod archive_damage;
+#[path = "builders/randomised_bzip2.rs"]
+mod randomised_bzip2;
 
 use std::path::Path;
 
-use acceptance::bzip2_files::bzip2_file;
+use acceptance::bzip2_files::{
+    bzip2_file, bzip2_file_listing_codes_longer_by, bzip2_file_of_coded_runs,
+};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
@@ -19,6 +25,8 @@ use alz_archive::{
     BZIP2, DEFLATE, Entry, STORED, alz_archive, blocks_as_alz_holds_them, deflated, ending, head,
     volume_of_an_alz,
 };
+use archive_damage::{AfterACountOfNone, Numbers, ReadInAll, contents_of};
+use randomised_bzip2::randomised_bzip2_file;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -30,6 +38,7 @@ Test.Second:0:*:5345434f4e44424f4459
 const FIRST: &str = "Test.First.UNOFFICIAL";
 const SECOND: &str = "Test.Second.UNOFFICIAL";
 const UNKNOWN: u8 = 9;
+const HEADER_BYTES_RECOGNISED_AS_AN_ALZ: usize = 4;
 const LONG: usize = 70_000;
 
 struct Fixture {
@@ -80,6 +89,15 @@ impl Fixture {
             )
             .unwrap(),
         }
+    }
+}
+
+impl Fixture {
+    fn verdict_of(&self, contents: &[u8]) -> Value {
+        let input = self.directory.join("input");
+        write_file(&input, contents).unwrap();
+        let native = native_scan(&self.compiled.image, &[], &input).unwrap();
+        native["verdict"].clone()
     }
 }
 
@@ -172,6 +190,14 @@ fn entry(name: &str, method: u8, contents: &[u8]) -> Entry {
     }
 }
 
+fn each_change(archive: &[u8], at: usize) -> [Vec<u8>; 3] {
+    let (before, after) = archive.split_at(at);
+    let changed = [before, &[after[0] ^ 0x10], &after[1..]].concat();
+    let taken_out = [before, &after[1..]].concat();
+    let doubled = [before, &after[..1], after].concat();
+    [changed, taken_out, doubled]
+}
+
 #[test]
 fn an_alzs_files_are_scanned_as_objects_of_their_own() {
     const REQUIREMENT: &str = "An ALZ's Files Are Scanned As Objects Of Their Own";
@@ -210,6 +236,38 @@ fn an_alzs_files_are_scanned_as_objects_of_their_own() {
     let seen = fixture.seen(&alz_archive(&[whole_stream]));
     assert_eq!(seen.found_on(&long), [FIRST], "{REQUIREMENT}: bzip2 stream");
     assert!(seen.limits().is_empty(), "{REQUIREMENT}: bzip2 stream");
+
+    let tables_not_full = bzip2_file_listing_codes_longer_by(&second, 1);
+    let archive = alz_archive(&[Entry::packed_as("a", BZIP2, &second, tables_not_full)]);
+    let seen = fixture.seen(&archive);
+    assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}: tables");
+    assert!(seen.limits().is_empty(), "{REQUIREMENT}: tables");
+
+    let first = text_holding(b"FIRSTBODY", "a file in randomised blocks", 900);
+    let randomised = randomised_bzip2_file(&first);
+    let archive = alz_archive(&[
+        Entry::packed_as("a", BZIP2, &first, randomised),
+        Entry::deflated("second.txt", &second),
+    ]);
+    let seen = fixture.seen_with(&archive, &["--max-files", "2"]);
+    assert_eq!(
+        seen.members(),
+        hashes(&[&second, &first]),
+        "{REQUIREMENT}: randomised blocks"
+    );
+
+    for (method, packed) in [
+        (DEFLATE, vec![3, 0]),
+        (BZIP2, bzip2_file(b"")),
+        (BZIP2, b"DLZ\x02".to_vec()),
+    ] {
+        let of_no_bytes = alz_archive(&[Entry::packed_as("a", method, b"", packed)]);
+        assert_eq!(
+            fixture.seen(&of_no_bytes).verdict(),
+            "clean",
+            "{REQUIREMENT}: method {method} without a byte"
+        );
+    }
 }
 
 #[test]
@@ -319,7 +377,7 @@ fn a_damaged_alz_is_never_clean() {
     packed_damaged[data_at + 40..data_at + 80].fill(0xff);
     let mut check_fails = whole.clone();
     check_fails[before.len() + 15] ^= 1;
-    let wrong_size = alz_archive(&[good, last.clone().declaring(9)]);
+    let wrong_size = alz_archive(&[good.clone(), last.clone().declaring(9)]);
     let stray = [before.clone(), b"stray bytes".to_vec(), ending()].concat();
     for (damaged, how) in [
         (&whole[..whole.len() - ending().len()], "no end mark"),
@@ -347,6 +405,51 @@ fn a_damaged_alz_is_never_clean() {
         assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}: {how}");
     }
 
+    let lists_bytes_it_lacks = Entry::packed_as("a", STORED, b"", Vec::new()).declaring(9);
+    let in_its_place = alz_archive(std::slice::from_ref(&lists_bytes_it_lacks));
+    let behind_an_end = [
+        alz_archive(std::slice::from_ref(&good)),
+        lists_bytes_it_lacks.bytes(),
+        ending(),
+    ]
+    .concat();
+    for archive in [in_its_place, behind_an_end] {
+        assert_eq!(
+            fixture.seen(&archive).limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}: a file without the bytes it lists"
+        );
+    }
+    let nothing = unremarkable(400);
+    let whole_stream = Entry::packed_as("a", BZIP2, &nothing, bzip2_file(&nothing));
+    for (entry, how) in [
+        (entry("a", DEFLATE, &nothing), "deflate"),
+        (entry("a", BZIP2, &nothing), "ALZ's bzip2 blocks"),
+        (whole_stream, "a bzip2 stream"),
+    ] {
+        let behind_it = entry.with_bytes_behind_its_stream(b"what stands behind a stream");
+        assert_eq!(
+            fixture.verdict_of(&alz_archive(&[behind_it])),
+            "incomplete",
+            "{REQUIREMENT}: {how}"
+        );
+    }
+
+    let of_two = [
+        alz_archive(&[Entry::deflated("a", &unremarkable(60))]),
+        alz_archive(std::slice::from_ref(&good)),
+    ]
+    .concat();
+    for at in HEADER_BYTES_RECOGNISED_AS_AN_ALZ..of_two.len() {
+        for damaged in each_change(&of_two, at) {
+            assert_ne!(
+                fixture.verdict_of(&damaged),
+                "clean",
+                "{REQUIREMENT}: byte {at}"
+            );
+        }
+    }
+
     let long = text_holding(b"FIRSTBODY", "a file cut behind its body", 40_000);
     let kept = [long.as_slice(), &unremarkable(90_000)].concat();
     let packed = deflated(&kept);
@@ -366,6 +469,17 @@ fn an_alz_behind_anothers_end_is_opened() {
     let seen = fixture.seen(&[one.clone(), two].concat());
     assert_eq!(seen.found(), [SECOND], "{REQUIREMENT}");
 
+    for (there, how) in [
+        (b"EGGA and what else an EGG holds".to_vec(), "an EGG"),
+        (head(), "a header alone"),
+        (
+            Entry::stored("a", b"").bytes()[..9].to_vec(),
+            "a file's mark",
+        ),
+    ] {
+        let seen = fixture.seen(&[one.clone(), there].concat());
+        assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}: {how}");
+    }
     let other_bytes = [one, b"bytes of nothing Debar knows".to_vec()].concat();
     assert_eq!(
         fixture.seen(&other_bytes).verdict(),
@@ -408,4 +522,89 @@ fn an_alz_file_a_limit_refuses_is_named() {
     );
     assert_eq!(seen.found(), [SECOND], "{REQUIREMENT}");
     assert_eq!(seen.limits(), ["file-size"], "{REQUIREMENT}");
+}
+
+const WHERE_EACH_FILE_WAS_COUNTED: &str = "\
+Test.One:CL_TYPE_ALZ:*:*:*:*:0:1:*:
+Test.Two:CL_TYPE_ALZ:*:*:*:*:*:2:*:
+Test.Three:CL_TYPE_ALZ:*:*:*:*:*:3:*:
+Test.Four:CL_TYPE_ALZ:*:*:*:*:*:4:*:
+Test.Encrypted:CL_TYPE_ALZ:*:*:*:*:1:*:*:
+Test.Small:CL_TYPE_ALZ:*:^name$:0-99:*:0:*:*:
+Test.Listed:CL_TYPE_ALZ:*:*:*:9000-90000:*:*:*:
+";
+
+fn a_file(numbers: &mut Numbers) -> Entry {
+    let contents = numbers.contents();
+    let name = numbers.one_of(&["name", "name", "name", "na\0me"]);
+    let entry = match numbers.below(20) {
+        16.. => {
+            let coded = numbers.coded_runs();
+            let after_a_count_of_none = numbers.one_of(&[
+                AfterACountOfNone::ARunStartsAnew,
+                AfterACountOfNone::TheByteStillCounts,
+            ]);
+            let contents = contents_of(&coded, after_a_count_of_none);
+            let packed = bzip2_file_of_coded_runs(&coded, &contents);
+            Entry::packed_as(name, BZIP2, &contents, packed)
+        }
+        0..5 => entry(name, DEFLATE, &contents),
+        5..8 => Entry::packed_as(name, BZIP2, &contents, bzip2_file(&contents)),
+        8 => {
+            let tables_not_full = bzip2_file_listing_codes_longer_by(&contents, 1);
+            Entry::packed_as(name, BZIP2, &contents, tables_not_full)
+        }
+        9 | 10 if !contents.is_empty() => entry(name, BZIP2, &contents),
+        11 => Entry::directory(name),
+        12 => Entry::packed_as(name, UNKNOWN, &contents, contents.clone()),
+        _ => entry(name, STORED, &contents),
+    };
+    match numbers.below(20) {
+        0 => entry.with_the_check_of_other_bytes(),
+        1 => entry.declaring(77),
+        2 => entry.encrypted(),
+        3..6 => entry.with_sizes_of(8),
+        _ => entry,
+    }
+}
+
+fn an_archive(numbers: &mut Numbers) -> Vec<u8> {
+    let files: Vec<Entry> = (0..=numbers.below(4)).map(|_| a_file(numbers)).collect();
+    match numbers.below(16) {
+        0 => volume_of_an_alz(0, false, &files),
+        1 => volume_of_an_alz(1, true, &files),
+        _ => alz_archive(&files),
+    }
+}
+
+#[test]
+fn damaged_alz_archives_hold_what_the_reference_scanner_reads_in_them() {
+    const REQUIREMENT: &str = "A Damaged ALZ Is Never Clean";
+    const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
+        "b49170ba243f9b4306a66c408630498aa1c974fd70a075ea42094c4242b2627b";
+    let fixture = Fixture::new("alz-damaged-many", WHERE_EACH_FILE_WAS_COUNTED);
+    let mut numbers = Numbers::from_the_start();
+    let mut read = ReadInAll::nothing_yet();
+    for number in 0..800 {
+        let mut archive = an_archive(&mut numbers);
+        if numbers.one_in(12) {
+            archive.extend_from_slice(&an_archive(&mut numbers));
+        }
+        if number % 4 != 0 {
+            numbers.damage(&mut archive, HEADER_BYTES_RECOGNISED_AS_AN_ALZ);
+        }
+        let limits: &[&str] = match number % 10 {
+            7 => &["--max-files", "3"],
+            8 => &["--max-file-size", "9000"],
+            9 => &["--max-scan-size", "40000"],
+            _ => &[],
+        };
+        let seen = fixture.seen_with(&archive, limits);
+        read.and(&seen.objects, seen.verdict());
+    }
+    assert_eq!(
+        read.digest(),
+        READ_ALIKE_BY_THE_REFERENCE_SCANNER,
+        "{REQUIREMENT}"
+    );
 }

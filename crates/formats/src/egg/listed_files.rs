@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::egg::as_the_format_states_it::{self as stated, Holder, Stated};
+use crate::egg::as_the_format_states_it::{self as stated, Bytes, Holder, Stated};
 use crate::egg::as_the_reference_reads_it::{self as listed, ListedFile, Step};
 use crate::egg::blocks_of_a_file::BlockTotals;
 use crate::egg::records::FileHead;
@@ -94,6 +94,7 @@ pub enum Beside {
         stored: ObjectWindow,
         encrypted: bool,
         of: Holder,
+        bytes: Bytes,
     },
     SeveralVolumes,
     Unreadable,
@@ -138,7 +139,7 @@ impl FormatFiles {
                         in_a_solid_archive: step.next.solid,
                     });
                 }
-                Stated::Block(block) => {
+                Stated::Block { block, .. } => {
                     let file = self.gathered.get_or_insert(StatedFile {
                         head: None,
                         starts_at: place.at,
@@ -166,12 +167,14 @@ impl FormatFiles {
                     stored,
                     encrypted,
                     of,
+                    bytes,
                 } => {
                     self.place = Some(step.next);
                     return Ok(Found::Beside(Beside::Comment {
                         stored,
                         encrypted,
                         of,
+                        bytes,
                     }));
                 }
                 Stated::SeveralVolumes => {

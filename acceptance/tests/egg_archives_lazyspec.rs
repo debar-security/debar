@@ -5,21 +5,28 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/archive_damage.rs"]
+mod archive_damage;
 #[path = "builders/egg_archive.rs"]
 mod egg_archive;
+#[path = "builders/randomised_bzip2.rs"]
+mod randomised_bzip2;
 
 use std::io::Write as _;
 use std::path::Path;
 
-use acceptance::bzip2_files::bzip2_file;
+use acceptance::bzip2_files::{bzip2_file, bzip2_file_of_coded_runs};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
+use archive_damage::{AfterACountOfNone, Numbers, ReadInAll, contents_of};
 use egg_archive::{
-    Block, DEFLATE, END_MARK, EncryptionSize, Entry, STORED, comment, dummy_record, egg_archive,
-    head, solid_egg_archive, volume_of_an_egg,
+    Block, DEFLATE, END_MARK, EncryptionSize, Entry, NameSize, STORED, comment, dummy_record,
+    egg_archive, egg_archive_commented_in_its_head, encrypted_comment, head, solid_egg_archive,
+    solid_egg_archive_of, volume_of_an_egg,
 };
+use randomised_bzip2::randomised_bzip2_file;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -38,10 +45,8 @@ const BESIDE: &str = "Test.Beside.UNOFFICIAL";
 const BZIP2: u8 = 2;
 const AZO: u8 = 3;
 const LZMA: u8 = 4;
+const HEADER_BYTES_RECOGNISED_AS_AN_EGG: usize = 4;
 const LONG: usize = 70_000;
-const RANDOMISED_BIT: usize = 112;
-const BLOCK_CHECK: std::ops::Range<usize> = 10..14;
-const FIRST_BYTE_A_RANDOMISED_BLOCK_FLIPS: usize = 617;
 
 struct Fixture {
     directory: ScratchDirectory,
@@ -91,6 +96,15 @@ impl Fixture {
             )
             .unwrap(),
         }
+    }
+}
+
+impl Fixture {
+    fn verdict_of(&self, contents: &[u8]) -> Value {
+        let input = self.directory.join("input");
+        write_file(&input, contents).unwrap();
+        let native = native_scan(&self.compiled.image, &[], &input).unwrap();
+        native["verdict"].clone()
     }
 }
 
@@ -171,10 +185,25 @@ fn unremarkable(length: usize) -> Vec<u8> {
 }
 
 fn lzma(contents: &[u8]) -> Vec<u8> {
+    lzma_ending(contents, EndMarker::Absent)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndMarker {
+    Absent,
+    Present,
+}
+
+fn lzma_ending(contents: &[u8], end_marker: EndMarker) -> Vec<u8> {
     let mut options = lzma_rust2::LzmaOptions::with_preset(6);
     options.dict_size = 1 << 16;
     let properties = options.get_props();
-    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(
+        Vec::new(),
+        &options,
+        end_marker == EndMarker::Present,
+    )
+    .unwrap();
     writer.write_all(contents).unwrap();
     let mut packed = vec![4, 0x41, 5, 0, properties];
     packed.extend_from_slice(&options.dict_size.to_le_bytes());
@@ -191,32 +220,12 @@ fn block(method: u8, contents: &[u8]) -> Block {
     }
 }
 
-fn randomised_bzip2_file(contents: &[u8]) -> Vec<u8> {
-    let mut flipped = contents.to_vec();
-    flipped[FIRST_BYTE_A_RANDOMISED_BLOCK_FLIPS] ^= 1;
-    let mut file = bzip2_file(&flipped);
-    let check: Vec<u8> = bzip2_file(contents)[BLOCK_CHECK].to_vec();
-    let check_bits = bits_of(&check);
-    file[BLOCK_CHECK].copy_from_slice(&check);
-    let mut bits = bits_of(&file);
-    bits[RANDOMISED_BIT] = true;
-    let end_magic = bits_of(&[0x17, 0x72, 0x45, 0x38, 0x50, 0x90]);
-    let end = bits
-        .windows(end_magic.len())
-        .rposition(|window| window == end_magic)
-        .unwrap();
-    let stream_check = end + end_magic.len();
-    bits[stream_check..stream_check + check_bits.len()].copy_from_slice(&check_bits);
-    bits.chunks(8)
-        .map(|byte| byte.iter().fold(0, |held, bit| held << 1 | u8::from(*bit)))
-        .collect()
-}
-
-fn bits_of(bytes: &[u8]) -> Vec<bool> {
-    bytes
-        .iter()
-        .flat_map(|byte| (0..8).rev().map(move |shift| byte >> shift & 1 == 1))
-        .collect()
+fn each_change(archive: &[u8], at: usize) -> [Vec<u8>; 3] {
+    let (before, after) = archive.split_at(at);
+    let changed = [before, &[after[0] ^ 0x10], &after[1..]].concat();
+    let taken_out = [before, &after[1..]].concat();
+    let doubled = [before, &after[..1], after].concat();
+    [changed, taken_out, doubled]
 }
 
 #[test]
@@ -248,9 +257,16 @@ fn an_eggs_files_are_scanned_as_objects_of_their_own() {
         let seen = fixture.seen(&archive);
 
         assert_eq!(seen.objects[0]["type"], "CL_TYPE_EGG", "{REQUIREMENT}");
+        let in_order: [&[u8]; 3] = if methods.contains(&LZMA) && methods[0] != LZMA {
+            [&long, &second, &long]
+        } else if methods.contains(&LZMA) {
+            [&second, &long, &long]
+        } else {
+            [&long, &long, &second]
+        };
         assert_eq!(
             seen.members(),
-            hashes(&[&long, &long, &second]),
+            hashes(&in_order),
             "{REQUIREMENT}: methods {methods:?}"
         );
         assert_eq!(seen.found_on(&long), [FIRST], "{REQUIREMENT}: {methods:?}");
@@ -270,6 +286,58 @@ fn an_eggs_files_are_scanned_as_objects_of_their_own() {
     let seen = fixture.seen(&archive);
     assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}: randomised");
     assert!(seen.limits().is_empty(), "{REQUIREMENT}: randomised");
+
+    let no_bytes = |method, packed: Vec<u8>| Block::packed_as(method, b"", packed);
+    let of_each_length: Vec<Entry> = (20..60)
+        .map(|length| {
+            let contents = unremarkable(length);
+            let packed = lzma_ending(&contents, EndMarker::Present);
+            Entry::of("a", vec![Block::packed_as(LZMA, &contents, packed)])
+        })
+        .collect();
+    let seen = fixture.seen(&egg_archive(&of_each_length));
+    assert_eq!(seen.members().len(), 40, "{REQUIREMENT}: end markers");
+    assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}: end markers");
+
+    for (block, how) in [
+        (
+            Block::deflated(&[0; 8_200]),
+            "bytes waiting as the input ends",
+        ),
+        (no_bytes(DEFLATE, vec![3, 0]), "an empty deflated block"),
+        (no_bytes(BZIP2, bzip2_file(b"")), "an empty bzip2 block"),
+        (no_bytes(LZMA, lzma(b"")), "an empty LZMA block"),
+    ] {
+        let seen = fixture.seen(&egg_archive(&[Entry::of("a", vec![block])]));
+        assert!(seen.limits().is_empty(), "{REQUIREMENT}: {how}");
+        assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}: {how}");
+    }
+}
+
+#[test]
+fn an_eggs_files_the_reference_scanner_does_not_decode_take_nothing_from_the_others() {
+    const REQUIREMENT: &str = "An EGG's Files Are Scanned As Objects Of Their Own";
+    let fixture = Fixture::new("egg-extra", "");
+    let large = unremarkable(LONG);
+    let first = first();
+    let second = second();
+    let of_lzma = |contents: &[u8]| Entry::of("a", vec![block(LZMA, contents)]);
+    let archive = egg_archive(&[
+        of_lzma(&large),
+        of_lzma(&first),
+        Entry::of("a", vec![block(DEFLATE, &large), block(LZMA, &first)]),
+        Entry::deflated("second.txt", &second),
+    ]);
+    let room = (archive.len() + 1_000).to_string();
+    for limit in [["--max-files", "2"], ["--max-scan-size", &room]] {
+        let seen = fixture.seen_with(&archive, &limit);
+        assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}: {limit:?}");
+    }
+
+    let wrong = Block::packed_as(LZMA, &unremarkable(first.len()), lzma(&first));
+    let seen = fixture.seen(&egg_archive(&[Entry::of("a", vec![wrong])]));
+    assert!(seen.members().is_empty(), "{REQUIREMENT}");
+    assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}");
 }
 
 #[test]
@@ -394,6 +462,8 @@ fn an_egg_file_debar_cannot_decode_is_named() {
     let contents = unremarkable(400);
     let second = second();
     let stored = || Entry::stored("a", &contents);
+    let mut lzma_with_six_properties = lzma(&contents);
+    lzma_with_six_properties[2] = 6;
     for (entry, limit) in [
         (
             stored().encrypted(EncryptionSize::OfTheWholeField),
@@ -412,6 +482,13 @@ fn an_egg_file_debar_cannot_decode_is_named() {
         ),
         (
             Entry::of("a", vec![Block::packed_as(99, &contents, contents.clone())]),
+            "undecoded-compression",
+        ),
+        (
+            Entry::of(
+                "a",
+                vec![Block::packed_as(LZMA, &contents, lzma_with_six_properties)],
+            ),
             "undecoded-compression",
         ),
     ] {
@@ -505,11 +582,62 @@ fn a_damaged_egg_is_never_clean() {
     assert_eq!(seen.found(), [FIRST], "{REQUIREMENT}: a block cut short");
     assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}");
 
+    let of_two = [
+        egg_archive(&[Entry::deflated("a", &unremarkable(60))]),
+        egg_archive(&[good]),
+    ]
+    .concat();
+    for at in HEADER_BYTES_RECOGNISED_AS_AN_EGG..of_two.len() {
+        for damaged in each_change(&of_two, at) {
+            assert_ne!(
+                fixture.verdict_of(&damaged),
+                "clean",
+                "{REQUIREMENT}: byte {at}"
+            );
+        }
+    }
+
     let only_the_letters = b"EGGA is how this text starts, and nothing more of it is an archive.";
     assert_eq!(
         fixture.seen(only_the_letters).verdict(),
         "clean",
         "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_egg_with_a_wrong_block_name_or_head_is_never_clean() {
+    const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
+    let fixture = Fixture::new("egg-behind-a-stream", "");
+    let contents = unremarkable(2_000);
+    let behind_a_stream = b"what stands behind a stream in a block";
+    for (method, stream) in [
+        (DEFLATE, egg_archive::deflated(&contents)),
+        (BZIP2, bzip2_file(&contents)),
+        (LZMA, lzma(&contents)),
+    ] {
+        let packed = [stream.as_slice(), behind_a_stream].concat();
+        let entry = Entry::of("a", vec![Block::packed_as(method, &contents, packed)]);
+        assert_eq!(
+            fixture.verdict_of(&egg_archive(&[entry])),
+            "incomplete",
+            "{REQUIREMENT}: method {method}"
+        );
+    }
+    let of_a_long_name = Entry::deflated("a", &contents).named_at_length(&vec![b'n'; 70_000]);
+    assert_eq!(
+        fixture.seen(&egg_archive(&[of_a_long_name])).limits(),
+        ["damaged-structure"],
+        "{REQUIREMENT}: a name longer than is tested"
+    );
+
+    let mut of_a_damaged_head = egg_archive(&[Entry::deflated("a", &contents)]);
+    of_a_damaged_head[5] ^= 3;
+    of_a_damaged_head[head().len() - 1] ^= 1;
+    assert_eq!(
+        fixture.seen(&of_a_damaged_head).limits(),
+        ["damaged-structure"],
+        "{REQUIREMENT}: a head with two bytes changed"
     );
 }
 
@@ -521,8 +649,9 @@ fn what_an_egg_holds_beside_its_files_own_bytes_is_scanned() {
     let beside = b"BESIDEBODY and a few words more";
     let entry = Entry::stored("a", &contents);
     let of_the_archive = [head(), entry.bytes(), comment(beside), END_MARK.to_vec()].concat();
+    let in_its_head = egg_archive_commented_in_its_head(beside, std::slice::from_ref(&entry));
     let of_a_file = egg_archive(&[entry.clone().commented(beside)]);
-    for archive in [of_the_archive, of_a_file] {
+    for archive in [of_the_archive, in_its_head, of_a_file] {
         let seen = fixture.seen(&archive);
         assert_eq!(seen.found_on(beside), [BESIDE], "{REQUIREMENT}");
         assert_eq!(seen.verdict(), "detected", "{REQUIREMENT}");
@@ -538,6 +667,23 @@ fn what_an_egg_holds_beside_its_files_own_bytes_is_scanned() {
         [SECOND],
         "{REQUIREMENT}"
     );
+    let an_alz_there = [
+        egg_archive(std::slice::from_ref(&entry)),
+        b"ALZ\x01 and what else an ALZ holds".to_vec(),
+    ]
+    .concat();
+    let a_mark_alone = [
+        egg_archive(std::slice::from_ref(&entry)),
+        head()[..9].to_vec(),
+    ]
+    .concat();
+    for archive in [an_alz_there, a_mark_alone] {
+        assert_eq!(
+            fixture.seen(&archive).limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}"
+        );
+    }
     let other_bytes = [
         egg_archive(&[entry]),
         b"bytes of nothing Debar knows".to_vec(),
@@ -563,7 +709,7 @@ fn an_egg_file_a_limit_refuses_is_named() {
 
     let seen = fixture.seen_with(&archive, &["--max-file-size", "40000"]);
 
-    assert_eq!(seen.found(), [SECOND], "{REQUIREMENT}");
+    assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}");
     assert_eq!(seen.limits(), ["file-size"], "{REQUIREMENT}");
     assert!(!seen.members().contains(&sha256(&large)), "{REQUIREMENT}");
 
@@ -571,4 +717,174 @@ fn an_egg_file_a_limit_refuses_is_named() {
     let seen = fixture.seen_with(&archive, &["--max-scan-size", &room]);
     assert!(!seen.members().contains(&sha256(&large)), "{REQUIREMENT}");
     assert_eq!(seen.limits(), ["scan-size"], "{REQUIREMENT}");
+
+    let gives_more_than_it_lists = Block::deflated(&vec![0; 60_000]).declaring(77);
+    let archive = egg_archive(&[
+        Entry::of("large", vec![gives_more_than_it_lists]),
+        Entry::stored("second.txt", &second),
+    ]);
+    let seen = fixture.seen_with(&archive, &["--max-file-size", "4000"]);
+    assert_eq!(
+        seen.found_on(&second),
+        [SECOND],
+        "{REQUIREMENT}: a size too small"
+    );
+
+    let comments = [b"a comment".to_vec(), b"another one".to_vec()];
+    let of_the_second =
+        Entry::of("second.txt", Vec::new()).declaring(u64::try_from(second.len()).unwrap());
+    let archive = solid_egg_archive_of(&comments, &[of_the_second], &[Block::deflated(&second)]);
+    let seen = fixture.seen_with(&archive, &["--max-files", "3"]);
+    assert_eq!(seen.limits(), ["files"], "{REQUIREMENT}");
+    assert_eq!(seen.members().len(), comments.len(), "{REQUIREMENT}");
+}
+
+const WHERE_EACH_FILE_WAS_COUNTED: &str = "\
+Test.One:CL_TYPE_EGG:*:*:*:*:0:1:*:
+Test.Two:CL_TYPE_EGG:*:*:*:*:*:2:*:
+Test.Three:CL_TYPE_EGG:*:*:*:*:*:3:*:
+Test.Four:CL_TYPE_EGG:*:*:*:*:*:4:*:
+Test.Encrypted:CL_TYPE_EGG:*:*:*:*:1:*:*:
+Test.Small:CL_TYPE_EGG:*:^name$:0-99:*:0:*:*:
+Test.Listed:CL_TYPE_EGG:*:*:*:9000-90000:*:*:*:
+";
+
+fn a_file(numbers: &mut Numbers) -> Entry {
+    let blocks: Vec<Block> = (0..numbers.one_of(&[0, 1, 1, 1, 2, 3]))
+        .map(|_| {
+            let contents = numbers.contents();
+            let block = match numbers.below(19) {
+                16.. => {
+                    let coded = numbers.coded_runs();
+                    let contents = contents_of(&coded, AfterACountOfNone::ARunStartsAnew);
+                    let packed = bzip2_file_of_coded_runs(&coded, &contents);
+                    Block::packed_as(BZIP2, &contents, packed)
+                }
+                0..5 => block(DEFLATE, &contents),
+                5..9 => block(BZIP2, &contents),
+                9..11 => block(LZMA, &contents),
+                11 => Block::packed_as(AZO, &contents, contents.clone()),
+                _ => block(STORED, &contents),
+            };
+            match numbers.below(20) {
+                0 => block.with_the_check_of_other_bytes(),
+                1 => block.declaring(77),
+                _ => block,
+            }
+        })
+        .collect();
+    let entry = Entry::of("name", blocks);
+    match numbers.below(33) {
+        0 | 1 => entry.encrypted(EncryptionSize::OfTheWholeField),
+        2 => entry.encrypted(EncryptionSize::OfItsDataAlone),
+        3 => entry.commented(b"BESIDEBODY of a file"),
+        4 => entry.declaring(5),
+        number @ 5..9 => entry.packed_on_windows(number == 5),
+        number @ 9..12 => entry.packed_on_unix(number == 9),
+        12 | 13 => entry.named_in_a_code_page("name", NameSize::OfTheNameAlone),
+        14 | 15 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndItsCodePage),
+        16 => entry.holding_a_record_of_no_known_kind(),
+        17..20 => {
+            let method = numbers.one_of(&[0, 1, 2, 5, 6, 0x10, 0x20, 9]);
+            entry.encrypted_by(method, numbers.one_of(&[16, 20, 28]))
+        }
+        _ => entry,
+    }
+}
+
+fn a_solid_archive(numbers: &mut Numbers) -> Vec<u8> {
+    let held: Vec<Vec<u8>> = (0..=numbers.below(3)).map(|_| numbers.contents()).collect();
+    let run = held.concat();
+    let (start, rest) = run.split_at(numbers.below(run.len() + 1));
+    let methods = [STORED, DEFLATE, BZIP2, LZMA, AZO];
+    let blocks = [start, rest].map(|part| match numbers.one_of(&methods) {
+        AZO => Block::packed_as(AZO, part, part.to_vec()),
+        method if numbers.one_in(9) => block(method, part).with_the_check_of_other_bytes(),
+        method => block(method, part),
+    });
+    let size_of_the_last = match numbers.below(6) {
+        0 => 7,
+        1 => 70_000,
+        _ => held[held.len() - 1].len(),
+    };
+    let files = held.iter().enumerate().map(|(at, contents)| {
+        let is_the_last = at + 1 == held.len();
+        let size = if is_the_last {
+            size_of_the_last
+        } else {
+            contents.len()
+        };
+        let entry = Entry::of("name", Vec::new()).declaring(u64::try_from(size).unwrap());
+        match numbers.below(12) {
+            0 => entry.encrypted(EncryptionSize::OfTheWholeField),
+            1 => entry.packed_on_windows(true),
+            2 => entry.named_in_a_code_page("name", NameSize::OfTheNameAlone),
+            3 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndItsCodePage),
+            _ => entry,
+        }
+    });
+    let files: Vec<Entry> = files.collect();
+    let comments: Vec<Vec<u8>> = match numbers.below(3) {
+        0 => vec![b"BESIDEBODY one".to_vec(), b"BESIDEBODY two".to_vec()],
+        _ => Vec::new(),
+    };
+    solid_egg_archive_of(&comments, &files, &blocks)
+}
+
+fn an_archive(numbers: &mut Numbers) -> Vec<u8> {
+    let files: Vec<Entry> = (0..=numbers.below(4)).map(|_| a_file(numbers)).collect();
+    match numbers.below(12) {
+        0 => volume_of_an_egg(0, 9, &files),
+        1..4 => a_solid_archive(numbers),
+        4 => egg_archive_commented_in_its_head(b"BESIDEBODY in the head", &files),
+        5 | 6 => {
+            let beside = if numbers.one_in(2) {
+                encrypted_comment(b"BESIDEBODY that is encrypted")
+            } else {
+                Vec::new()
+            };
+            let files: Vec<u8> = files.iter().flat_map(Entry::bytes).collect();
+            [
+                head(),
+                files,
+                beside,
+                comment(b"BESIDEBODY\0beside"),
+                END_MARK.to_vec(),
+            ]
+            .concat()
+        }
+        _ => egg_archive(&files),
+    }
+}
+
+#[test]
+fn damaged_egg_archives_hold_what_the_reference_scanner_reads_in_them() {
+    const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
+    const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
+        "76a37e42179aaf6844c358e62b5bd4651451dfe5ad39da44371bb80200fdbfc0";
+    let fixture = Fixture::new("egg-damaged-many", WHERE_EACH_FILE_WAS_COUNTED);
+    let mut numbers = Numbers::from_the_start();
+    let mut read = ReadInAll::nothing_yet();
+    for number in 0..800 {
+        let mut archive = an_archive(&mut numbers);
+        if numbers.one_in(12) {
+            archive.extend_from_slice(&an_archive(&mut numbers));
+        }
+        if number % 4 != 0 {
+            numbers.damage(&mut archive, HEADER_BYTES_RECOGNISED_AS_AN_EGG);
+        }
+        let limits: &[&str] = match number % 10 {
+            7 => &["--max-files", "3"],
+            8 => &["--max-file-size", "9000"],
+            9 => &["--max-scan-size", "40000"],
+            _ => &[],
+        };
+        let seen = fixture.seen_with(&archive, limits);
+        read.and(&seen.objects, seen.verdict());
+    }
+    assert_eq!(
+        read.digest(),
+        READ_ALIKE_BY_THE_REFERENCE_SCANNER,
+        "{REQUIREMENT}"
+    );
 }

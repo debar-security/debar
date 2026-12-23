@@ -4,9 +4,12 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::context::ModuleContext;
-use crate::egg::as_the_format_states_it::{self as stated, Stated};
+use crate::egg::as_the_format_states_it::{self as stated, Bytes, Stated};
 use crate::egg::as_the_reference_reads_it::{self as listed, Step};
-use crate::egg::block_decoding::{BlockEnd, BlockOutcome, Reading, STORED, decoded};
+use crate::egg::block_decoding::{
+    BlockEnd, BlockOutcome, MethodOfTheReference, STORED, as_the_format_states_it,
+    as_the_reference_decodes_it,
+};
 use crate::egg::records::Block;
 use crate::kept_output::KeptOutput;
 use crate::limits::Limit;
@@ -18,10 +21,12 @@ pub struct BlockTotals {
     pub count: u64,
     pub packed: u64,
     pub unpacked: u64,
+    pub some_method_is_beyond_the_reference: bool,
 }
 
 impl BlockTotals {
     pub const fn add(&mut self, block: &Block) {
+        self.some_method_is_beyond_the_reference |= MethodOfTheReference::of(block).is_none();
         self.count = self.count.saturating_add(1);
         self.packed = self.packed.saturating_add(block.packed);
         self.unpacked = self.unpacked.saturating_add(block.unpacked);
@@ -68,26 +73,20 @@ pub fn as_the_reference_reads_them(
             leaves_bytes_out = true;
             continue;
         }
-        let outcome = decoded(
-            archive,
-            &block,
-            Reading::AsTheReferenceReads,
-            context,
-            &mut |bytes| output.write(bytes),
-        );
-        let decoded = match outcome? {
-            BlockOutcome::Decoded(decoded)
-                if decoded.end != BlockEnd::RefusedAtItsStart && output.length() > 0 =>
-            {
-                decoded
-            }
-            BlockOutcome::Decoded(_) | BlockOutcome::LeftOutUnder(_) => {
-                output.dropped();
-                return Ok(ReadByTheReference {
-                    given: Given::Nothing,
-                    leaves_bytes_out: true,
-                });
-            }
+        let decoded = match MethodOfTheReference::of(&block) {
+            Some(method) => as_the_reference_decodes_it(archive, &block, method, &mut |bytes| {
+                output.write(bytes)
+            })?,
+            None => None,
+        };
+        let Some(decoded) = decoded
+            .filter(|decoded| decoded.end != BlockEnd::RefusedAtItsStart && output.length() > 0)
+        else {
+            output.dropped();
+            return Ok(ReadByTheReference {
+                given: Given::Nothing,
+                leaves_bytes_out: true,
+            });
         };
         leaves_bytes_out |= decoded.end == BlockEnd::WithoutItsLastBytes;
         each_block_is_proved &= decoded.gives_its_listed_bytes;
@@ -129,6 +128,7 @@ pub enum UpTo {
 
 pub struct AsStated {
     pub assembled: Option<Assembled>,
+    pub proved_to_hold_no_bytes: Option<WhereItLies>,
     pub left_out: Option<Limit>,
 }
 
@@ -157,6 +157,7 @@ impl AsStated {
     const fn nothing_under(limit: Limit) -> Self {
         Self {
             assembled: None,
+            proved_to_hold_no_bytes: None,
             left_out: Some(limit),
         }
     }
@@ -186,27 +187,16 @@ impl Assembling<'_, '_> {
         let mut left_out = None;
         let mut each_block_is_proved = true;
         let mut place = self.blocks_at;
-        while let Some((block, next)) = next_block(self.archive, place)? {
+        while let Some(StatedBlock { block, bytes, next }) = next_block(self.archive, place)? {
             place = next;
             if let Some(limit) = output.refused() {
                 return Ok(Some(AsStated::nothing_under(limit.of_extra_content())));
             }
-            if checked == Checked::BeforeItIsWritten && self.unproved == Unproved::LeftOut {
-                let limit = match self.decoded(&block, context, &mut |_| Ok(()))? {
-                    BlockOutcome::Decoded(decoded) if decoded.gives_its_listed_bytes => None,
-                    BlockOutcome::Decoded(_) => Some(Limit::DamagedStructure),
-                    BlockOutcome::LeftOutUnder(limit) => Some(limit),
-                };
-                if let Some(limit) = limit {
-                    left_out = left_out.or(Some(limit));
-                    each_block_is_proved = false;
-                    match self.up_to {
-                        UpTo::TheFirstUnprovedBlock => break,
-                        UpTo::TheLastBlock => continue,
-                    }
-                }
-            }
-            let decoded = match self.decoded(&block, context, &mut |bytes| output.write(bytes))? {
+            let outcome = match self.left_out_unwritten(&block, bytes, checked, context)? {
+                Some(limit) => BlockOutcome::LeftOutUnder(limit),
+                None => self.decoded(&block, context, &mut |bytes| output.write(bytes))?,
+            };
+            let decoded = match outcome {
                 BlockOutcome::Decoded(decoded) => decoded,
                 BlockOutcome::LeftOutUnder(limit) => {
                     left_out = left_out.or(Some(limit));
@@ -234,6 +224,7 @@ impl Assembling<'_, '_> {
             output.dropped();
             return Ok(Some(AsStated {
                 assembled: None,
+                proved_to_hold_no_bytes: each_block_is_proved.then_some(lies),
                 left_out,
             }));
         }
@@ -243,8 +234,35 @@ impl Assembling<'_, '_> {
                 lies,
                 each_block_is_proved,
             }),
+            proved_to_hold_no_bytes: None,
             left_out,
         }))
+    }
+
+    fn left_out_unwritten(
+        &self,
+        block: &Block,
+        bytes: Bytes,
+        checked: Checked,
+        context: &ModuleContext,
+    ) -> Result<Option<Limit>, ModuleError> {
+        if bytes == Bytes::InsideAnUnreadableRecord {
+            return Ok(Some(Limit::DamagedStructure));
+        }
+        if self.unproved == Unproved::TakenToo {
+            return Ok(None);
+        }
+        if block.is_cut_short_in(self.archive) {
+            return Ok(Some(Limit::DamagedStructure));
+        }
+        Ok(match checked {
+            Checked::AsItIsWritten => None,
+            Checked::BeforeItIsWritten => match self.decoded(block, context, &mut |_| Ok(()))? {
+                BlockOutcome::Decoded(decoded) if decoded.gives_its_listed_bytes => None,
+                BlockOutcome::Decoded(_) => Some(Limit::DamagedStructure),
+                BlockOutcome::LeftOutUnder(limit) => Some(limit),
+            },
+        })
     }
 
     fn decoded(
@@ -253,25 +271,31 @@ impl Assembling<'_, '_> {
         context: &ModuleContext,
         take: &mut dyn FnMut(&[u8]) -> Result<(), ModuleError>,
     ) -> Result<BlockOutcome, ModuleError> {
-        decoded(
-            self.archive,
-            block,
-            Reading::AsTheFormatStates,
-            context,
-            take,
-        )
+        as_the_format_states_it(self.archive, block, context, take)
     }
+}
+
+pub struct StatedBlock {
+    pub block: Block,
+    pub bytes: Bytes,
+    pub next: stated::Place,
 }
 
 pub fn next_block(
     archive: &Object<'_>,
     from: stated::Place,
-) -> Result<Option<(Block, stated::Place)>, InputError> {
+) -> Result<Option<StatedBlock>, InputError> {
     let mut place = from;
     while let Some(step) = stated::step_at(archive, place)? {
         place = step.next;
         match step.stated {
-            Stated::Block(block) => return Ok(Some((block, place))),
+            Stated::Block { block, bytes } => {
+                return Ok(Some(StatedBlock {
+                    block,
+                    bytes,
+                    next: place,
+                }));
+            }
             Stated::Comment { .. } | Stated::TheFileIsEncrypted | Stated::SeveralVolumes => {}
             Stated::File(_) | Stated::TheEnd | Stated::Unreadable(_) => break,
         }

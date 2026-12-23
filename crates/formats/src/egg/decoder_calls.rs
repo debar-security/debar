@@ -112,8 +112,11 @@ impl DecoderCalls for InflateCalls<'_, '_> {
 pub struct BunzipCalls<'o>(Bzip2<'o>);
 
 impl<'o> BunzipCalls<'o> {
-    pub fn of(packed: &Object<'o>) -> Self {
-        Self(Bzip2::decoding_randomised_blocks(packed.clone()))
+    pub fn of(packed: &Object<'o>, reading: Reading) -> Self {
+        Self(match reading {
+            Reading::AsTheReferenceReads => Bzip2::as_the_reference_reads_egg(packed.clone()),
+            Reading::AsTheFormatStates => Bzip2::decoding_randomised_blocks(packed.clone()),
+        })
     }
 }
 

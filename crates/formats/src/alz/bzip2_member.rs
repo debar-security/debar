@@ -19,23 +19,22 @@ pub fn decoded(
     reading: Reading,
     output: &mut DecodedOutput,
 ) -> Result<StreamRead, ModuleError> {
-    if is_in_the_short_form(packed)? {
-        return match reading {
-            Reading::AsTheReferenceReads => Ok(StreamRead {
-                read: 0,
-                end: StreamEnd::Broken,
-            }),
-            Reading::AsTheFormatStates => {
-                every_block(packed, Bzip2::of_alz_blocks(packed.clone()), None, output)
-            }
-        };
+    match reading {
+        Reading::AsTheReferenceReads => every_block(
+            packed,
+            Bzip2::as_the_reference_reads_alz(packed.clone()),
+            Some(Loaded::from(packed)?),
+            output,
+        ),
+        Reading::AsTheFormatStates => {
+            let blocks = if is_in_the_short_form(packed)? {
+                Bzip2::of_alz_blocks(packed.clone())
+            } else {
+                Bzip2::decoding_randomised_blocks(packed.clone())
+            };
+            every_block(packed, blocks, None, output)
+        }
     }
-    let blocks = Bzip2::decoding_randomised_blocks(packed.clone());
-    let loaded = match reading {
-        Reading::AsTheReferenceReads => Some(Loaded::from(packed)?),
-        Reading::AsTheFormatStates => None,
-    };
-    every_block(packed, blocks, loaded, output)
 }
 
 fn is_in_the_short_form(packed: &Object<'_>) -> Result<bool, InputError> {
@@ -67,11 +66,10 @@ fn every_block(
         let block = blocks.last_block();
         if let Some(loaded) = &mut loaded {
             loaded.up_to_the_block_at(block.starts_at_bit / BITS_IN_A_BYTE);
-            if block.randomised
-                || block
-                    .words_reach
-                    .max(block.ends_at_bit.div_ceil(BITS_IN_A_BYTE))
-                    > loaded.bytes
+            if block
+                .words_reach
+                .max(block.ends_at_bit.div_ceil(BITS_IN_A_BYTE))
+                > loaded.bytes
             {
                 break StreamEnd::Broken;
             }

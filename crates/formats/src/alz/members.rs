@@ -5,7 +5,7 @@ use debar_image::FoundBy;
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::alz::member_decoding::{MemberDecoded, Reading, StreamEnd, decoded};
 use crate::alz::records::{BZIP2, DEFLATE, Member, STORED, belongs_to_several_volumes, name_of};
-use crate::alz::walk::{Place, Reference, Stated, Step, step_at};
+use crate::alz::walk::{Bytes, Place, Reference, Stated, Step, step_at};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::limits::Limit;
@@ -25,8 +25,15 @@ pub struct Members<'o> {
     position: u64,
     extracted: u64,
     bytes_extracted: u64,
-    awaiting_content: Option<(Member, Reference)>,
+    awaiting_content: Option<Awaiting>,
     pending: VecDeque<ModuleOutput<'o>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Awaiting {
+    member: Member,
+    reference: Reference,
+    bytes: Bytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,8 +78,8 @@ impl<'o> PartSource<'o> for Members<'o> {
             if let Some(output) = self.pending.pop_front() {
                 return Ok(Some(output));
             }
-            if let Some((member, reference)) = self.awaiting_content.take() {
-                self.content(&member, reference, context)?;
+            if let Some(awaiting) = self.awaiting_content.take() {
+                self.content(&awaiting, context)?;
                 continue;
             }
             match self.stage {
@@ -112,6 +119,7 @@ impl Members<'_> {
                 Stated::Member {
                     member,
                     reference: Reference::StillReads,
+                    ..
                 },
             next,
         }) = step
@@ -169,14 +177,22 @@ impl Members<'_> {
                     context.reached_beyond_the_reference(Limit::DamagedStructure);
                 }
             }
-            Stated::Member { member, reference } => {
+            Stated::Member {
+                member,
+                reference,
+                bytes,
+            } => {
                 if reference == Reference::StillReads {
                     self.position = self.position.saturating_add(1);
                     if self.position > self.tested {
                         self.test(&member)?;
                     }
                 }
-                self.awaiting_content = Some((member, reference));
+                self.awaiting_content = Some(Awaiting {
+                    member,
+                    reference,
+                    bytes,
+                });
             }
         }
         Ok(())
@@ -184,11 +200,21 @@ impl Members<'_> {
 
     fn content(
         &mut self,
-        member: &Member,
-        reference: Reference,
+        awaiting: &Awaiting,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        if reference == Reference::HasStopped || !member.is_extracted_by_the_reference() {
+        let Awaiting {
+            member,
+            reference,
+            bytes,
+        } = awaiting;
+        if *bytes == Bytes::InsideAMemberCutShort {
+            context
+                .left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure)
+                .settles(context.content_owed());
+            return Ok(());
+        }
+        if *reference == Reference::HasStopped || !member.is_extracted_by_the_reference() {
             return self.as_the_format_states(member, 0, context);
         }
         if member.packed == 0 {
@@ -293,16 +319,29 @@ impl Members<'_> {
             room.name_what_it_cuts(read.wanted, context);
         }
         let (given, is_proved, end) = (read.length, read.is_proved, read.end);
-        if read.kept.is_some() {
+        if given > 0 {
             let owed = context.content_owed();
+            let ended = match end {
+                StreamEnd::Broken => DecodingEnd::WhereTheFormatEndsIt,
+                StreamEnd::Whole | StreamEnd::BeyondTheRoom => read.ended(),
+            };
             self.pending
-                .extend(handed_on(read, FoundBy::TheReference, owed));
+                .extend(handed_on(read, FoundBy::TheReference, ended, owed));
+        } else if is_proved {
+            let owed = context.content_owed();
+            holds_no_bytes(read, owed, context);
         }
         match end {
             StreamEnd::BeyondTheRoom => Ok(()),
             StreamEnd::Whole if is_proved => Ok(()),
             StreamEnd::Whole => {
                 context.reached_silently(Limit::DamagedStructure);
+                if given == 0 {
+                    let owed = context.content_owed();
+                    context
+                        .left_out_under(Limit::DamagedStructure)
+                        .settles(owed);
+                }
                 Ok(())
             }
             StreamEnd::Broken => self.as_the_format_states(member, given, context),
@@ -331,6 +370,12 @@ impl Members<'_> {
         let owed = context.content_owed();
         if member.is_encrypted {
             context.left_out_under(Limit::Encrypted).settles(owed);
+            return Ok(());
+        }
+        if member.is_cut_short_in(&self.archive) && !is_scanned_unproved(context) {
+            context
+                .left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure)
+                .settles(owed);
             return Ok(());
         }
         let room = context.largest_file().unwrap_or(u64::MAX);
@@ -376,12 +421,17 @@ impl Members<'_> {
                         if !read.is_proved {
                             context.reached_beyond_the_reference(Limit::DamagedStructure);
                         }
+                        if read.is_proved && read.length == 0 {
+                            holds_no_bytes(read, owed, context);
+                            return Ok(());
+                        }
                         if read.kept.is_some()
                             && (read.is_proved
                                 || (read.length > already_given && is_scanned_unproved(context)))
                         {
+                            let ended = read.ended();
                             self.pending
-                                .extend(handed_on(read, FoundBy::DebarAlone, owed));
+                                .extend(handed_on(read, FoundBy::DebarAlone, ended, owed));
                             return Ok(());
                         }
                         Limit::DamagedStructure
@@ -435,16 +485,19 @@ fn is_scanned_unproved(context: &ModuleContext) -> bool {
     context.unproved_extra_content() == UnprovedExtraContent::Scanned
 }
 
+fn holds_no_bytes(read: MemberDecoded, owed: ContentOwed, context: &ModuleContext) {
+    if let Some(accounts) = context.accounts() {
+        accounts.scanned(read.lies);
+    }
+    owed.was_never_of_this_format("a file of no bytes");
+}
+
 fn handed_on<'o>(
     read: MemberDecoded,
     found_by: FoundBy,
+    ended: DecodingEnd,
     owed: ContentOwed,
 ) -> Option<ModuleOutput<'o>> {
-    let ended = if read.is_proved {
-        DecodingEnd::WhereTheFormatEndsIt
-    } else {
-        DecodingEnd::BeforeIt
-    };
     let kept = read.kept?;
     Some(owed.handed_on_as(child(
         found_by,

@@ -91,6 +91,18 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn with_bytes_behind_its_stream(mut self, bytes: &[u8]) -> Self {
+        self.packed.extend_from_slice(bytes);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_the_check_of_other_bytes(mut self) -> Self {
+        self.crc ^= 1;
+        self
+    }
+
+    #[must_use]
     pub const fn packed_size(&self) -> usize {
         self.packed.len()
     }

@@ -12,6 +12,8 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 
 - Each file is an object one level below the archive, holding the bytes of its blocks one after another, whether they are stored (method 0), deflated (1), compressed by bzip2 (2) or by LZMA (4), and however these are mixed.
 - A file of five bytes or fewer is not an object.
+- A file with a block of a method that the scanner whose signatures Debar supports does not decode is extra content: it comes after the other files, takes nothing from the limits on them, and is scanned only when its blocks give the sizes and checks they list.
+- A file whose blocks hold no bytes, and an LZMA block that ends with an end marker, name nothing.
 - A detection in a file is reported on the file.
 
 ## Each EGG File Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
@@ -42,15 +44,20 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 - An archive cut short, one holding a record that cannot be read, and a file whose blocks do not decode or do not give the sizes and checks listed name `damaged-structure` among the limits reached.
 - The files before the damage are scanned, and those after it are when their blocks give the size and check they list.
 - What decodes of a damaged block is scanned as far as the scanner whose signatures Debar supports hands it on.
-- With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
+- A block with more bytes than its stream is long and a name of more than 65,535 bytes leave the archive `incomplete`.
+- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`.
+- Records that each list more bytes than they hold are gone through in step with the size of the archive.
+- The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.
 - A file that starts with the letters of an EGG and holds nothing else of one names nothing.
 
 ## What An EGG Holds Beside Its Files' Own Bytes Is Scanned
 
-- The comment of the archive and of each file is scanned.
-- Another archive behind the end mark is opened too; other bytes there leave no finding.
+- The comment of the archive, in its head or behind its files, and of each file is scanned.
+- Another EGG behind the end mark is opened too. An ALZ there, and the mark of an EGG that cannot be read there, name `damaged-structure`; other bytes there leave no finding.
 
 ## An EGG File A Limit Refuses Is Named
 
 - A file whose listed size is larger than the file-size limit is not scanned and names `file-size`; the files after it are scanned.
 - A file that would pass the scan-size limit is not scanned, and the limit is named.
+- A file whose blocks give more than the file-size limit, though they list less, is not scanned either, and the files after it are.
+- Once the file-count limit is reached, nothing more of the archive is scanned, and `files` is named.
