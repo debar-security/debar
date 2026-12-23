@@ -150,6 +150,7 @@ pub enum ModuleOutput<'o> {
     MemberHandedOnFrom {
         starts_at: u64,
     },
+    TextWithLinks(Vec<u8>),
 }
 
 pub trait TrustJudgement<'o> {

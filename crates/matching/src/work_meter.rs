@@ -74,6 +74,14 @@ const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE: u64 = 6;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_LINE: u64 = 300;
+const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
+const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
+const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
+const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
+const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -194,6 +202,19 @@ pub enum SetupWork {
     MessageStartRead {
         bytes: u64,
         lines: u64,
+    },
+    LinksRead {
+        bytes: u64,
+        tags: u64,
+    },
+    LinkRulesRead {
+        rules: u64,
+    },
+    LinkChecked {
+        bytes_cleaned: u64,
+        expressions_tried: u64,
+        bytes_searched: u64,
+        bytes_digested: u64,
     },
 }
 
@@ -334,6 +355,33 @@ impl SetupWork {
                 bytes
                     .saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE)
                     .saturating_add(lines.saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_LINE)),
+            ),
+            Self::LinksRead { bytes, tags } => parts_for_instructions(
+                bytes
+                    .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
+                    .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
+            ),
+            Self::LinkRulesRead { rules } => {
+                parts_for_instructions(rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ))
+            }
+            Self::LinkChecked {
+                bytes_cleaned,
+                expressions_tried,
+                bytes_searched,
+                bytes_digested,
+            } => parts_for_instructions(
+                bytes_cleaned
+                    .saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED)
+                    .saturating_add(
+                        expressions_tried.saturating_mul(INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
+                    )
+                    .saturating_add(
+                        bytes_searched.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
+                    )
+                    .saturating_add(
+                        bytes_digested.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
+                    )
+                    .saturating_add(INSTRUCTIONS_FOR_A_LINK_CHECKED),
             ),
         }
     }
