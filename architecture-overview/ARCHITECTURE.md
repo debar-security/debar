@@ -242,15 +242,15 @@ The settings this design adds, each joining the settings table in the build step
 
 | Setting | What it bounds or decides | Default |
 | --- | --- | --- |
-| `spill.mode` | whether a scan may write required content to disk (`temp-file`) or produces it again instead (`memory-only`) | `temp-file` |
+| `spill.mode` | whether a scan may write required content to disk (`temp-file`) or produces it again instead (`memory-only`); it becomes a setting when `memory-only` is built, and until then every scan is under `temp-file` | `temp-file` |
 | `spill.directory` | where the private spill directory is made | `/var/tmp`, which the filesystem standard keeps on disk, since `/tmp` is often memory |
 | `spill.space` | the spill all of one process's scans hold at once | one scan's worst case, `S_o + S_w` steps from the process's effective limits with `O` at `⌈max(0, limits.file-size − stream.memory) ÷ 128 KiB⌉` chunks, which scans run at once share through the spill wait; unbounded when a limit in `W` is |
 | `spill.wait` | how long one scan waits for spill space in all | 30 s, kept under callers' timeouts |
 | `stream.memory` | the streamed input the input gate holds in memory as it arrives, beyond which a stream's own bytes spill within `spill.space`: a bound on input, not a third cap on where produced content lives | 16 MiB, the window the input gate holds today |
 | `limits.walk-size` | the auxiliary content and walk state one scan's module walks keep at once | `(1 + R) × limits.scan-size`, with `R` the most walk state any module built keeps per byte it walks, so it binds only after the format's own limits; unbounded when `limits.scan-size` is |
 | `limits.extra-size` | the extra content one scan keeps at once | 4 MiB, so that, beside the rest of the peak, every 32 MiB memory requirement holds at the defaults |
-| `limits.extra-files` | the extra objects one scan scans | the default of `limits.files` |
-| `limits.added-scan-time` | the work on extra content | the default of `limits.scan-time` |
+| `limits.extra-files` | the extra objects one scan scans | `limits.files`, or 10,000 where that is unbounded |
+| `limits.added-scan-time` | the work on extra content | `limits.scan-time`, or 120 s where that is unbounded |
 | `limits.intermediate-size` | one decoder's state that is not output | the largest such state the format allows |
 | `memory.read-ahead` | the plain pages the store keeps open for a worker | the touch model's size, the least start accepts |
 | `memory.whole-object-bytes` | per worker, the bytes of one object held whole for matching, and held back for a candidate waiting far ahead; an object already in memory is matched where it lies | 4 MiB |

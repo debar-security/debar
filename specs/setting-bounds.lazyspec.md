@@ -113,7 +113,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
+- A search that runs many instructions and takes few steps, such as one trying lookbehinds, stops too: from one start position it runs at most one more than the steps allowed, times one more than its program's instructions, and `regular-expression-steps` is named.
 - Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
+- `unbounded`, the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan time limit with `scan-time` named.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
@@ -127,14 +129,6 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A regular expression matched by backtracking that holds more entries than it, its open choices and the captures to restore together, finds no further match in that object; the matches it found before are kept, `regular-expression-stack` is named among the limits reached and the scan is not complete.
 - At the default the same object is detected, no limit is named and the scan is complete.
 - It takes a whole number of at least 1; `0` and `unbounded` are refused.
-
-## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
-
-- From one start position, a regular expression matched by backtracking runs at most `(limits.regular-expression-steps + 1) × min(limits.regular-expression-instructions-per-step, its program's instructions + 1)` instructions, the product saturating at the largest count; one that needs more finds no further match in that object, the matches it found before are kept, and the scan is not complete.
-- Reaching that ceiling names `regular-expression-instructions-per-step` among the limits reached when it is at most the program's instructions, and `regular-expression-steps` when it is more or `unbounded`.
-- Its default is `unbounded`, under which the same search matches.
-- With `limits.regular-expression-steps` `unbounded` it sets no ceiling: the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan time limit with `scan-time` named.
-- It takes a whole number of at least 1, or `unbounded`.
 
 ## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time
 
@@ -246,4 +240,5 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 
 - An image larger than this is refused before anything is made in `image.copy-directory`, naming its size and this setting's.
+- At `auto`, its default, it is the larger of 4 GiB and `update.image-size`.
 - It takes no `unbounded`, and a value over 1 TiB is refused.

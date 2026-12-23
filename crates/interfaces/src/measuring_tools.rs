@@ -7,9 +7,9 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::terminal::terminal_safe;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
-    SignaturePrograms, SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
+    CertificateTrust, DeepestLevel, Facts, Limits, Matching, NotScannedRecords, ObjectSteps,
+    PictureHashes, ScanSettings, ScanTime, SignaturePrograms, SpillOfTheProcess,
+    UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -127,6 +127,7 @@ impl Unwanted {
 const MEBIBYTE: u64 = 1024 * 1024;
 const LARGEST_PAGE_THE_FORMATS_SCANNER_NORMALISES: u64 = 40 * MEBIBYTE;
 const LARGEST_PAGE_THE_FORMATS_SCANNER_MATCHES_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
+const LARGEST_OBJECT_THE_FORMATS_SCANNER_MATCHES_EXPRESSIONS_IN: u64 = 100 * MEBIBYTE;
 const LARGEST_TEXT_THE_FORMATS_SCANNER_NORMALISES: u64 = 20 * MEBIBYTE;
 
 #[derive(Clone, Copy)]
@@ -393,12 +394,11 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::SpillSpace(_)
-                | Value::SpillMode(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
-                | Value::DiskSpace(_)
                 | Value::ExcludedPaths(_)
-                | Value::MemoryBudget(_) => None,
+                | Value::MemoryBudget(_)
+                | Value::OfAnotherSetting => None,
             }
         }
         _ => Some((ValidityMoment::ScanTime, options)),
@@ -426,7 +426,7 @@ fn regular_expression_limit(options: &[OsString]) -> Option<(Option<u64>, &[OsSt
             Some(((bytes != 0).then_some(bytes), rest))
         }
         _ => Some((
-            Some(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            Some(LARGEST_OBJECT_THE_FORMATS_SCANNER_MATCHES_EXPRESSIONS_IN),
             options,
         )),
     }

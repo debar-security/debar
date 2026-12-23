@@ -28,18 +28,18 @@ use debar_formats::{
     executable_icons,
 };
 use debar_image::{
-    BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
-    ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
-    Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
-    FoundAtAnOffset, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts,
-    Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
-    ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
+    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContentSubsignature,
+    CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature, Expression,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, FoundAtAnOffset, Greed,
+    GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, IconGroup,
+    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
+    Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
     LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
     ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
     SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, compile_backtracking,
+    ValueComparison,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -2797,6 +2797,8 @@ fn limits_regular_expression_steps_bounds_the_steps_a_backtracking_regular_expre
     );
     assert!(!unbounded_while_recognising.complete, "{REQUIREMENT}");
     recognition_that_spends_the_scan_time_names_it(&object, REQUIREMENT);
+    trials_that_take_no_step_stop_at_the_instructions_the_steps_allow(REQUIREMENT);
+    the_other_endings_with_no_step_bound(REQUIREMENT);
     a_bound_reached_before_the_scan_time_is_named_with_it(REQUIREMENT);
     let matched_before_the_bound = every_match_image(every_partition_of_a_run_of_a());
     let two_then_a_run_then_one = marked(&[b" aab aab ", &[b'a'; 18], b"c aab"]);
@@ -2930,79 +2932,7 @@ fn limits_regular_expression_stack_bounds_the_entries_a_backtracking_regular_exp
     assert!(!refused(setting, "1"), "{REQUIREMENT}: 1 is taken");
 }
 
-#[test]
-fn limits_regular_expression_instructions_per_step_bounds_the_instructions_each_step_of_a_backtracking_regular_expression_allows()
- {
-    const REQUIREMENT: &str = "limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows";
-    let payload = b"PAYLOAD";
-    let image = backtracking_image(ExpressionTree::literal(payload));
-    let object = marked(&[b"....", payload]);
-    let instructions_with_the_match = payload.len() + 1;
-    let one_step = ("limits.regular-expression-steps", "1".to_owned());
-    let setting = "limits.regular-expression-instructions-per-step";
-    let half = instructions_with_the_match / 2;
-    assert_detected_and_complete(
-        &backtracked(&image, &object, &[]),
-        REQUIREMENT,
-        "the default",
-    );
-    assert_detected_and_complete(
-        &backtracked(&image, &object, std::slice::from_ref(&one_step)),
-        REQUIREMENT,
-        "the default, unbounded, with one step",
-    );
-    assert_detected_and_complete(
-        &backtracked(
-            &image,
-            &object,
-            &[one_step.clone(), (setting, half.to_string())],
-        ),
-        REQUIREMENT,
-        "two steps' worth as many as it runs",
-    );
-    assert_cut_by(
-        &backtracked(
-            &image,
-            &object,
-            &[one_step, (setting, (half - 1).to_string())],
-        ),
-        Limit::RegularExpressionInstructionsPerStep,
-        REQUIREMENT,
-        "two steps' worth fewer than it runs",
-    );
-    let unbounded_steps = ("limits.regular-expression-steps", "unbounded".to_owned());
-    assert_detected_and_complete(
-        &backtracked(
-            &image,
-            &object,
-            &[unbounded_steps.clone(), (setting, (half - 1).to_string())],
-        ),
-        REQUIREMENT,
-        "fewer than it runs, with no step bound",
-    );
-    let without_a_ceiling = backtracked(
-        &backtracking_image(every_partition_of_a_run_of_a()),
-        &marked(&[&[b'a'; 18], b"c aab"]),
-        &[
-            unbounded_steps,
-            (setting, "1".to_owned()),
-            ("limits.scan-time", "1ms".to_owned()),
-        ],
-    );
-    assert_eq!(
-        (without_a_ceiling.limits, without_a_ceiling.complete),
-        (vec![Limit::ScanTime], false),
-        "{REQUIREMENT}: with no step bound the search runs to the scan time limit, named"
-    );
-    the_other_endings_with_no_step_bound(REQUIREMENT);
-    the_ceiling_is_named_for_this_setting_only_where_it_binds(REQUIREMENT);
-    assert!(refused(setting, "0"), "{REQUIREMENT}: 0 is refused");
-    for taken in ["1", "unbounded"] {
-        assert!(!refused(setting, taken), "{REQUIREMENT}: {taken} is taken");
-    }
-}
-
-fn the_ceiling_is_named_for_this_setting_only_where_it_binds(requirement: &str) {
+fn trials_that_take_no_step_stop_at_the_instructions_the_steps_allow(requirement: &str) {
     let no_a_run_then_b_behind = ExpressionTree::Lookaround {
         direction: LookDirection::Behind,
         negated: true,
@@ -3016,65 +2946,35 @@ fn the_ceiling_is_named_for_this_setting_only_where_it_binds(requirement: &str) 
             byte(b'b'),
         ])),
     };
-    let trials_with_no_step = ExpressionTree::Concat(vec![no_a_run_then_b_behind, byte(b'c')]);
-    let instructions = u64::try_from(
-        BacktrackingProgram::read(&compile_backtracking(&trials_with_no_step).unwrap())
-            .unwrap()
-            .instruction_count(),
-    )
-    .unwrap();
-    let image = backtracking_image(trials_with_no_step);
+    let image = backtracking_image(ExpressionTree::Concat(vec![
+        no_a_run_then_b_behind,
+        byte(b'c'),
+    ]));
     let object = marked(&[&[b'a'; 250], b"c"]);
     assert_detected_and_complete(
         &backtracked(&image, &object, &[]),
         requirement,
         "lookbehind trials at the defaults",
     );
-    let with_one_step = |instructions_per_step: String| {
-        backtracked(
+    assert_cut_by(
+        &backtracked(
             &image,
             &object,
-            &[
-                ("limits.regular-expression-steps", "1".to_owned()),
-                (
-                    "limits.regular-expression-instructions-per-step",
-                    instructions_per_step,
-                ),
-            ],
-        )
-    };
-    for binding in [2, instructions] {
-        assert_cut_by(
-            &with_one_step(binding.to_string()),
-            Limit::RegularExpressionInstructionsPerStep,
-            requirement,
-            &format!("{binding}, at most the program's {instructions} instructions"),
-        );
-    }
-    for not_binding in [
-        (instructions + 1).to_string(),
-        "1000000000".to_owned(),
-        "unbounded".to_owned(),
-    ] {
-        assert_cut_by(
-            &with_one_step(not_binding.clone()),
-            Limit::RegularExpressionSteps,
-            requirement,
-            &format!("{not_binding}, more than the program's {instructions} instructions"),
-        );
-    }
+            &[("limits.regular-expression-steps", "1".to_owned())],
+        ),
+        Limit::RegularExpressionSteps,
+        requirement,
+        "lookbehind trials with one step",
+    );
 }
 
 fn the_other_endings_with_no_step_bound(requirement: &str) {
     let no_step_bound = |more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
-        [
-            ("limits.regular-expression-steps", "unbounded"),
-            ("limits.regular-expression-instructions-per-step", "1"),
-        ]
-        .iter()
-        .chain(more)
-        .map(|(name, value)| (*name, (*value).to_owned()))
-        .collect()
+        [("limits.regular-expression-steps", "unbounded")]
+            .iter()
+            .chain(more)
+            .map(|(name, value)| (*name, (*value).to_owned()))
+            .collect()
     };
     let not_there = backtracked(
         &backtracking_image(ExpressionTree::literal(b"PAYLOAD")),

@@ -620,7 +620,6 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestScan => SettingId::ScanSize,
         Limit::MostFiles => SettingId::Files,
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
-        Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
         Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
@@ -641,9 +640,6 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::RegularExpressionSteps => SettingId::RegularExpressionSteps,
         Limit::RegularExpressionChoices => SettingId::RegularExpressionChoices,
         Limit::RegularExpressionStack => SettingId::RegularExpressionStack,
-        Limit::RegularExpressionInstructionsPerStep => {
-            SettingId::RegularExpressionInstructionsPerStep
-        }
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
@@ -661,6 +657,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         | Limit::Encrypted
         | Limit::ExtraContentFailed
         | Limit::EncryptedExtraContent
+        | Limit::LargestVbaModule
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

@@ -149,12 +149,14 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
     );
     assert_eq!(
         spill_space_in(
-            &Function::of(GIBIBYTE, 512 * MEBIBYTE),
+            &Function::of(10 * GIBIBYTE, 512 * MEBIBYTE),
             &[("threads.scans", "2")]
         ),
         Value::SpillSpace(SpillSpace::Bounded(13 * STEP)),
         "{REQUIREMENT}: 512 MiB free shared by two scans"
     );
+    the_share_is_of_the_scans_both_settings_let_run_at_once(REQUIREMENT);
+    the_shares_of_the_scans_that_can_run_at_once_never_pass_seven_eighths(REQUIREMENT);
     assert_eq!(
         spill_space_in(
             &Function::of(GIBIBYTE, 10 * GIBIBYTE),
@@ -200,6 +202,70 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
         ),
         "{REQUIREMENT}: {listing}"
     );
+}
+
+fn the_shares_of_the_scans_that_can_run_at_once_never_pass_seven_eighths(requirement: &str) {
+    let function = Function::of(4 * GIBIBYTE, 512 * MEBIBYTE);
+    let most_a_scan_may_spill = [("spill.space", "1TiB")];
+    let twice_the_largest_peak = 2 * one_scans_peak(&function, &most_a_scan_may_spill);
+    let resolved = settings_in(
+        &function,
+        &[
+            ("threads.scans", "4"),
+            ("memory.budget", &format!("{}B", twice_the_largest_peak - 1)),
+        ],
+    );
+    assert_eq!(
+        resolved.most_scans_at_once().scans,
+        2,
+        "{requirement}: a smaller spill has a smaller peak, so two scans fit"
+    );
+    assert_eq!(
+        value_of(&resolved, "spill.space"),
+        Value::SpillSpace(SpillSpace::Bounded(13 * STEP)),
+        "{requirement}: a budget a byte short of two peaks at the largest spill"
+    );
+}
+
+fn the_share_is_of_the_scans_both_settings_let_run_at_once(requirement: &str) {
+    for (memory, budget, steps, shown) in [
+        (
+            4 * GIBIBYTE,
+            "auto",
+            27,
+            "the 1 scans at once memory.budget holds",
+        ),
+        (
+            10 * GIBIBYTE,
+            "auto",
+            9,
+            "the 3 scans at once memory.budget holds",
+        ),
+        (
+            4 * GIBIBYTE,
+            "6GiB",
+            13,
+            "the 2 scans at once memory.budget holds",
+        ),
+        (
+            4 * GIBIBYTE,
+            "unbounded",
+            6,
+            "the 4 scans at once threads.scans allows",
+        ),
+    ] {
+        let resolved = settings_in(
+            &Function::of(memory, 512 * MEBIBYTE),
+            &[("threads.scans", "4"), ("memory.budget", budget)],
+        );
+        assert_eq!(
+            value_of(&resolved, "spill.space"),
+            Value::SpillSpace(SpillSpace::Bounded(steps * STEP)),
+            "{requirement}: four permits, {memory} bytes of memory, a budget of {budget}"
+        );
+        let listing = settings_listing(&resolved, Listing::Values);
+        assert!(listing.contains(shown), "{requirement}: {listing}");
+    }
 }
 
 #[test]
@@ -383,6 +449,7 @@ fn debar_scans_digest_follows_the_resolved_spill_space(
             .args([
                 "--confinement.required=false",
                 "--output.format=json-lines",
+                "--memory.budget=unbounded",
                 &format!("--spill.directory={}", small.display()),
                 &format!("--threads.scans={scans_at_once}"),
             ]);

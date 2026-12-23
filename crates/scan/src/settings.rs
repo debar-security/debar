@@ -19,10 +19,9 @@ pub const DEFAULT_LARGEST_SCAN: u64 = 400 * MEBIBYTE;
 pub const DEFAULT_MOST_FILES: u64 = 10_000;
 pub const DEFAULT_DEEPEST_LEVEL: DeepestLevel = DeepestLevel(16);
 pub const DEFAULT_MOST_DECODED_SCRIPT_BYTES: u64 = 16 * MEBIBYTE;
-pub const DEFAULT_LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
+pub const LARGEST_VBA_MODULE: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE: u64 = 4;
 pub const DEFAULT_MOST_ICON_GROUP_ENTRIES: u64 = 100;
-pub const DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS: u64 = 100 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_MOST_REGENERATED_READING_MEMORY: u64 = 40 * MEBIBYTE;
@@ -256,7 +255,7 @@ impl Default for Limits {
             largest_solid_blocks: Some(DEFAULT_LARGEST_SOLID_BLOCKS),
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-            largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
+            largest_vba_module: Some(LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
             extra_content: ExtraContentLimits::default(),

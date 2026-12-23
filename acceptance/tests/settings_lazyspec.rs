@@ -756,19 +756,158 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
 }
 
 #[test]
-fn spill_mode_is_temp_file_and_memory_only_is_refused() {
-    const REQUIREMENT: &str = "spill.mode Is temp-file, And memory-only Is Refused";
-    let settings = listed(&[], &[]);
+fn a_setting_debar_no_longer_has_is_refused_saying_what_to_use_instead() {
+    const REQUIREMENT: &str =
+        "A Setting Debar No Longer Has Is Refused, Saying What To Use Instead";
+    for (scope, setting, value, instead) in [
+        ("spill", "mode", "temp-file", "leave it out"),
+        (
+            "limits",
+            "regular-expression-instructions-per-step",
+            "10",
+            "limits.regular-expression-steps",
+        ),
+        ("limits", "vba-module-size", "1GiB", "leave it out"),
+        ("update", "disk-space", "auto", "update.download-size"),
+        (
+            "update",
+            "program-proof-values",
+            "65536",
+            "update.program-proof-database-steps",
+        ),
+        (
+            "update",
+            "program-proof-steps",
+            "256",
+            "update.program-proof-database-steps",
+        ),
+    ] {
+        let name = format!("{scope}.{setting}");
+        let variable = format!("DEBAR_{scope}__{setting}")
+            .to_uppercase()
+            .replace('-', "_");
+        let file = settings_file(
+            &format!("no-longer-has-{setting}"),
+            &format!("[{scope}]\n{setting} = \"{value}\"\n"),
+        );
+        for (given_in, (code, listed_out, refused), named) in [
+            (
+                "command line",
+                refusal(&[&format!("--{name}={value}")], &[]),
+                &name,
+            ),
+            (
+                "environment",
+                refusal(&[], &[(&variable, value)]),
+                &variable,
+            ),
+            (
+                path_text(&file),
+                refusal(&["--settings-file", path_text(&file)], &[]),
+                &name,
+            ),
+        ] {
+            assert_eq!(code, Some(4), "{REQUIREMENT}: {name} in the {given_in}");
+            assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
+            assert!(
+                refused.contains(named.as_str())
+                    && refused.contains(given_in)
+                    && refused.contains("no longer has")
+                    && refused.contains(instead),
+                "{REQUIREMENT}: {refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_setting_at_auto_that_follows_another_takes_its_value_and_says_so() {
+    const REQUIREMENT: &str = "A Setting At auto That Follows Another Takes Its Value And Says So";
+    for (follows, followed, given, taken, beyond) in [
+        (
+            "limits.regular-expression-object-size",
+            "limits.file-size",
+            "300MiB",
+            "\"300MiB\"",
+            None,
+        ),
+        (
+            "limits.extra-files",
+            "limits.files",
+            "7",
+            "7",
+            Some("10000"),
+        ),
+        (
+            "limits.added-scan-time",
+            "limits.scan-time",
+            "7s",
+            "\"7s\"",
+            Some("\"2min\""),
+        ),
+        (
+            "image.largest-copied",
+            "update.image-size",
+            "5GiB",
+            "\"5GiB\"",
+            None,
+        ),
+    ] {
+        let raised = format!("--{followed}={given}");
+        let settings = listed(&[&raised], &[]);
+        assert_eq!(settings[follows].value, taken, "{REQUIREMENT}: {follows}");
+        assert_eq!(
+            settings[follows].source,
+            format!("default; auto: {followed}"),
+            "{REQUIREMENT}"
+        );
+
+        if let Some(default) = beyond {
+            let settings = listed(&[&format!("--{followed}=unbounded")], &[]);
+            assert_eq!(settings[follows].value, default, "{REQUIREMENT}: {follows}");
+            assert!(
+                settings[follows].source.contains(followed)
+                    && settings[follows].source.contains("unbounded"),
+                "{REQUIREMENT}: {}",
+                settings[follows].source
+            );
+        }
+
+        let own = settings[follows].value.trim_matches('"').to_owned();
+        let explicit = format!("--{follows}={own}");
+        let settings = listed(&[&explicit], &[]);
+        assert_eq!(settings[follows].value, taken, "{REQUIREMENT}: {follows}");
+        assert_eq!(settings[follows].source, "command line", "{REQUIREMENT}");
+        assert_eq!(
+            digest_of(&[&raised]),
+            digest_of(&[&raised, &explicit]),
+            "{REQUIREMENT}: {follows}"
+        );
+    }
+    let smaller = listed(&["--update.image-size=1GiB"], &[]);
     assert_eq!(
-        settings["spill.mode"].value, "\"temp-file\"",
+        smaller["image.largest-copied"].value, "\"4GiB\"",
         "{REQUIREMENT}"
     );
-    assert_eq!(settings["spill.mode"].source, "default", "{REQUIREMENT}");
+    let settings = listed(&["--limits.files=7", "--limits.extra-files=auto"], &[]);
+    assert_eq!(settings["limits.extra-files"].value, "7", "{REQUIREMENT}");
+}
 
-    let (code, listed_out, refused) = refusal(&["--spill.mode=memory-only"], &[]);
-    assert_eq!(code, Some(4), "{REQUIREMENT}");
-    assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
-    assert!(refused.contains("spill.mode"), "{REQUIREMENT}: {refused}");
+fn digest_of(arguments: &[&str]) -> String {
+    let command_line = arguments
+        .iter()
+        .map(|argument| {
+            let (name, value) = argument.trim_start_matches("--").split_once('=').unwrap();
+            (name.to_owned(), value.to_owned())
+        })
+        .collect();
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line,
+    })
+    .unwrap()
+    .digest_of_what_changes_results()
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;

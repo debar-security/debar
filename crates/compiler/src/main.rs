@@ -12,8 +12,7 @@ use debar_compiler::{
     settings_every_detection_needs, unfinished_list,
 };
 use debar_image::{
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
-    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds, first_and_how_many_more,
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
 };
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
@@ -24,7 +23,7 @@ use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
-                     [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
+                     [--program-proof-database-steps COUNT]\n\
                      [--skip-unsupported-signatures]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
@@ -39,9 +38,8 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   reading the DIRECTORYs and writing the files it made, creating none, with no socket and no\n\
   program started; where the system cannot, it compiles unconfined and says so,\n\
   unless --confinement-required, when it ends without compiling.\n\
-  --program-proof-values, --program-proof-steps and --program-proof-database-steps bound the proof that\n\
-  a signature program is inert, as update.program-proof-values, update.program-proof-steps and\n\
-  update.program-proof-database-steps do; a program whose proof would pass one is not proven inert.";
+  --program-proof-database-steps bounds the proofs that signature programs are inert, as\n\
+  update.program-proof-database-steps does; a program whose proof would pass its share is not proven inert.";
 
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
@@ -291,8 +289,6 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut account = None;
     let mut most_memory = None;
     let mut most_file_bytes = None;
-    let mut proof_values = None;
-    let mut proof_steps = None;
     let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
     let mut unsupported = UnsupportedSignatures::Refuse;
@@ -324,12 +320,6 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             "--most-file-bytes" if most_file_bytes.is_none() => {
                 most_file_bytes = Some(value.to_str()?.parse().ok()?);
             }
-            "--program-proof-values" if proof_values.is_none() => {
-                proof_values = Some(value.to_str()?.parse().ok()?);
-            }
-            "--program-proof-steps" if proof_steps.is_none() => {
-                proof_steps = Some(value.to_str()?.parse().ok()?);
-            }
             "--program-proof-database-steps" if proof_database_steps.is_none() => {
                 proof_database_steps = Some(value.to_str()?.parse().ok()?);
             }
@@ -347,8 +337,6 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         most_file_bytes,
         rules: CompileRules {
             proof_bounds: ProgramProofBounds {
-                known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
-                steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
                 steps_per_database: proof_database_steps
                     .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
             },

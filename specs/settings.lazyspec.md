@@ -84,10 +84,19 @@ How each setting is named and set, and what `debar settings` shows.
 - At `auto`, where the free space holds one scan's worst case, a lowering that stays within a whole step leaves temporary space as it was, and a larger one lowers it by whole steps.
 - The three figures are one scan's, whatever `threads.scans` is: each scan running at once has its own spill and `spill.space`, and none is shared between scans.
 
-## spill.mode Is temp-file, And memory-only Is Refused
+## A Setting Debar No Longer Has Is Refused, Saying What To Use Instead
 
-- `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
-- `memory-only` is refused, naming `spill.mode`, and nothing is listed.
+- Given in the settings file, the environment or on the command line, `spill.mode`, `limits.regular-expression-instructions-per-step`, `limits.vba-module-size`, `update.disk-space`, `update.program-proof-values` and `update.program-proof-steps` are each refused, naming the setting, where it was given and what to do instead: the setting that does its work, or to leave it out.
+- The refusal exits 4 and nothing is listed.
+
+## A Setting At auto That Follows Another Takes Its Value And Says So
+
+- At `auto`, their default, `limits.regular-expression-object-size` is `limits.file-size`, `limits.extra-files` is `limits.files`, `limits.added-scan-time` is `limits.scan-time`, and `image.largest-copied` is the larger of 4 GiB and `update.image-size`.
+- Where the setting followed is `unbounded` and the one following it takes no `unbounded`, it takes a default of its own: 10,000 objects, 120 s or 4 GiB.
+- `debar settings` lists the value taken, and after the source names `auto` and the setting followed.
+- A value given for one of them is used as given, whatever the setting it would follow is.
+- The settings digest is the one the same values give when set explicitly.
+- A scan given a lower value of a followed setting for itself takes the lower value for what follows it too, and none given for one scan raises what follows it past the process's own.
 
 ## debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case
 

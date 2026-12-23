@@ -454,7 +454,9 @@ fn bare(written: &WrittenValue) -> String {
 
 fn bounded(setting: &Setting) -> Value {
     match setting.kind.default_value() {
-        Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1000)),
+        Value::Amount(Amount::Unbounded) | Value::OfAnotherSetting => {
+            Value::Amount(Amount::Bounded(1000))
+        }
         bounded => bounded,
     }
 }

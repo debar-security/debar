@@ -516,7 +516,6 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
@@ -4582,7 +4581,6 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
@@ -4627,7 +4625,6 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -4706,7 +4703,6 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::SignatureTrustMemory => false,
     }
@@ -4717,7 +4713,6 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
         BacktrackingBound::Steps => Limit::RegularExpressionSteps,
         BacktrackingBound::Choices => Limit::RegularExpressionChoices,
         BacktrackingBound::Stack => Limit::RegularExpressionStack,
-        BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
 }
 

@@ -51,14 +51,14 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
-- `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.
+- One module stream is decompressed into at most 1 GiB for one module. The size is fixed, since it decides what a signature sees, and no setting changes it.
 - The file-size limit and what remains of the scan-size limit apply to the project text as written, after conversion and normalisation. Past either, the text is not matched and that limit is the one reported.
 
 ## A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source
 
-- A module stream whose decompressed source passes `limits.vba-module-size` gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
-- A module cut by `limits.vba-module-size` names `vba-module-size` among the limits reached and raises no limit alert.
-- A source whose conversion to UTF-8 needs more than `limits.vba-module-size` is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
+- A module stream whose decompressed source passes the module size limit gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
+- A module cut by the module size limit names `vba-module-size` among the limits reached, with no setting, and raises no limit alert.
+- A source whose conversion to UTF-8 needs more than the module size limit is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
 
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 

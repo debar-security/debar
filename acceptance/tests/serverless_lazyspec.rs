@@ -31,7 +31,6 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     "--limits.scan-size=100MiB",
     "--limits.file-size=50MiB",
     "--limits.files=1000",
-    "--limits.extra-files=1000",
     "--limits.solid-blocks-kept=128MiB",
     "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
@@ -240,8 +239,13 @@ fn path_text(path: &Path) -> &str {
 }
 
 const SPILL_STEP: u64 = 16_842_752;
-const MOST_SCANS_AT_ONCE: u64 = 4096;
-const SMALL_MEMORY_FILESYSTEM: &str = "/dev/shm";
+const MOST_SCANS_SURE_TO_FIT_IN_MEMORY: u64 = 6;
+const SMALL_PEAK: [&str; 3] = [
+    "--limits.files=1000",
+    "--memory.picture-or-script=64MiB",
+    "--memory.type-finds=16384",
+];
+const SMALL_MEMORY_FILESYSTEM: &str = "/dev";
 
 fn free_bytes_for_this_user(directory: &Path) -> u64 {
     let output = Command::new("df")
@@ -269,9 +273,9 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
     std::fs::create_dir(&small).unwrap();
     std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o700)).unwrap();
     let steps_the_whole_share_holds = free_bytes_for_this_user(&small) / 8 * 7 / SPILL_STEP;
-    let scans_at_once = steps_the_whole_share_holds + 16;
+    let scans_at_once = steps_the_whole_share_holds + 1;
     assert!(
-        scans_at_once <= MOST_SCANS_AT_ONCE,
+        scans_at_once <= MOST_SCANS_SURE_TO_FIT_IN_MEMORY,
         "{REQUIREMENT}: {SMALL_MEMORY_FILESYSTEM} is too large to share below one step"
     );
     let spill_directory = format!("--spill.directory={}", small.display());
@@ -284,6 +288,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
         .arg(&function.image.image)
         .args(["--confinement.required=false", CHECK_AT_START])
         .args([&spill_directory, &threads])
+        .args(SMALL_PEAK)
         .arg(&function.object)
         .output()
         .unwrap();
@@ -302,6 +307,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
     let listed = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", &spill_directory, &threads])
+        .args(SMALL_PEAK)
         .output()
         .unwrap();
     let listing = String::from_utf8_lossy(&listed.stdout);

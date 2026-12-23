@@ -8,11 +8,13 @@ mod database_versions;
 pub mod directory;
 mod effective_settings;
 mod file_results;
+mod following;
 mod held_image;
 mod image_check;
 mod image_handle;
 mod matched_content_lines;
 mod measuring_tools;
+mod most_scans_at_once;
 mod scan_measurement;
 mod scan_stop;
 mod scanner;
@@ -53,17 +55,19 @@ pub use file_results::{
     ObjectInTheScan, Outcome, PathsScanError, Provenance, SignaturesLeftOut, WhatWasNotScanned,
     json_line, terminal_safe, text_line,
 };
+pub use following::{Followed, Taken, TakenFromIt};
 pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
+pub use most_scans_at_once::{MostScansAtOnce, ScansAtOnceSetBy};
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
     Amount, ExcludedPaths, Kind, Level, MemoryBudget, OutputFormat, SecondsSinceTheEpoch,
-    SpillMode, SpillSpace, Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
+    SpillSpace, Threads, ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{
-    Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
-    settings_table,
+    Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, SETTINGS_NO_LONGER_TAKEN, Scope,
+    Setting, SettingId, SettingNoLongerTaken, settings_table,
 };
 pub use standard_input::{StandardInput, StandardInputAtStart, standard_input_at_start};
 pub use start_check::{MemoryNeeded, MemorySetBy, SERVERLESS_RECIPE, SpillNeeded, StartRefusal};

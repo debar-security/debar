@@ -880,8 +880,6 @@ fn a_program_is_a_signature_unless_it_is_proven_to_report_nothing() {
     assert!(holds_a_signature_within(
         &[("own.cbc", inert.as_bytes())],
         ProgramProofBounds {
-            known_values: 1,
-            steps_per_instruction: 0,
             steps_per_database: 0,
         }
     ));

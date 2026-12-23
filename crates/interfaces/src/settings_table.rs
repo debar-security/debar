@@ -1,12 +1,11 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
-    DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE,
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PICTURE,
+    DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
-    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES,
+    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -19,10 +18,9 @@ use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
-use debar_image::{
-    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES,
-};
+use debar_image::DEFAULT_PROGRAM_PROOF_DATABASE_STEPS;
 
+use crate::following::Taken;
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
 
 const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
@@ -122,7 +120,6 @@ pub enum SettingId {
     ScanTime,
     CertificateTrustTime,
     DecodedScriptSize,
-    VbaModuleSize,
     RegularExpressionObjectSize,
     NormalisedPageSize,
     PageWithoutTagsSize,
@@ -135,7 +132,6 @@ pub enum SettingId {
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
     WholeObjectBytes,
     SecondPassPrograms,
     WaitingCandidates,
@@ -175,7 +171,6 @@ pub enum SettingId {
     WalkExclude,
     SpillDirectory,
     SpillSpace,
-    SpillMode,
     SpillCheckAtStart,
     ImagePath,
     UpdateDirectory,
@@ -191,11 +186,8 @@ pub enum SettingId {
     Attempts,
     ConnectTimeout,
     ReceiveTimeout,
-    DiskSpace,
     ImageSize,
     KeepPrevious,
-    ProgramProofValues,
-    ProgramProofSteps,
     ProgramProofDatabaseSteps,
     SkipUnsupportedSignatures,
     ConfinementRequired,
@@ -247,7 +239,7 @@ pub struct Setting {
 impl Setting {
     #[must_use]
     pub fn name(&self) -> String {
-        format!("{}.{}", self.scope.name(), self.setting)
+        name_in(self.scope, self.setting)
     }
 
     #[must_use]
@@ -274,12 +266,72 @@ impl Setting {
 
     #[must_use]
     pub fn environment_variable(&self) -> String {
-        format!(
-            "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
-            environment_word(self.scope.name()),
-            environment_word(self.setting)
-        )
+        environment_variable_in(self.scope, self.setting)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingNoLongerTaken {
+    scope: Scope,
+    setting: &'static str,
+    pub instead: &'static str,
+}
+
+impl SettingNoLongerTaken {
+    #[must_use]
+    pub fn name(&self) -> String {
+        name_in(self.scope, self.setting)
+    }
+
+    #[must_use]
+    pub fn environment_variable(&self) -> String {
+        environment_variable_in(self.scope, self.setting)
+    }
+}
+
+pub const SETTINGS_NO_LONGER_TAKEN: [SettingNoLongerTaken; 6] = [
+    SettingNoLongerTaken {
+        scope: Scope::Spill,
+        setting: "mode",
+        instead: "leave it out, since content memory.produced-bytes cannot hold is always kept in the spill",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "regular-expression-instructions-per-step",
+        instead: "use limits.regular-expression-steps, which bounds the instructions too",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Limits,
+        setting: "vba-module-size",
+        instead: "leave it out, since the size is fixed at 1GiB",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "disk-space",
+        instead: "use update.download-size, which bounds what is taken from each source",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "program-proof-values",
+        instead: "use update.program-proof-database-steps, of which it is now a fixed share",
+    },
+    SettingNoLongerTaken {
+        scope: Scope::Update,
+        setting: "program-proof-steps",
+        instead: "use update.program-proof-database-steps, of which it is now a fixed share",
+    },
+];
+
+fn name_in(scope: Scope, setting: &str) -> String {
+    format!("{}.{setting}", scope.name())
+}
+
+fn environment_variable_in(scope: Scope, setting: &str) -> String {
+    format!(
+        "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
+        environment_word(scope.name()),
+        environment_word(setting)
+    )
 }
 
 pub const ENVIRONMENT_PREFIX: &str = "DEBAR_";
@@ -310,7 +362,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 90] {
+pub fn settings_table() -> [Setting; 84] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -322,7 +374,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of one file or one extracted object",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "disk: the spill of one scan can take this much for a view at every other level of `limits.depth`, nine times at the default; processor: time grows with the bytes scanned",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -352,7 +404,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "The most bytes one scan covers, the file and every object extracted from it together; an object that does not fit what is left is skipped.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one scan covers",
-                sizing: SCAN_SPEED_SIZING,
+                sizing: "disk: the spill of one scan can take twice this much; processor: time grows with the bytes scanned",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -368,7 +420,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "The most objects one scan covers, the file itself among them; objects past it are not scanned.",
             bound: Bound::Ceiling {
                 bounds: "the objects one scan covers",
-                sizing: "processor time grows with the objects scanned",
+                sizing: "processor: time grows with the objects scanned; memory: 96 bytes for each object at each level of `limits.depth`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -383,7 +435,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "The deepest level an extracted object is scanned at, the file itself at level 0; objects nested deeper are not scanned.",
             bound: Bound::Ceiling {
                 bounds: "how deeply extracted objects nest",
-                sizing: "each level holds one more object's state on the scanning thread's stack",
+                sizing: "memory: each level can hold about 19MB at the defaults, for what is found while the objects in it are scanned, and one more object's state on the scanning thread's stack",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -440,7 +492,7 @@ pub fn settings_table() -> [Setting; 90] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_DECODED_SCRIPT_BYTES),
             },
-            does: "The most bytes decoding may add to one script of a web page.",
+            does: "The most bytes decoding may add to one script of a web page. Decoded text past it is left out of the page's scripts, `decoded-script-size` is named among the limits reached, and with nothing detected the page is `incomplete`.",
             bound: Bound::Ceiling {
                 bounds: "the bytes decoding adds to one script",
                 sizing: "a decoded script is held in memory up to `memory.produced-bytes`, and regenerated beyond it",
@@ -449,28 +501,14 @@ pub fn settings_table() -> [Setting; 90] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::VbaModuleSize,
-            scope: Scope::Limits,
-            setting: "vba-module-size",
-            kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_VBA_MODULE),
-            },
-            does: "The most bytes one VBA module stream is decompressed into for its module; past it the module has no source, unless that source ends on a 4,096-byte window, when the windows within it are kept.",
-            bound: Bound::Ceiling {
-                bounds: "the bytes one VBA module stream is decompressed into",
-                sizing: "a module's source is held in memory up to `memory.produced-bytes`, and decompressed again beyond it; decompressing counts against `limits.scan-time`",
-            },
-            per_request: PerRequest::Allowed,
-            applies: Applies::Live,
-        },
-        Setting {
             id: SettingId::RegularExpressionObjectSize,
             scope: Scope::Limits,
             setting: "regular-expression-object-size",
-            kind: Kind::Size {
-                default: Amount::Bounded(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            kind: Kind::Follows {
+                followed: SettingId::FileSize,
+                taken: Taken::SizeOrUnbounded,
             },
-            does: "The largest object regular-expression signatures are matched in; in a larger object they are not.",
+            does: "The largest object regular-expression signatures are matched in. In a larger object that such a signature could match they are not matched, `regular-expression-object-size` is named among the limits reached, and with nothing detected the file is `incomplete`. `auto`, the default, is `limits.file-size`, so every object scanned is matched; a smaller size saves processor time.",
             bound: Bound::Ceiling {
                 bounds: "the bytes regular expressions are matched over",
                 sizing: SCAN_SPEED_SIZING,
@@ -652,22 +690,6 @@ pub fn settings_table() -> [Setting; 90] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::RegularExpressionInstructionsPerStep,
-            scope: Scope::Limits,
-            setting: "regular-expression-instructions-per-step",
-            kind: Kind::CountFromOne {
-                unit: "instructions",
-                default: Amount::Unbounded,
-            },
-            does: "How many instructions each step of `limits.regular-expression-steps` allows a regular expression matched by backtracking: from one start position it runs at most one more than those steps times the lesser of this and one more than its program's instructions. Past it the search gives up and the expression finds no further match in that object, keeping the matches it found before; `regular-expression-instructions-per-step` is named among the limits reached and the scan is not complete. Only a program of at least this many instructions is bounded by it; at `unbounded`, one more than the program's instructions. With `limits.regular-expression-steps` `unbounded` it sets no ceiling, and `limits.scan-time` bounds the search.",
-            bound: Bound::Ceiling {
-                bounds: "the processor work of one backtracking search",
-                sizing: REGULAR_EXPRESSION_WORK_SIZING,
-            },
-            per_request: PerRequest::Allowed,
-            applies: Applies::Live,
-        },
-        Setting {
             id: SettingId::WholeObjectBytes,
             scope: Scope::Memory,
             setting: "whole-object-bytes",
@@ -827,14 +849,17 @@ pub fn settings_table() -> [Setting; 90] {
             id: SettingId::ExtraFiles,
             scope: Scope::Limits,
             setting: "extra-files",
-            kind: Kind::BoundedCount {
-                unit: "objects",
-                default: DEFAULT_MOST_EXTRA_FILES,
+            kind: Kind::Follows {
+                followed: SettingId::Files,
+                taken: Taken::Count {
+                    unit: "objects",
+                    default: DEFAULT_MOST_EXTRA_FILES,
+                },
             },
-            does: "The most objects of extra content (see `limits.extra-size`) one scan covers; objects past it are not scanned, `extra-files` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.files`. It takes no `unbounded`.",
+            does: "The most objects of extra content (see `limits.extra-size`) one scan covers; objects past it are not scanned, `extra-files` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.files`. `auto`, the default, is `limits.files`, or 10,000 where that is `unbounded`. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the objects of extra content one scan covers",
-                sizing: "processor time grows with the objects scanned, within `limits.added-scan-time`",
+                sizing: "processor: grows with the objects scanned, within `limits.added-scan-time`; memory: 96 bytes for each object at each level of `limits.depth`",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -843,10 +868,13 @@ pub fn settings_table() -> [Setting; 90] {
             id: SettingId::AddedScanTime,
             scope: Scope::Limits,
             setting: "added-scan-time",
-            kind: Kind::BoundedDuration {
-                default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+            kind: Kind::Follows {
+                followed: SettingId::ScanTime,
+                taken: Taken::Duration {
+                    default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+                },
             },
-            does: "The work one scan may do on extra content (see `limits.extra-size`), measured as `limits.scan-time` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-time`, and required content's never against this, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together. Extra content left when it is spent is not scanned, `added-scan-time` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            does: "The work one scan may do on extra content (see `limits.extra-size`), measured as `limits.scan-time` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-time`, and required content's never against this, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together. Extra content left when it is spent is not scanned, `added-scan-time` is named among the limits reached and the scan is not wholly scanned. `auto`, the default, is `limits.scan-time`, or 120s where that is `unbounded`. It takes no `unbounded`.",
             bound: Bound::Ceiling {
                 bounds: "the processor work one scan does on extra content",
                 sizing: "the work allowed is the same on every machine; a scan with extra content can take up to this much longer than `limits.scan-time` alone allows",
@@ -1031,7 +1059,7 @@ pub fn settings_table() -> [Setting; 90] {
             scope: Scope::Matching,
             setting: "picture-hashes",
             kind: Kind::Switch { default: true },
-            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
+            does: "Decodes pictures (PNG, GIF, JPEG, TIFF and BMP) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -1159,7 +1187,7 @@ pub fn settings_table() -> [Setting; 90] {
             scope: Scope::Spill,
             setting: "space",
             kind: Kind::SpillSpace,
-            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the scans `threads.scans` runs at once, in whole steps. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can take `threads.scans` times it together.",
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is resolved once at start. It is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the most scans that can run at once, in whole steps: `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer. The eighth left over is for whatever else writes there. Where that share holds the worst case, it never refuses content. Where it does not, the resolved steps are the setting, and content past them is refused as above. With `spill.check-at-start` on, a share of less than one step for each scan refuses the start, naming the serverless recipe. `debar settings` prints the bytes it resolved to and where they came from, and the settings digest each result carries covers them. If the free space cannot be read, a scan refuses to start, naming why, and `debar settings` lists `auto` as unresolved, with the reason. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled. It limits one scan: each scan a process runs at once has its own spill and its own `spill.space`, none shared, so the scans running at once can take `threads.scans` times it together.",
             bound: Bound::Ceiling {
                 bounds: "the disk one scan's spill takes",
                 sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; each scan running at once has its own, so the disk for all of them is `threads.scans` times it; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
@@ -1168,24 +1196,11 @@ pub fn settings_table() -> [Setting; 90] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::SpillMode,
-            scope: Scope::Spill,
-            setting: "mode",
-            kind: Kind::SpillMode,
-            does: "Where a scan keeps the produced content `memory.produced-bytes` cannot hold: `temp-file` seals it into the scan's spill in `spill.directory`, within `spill.space`, so it is produced once. It takes only `temp-file`.",
-            bound: Bound::Ceiling {
-                bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
-                sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
             id: SettingId::SpillCheckAtStart,
             scope: Scope::Spill,
             setting: "check-at-start",
             kind: Kind::Switch { default: false },
-            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each scan `threads.scans` runs at once, at most `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings for each of the most scans that can run at once under `threads.scans` and `memory.budget`, or cannot be read, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take, for each of those scans. At `auto`, `spill.space` and `memory.budget` are sized from what this machine has, so only a memory below one scan's peak, or a `spill.directory` that cannot give each scan one spill step, refuses. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1300,10 +1315,10 @@ pub fn settings_table() -> [Setting; 90] {
                 default: DEFAULT_DOWNLOAD_SIZE,
                 largest: LARGEST_DOWNLOAD_SIZE,
             },
-            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update.",
+            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update. `update.own-databases` is a source of its own, and is given as much again.",
             bound: Bound::Ceiling {
                 bounds: "the bytes taken in from one source folder",
-                sizing: "each file taken is held in memory while it is verified",
+                sizing: "memory: each file taken is held while it is verified; disk: the private staging folder holds what every source gave until the update ends",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1396,19 +1411,6 @@ pub fn settings_table() -> [Setting; 90] {
             applies: Applies::AtRestart,
         },
         Setting {
-            id: SettingId::DiskSpace,
-            scope: Scope::Update,
-            setting: "disk-space",
-            kind: Kind::DiskSpace,
-            does: "The most bytes `debar update` writes to its private staging folder, every file it takes from one source together; more fails the update. `auto` is `update.download-size` plus `update.image-size`, the downloads' sizes plus one image.",
-            bound: Bound::Ceiling {
-                bounds: "the bytes in the staging folder",
-                sizing: "the staging folder is removed when the update ends",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
             id: SettingId::ImageSize,
             scope: Scope::Update,
             setting: "image-size",
@@ -1416,7 +1418,7 @@ pub fn settings_table() -> [Setting; 90] {
                 default: DEFAULT_IMAGE_SIZE,
                 largest: LARGEST_IMAGE_SIZE,
             },
-            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Keep it no larger than `image.largest-copied` where the image is copied before it is mapped, or an image the update accepts could be refused at start.",
+            does: "The largest image `debar update` accepts. The compiler refuses a larger image before writing it, and cannot write any file larger, so a compile that would fails the update. An update refuses to start without room for its downloads and twice this much, for the image and the account the compile writes. Where the image is copied before it is mapped, `image.largest-copied` follows it at `auto`; given a size of its own, keep it no smaller than this, or an image the update accepts could be refused at start.",
             bound: Bound::Ceiling {
                 bounds: "the size of each file the compile writes, the image among them",
                 sizing: "the official databases compile to an image of about 493MiB; each generation holds one image",
@@ -1451,39 +1453,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless `image.check-interval` is at most a tenth of it. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
             bound: Bound::Ceiling {
                 bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
-                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
-            id: SettingId::ProgramProofValues,
-            scope: Scope::Update,
-            setting: "program-proof-values",
-            kind: Kind::BoundedCount {
-                unit: "known values",
-                default: DEFAULT_PROGRAM_PROOF_VALUES,
-            },
-            does: "How many known values the compiler's proof that a signature program is inert may hold at once. A program whose proof would hold more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
-            bound: Bound::Ceiling {
-                bounds: "the memory of one program's proof, while the compile runs",
-                sizing: "memory: about 40 bytes for each known value held, so the default holds about 2.5MiB for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,540; processor: none beyond the steps `update.program-proof-steps` bounds; disk: none",
-            },
-            per_request: PerRequest::NotAllowed,
-            applies: Applies::AtRestart,
-        },
-        Setting {
-            id: SettingId::ProgramProofSteps,
-            scope: Scope::Update,
-            setting: "program-proof-steps",
-            kind: Kind::BoundedCount {
-                unit: "steps for each instruction",
-                default: DEFAULT_PROGRAM_PROOF_STEPS,
-            },
-            does: "How many steps the compiler's proof that a signature program is inert may take for each instruction of the program. A program whose proof would take more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
-            bound: Bound::Ceiling {
-                bounds: "the processor time of one program's proof, while the compile runs",
-                sizing: "processor: a step is one instruction folded or one known value copied or compared; the official databases' longest proof takes 2,601 steps and all of theirs 14,517, a few milliseconds; memory: none beyond `update.program-proof-values`; disk: none",
+                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so where a new image is published every 2 hours the default keeps about three more images; memory and processor: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1496,10 +1466,10 @@ pub fn settings_table() -> [Setting; 90] {
                 unit: "steps",
                 default: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
             },
-            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. A program whose proof would pass what is left is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. Each program's proof is given fixed shares of it, so that one hostile program cannot take it all: 1/64 of it in all, 1/262,144 of it for each instruction of the program, and as many known values held at once as 1/1,024 of it. A program whose proof would pass its share, or what is left, is not proven inert, and a scan names it where it could have run, as a program left unrun.",
             bound: Bound::Ceiling {
                 bounds: "the processor time the proofs of one database file take, while the compile runs",
-                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
+                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all, the longest 2,601; memory: about 40 bytes for each known value held, 2.5MiB at the default for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,797; disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1543,11 +1513,14 @@ pub fn settings_table() -> [Setting; 90] {
             id: SettingId::ImageLargestCopied,
             scope: Scope::Image,
             setting: "largest-copied",
-            kind: Kind::BoundedSize {
-                default: DEFAULT_LARGEST_IMAGE_COPIED,
-                largest: LARGEST_IMAGE_COPIED_TAKEN,
+            kind: Kind::Follows {
+                followed: SettingId::ImageSize,
+                taken: Taken::Size {
+                    default: DEFAULT_LARGEST_IMAGE_COPIED,
+                    largest: LARGEST_IMAGE_COPIED_TAKEN,
+                },
             },
-            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
+            does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. `auto`, the default, is the larger of 4GiB and `update.image-size`, so an image the updater accepts is never too large to copy. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, twice that while it takes a newer image and scans still hold the older one, and copying takes time in proportion to the image's size",

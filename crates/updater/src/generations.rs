@@ -685,15 +685,12 @@ mod tests {
             compile_time: Duration::ZERO,
             download_size: 0,
             download_time: Duration::ZERO,
-            disk_space: 0,
             image_size: 0,
             keep_previous,
             shared_image_folder: true,
             keep_replaced_images_for: Some(keep_replaced_images_for),
             confinement_required: false,
             skip_unsupported_signatures: false,
-            program_proof_values: 1,
-            program_proof_steps: 1,
             program_proof_database_steps: 1,
         }
     }

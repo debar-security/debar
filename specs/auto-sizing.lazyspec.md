@@ -10,7 +10,8 @@ How `spill.space` and `memory.budget` at `auto` fit what the process starting ma
 
 ## spill.space At auto Is One Scan's Worst Case, At Most An Equal Share Of 7/8 Of spill.directory's Free Space For Each Scan At Once
 
-- The share is 7/8 of the free space this user has in `spill.directory`, divided by the scans `threads.scans` runs at once, rounded down to whole spill steps of 16,842,752 bytes.
+- The share is 7/8 of the free space this user has in `spill.directory`, divided by the most scans that can run at once, rounded down to whole spill steps of 16,842,752 bytes.
+- The most scans that can run at once is `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer; `debar settings` shows the number and which of the two set it.
 - Where the share holds one scan's worst case, `spill.space` is that worst case.
 - Where it does not, or the worst case is unbounded, `spill.space` is the share.
 - Where one scan spills nothing at the effective settings, as with `memory.produced-bytes` unbounded, `spill.space` is no space, and the free space is not read.

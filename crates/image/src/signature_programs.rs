@@ -391,23 +391,39 @@ pub struct PointerNumbering {
     pub renumbered_on_return: bool,
 }
 
-pub const DEFAULT_PROGRAM_PROOF_VALUES: u64 = 1 << 16;
-pub const DEFAULT_PROGRAM_PROOF_STEPS: u64 = 256;
 pub const DEFAULT_PROGRAM_PROOF_DATABASE_STEPS: u64 = 1 << 26;
+const PROGRAMS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS: u64 = 1 << 6;
+const INSTRUCTIONS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS: u64 = 1 << 18;
+const DATABASE_STEPS_FOR_A_KNOWN_VALUE: u64 = 1 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramProofBounds {
-    pub known_values: u64,
-    pub steps_per_instruction: u64,
     pub steps_per_database: u64,
 }
 
 impl ProgramProofBounds {
     pub const DEFAULT: Self = Self {
-        known_values: DEFAULT_PROGRAM_PROOF_VALUES,
-        steps_per_instruction: DEFAULT_PROGRAM_PROOF_STEPS,
         steps_per_database: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
     };
+
+    #[must_use]
+    pub fn steps_for_one_program(self) -> u64 {
+        self.share(PROGRAMS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS)
+    }
+
+    #[must_use]
+    pub fn steps_for_one_instruction(self) -> u64 {
+        self.share(INSTRUCTIONS_WHOSE_PROOFS_SPEND_A_DATABASES_STEPS)
+    }
+
+    #[must_use]
+    pub fn known_values(self) -> u64 {
+        self.share(DATABASE_STEPS_FOR_A_KNOWN_VALUE)
+    }
+
+    fn share(self, of: u64) -> u64 {
+        self.steps_per_database.checked_div(of).unwrap_or(0).max(1)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

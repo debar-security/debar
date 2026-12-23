@@ -1628,18 +1628,12 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         .output()
         .unwrap();
     let listing = String::from_utf8(settings.stdout).unwrap();
-    for (setting, default) in [
-        ("update.program-proof-values", "65536"),
-        ("update.program-proof-steps", "256"),
-        ("update.program-proof-database-steps", "67108864"),
-    ] {
-        assert!(
-            listing
-                .lines()
-                .any(|line| line.starts_with(&format!("{setting} = {default} #"))),
-            "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
-        );
-    }
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("update.program-proof-database-steps = 67108864 #")),
+        "{REQUIREMENT}: the default: {listing}"
+    );
     let directory = scratch_directory("proof-past-its-bound").unwrap();
     for (case, blocks, options, inert) in [
         ("within", 8, &[][..], true),
@@ -1647,7 +1641,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         (
             "past a lowered bound",
             8,
-            &["--program-proof-values", "4"][..],
+            &["--program-proof-database-steps", "4096"][..],
             false,
         ),
     ] {

@@ -47,7 +47,6 @@ copy-directory = "/tmp"
 scan-size = "100MiB"
 file-size = "50MiB"
 files = 1000
-extra-files = 1000
 solid-blocks-kept = "128MiB"
 
 [memory]

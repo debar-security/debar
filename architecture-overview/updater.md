@@ -198,7 +198,7 @@ This design touches these entry points of [PRODUCT.md](../PRODUCT.md), "Security
 - **Signature databases:** whole and signed, or refused; the operator's own files only from their own folder.
 - **The compiled image:** published whole with its databases by one rename, never changed in place, from folders only the operator can write, mapped in place from an allow-listed local filesystem, or from a network filesystem in a folder the operator declares written only by the updater, and otherwise from a private copy.
 - **Configuration and settings:** the mirror list, and the proxy's credentials, read only from a file no other user may read or write.
-- **Temporary space:** the private staging folder, within `update.disk-space`.
+- **Temporary space:** the private staging folder, which holds what each source gave, each within `update.download-size`.
 - **Threads and concurrent scans:** one image per scan.
 
 **Rollback through the image folder.** A user who may write the folder of `image.path` cannot change the image in use, but can put another file there, such as an older genuine image hard-linked from elsewhere, which passes the checksum and owner checks. A running scanner refuses it, since its databases are older than those of the image it holds. A process that starts has no image to compare with and maps whatever image is at `image.path`; what bounds that is `update.max-age`, which refuses a stale set at the updater, and `image.stale-after`, which reports stale signatures in health and native results. Nor does a running scanner compare loose database files, which record no version: an image may change them freely. Keeping that folder writable only by the operator remains what keeps older images away from a starting process.
@@ -214,7 +214,7 @@ By design, an attacker on the network or in control of a mirror can still withho
 | `image.path` | the image a scanner maps and the updater publishes; `--image` becomes it | the image in Debar's data folder |
 | `image.check-interval` | how often a running process reads the image's identity | 5 s |
 | `image.copy-directory` | where an image on a filesystem outside the allow-list is copied before it is mapped; it must be on a listed filesystem | `/var/tmp` |
-| `image.largest-copied` | the largest image copied before it is mapped; only the length its header declares is copied, and a copy `image.copy-directory` has no room for is refused | 4 GiB |
+| `image.largest-copied` | the largest image copied before it is mapped; only the length its header declares is copied, and a copy `image.copy-directory` has no room for is refused | the larger of 4 GiB and `update.image-size` |
 | `image.map-overlay-in-place` | map an image on overlay in place instead of copying it; the operator vouches that its lower layers are on local storage | off |
 | `image.shared-folder-written-only-by-updater` | declares the folder of `image.path`, and `update.directory` beside it, a shared folder on a network filesystem written only by `debar update` and only read by every other host: a scanner then maps an image there in place when its owner owns that folder and no one else may write it, Debar refuses to start unless `image.check-interval` is at most a tenth of `update.keep-replaced-images-for`, and the updater keeps a replaced image for that long | off |
 | `image.stale-after` | the signatures' age past which health and native results say they are stale; scanning never stops for it | 7 days |
@@ -228,9 +228,8 @@ By design, an attacker on the network or in control of a mirror can still withho
 | `update.attempts` | tries per mirror before the next | 3 |
 | `update.connect-timeout`, `update.receive-timeout` | a connection's setup, and how long a download may receive less than one byte a second | 30 s, 60 s |
 | `update.download-size`, `update.download-time` | the bytes taken in from one source, and the time taking them in takes | 512 MiB; 10 min |
-| `update.disk-space` | the staging folder | the downloads' sizes plus one image, as the format part reckons them |
 | `update.compile-memory`, `update.compile-time` | the compiler child's memory and time | build step 1's recorded peak on the pinned databases, with room for growth; 10 min |
-| `update.image-size` | the largest image an update accepts, and each file the compiler child writes; an update needs room for twice it, for the image and the account the compile writes. It should not exceed `image.largest-copied`, or an image the update accepts could be refused where it is copied before it is mapped | 2 GiB (the pinned databases compile to 493 MiB) |
+| `update.image-size` | the largest image an update accepts, and each file the compiler child writes; an update needs room for twice it, for the image and the account the compile writes. Where `image.largest-copied` is given a size of its own, that should be no smaller, or an image the update accepts could be refused where it is copied before it is mapped | 2 GiB (the pinned databases compile to 493 MiB) |
 | `update.keep-previous` | the earlier generations kept, for the operator's own infrastructure to put back | 1 |
 | `update.keep-replaced-images-for` | in a shared folder, the time a generation is kept after its image stopped being current, whatever `update.keep-previous` says; at least 15 min; `unbounded` removes none by time | 6 h (written `360min`) |
 | `update.incremental` | whether patches are fetched where the format offers them | off until build step 4 shows patched databases can be verified |
@@ -284,7 +283,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
      - the format part's reading of a mirror's versions;
      - the staging folder;
      - `debar update` from `update.mirrors`.
-   - **Settings:** `update.mirrors`, `update.proxy`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.disk-space`; `update.download-time` arrives in build step 1.
+   - **Settings:** `update.mirrors`, `update.proxy`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`; `update.download-time` arrives in build step 1.
    - **Checked by:**
      - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use, and refused mirrors passed over for a later one that serves the update, with a warning naming each;
      - a proxy with credentials over plain HTTP to a remote address, refused at start;

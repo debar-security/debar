@@ -41,7 +41,6 @@ pub enum Limit {
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
     WaitingCandidates,
     HeldTypeFinds,
     TypeFindsLeftOut,
@@ -98,7 +97,6 @@ impl Limit {
             | Self::RegularExpressionSteps
             | Self::RegularExpressionChoices
             | Self::RegularExpressionStack
-            | Self::RegularExpressionInstructionsPerStep
             | Self::HeldTypeFinds
             | Self::TypeFindsLeftOut
             | Self::WaitingCandidates
