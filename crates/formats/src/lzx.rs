@@ -184,6 +184,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         let decoded = self.decoded_frame();
         self.work
             .charge_decoding_within_the_budget(DecodingWork::Lzx(self.decoded))?;
+        self.input.charge_what_was_handed_out()?;
         match decoded {
             Ok(0) => Ok(None),
             Ok(length) => Ok(Some(length)),
