@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
+
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -22,9 +26,11 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
+const ARJ_MARK_BYTES: usize = 2;
 
 struct Planted {
     name: &'static str,
@@ -77,6 +83,31 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn planted_arj_archive() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let main_header = arj_archive::main_header(first);
+    let mut structure: Vec<Range<usize>> =
+        std::iter::once(ARJ_MARK_BYTES..main_header.len()).collect();
+    let mut file = main_header;
+    for entry in [
+        arj_archive::Entry::stored("two", &text_starting_with(second, 300)),
+        arj_archive::Entry::compressed("three", 1, &text_starting_with(third, 900)),
+        arj_archive::Entry::compressed("four", 4, &text_starting_with(fourth, 500))
+            .extended_by(b"an extended header"),
+        arj_archive::Entry::compressed("five", 3, &text_starting_with(fifth, 200)),
+    ] {
+        structure.push(file.len()..file.len() + entry.header_length());
+        file.extend_from_slice(&entry.bytes());
+    }
+    structure.push(file.len()..file.len() + arj_archive::END_MARK.len());
+    file.extend_from_slice(&arj_archive::END_MARK);
+    Planted {
+        name: "arj",
+        file,
+        structure,
     }
 }
 
@@ -157,8 +188,9 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [planted_ole2_document(), planted_arj_archive()] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

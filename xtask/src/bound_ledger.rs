@@ -831,13 +831,6 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/arj_main_header.rs",
-        name: "LARGEST_BASIC_HEADER",
-        basis: Basis::Format {
-            fact: "an ARJ basic header is at most 2,600 bytes",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/instruction_decoding.rs",
         name: "LONGEST_INSTRUCTION",
         basis: Basis::Observed {

@@ -209,10 +209,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
 - **Status**: Not yet. Roadmap piece 6.
 
+## ARJ files Debar cannot decode
+
+- **What**: Encrypted ("garbled") files of an ARJ archive, files compressed by a method other than 0 to 4, files that go on in another volume, and files whose content does not decode or does not match the size and check their header lists. Also an ARJ behind a program whose main header holds and whose first file header cannot be read.
+- **What Debar does instead**: Each file is tested against container signatures, the archive's other files are scanned, and what decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on. The archive is reported not wholly scanned, naming `encrypted`, `undecoded-compression`, `missing-volume` or `damaged-structure`, or `arj-archive` with the cause `damage` for an archive behind a program (`specs/arj-archives.lazyspec.md`).
+- **Why**: An encrypted file needs a password. No ARJ release is known to write another method. A volume holds only its own part of a file.
+- **Status**: Never silent. Encrypted files: with password support for the other archives.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
-- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
+- **What**: LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `xar-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 

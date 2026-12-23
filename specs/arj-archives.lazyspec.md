@@ -1,0 +1,50 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# ARJ archives
+
+What a scan finds inside an ARJ archive, and how each file in it is tested, as a user of the supported signature format observes it.
+
+## An ARJ's Files Are Scanned As Objects Of Their Own
+
+- Each file, stored (method 0) or compressed by method 1, 2, 3 or 4, is an object one level below the archive, holding the file's bytes.
+- A file of five bytes or fewer is not an object.
+- A detection in a file is reported on the file.
+
+## Each ARJ File Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
+
+- The name tested is the whole name its header gives; the sizes are the packed and the original size it declares.
+- The position counts the archive's files from 1.
+- A file is tested even when it is not scanned: one that is encrypted, compressed by an unknown method, or refused by a limit.
+
+## An ARJ Behind A Program Is Opened As An Object Of Its Own
+
+- A self-extractor's archive is an object from its main header to its end mark, and its files are scanned one level below it.
+- An archive whose main header holds and whose first file header cannot be read leaves the file `incomplete`, naming `arj-archive` with the cause `damage`.
+- An archive of no files leaves no finding.
+
+## An ARJ File Debar Cannot Decode Is Named
+
+- An encrypted file leaves the archive `incomplete`, never `clean`, naming `encrypted` among the limits reached.
+- A file compressed by a method other than 0 to 4 names `undecoded-compression` there, and one that goes on in another volume `missing-volume`.
+- The files after it are scanned.
+
+## A Damaged ARJ Is Never Clean
+
+- An archive cut short, one with a header that cannot be read or whose check fails, and a file whose data does not decode or does not give the size and check its header lists name `damaged-structure` among the limits reached.
+- The files before the damage are scanned, and a stored file cut short is scanned as far as it goes.
+- With one byte of any header changed, a detection in a file is still made or the archive is not `clean`.
+
+## What An ARJ Holds Beside Its Files' Own Bytes Is Scanned
+
+- The comment of the archive and of each file, and the extended headers, are scanned.
+- A file behind one whose data ends before its packed size, or behind an unreadable one, is scanned when its size and check hold.
+- Another archive behind the end mark is opened too; other bytes there leave no finding.
+
+## An ARJ File A Limit Refuses Is Named
+
+- A file larger than the file-size limit is not scanned and names `file-size`; the files after it are scanned.
+- The scan-size limit ends the archive, and is named.

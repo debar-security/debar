@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
-mod arj_main_header;
+mod arj;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -83,7 +84,6 @@ pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
     Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
 };
-pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
@@ -124,6 +124,7 @@ pub use picture_fingerprint::{
 };
 pub use scan_room::ScanRoom;
 
+pub use arj::{ARJ_ARCHIVES, ArjArchives, starts_an_arj_archive_of_unread_members};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -171,6 +172,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &ARJ_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

@@ -9,7 +9,7 @@ use debar_formats::{
     Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
     bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    run_program_charged, starts_an_arj_archive_of_unread_members,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -54,9 +54,9 @@ use crate::layers::{
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ACCOUNT_NOT_CHECKED, ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
-    NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
-    WhatWasNotScanned, kind_left_unopened, left_unscanned_by, volume_left_unopened,
+    ACCOUNT_NOT_CHECKED, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
+    kind_left_unopened, left_unscanned_by, volume_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -2563,16 +2563,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.trust_the_module_judges(module)
     }
 
-    fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
-        let modules = self.modules;
-        for module in modules.claiming(kind) {
-            if self.module_runs(module)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn note_what_a_switched_off_module_leaves_unopened(
         &mut self,
         module: &dyn FormatModule,
@@ -2722,40 +2712,36 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn found_kind_left_unopened(
+    fn note_a_find_whose_header_fails(
         &mut self,
-        found: &TypeFound,
-    ) -> Result<Option<LeftUnscanned>, ScanFailure> {
+        kind: ObjectKind,
+        from: &Object<'_>,
+    ) -> Result<(), ScanFailure> {
         if !self.content_left_unscanned_matters() {
-            return Ok(None);
+            return Ok(());
         }
-        let Some(unopened) = kind_left_unopened(found.kind) else {
-            return Ok(None);
+        let Some(unopened) = kind_left_unopened(kind) else {
+            return Ok(());
         };
-        if unopened.found_inside() != FoundInside::Recorded
-            || self.a_running_module_claims(found.kind)?
+        if let Some(left) = unopened.named_when_its_header_fails()
+            && shows_its_structure(unopened.shown_by(), from)?
         {
-            return Ok(None);
+            self.record_left_unscanned(left);
         }
-        let Some(from) = self.current().bytes.onward_from(found.offset) else {
-            return Ok(None);
-        };
-        Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
+        Ok(())
     }
 
     fn note_a_find_past_the_count(
         &mut self,
         action: OffsetAction,
         description: &KindView<'m>,
-        found: &TypeFound,
         passed_as: ObjectKind,
-    ) -> Result<(), ScanFailure> {
+    ) {
         if self.content_left_unscanned_matters()
-            && self.would_act_past_the_count(action, description, found.kind, passed_as)?
+            && self.would_act_past_the_count(action, description, passed_as)
         {
             self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
         }
-        Ok(())
     }
 
     fn left_out_for_want_of_a_place(&mut self) -> bool {
@@ -2771,23 +2757,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn would_act_past_the_count(
-        &mut self,
+        &self,
         action: OffsetAction,
         description: &KindView<'m>,
-        kind: ObjectKind,
         passed_as: ObjectKind,
-    ) -> Result<bool, ScanFailure> {
-        Ok(match action {
-            OffsetAction::Recorded => {
-                kind_left_unopened(kind)
-                    .is_some_and(|unopened| unopened.found_inside() == FoundInside::Recorded)
-                    && !self.a_running_module_claims(kind)?
-            }
+    ) -> bool {
+        match action {
+            OffsetAction::Recorded => false,
             OffsetAction::RetypesTheObject => {
                 description.acts_in(self.current().kind.unwrap_or(passed_as))
             }
             OffsetAction::Embedded(_) => description.acts_in(passed_as),
-        })
+        }
     }
 
     fn content_left_unscanned_matters(&self) -> bool {
@@ -3245,12 +3226,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Recording::NotRecorded => continue,
                     Recording::PastTheCount => {
                         if found.offset > last_taken {
-                            self.note_a_find_past_the_count(
-                                action,
-                                &description,
-                                found,
-                                passed_as,
-                            )?;
+                            self.note_a_find_past_the_count(action, &description, passed_as);
                         }
                         continue;
                     }
@@ -3263,11 +3239,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
-                OffsetAction::Recorded => {
-                    if let Some(left) = self.found_kind_left_unopened(found)? {
-                        self.record_left_unscanned(left);
-                    }
-                }
+                OffsetAction::Recorded => {}
                 OffsetAction::RetypesTheObject => {
                     if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
                     {
@@ -3336,6 +3308,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = match check {
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => from,
             Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => {
+                self.note_a_find_whose_header_fails(find.found_kind, &from)?;
                 return Ok(Flow::Continue);
             }
             Err(ModuleError::Input(error)) => return Err(error.into()),
@@ -4566,7 +4539,9 @@ fn shows_its_structure(
 ) -> Result<bool, ScanFailure> {
     Ok(match structure {
         None => true,
-        Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
+        Some(Structure::ArjArchiveOfUnreadMembers) => {
+            starts_an_arj_archive_of_unread_members(from)?
+        }
         Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
     })
 }

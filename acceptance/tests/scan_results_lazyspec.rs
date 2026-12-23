@@ -1500,8 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
-    ("CL_TYPE_ARJ", "arj-archive"),
+const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
@@ -1614,6 +1613,13 @@ fn tagged(index: usize) -> Vec<u8> {
     let mut contents = tag_of(index);
     contents.extend_from_slice(&clean_contents());
     contents
+}
+
+fn tagged_as(wanted: &str) -> Vec<u8> {
+    let index = UNOPENED_TYPES
+        .iter()
+        .position(|(type_name, _)| *type_name == wanted);
+    index.map_or_default(tagged)
 }
 
 fn unopened_type_rules() -> Checked<String> {
@@ -1809,10 +1815,10 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "arj-self-extractor-in-an-executable",
+            "arj-self-extractor-whose-files-cannot-be-read-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
-            "not-built",
+            "damage",
         ),
         left(
             "pdf-encrypted-behind-a-malformed-startxref",
@@ -1969,12 +1975,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged(0)),
+        Member::stored("inner", &tagged_as("CL_TYPE_XAR")),
     ]);
     files.push(left(
-        "arj-archive-inside-a-zip",
+        "xar-archive-inside-a-zip",
         inside,
-        "arj-archive",
+        "xar-archive",
         "not-built",
     ));
     files.push(left(
@@ -2452,7 +2458,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged(0);
+    let mut contents = tagged_as("CL_TYPE_XAR");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
@@ -2495,7 +2501,7 @@ fn repeating_arj_marks() -> Vec<u8> {
 }
 
 fn arj_main_header() -> Vec<u8> {
-    let mut header = vec![0u8; 30];
+    let mut header = vec![0u8; 32];
     if let Some([size, version, oldest, host, flags, security, file_type]) =
         header.first_chunk_mut::<7>()
     {
@@ -2510,7 +2516,7 @@ fn arj_main_header() -> Vec<u8> {
     let mut crc = flate2::Crc::new();
     crc.update(&header);
     let mut arj = b"\x60\xea".to_vec();
-    arj.extend_from_slice(&30u16.to_le_bytes());
+    arj.extend_from_slice(&32u16.to_le_bytes());
     arj.extend_from_slice(&header);
     arj.extend_from_slice(&crc.sum().to_le_bytes());
     arj
@@ -2659,7 +2665,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "arj-archive-listed-as-a-false-positive",
+            "xar-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2749,8 +2755,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-arj-archive");
-    let mut contents = tagged(0);
+    let detected_with_unopened_content = files.join("detected-xar-archive");
+    let mut contents = tagged_as("CL_TYPE_XAR");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2766,7 +2772,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("arj-archive".to_owned(), "not-built".to_owned())],
+            [("xar-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }

@@ -25,7 +25,7 @@ struct Rebuilt {
     assemblies: &'static [Assembly],
 }
 
-const REBUILT_FROM_PARTS: [Rebuilt; 8] = [
+const REBUILT_FROM_PARTS: [Rebuilt; 9] = [
     Rebuilt {
         format: "zip",
         parts: Some(zip_parts),
@@ -65,6 +65,11 @@ const REBUILT_FROM_PARTS: [Rebuilt; 8] = [
         format: "rar",
         parts: None,
         assemblies: &[Assembly::Rar4, Assembly::Rar5],
+    },
+    Rebuilt {
+        format: "arj",
+        parts: None,
+        assemblies: &[Assembly::ArjStored, Assembly::ArjCompressed],
     },
 ];
 

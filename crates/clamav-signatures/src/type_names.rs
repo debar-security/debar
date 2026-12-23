@@ -288,7 +288,7 @@ impl Gate {
 const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
     [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 18] = [
     (
         ObjectKind::WindowsExecutable,
         Gate::AnyExecutableFeature,
@@ -353,6 +353,11 @@ const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
         ObjectKind::CabinetSelfExtracting,
         Gate::Feature(EngineFeature::ArchiveCab),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::MicrosoftCabinet),
+    ),
+    (
+        ObjectKind::ArjSelfExtracting,
+        Gate::Feature(EngineFeature::ArchiveArj),
+        ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Arj),
     ),
     (
         ObjectKind::SevenZipSelfExtracting,
