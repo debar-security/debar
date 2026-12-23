@@ -6,9 +6,6 @@ use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
 use crate::pdf::syntax::stream_dictionary::skip_to_the_close;
 use crate::pdf::tokens::is_digit;
 
-const BEFORE_THE_X_OF_STARTXREF: &[u8] = b"start";
-const AFTER_THE_X_OF_STARTXREF: &[u8] = b"ref";
-const BYTES_SOUGHT_FOR_THE_START_FIRST: u64 = 2048;
 const WIDEST_FIELD: u64 = 8;
 const FREE: u64 = 0;
 const IN_THE_DOCUMENT: u64 = 1;
@@ -251,44 +248,11 @@ impl<D: Searchable + ?Sized> Fields<'_, D> {
     }
 }
 
-pub fn last_table<T: Searchable + ?Sized>(text: &T) -> Option<u64> {
-    let mut end = text.length();
-    let mut sought = BYTES_SOUGHT_FOR_THE_START_FIRST;
-    let after_the_keyword = loop {
-        let from = text.length().saturating_sub(sought);
-        if let Some(last) = last_startxref(text, from, end) {
-            break last;
-        }
-        if from == 0 {
-            return None;
-        }
-        end = from;
-        sought = sought.saturating_mul(2);
-    };
-    match Lexer::within(text, after_the_keyword, text.length()).next() {
+pub fn table_named_at<T: Searchable + ?Sized>(text: &T, after_startxref: u64) -> Option<u64> {
+    match Lexer::within(text, after_startxref, text.length()).next() {
         Ok(Some(Token::Count(offset))) => Some(offset),
         _ => None,
     }
-}
-
-fn last_startxref<T: Searchable + ?Sized>(text: &T, mut from: u64, end: u64) -> Option<u64> {
-    let mut last = None;
-    while let Some(x) = text.find_byte(b'x', from, end) {
-        from = x.saturating_add(1);
-        let keyword = x.checked_sub(Searchable::length(BEFORE_THE_X_OF_STARTXREF));
-        if keyword.is_some_and(|at| holds_at(text, at, BEFORE_THE_X_OF_STARTXREF))
-            && holds_at(text, from, AFTER_THE_X_OF_STARTXREF)
-        {
-            last = Some(from.saturating_add(Searchable::length(AFTER_THE_X_OF_STARTXREF)));
-        }
-    }
-    last
-}
-
-fn holds_at<T: Searchable + ?Sized>(text: &T, at: u64, wanted: &[u8]) -> bool {
-    (at..)
-        .zip(wanted)
-        .all(|(at, byte)| text.byte(at) == Some(*byte))
 }
 
 fn head_of_an_object<T: Searchable + ?Sized>(

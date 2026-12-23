@@ -1,10 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2_iter, memmem};
 
 use crate::object::Object;
 use crate::pdf::encryption::EncryptKeyWatch;
@@ -12,11 +12,11 @@ use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
-const KEYWORDS_SOUGHT: [&[u8]; 32] = [
+const KEYWORDS_SOUGHT: [&[u8]; 31] = [
     b"obj",
+    b"endstream",
     b"endobj",
     b"stream",
-    b"endstream",
     b"/Length",
     b"/XRef",
     b"/Type/ObjStm",
@@ -26,7 +26,6 @@ const KEYWORDS_SOUGHT: [&[u8]; 32] = [
     b"/JS",
     b"/Encrypt",
     b"%%EOF",
-    b"startxref",
     b">",
     b"~>",
     b"/EncryptMetadata",
@@ -47,8 +46,8 @@ const KEYWORDS_SOUGHT: [&[u8]; 32] = [
     b"false",
 ];
 
-static FINDERS_OF_THE_KEYWORDS: LazyLock<[memmem::Finder<'static>; 32]> =
-    LazyLock::new(|| KEYWORDS_SOUGHT.map(memmem::Finder::new));
+static FINDERS_OF_THE_KEYWORDS: [OnceLock<memmem::Finder<'static>>; KEYWORDS_SOUGHT.len()] =
+    [const { OnceLock::new() }; KEYWORDS_SOUGHT.len()];
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -256,9 +255,11 @@ impl DocumentBytes<'_> {
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
         let mut at = from;
-        let of_a_keyword = FINDERS_OF_THE_KEYWORDS
+        let of_a_keyword = KEYWORDS_SOUGHT
             .iter()
-            .find(|finder| finder.needle() == needle);
+            .zip(&FINDERS_OF_THE_KEYWORDS)
+            .find(|(keyword, _)| **keyword == needle)
+            .map(|(keyword, finder)| finder.get_or_init(|| memmem::Finder::new(*keyword)));
         let built;
         let finder = if let Some(finder) = of_a_keyword {
             finder
@@ -285,6 +286,32 @@ impl DocumentBytes<'_> {
             at = page_end;
         }
         None
+    }
+
+    pub fn find_either(&self, pairs: [[u8; 2]; 2], from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
+        let [first, second] = pairs;
+        let [[_, first_ends], [_, second_ends]] = pairs;
+        let mut at = from;
+        let mut found = None;
+        while at < end {
+            let searched = self.search_page(at, end, |bytes| {
+                memchr2_iter(first_ends, second_ends, bytes).find(|ends| {
+                    let pair = ends
+                        .checked_sub(1)
+                        .and_then(|starts| bytes.get(starts..=*ends));
+                    pair.is_none_or(|pair| pair == first || pair == second)
+                })
+            });
+            let Some(searched) = searched else { break };
+            if searched.found.is_some() {
+                found = searched.found;
+                break;
+            }
+            at = searched.page_end;
+        }
+        self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
+        found
     }
 
     fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {

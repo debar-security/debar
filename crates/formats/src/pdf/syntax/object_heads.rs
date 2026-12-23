@@ -1,18 +1,27 @@
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::pdf::document::DocumentBytes;
 use crate::pdf::objects::object_id;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::cross_references::{CrossReferences, Place};
 use crate::pdf::syntax::stream_dictionary::{CLAIMANTS_TOLD_APART, Claimants};
 use crate::pdf::tokens::{is_digit, is_structure_space};
 
-const OBJECT_KEYWORD: &[u8] = b"obj";
+const BEFORE_THE_J_OF_OBJ: &[u8] = b"ob";
+const BEFORE_THE_X_OF_STARTXREF: &[u8] = b"start";
+const AFTER_THE_X_OF_STARTXREF: &[u8] = b"ref";
+const ENDS_OF_THE_KEYWORDS: [[u8; 2]; 2] = [*b"bj", *b"tx"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub start: u64,
     pub id: u32,
     pub listed: bool,
+}
+
+pub struct HeadsSearchedFor {
+    heads: ChargedList<Head>,
+    last_startxref_ends: Option<u64>,
 }
 
 pub struct ObjectHeads {
@@ -24,25 +33,53 @@ pub struct ObjectHeads {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoRoomForTheHeads;
 
-impl ObjectHeads {
-    pub fn found_in<T: Searchable + ?Sized>(
-        text: &T,
-        tables: CrossReferences,
+impl HeadsSearchedFor {
+    pub fn found_in(
+        text: &DocumentBytes<'_>,
         memory: &BoundedMemory,
     ) -> Result<Self, NoRoomForTheHeads> {
         let mut heads = ChargedList::within(memory);
+        let mut last_startxref_ends = None;
         let mut from = 0;
-        while let Some(at) = text.find(OBJECT_KEYWORD, from, text.length()) {
-            from = at.saturating_add(Searchable::length(OBJECT_KEYWORD));
-            let head = number_before(text, at).map(|id| Head {
-                start: from,
-                id,
-                listed: false,
-            });
-            if head.is_some_and(|head| !heads.pushed(head)) {
-                return Err(NoRoomForTheHeads);
+        while let Some(at) = text.find_either(ENDS_OF_THE_KEYWORDS, from, Searchable::length(text))
+        {
+            from = at.saturating_add(1);
+            if let Some(keyword_at) = follows(text, at, BEFORE_THE_J_OF_OBJ)
+                && text.byte(at) == Some(b'j')
+            {
+                let head = number_before(text, keyword_at).map(|id| Head {
+                    start: from,
+                    id,
+                    listed: false,
+                });
+                if head.is_some_and(|head| !heads.pushed(head)) {
+                    return Err(NoRoomForTheHeads);
+                }
+            } else if follows(text, at, BEFORE_THE_X_OF_STARTXREF).is_some()
+                && holds_at(text, from, AFTER_THE_X_OF_STARTXREF)
+            {
+                last_startxref_ends =
+                    Some(from.saturating_add(Searchable::length(AFTER_THE_X_OF_STARTXREF)));
             }
         }
+        Ok(Self {
+            heads,
+            last_startxref_ends,
+        })
+    }
+
+    pub const fn last_startxref_ends(&self) -> Option<u64> {
+        self.last_startxref_ends
+    }
+}
+
+impl ObjectHeads {
+    pub fn listed_or_searched_for(
+        searched: HeadsSearchedFor,
+        tables: CrossReferences,
+        memory: &BoundedMemory,
+    ) -> Result<Self, NoRoomForTheHeads> {
+        let mut heads = searched.heads;
         let found_by_the_search = heads.len();
         for (id, start) in tables.starts() {
             let searched = heads
@@ -141,6 +178,17 @@ impl ObjectHeads {
             .map(|head| head.start)
             .collect()
     }
+}
+
+fn follows<T: Searchable + ?Sized>(text: &T, at: u64, before: &[u8]) -> Option<u64> {
+    let starts = at.checked_sub(Searchable::length(before))?;
+    holds_at(text, starts, before).then_some(starts)
+}
+
+fn holds_at<T: Searchable + ?Sized>(text: &T, at: u64, wanted: &[u8]) -> bool {
+    (at..)
+        .zip(wanted)
+        .all(|(at, byte)| text.byte(at) == Some(*byte))
 }
 
 fn number_before<T: Searchable + ?Sized>(text: &T, keyword_at: u64) -> Option<u32> {

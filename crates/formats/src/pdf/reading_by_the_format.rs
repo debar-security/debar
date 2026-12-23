@@ -18,9 +18,9 @@ use crate::pdf::objects::{Filter, Home, MOST_OBJECTS, Mark, PdfObject};
 use crate::pdf::objects_by_the_format::{LeftUnlessAttached, ObjectsFound};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    Claimants, CrossReferences, EndsWhere, FilterRead, Holds, Neighbours, NoRoomForTheEntries,
-    ObjectHeads, ObjectReader, StreamDictionary, StreamRead, TableAt, Unsettled, WhatFollows,
-    attached_files, last_table,
+    Claimants, CrossReferences, EndsWhere, FilterRead, HeadsSearchedFor, Holds, Neighbours,
+    NoRoomForTheEntries, NoRoomForTheHeads, ObjectHeads, ObjectReader, StreamDictionary,
+    StreamRead, TableAt, Unsettled, WhatFollows, attached_files, table_named_at,
 };
 
 const LINE_END_BYTES: u64 = 2;
@@ -49,7 +49,7 @@ impl ReadByTheReference {
 
     pub fn of(
         window: &StreamWindow<'_>,
-        first_filter: Option<Filter>,
+        filters: &[Filter],
         verdict: &ChainVerdict,
         damaged: bool,
     ) -> Self {
@@ -64,7 +64,7 @@ impl ReadByTheReference {
             refused_by_a_filter: verdict.refused_by.is_some(),
             damaged,
             inflated: matches!(verdict.scanned, Content::Decoded { .. })
-                && first_filter == Some(Filter::Flate),
+                && filters.contains(&Filter::Flate),
         }
     }
 }
@@ -262,9 +262,19 @@ impl<'o> Extraction<'_, 'o> {
         let text = self
             .document
             .read_beside(document.read_again_and_metered_by(work));
-        let heads = match cross_references(&text, self.header, memory, context)? {
-            Ok(tables) => ObjectHeads::found_in(&text, tables, memory).ok(),
-            Err(NoRoomForTheEntries) => None,
+        let heads = match HeadsSearchedFor::found_in(&text, memory) {
+            Ok(searched) => {
+                let last_table = searched
+                    .last_startxref_ends()
+                    .and_then(|ends| table_named_at(&text, ends));
+                match cross_references(&text, last_table, self.header, memory, context)? {
+                    Ok(tables) => {
+                        ObjectHeads::listed_or_searched_for(searched, tables, memory).ok()
+                    }
+                    Err(NoRoomForTheEntries) => None,
+                }
+            }
+            Err(NoRoomForTheHeads) => None,
         };
         text.take_failure()?;
         self.by_the_format.text = Some(text);
@@ -419,13 +429,14 @@ impl<'o> Extraction<'_, 'o> {
 
 fn cross_references(
     text: &DocumentBytes<'_>,
+    last_table: Option<u64>,
     header: u64,
     memory: &BoundedMemory,
     context: &ModuleContext,
 ) -> Result<Result<CrossReferences, NoRoomForTheEntries>, ModuleError> {
     let mut tables = CrossReferences::of(text, header, memory);
     let mut read = BTreeSet::new();
-    let mut waiting: Vec<u64> = last_table(text).into_iter().collect();
+    let mut waiting: Vec<u64> = last_table.into_iter().collect();
     while let Some(at) = waiting.pop() {
         if read.len() >= MOST_OBJECTS || !read.insert(at) {
             continue;

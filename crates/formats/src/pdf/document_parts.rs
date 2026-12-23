@@ -202,7 +202,10 @@ impl<'o> OpenDocument<'o> {
                 }
             }
             if self.next >= self.table.len() {
-                let missed = if self.still_encrypted() || !is_read_by_the_format_too(context) {
+                let missed = if self.still_encrypted()
+                    || self.refused_walk_state_named
+                    || !is_read_by_the_format_too(context)
+                {
                     None
                 } else {
                     self.extraction()

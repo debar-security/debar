@@ -208,16 +208,15 @@ impl<'o> Members<'o> {
             Decoded::Failed { length } => {
                 released_unfinished(production);
                 name_the_damage_of(record, context);
-                if matches!(extent, Extent::Cut { .. }) {
+                let worth_scanning =
+                    length > LARGEST_OBJECT_LEFT_UNSCANNED && record.says_its_data_is_compressed();
+                if worth_scanning {
+                    if let Some(decoded) = decoded_before_the_damage(method, data, context)? {
+                        self.pending
+                            .push_back(child(PartBytes::Kept(decoded), FoundBy::DebarAlone));
+                    }
+                } else if matches!(extent, Extent::Cut { .. }) {
                     context.reached_silently(Limit::LargestFile);
-                }
-                let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
-                if worth_scanning
-                    && record.says_its_data_is_compressed()
-                    && let Some(decoded) = decoded_before_the_damage(method, data, context)?
-                {
-                    self.pending
-                        .push_back(child(PartBytes::Kept(decoded), FoundBy::DebarAlone));
                 }
                 return Ok(false);
             }

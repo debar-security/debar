@@ -2,6 +2,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{hex_pair, is_digit, is_structure_space};
 
 const BYTES_READ_AHEAD: u64 = 128;
+const BYTES_COUNTED_FOR_A_READ_AHEAD: u64 = 4;
 const NAME_BYTES_KEPT: usize = 32;
 pub const KEY_OF_AN_ATTACHED_FILE: &[u8] = b"EF";
 
@@ -114,7 +115,8 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         self.names_an_attached_file
     }
 
-    pub const fn go_back_to(&mut self, at: u64) {
+    pub fn go_back_to(&mut self, at: u64) {
+        self.text.count_bytes_examined(self.at.saturating_sub(at));
         self.at = at;
     }
 
@@ -185,12 +187,21 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         if let Some(byte) = self.held_ahead() {
             return Some(byte);
         }
+        self.count_what_was_read_ahead();
         self.ahead.clear();
         self.ahead_from = self.at;
         let length = self.end.saturating_sub(self.at).min(BYTES_READ_AHEAD);
         self.text.copy(self.at, length, &mut self.ahead);
-        self.text.count_bytes_examined(length);
         self.held_ahead()
+    }
+
+    fn count_what_was_read_ahead(&self) {
+        let held = Searchable::length(self.ahead.as_slice());
+        if held > 0 {
+            let examined = self.at.saturating_sub(self.ahead_from).min(held);
+            let counted = examined.saturating_add(BYTES_COUNTED_FOR_A_READ_AHEAD);
+            self.text.count_bytes_examined(counted);
+        }
     }
 
     fn held_ahead(&self) -> Option<u8> {
@@ -278,6 +289,12 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         }
         self.step();
         Ok(Token::Text)
+    }
+}
+
+impl<T: Searchable + ?Sized> Drop for Lexer<'_, T> {
+    fn drop(&mut self) {
+        self.count_what_was_read_ahead();
     }
 }
 

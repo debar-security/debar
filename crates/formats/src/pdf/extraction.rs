@@ -131,7 +131,7 @@ impl<'o> Extraction<'_, 'o> {
         }
         *self.read_by_the_reference = Some(ReadByTheReference::of(
             &window,
-            filters.first().copied(),
+            filters,
             &measured.verdict,
             damaged,
         ));
