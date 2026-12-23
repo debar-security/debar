@@ -2007,8 +2007,14 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
         .collect();
     let numbers = numbers.join(" ");
     let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
-    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
-    *damaged_at_its_end.last_mut().unwrap() ^= 1;
+    let mut failing_only_its_check = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *failing_only_its_check.last_mut().unwrap() ^= 1;
+    let mut flushing = ZlibEncoder::new(Vec::new(), Compression::default());
+    flushing
+        .write_all(&[numbers.as_bytes(), MEMBER_BODY].concat())
+        .unwrap();
+    flushing.flush().unwrap();
+    let damaged_at_its_end = [flushing.get_ref().as_slice(), &[0x07]].concat();
     let cut_part_way = &whole[..whole.len() / 2];
     let mut damaged_at_its_start = whole.clone();
     damaged_at_its_start[2] = 0x07;
@@ -2024,6 +2030,12 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
             "detected",
             ["Test.Member.UNOFFICIAL"].as_slice(),
             [].as_slice(),
+        ),
+        (
+            &failing_only_its_check,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            &[],
         ),
         (
             cut_part_way,
