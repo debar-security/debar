@@ -288,6 +288,54 @@ fn a_volume_of_a_partition_behind_the_terminator_is_read_for_its_own_mark() {
 }
 
 #[test]
+fn a_later_session_of_a_partition_is_read_from_where_the_partition_starts() {
+    let (partition_at, session_at) = (4, 48);
+    let (root, root_of_the_partition) = (70, 76);
+    let counted_there = |sector: usize| sector - partition_at;
+    let of_the_whole = |sector| [descriptor(PRIMARY, b"", sector), terminator()];
+    let grown = |others: &[Vec<u8>]| {
+        let mut disc = Disc(vec![0; 90 * SECTOR])
+            .with(ROOT, &listing_of_a_root(ROOT, &[first()]))
+            .with(FIRST, &text("first"))
+            .with(BOOT, &text("second"))
+            .with(root, &listing_of_a_root(root, others))
+            .with(
+                root_of_the_partition,
+                &listing_of_a_root(
+                    counted_there(root_of_the_partition),
+                    &[file("SECOND.TXT;1", counted_there(BOOT), 60)],
+                ),
+            );
+        for (at, of) in [
+            (DESCRIPTORS, ROOT),
+            (
+                DESCRIPTORS + partition_at,
+                counted_there(root_of_the_partition),
+            ),
+            (session_at + DESCRIPTORS, root),
+            (
+                session_at + DESCRIPTORS + partition_at,
+                counted_there(root_of_the_partition),
+            ),
+        ] {
+            disc = disc.described_at(at, &of_the_whole(of));
+        }
+        disc
+    };
+    let second_there = file("SECOND.TXT;1", BOOT, 60);
+
+    is_wholly_scanned(
+        &grown(std::slice::from_ref(&second_there)),
+        &["first", "second"],
+    );
+
+    let another_directory = counted_there(root_of_the_partition);
+    let beside_a_directory_there = grown(&[second_there, directory("INNER", another_directory, 1)])
+        .with(another_directory, &listing(another_directory, &[]));
+    is_wholly_scanned(&beside_a_directory_there, &["first", "second"]);
+}
+
+#[test]
 fn a_file_goes_on_over_the_sectors_of_a_directory_that_starts_within_one() {
     let root = 48;
     let block = SECTOR / 2;
