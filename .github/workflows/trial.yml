@@ -1,0 +1,32 @@
+name: Trial of gates in a cancelled run
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  long:
+    name: trial long
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 300
+  static-gate:
+    name: trial gate with its own name
+    needs: long
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  named-gate:
+    name: ${{ github.event.pull_request.draft && 'trial gate on a draft' || 'trial gate' }}
+    needs: long
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
