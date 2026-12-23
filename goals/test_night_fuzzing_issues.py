@@ -30,6 +30,7 @@ REPORT_JOB_BEFORE_ITS_SCRIPT = """\
           RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
           BATCH: ${{ needs.batch.result }}
+          ATTEMPT: ${{ github.run_attempt }}
           GOAL_LABEL: "goal: Scan time and memory bounded"
 """
 
@@ -43,6 +44,9 @@ if arguments[0] == "api":
     if path == "repos/o/r/issues/5":
         print(scenario["state_after_the_comment"])
         sys.exit("state" in scenario["refused"])
+    if path == "repos/o/r/actions/runs/7" and path not in scenario["refused"]:
+        print("2026-12-20T01:23:00Z")
+        sys.exit()
     if "--paginate" not in arguments or path in scenario["refused"]:
         sys.exit(1)
     if path.startswith("repos/o/r/actions/runs/7/artifacts?"):
@@ -50,6 +54,10 @@ if arguments[0] == "api":
         sys.stdout.write(subprocess.run(["jq", "-r", arguments[arguments.index("--jq") + 1]], input=answer, capture_output=True, text=True, check=True).stdout)
     elif path.startswith("repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D"):
         sys.stdout.write(json.dumps(scenario["open_issues"]))
+    elif path == "repos/o/r/issues?state=all&creator=github-actions%5Bbot%5D&since=2026-12-20T01:23:00Z&per_page=100":
+        sys.stdout.write(json.dumps(scenario["touched_issues"]))
+    elif path == "repos/o/r/issues/comments?since=2026-12-20T01:23:00Z&per_page=100":
+        sys.stdout.write(json.dumps(scenario["comments"]))
     else:
         sys.exit("unexpected " + path)
 else:
@@ -71,10 +79,10 @@ def report_script():
 
 
 class NightFuzzingIssues(unittest.TestCase):
-    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open", batch="failure"):
+    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open", batch="failure", attempt=1, touched_issues=(), comments=()):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory)
-            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "state_after_the_comment": state_after_the_comment}
+            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "state_after_the_comment": state_after_the_comment, "touched_issues": list(touched_issues), "comments": list(comments)}
             (fake / "scenario.json").write_text(json.dumps(scenario))
             (fake / "gh").write_text(FAKE_GH.format(python=sys.executable))
             (fake / "gh").chmod(0o755)
@@ -88,6 +96,7 @@ class NightFuzzingIssues(unittest.TestCase):
                 "RUN_PAGE": "https://example.org/o/r/actions/runs/7",
                 "COMMIT": "abc123",
                 "BATCH": batch,
+                "ATTEMPT": str(attempt),
                 "GOAL_LABEL": GOAL,
             }
             done = subprocess.run(["bash", "-e", "-o", "pipefail", str(fake / "script.sh")], env=environment, cwd=directory, capture_output=True, text=True)
@@ -124,6 +133,47 @@ class NightFuzzingIssues(unittest.TestCase):
                 self.assertEqual([call["arguments"] for call in calls[before:]], [["issue", "edit", "5", "--repo", "o/r", "--add-label", "bug", "--add-label", GOAL]])
             done, _ = self.report([], [unlabelled], batch="success", refused=["edit"])
             self.assertNotEqual(done.returncode, 0)
+
+    def test_every_issue_without_its_labels_is_repaired_though_one_repair_is_refused(self):
+        _, first = self.report(["crashes-a"])
+        unlabelled = [{"number": number, "body": first[0]["body"], "labels": []} for number in [5, 6]]
+        done, calls = self.report([], [{"number": 4, "body": None, "labels": []}, *unlabelled], batch="success", refused=["edit"])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "edit", "5"], ["issue", "edit", "6"]])
+
+    def test_an_input_a_night_kept_is_reported_whatever_its_batch_says(self):
+        done, calls = self.report(["crashes-a"], batch="success")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([call["arguments"][:2] for call in calls], [["issue", "create"]])
+
+    def test_a_report_run_again_delivers_only_what_the_first_did_not(self):
+        _, first = self.report(["crashes-a"])
+        body = first[0]["body"]
+        bot = {"login": "github-actions[bot]"}
+        issue = {"url": "issue-5", "number": 5, "user": bot, "body": "an older find", "closed_at": None}
+        comment = {"issue_url": "issue-5", "user": bot, "body": body, "created_at": "2026-12-20T06:00:00Z"}
+        for name, touched, comments, targets in [
+            ("a new issue", [{**issue, "body": body}], [], ["b"]),
+            ("a new issue closed since", [{**issue, "body": body, "closed_at": "2026-12-20T07:00:00Z"}], [], ["b"]),
+            ("a comment", [issue], [comment], ["b"]),
+            ("a comment on an issue closed since", [{**issue, "closed_at": "2026-12-20T07:00:00Z"}], [comment], ["b"]),
+            ("a comment on an issue already closed", [{**issue, "closed_at": "2026-12-20T05:00:00Z"}], [comment], ["a", "b"]),
+            ("another person's words", [issue], [{**comment, "user": {"login": "somebody"}}], ["a", "b"]),
+            ("another run", [{**issue, "body": body.replace("run: 7 a", "run: 77 a")}], [], ["a", "b"]),
+            ("nothing", [], [], ["a", "b"]),
+        ]:
+            done, calls = self.report(["crashes-a", "crashes-b"], attempt=2, touched_issues=touched, comments=comments)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([call["arguments"][:2] for call in calls], [["issue", "create"]] * len(targets), name)
+            for call, target in zip(calls, targets, strict=True):
+                self.assertIn(f"`{target}`", call["body"], name)
+
+    def test_a_report_run_again_fails_when_it_cannot_tell_what_was_delivered(self):
+        since = "since=2026-12-20T01:23:00Z&per_page=100"
+        for path in ["repos/o/r/actions/runs/7", f"repos/o/r/issues?state=all&creator=github-actions%5Bbot%5D&{since}", f"repos/o/r/issues/comments?{since}"]:
+            done, calls = self.report(["crashes-a"], attempt=2, refused=[path])
+            self.assertNotEqual(done.returncode, 0, path)
+            self.assertEqual(calls, [])
 
     def test_a_clean_night_with_nothing_to_repair_touches_no_issue(self):
         _, first = self.report(["crashes-a"])

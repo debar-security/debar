@@ -167,8 +167,6 @@ impl Checkout {
             DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS,
         );
         checkout.git(&["init", "--quiet", "--initial-branch=main"]);
-        fs::create_dir(checkout.shared_databases()).unwrap();
-        fs::write(checkout.shared_databases().join("a.cvd"), "the pinned one").unwrap();
         checkout.commit("the base");
         let origin = root.join("origin.git");
         checkout.git(&["clone", "--quiet", "--bare", ".", origin.to_str().unwrap()]);
@@ -191,8 +189,8 @@ impl Checkout {
         self.stand_ins.join("container.waited-in-vain").exists()
     }
 
-    fn shared_databases(&self) -> PathBuf {
-        self.directory.join(".git/pinned-databases")
+    fn databases(&self) -> PathBuf {
+        self.directory.join(".git/check-as-ci/pinned-databases")
     }
 
     fn used(&self) -> PathBuf {
@@ -233,12 +231,13 @@ impl Checkout {
 
     fn command(&self, failing: &str) -> Command {
         let path = std::env::var("PATH").unwrap();
-        let mut command = Command::new(self.directory.join(SCRIPT));
+        let mut command = Command::new("timeout");
         command
+            .args(["--foreground", "100"])
+            .arg(self.directory.join(SCRIPT))
             .env("PATH", format!("{}:{path}", self.stand_ins.display()))
             .env("COMMANDS_RUN", &self.commands_run)
             .env("CONTAINER", self.container())
-            .env_remove("DEBAR_PINNED_DATABASES")
             .env("FAILING", failing)
             .env("GH_TOKEN", "a-token")
             .env("NEXTEST_PROFILE", "without-ipv6")
@@ -325,7 +324,7 @@ fn one_failed_command_fails_the_whole_and_the_rest_still_run() {
             assert!(shown.contains(&format!("the reason {arguments} failed")));
             assert_eq!(
                 checkout.commands_run().lines().count(),
-                commands.len() + 3,
+                commands.len() + 2,
                 "{command}"
             );
         }
@@ -503,7 +502,6 @@ fn a_shallow_clone_is_checked_too() {
                 .get_envs()
                 .filter_map(|(name, value)| Some((name, value?))),
         )
-        .env("DEBAR_PINNED_DATABASES", checkout.shared_databases())
         .env_remove("DEBAR_TOOLCHAIN_IMAGE")
         .output()
         .unwrap();
@@ -541,28 +539,6 @@ fn a_folder_kept_on_another_disk_is_named_as_its_containers_are() {
     let asked = fs::read_to_string(&checkout.commands_run).unwrap();
     let used = elsewhere.canonicalize().unwrap().join("checkout");
     assert!(asked.contains(&format!("label=debar.worktree={}\n", used.display())));
-}
-
-#[test]
-fn databases_that_cannot_all_be_linked_are_copied_whole_in_place_of_the_old_ones() {
-    let checkout = Checkout::new("databases-on-two-disks");
-    checkout.stand_in(
-        "../stand-ins/cp",
-        "#!/bin/sh\n[ \"$1\" = -RLl ] || exec /bin/cp \"$@\"\nln \"${2%.}a.cvd\" \"$3\"\nexit 1\n",
-    );
-    fs::write(checkout.shared_databases().join("b.cvd"), "on another disk").unwrap();
-    let own = checkout.directory.join(".git/check-as-ci/pinned-databases");
-    fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("old.cvd"), "").unwrap();
-
-    let output = checkout.check("nothing fails");
-
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let kept: BTreeSet<_> = fs::read_dir(&own)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(kept, BTreeSet::from(["a.cvd".into(), "b.cvd".into()]));
 }
 
 #[test]
@@ -627,31 +603,59 @@ fn a_failed_answer_in_the_last_clean_up_leaves_no_container() {
 }
 
 #[test]
-fn databases_another_worktree_fetches_meanwhile_do_not_reach_the_run() {
+fn the_databases_are_the_runs_own_and_no_other_folder_is_written() {
     let checkout = Checkout::new("databases");
-    let another = checkout.shared_databases().join("a.new");
-    fs::write(&another, "another worktree's").unwrap();
     checkout.stand_in(
-        "../stand-ins/python3",
-        &format!(
-            "#!/bin/sh\nmv -f '{}' '{}'\n",
-            another.display(),
-            checkout.shared_databases().join("a.cvd").display()
-        ),
+        "crates/clamav-signatures/fetch-pinned-databases",
+        "#!/bin/sh\nmkdir -p \"$DEBAR_PINNED_DATABASES\" && echo pinned > \"$DEBAR_PINNED_DATABASES/a.cvd\"\n",
     );
     checkout.stand_in(
         "in-toolchain",
-        "#!/bin/sh\n[ \"$(cat \"$DEBAR_PINNED_DATABASES/a.cvd\")\" = 'the pinned one' ]\n",
+        "#!/bin/sh\ncase \"$1\" in cargo) [ \"$(cat \"$DEBAR_PINNED_DATABASES/a.cvd\")\" = pinned ] ;; esac\n",
     );
     checkout.commit("steps that read the databases");
+    let named = checkout.stand_ins.with_file_name("named");
+    let shared = checkout.directory.join(".git/pinned-databases");
+    for folder in [&named, &shared] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("a.cvd"), "another worktree's").unwrap();
+    }
 
-    let output = checkout.check("nothing fails");
+    let output = checkout
+        .command("nothing fails")
+        .env("DEBAR_PINNED_DATABASES", &named)
+        .output()
+        .unwrap();
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        fs::read_to_string(checkout.shared_databases().join("a.cvd")).unwrap(),
-        "another worktree's"
+    assert!(checkout.databases().join("a.cvd").exists());
+    for folder in [&named, &shared] {
+        assert_eq!(
+            fs::read_to_string(folder.join("a.cvd")).unwrap(),
+            "another worktree's"
+        );
+    }
+}
+
+#[test]
+fn no_step_reads_databases_that_are_not_the_pinned_ones() {
+    let checkout = Checkout::new("unverified-databases");
+    checkout.stand_in(
+        "crates/clamav-signatures/fetch-pinned-databases",
+        "#!/bin/sh\nexit 1\n",
     );
+    checkout.stand_in(
+        "in-toolchain",
+        "#!/bin/sh\ncase \"$1\" in cargo) [ ! -e \"$DEBAR_PINNED_DATABASES\" ] ;; esac\n",
+    );
+    checkout.commit("a fetch that fails");
+    fs::create_dir_all(checkout.databases()).unwrap();
+    fs::write(checkout.databases().join("a.cvd"), "an older one").unwrap();
+
+    let output = checkout.check("nothing else fails");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(result_line(&output).contains(": databases;"), "{output:?}");
 }
 
 #[test]

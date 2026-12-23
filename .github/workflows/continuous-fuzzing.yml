@@ -68,17 +68,33 @@ jobs:
           RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
           BATCH: ${{ needs.batch.result }}
+          ATTEMPT: ${{ github.run_attempt }}
           GOAL_LABEL: "goal: Scan time and memory bounded"
         run: |
           found="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
             --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u)"
           open_issues="$(gh api --paginate "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             | jq --slurp 'add // [] | map(select(.pull_request == null))')"
+          reported="[]"
+          if [ "$ATTEMPT" != 1 ]; then
+            since="$(gh api "repos/$REPOSITORY/actions/runs/$RUN" --jq .created_at)"
+            reported="$({
+              gh api --paginate "repos/$REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&since=$since&per_page=100" \
+                && gh api --paginate "repos/$REPOSITORY/issues/comments?since=$since&per_page=100"
+            } | jq --slurp 'add // [] | map(select(.user.login == "github-actions[bot]")) as $all
+              | [$all[] | . as $entry
+                | select(.issue_url == null or ($all | any(.url == $entry.issue_url and (.closed_at == null or .closed_at > $entry.created_at))))
+                | .body // ""]')"
+          fi
           incomplete=0
           if [ -z "$found" ] && [ "$BATCH" != success ]; then
             found=no-target
           fi
           for target in $found; do
+            this_report="<!-- night-fuzzing-run: $RUN $target -->"
+            if [ "$(jq --arg report "$this_report" 'any(contains($report))' <<< "$reported")" = true ]; then
+              continue
+            fi
             if [ "$target" = no-target ]; then
               title="The night's fuzzing of main did not finish"
               what="failed or was cut off without keeping a crash input, so main was not fuzzed as it should be"
@@ -87,10 +103,10 @@ jobs:
               what="found an input that fails the fuzz target \`$target\`"
             fi
             marker="<!-- night-fuzzing: $target -->"
-            printf '%s\n\n%s\n\n%s\n' \
+            printf '%s\n\n%s\n\n%s\n%s\n' \
               "The night's fuzzing of main at $COMMIT $what: $RUN_PAGE" \
               "The run's log and artifacts hold the details. If they show a weakness in Debar, keep how to reproduce it out of this issue and handle it as SECURITY.md says. Close this once main holds the fix; a later find opens a new issue." \
-              "$marker" > report.md
+              "$marker" "$this_report" > report.md
             known="$(jq --raw-output --arg marker "$marker" \
               'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
             delivered=

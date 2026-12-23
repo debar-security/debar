@@ -76,17 +76,6 @@ stop_containers() {
     return 1
 }
 
-empty_own_databases() {
-    rm -rf "$DEBAR_PINNED_DATABASES" && mkdir "$DEBAR_PINNED_DATABASES"
-}
-
-copy_databases() {
-    crates/clamav-signatures/fetch-pinned-databases "$databases" &&
-        empty_own_databases || return 1
-    cp -RLl "$databases/." "$DEBAR_PINNED_DATABASES" 2>/dev/null && return 0
-    empty_own_databases && cp -RL "$databases/." "$DEBAR_PINNED_DATABASES"
-}
-
 finish() {
     trap '' HUP INT PIPE QUIT TERM
     name_the_starting
@@ -142,7 +131,6 @@ cd "$checkout"
 echo "check-as-ci: $commit in $checkout, logs in $logs"
 began_all="$(date +%s)"
 
-databases="${DEBAR_PINNED_DATABASES:-$shared/pinned-databases}"
 export DEBAR_PINNED_DATABASES="$own/pinned-databases"
 export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
 left_to_ci="the other architecture, the same image on both, CodeQL"
@@ -157,10 +145,8 @@ if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1
 fi
 
 failed=
-if ! step own-databases copy_databases; then
-    failed="$failed own-databases"
-fi
 step databases crates/clamav-signatures/fetch-pinned-databases || failed="$failed databases"
+[ -z "$failed" ] || rm -rf "$DEBAR_PINNED_DATABASES"
 step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$failed dashboard"
 step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"
 step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
