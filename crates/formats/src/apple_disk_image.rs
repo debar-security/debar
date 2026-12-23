@@ -2,6 +2,7 @@ mod adc;
 mod block_table;
 mod bytes_in_no_run;
 mod coded_text;
+mod encoding_names;
 mod image_of_runs;
 mod list_characters;
 mod listed_data;
@@ -15,19 +16,21 @@ mod unpacked_by_the_reference;
 use std::collections::VecDeque;
 
 use debar_image::{EngineFeature, FoundBy, MagicTable, ObjectKind};
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
+use sha2::{Digest as _, Sha256};
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, ReadFrom,
     StatesBytesInUse, everything_in,
 };
-use crate::apple_disk_image::block_table::{BlockTable, Holding, TableBytes, TableRead};
+use crate::apple_disk_image::block_table::{BlockTable, TableBytes, TableRead};
 use crate::apple_disk_image::bytes_in_no_run::{BytesInNoRun, RunsOfTheTables};
 use crate::apple_disk_image::coded_text::{CodedText, ReadAs};
 use crate::apple_disk_image::image_of_runs::image_of_the_runs;
 use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
 use crate::apple_disk_image::partition_checksum::PartitionChecksum;
-use crate::apple_disk_image::trailer::{Trailer, lies_within};
+use crate::apple_disk_image::trailer::Trailer;
 use crate::apple_disk_image::unpacked_by_the_reference::{Unpacked, unpacked_by_the_reference};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
@@ -48,7 +51,8 @@ pub static APPLE_DISK_IMAGES: AppleDiskImages = AppleDiskImages;
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
 const BLOCK_TABLES: [u8; 4] = *b"blkx";
 const BYTES_SHOWING_A_PARTITION: usize = 2048;
-const BYTES_DECODED_AT_ONCE: usize = 4096;
+const BYTES_DECODED_AT_ONCE: usize = 1024;
+const UNITS_FOR_A_RESOURCE: u64 = 56;
 
 impl FormatModule for AppleDiskImages {
     fn kinds(&self) -> &[ObjectKind] {
@@ -82,6 +86,7 @@ impl FormatModule for AppleDiskImages {
             the_walk_of_the_reference_ended: false,
             a_table_was_read: false,
             tables_in_the_list: ChargedList::within(context.regenerated_reading()),
+            other_resources: ChargedList::within(context.regenerated_reading()),
             runs_of_the_tables: RunsOfTheTables::within(context.regenerated_reading()),
             phase: Phase::Opening,
             pending: VecDeque::new(),
@@ -100,27 +105,16 @@ impl StatesBytesInUse for AppleDiskImages {
             each(everything_in(image));
             return Ok(BytesInUse::Stated);
         };
-        let everything_before_the_trailer = ObjectWindow {
+        each(ObjectWindow {
             offset: 0,
             length: trailer.starts_at,
-        };
-        let data_fork = if trailer.data_fork.length == 0 {
-            None
-        } else if lies_within(trailer.data_fork, trailer.starts_at) {
-            Some(trailer.data_fork)
-        } else {
-            Some(everything_before_the_trailer)
-        };
-        for used in [data_fork, trailer.property_list_within(image)]
-            .into_iter()
-            .flatten()
-        {
-            if each(used) == AfterTheWindow::Stop {
-                break;
-            }
-        }
+        });
         Ok(BytesInUse::Stated)
     }
+}
+
+pub fn is_an_apple_disk_image(object: &Object<'_>) -> Result<bool, InputError> {
+    Ok(Trailer::of(object)?.is_some())
 }
 
 struct DiskImage<'o> {
@@ -130,6 +124,7 @@ struct DiskImage<'o> {
     the_walk_of_the_reference_ended: bool,
     a_table_was_read: bool,
     tables_in_the_list: ChargedList<[u8; 32]>,
+    other_resources: ChargedList<[u8; 32]>,
     runs_of_the_tables: RunsOfTheTables,
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
@@ -147,6 +142,7 @@ enum Phase<'o> {
     },
     ResourceFork {
         fork: Object<'o>,
+        fork_starts_at: u64,
         resources: ResourceFork<'o>,
     },
     EveryTableRead,
@@ -208,20 +204,32 @@ impl<'o> DiskImage<'o> {
             }
             Phase::ResourceFork {
                 fork,
+                fork_starts_at,
                 mut resources,
             } => match resources.next() {
                 Ok(NextResource::Found(resource)) => {
-                    if resource.kind == BLOCK_TABLES
-                        && let Some(table) = fork.window(resource.data.offset, resource.data.length)
-                    {
-                        self.table_beside_the_list(table, context)?;
+                    if let Some(data) = fork.window(resource.data.offset, resource.data.length) {
+                        if resource.kind == BLOCK_TABLES {
+                            self.table_beside_the_list(data, context)?;
+                        } else {
+                            let starts_at = fork_starts_at.saturating_add(resource.data.offset);
+                            self.resource_beside_the_list(&data, starts_at, context)?;
+                        }
                     }
-                    Phase::ResourceFork { fork, resources }
+                    Phase::ResourceFork {
+                        fork,
+                        fork_starts_at,
+                        resources,
+                    }
                 }
                 Ok(NextResource::Damaged) => {
                     context.reached_beyond_the_reference(Limit::DamagedStructure);
                     self.runs_of_the_tables.a_table_was_met();
-                    Phase::ResourceFork { fork, resources }
+                    Phase::ResourceFork {
+                        fork,
+                        fork_starts_at,
+                        resources,
+                    }
                 }
                 Ok(NextResource::NoMore) => Phase::EveryTableRead,
                 Err(error) => {
@@ -317,7 +325,11 @@ impl<'o> DiskImage<'o> {
             return Ok(Phase::Finished);
         };
         match ResourceFork::of(fork.clone()) {
-            Ok(resources) => Ok(Phase::ResourceFork { fork, resources }),
+            Ok(resources) => Ok(Phase::ResourceFork {
+                fork,
+                fork_starts_at: window.offset,
+                resources,
+            }),
             Err(error) => {
                 left_out_for_want_of_work(error.into(), context)?;
                 Ok(Phase::Finished)
@@ -366,15 +378,19 @@ impl<'o> DiskImage<'o> {
         self.a_table_was_read = true;
         let _ = self.tables_in_the_list.pushed(table.digest(&self.image)?);
         table.put_in_the_order_of_sectors(&self.image)?;
-        let unpacked =
-            match unpacked_by_the_reference(&self.image, self.list_starts_at, &table, context) {
-                Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                    context.left_out_under(limit).settles(owed);
-                    self.the_walk_of_the_reference_ended = limit == Limit::LargestFile;
-                    return Ok(None);
-                }
-                unpacked => unpacked?,
-            };
+        let unpacked = match unpacked_by_the_reference(
+            &self.image,
+            self.list_starts_at,
+            &mut table,
+            context,
+        ) {
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                context.left_out_under(limit).settles(owed);
+                self.the_walk_of_the_reference_ended = limit == Limit::LargestFile;
+                return Ok(None);
+            }
+            unpacked => unpacked?,
+        };
         match unpacked {
             Unpacked::NothingToUnpack => Ok(Some(owed)),
             Unpacked::EndsTheWalk => {
@@ -449,6 +465,9 @@ impl<'o> DiskImage<'o> {
         beyond: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let image = self.image.clone().read_again_and_metered_by(beyond.work());
+        image
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_RESOURCE)?;
         let mut text = CodedText::new(
             listed.text.metered_by(beyond.work()),
             ReadAs::EverythingInTheElement,
@@ -465,7 +484,9 @@ impl<'o> DiskImage<'o> {
                 Ok(())
             }
             TableRead::NotATable => {
-                if !listed.read_by_the_reference {
+                if listed.read_by_the_reference {
+                    context.reached_beyond_the_reference(Limit::DamagedStructure);
+                } else {
                     self.runs_of_the_tables.it_was_no_table_of_its_own();
                 }
                 let text = CodedText::new(
@@ -485,6 +506,9 @@ impl<'o> DiskImage<'o> {
         let owed = context.content_owed();
         self.runs_of_the_tables.a_table_was_met();
         self.beyond_the_reference(owed, context, |image, owed, context, beyond| {
+            table
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_RESOURCE)?;
             let mut bytes = WindowRead {
                 window: table,
                 at: 0,
@@ -521,6 +545,38 @@ impl<'o> DiskImage<'o> {
         })
     }
 
+    fn resource_beside_the_list(
+        &mut self,
+        data: &Object<'o>,
+        starts_at: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let owed = context.content_owed();
+        self.beyond_the_reference(owed, context, |image, owed, _, _| {
+            data.work().charge_within_the_budget(UNITS_FOR_A_RESOURCE)?;
+            let digest = digest_of(data)?;
+            let known = image.other_resources.as_slice();
+            let looked_at = u64::try_from(known.len()).unwrap_or(u64::MAX);
+            data.work().charge_within_the_budget(looked_at)?;
+            if known.contains(&digest) {
+                owed.was_never_of_this_format("a resource of an image that was handed on before");
+                return Ok(());
+            }
+            let _ = image.other_resources.pushed(digest);
+            image.pending.push_back(owed.handed_on_as(Part {
+                bytes: PartBytes::Window {
+                    offset: starts_at,
+                    length: data.length(),
+                },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::DebarAlone,
+                },
+            }));
+            Ok(())
+        })
+    }
+
     fn image_of(
         &mut self,
         mut table: BlockTable,
@@ -545,13 +601,10 @@ impl<'o> DiskImage<'o> {
             )?;
             return Ok(());
         }
-        if runs.iter().any(|run| run.holding == Holding::Unknown) {
-            context.reached_beyond_the_reference(Limit::UndecodedCompression);
-        }
         table.put_in_the_order_of_sectors(&image)?;
         let measured = match image_of_the_runs(
             &image,
-            &table,
+            &mut table,
             self.data_fork_starts_at,
             beyond,
             context.accounts(),
@@ -564,12 +617,13 @@ impl<'o> DiskImage<'o> {
                 return Ok(());
             }
         };
-        if measured.damaged || measured.undecoded {
-            context.reached_beyond_the_reference(if measured.damaged {
-                Limit::DamagedStructure
-            } else {
-                Limit::UndecodedCompression
-            });
+        for (is_so, limit) in [
+            (measured.damaged, Limit::DamagedStructure),
+            (measured.undecoded, Limit::UndecodedCompression),
+        ] {
+            if is_so {
+                context.reached_beyond_the_reference(limit);
+            }
         }
         self.runs_of_the_tables.a_table_was_read(
             &table,
@@ -596,25 +650,27 @@ impl<'o> DiskImage<'o> {
         context: &mut ModuleContext,
         beyond: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let mut production = beyond.produce()?;
         let mut piece = vec![0u8; BYTES_DECODED_AT_ONCE];
-        loop {
-            let filled = CodedText::fill(&mut text, &mut piece)?;
-            if filled == 0 {
-                break;
-            }
-            image.charge_decoded(filled)?;
-            if let Err(error) = production.write(piece.get(..filled).unwrap_or_default()) {
-                released_unfinished(production);
-                return Err(error.into());
-            }
-        }
-        if production.length() == 0 {
-            released_unfinished(production);
+        let mut filled = CodedText::fill(&mut text, &mut piece)?;
+        if filled == 0 {
             owed.was_never_of_this_format("a resource of an image's property list that is empty");
             return Ok(());
         }
+        let mut production = beyond.produce()?;
+        let mut hasher = Sha256::new();
+        while filled > 0 {
+            image.charge_decoded(filled)?;
+            charge_digested(image, filled)?;
+            let decoded = piece.get(..filled).unwrap_or_default();
+            hasher.update(decoded);
+            if let Err(error) = production.write(decoded) {
+                released_unfinished(production);
+                return Err(error.into());
+            }
+            filled = CodedText::fill(&mut text, &mut piece)?;
+        }
         let _ = context;
+        let _ = self.other_resources.pushed(hasher.finalize().into());
         self.pending.push_back(owed.handed_on_as(Part {
             bytes: PartBytes::Decoded {
                 kept: production.finished(),
@@ -628,6 +684,31 @@ impl<'o> DiskImage<'o> {
         }));
         Ok(())
     }
+}
+
+fn digest_of(data: &Object<'_>) -> Result<[u8; 32], InputError> {
+    let mut hasher = Sha256::new();
+    let whole = usize::try_from(data.length()).unwrap_or(usize::MAX);
+    let mut piece = vec![0u8; whole.min(BYTES_DECODED_AT_ONCE)];
+    let mut at = 0u64;
+    while at < data.length() {
+        let left = usize::try_from(data.length().saturating_sub(at))
+            .unwrap_or(usize::MAX)
+            .min(piece.len());
+        let read = piece.get_mut(..left).unwrap_or_default();
+        charge_digested(data, left)?;
+        data.read_at(at, read)?;
+        hasher.update(&*read);
+        at = at.saturating_add(read.length());
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn charge_digested(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {
+    object.work().charge_bytes_within_the_budget(
+        ByteWork::Digested,
+        u64::try_from(bytes).unwrap_or(u64::MAX),
+    )
 }
 
 struct WindowRead<'o> {

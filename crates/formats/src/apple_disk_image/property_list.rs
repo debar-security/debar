@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::apple_disk_image::encoding_names::LONGEST_ENCODING_NAME;
 use crate::apple_disk_image::list_characters::{Character, ListCharacters, NOT_ASCII};
 use crate::object::Object;
 
@@ -9,21 +10,6 @@ const MOST_ATTRIBUTES_COMPARED: usize = 16;
 const MOST_PREFIXES_KEPT: usize = 16;
 const NAME_HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
 const NAME_HASH_FACTOR: u64 = 0x100_0000_01b3;
-const ENCODINGS_THAT_ARE_UTF8_OR_ITS_OWN_MARK: [&[u8]; 4] =
-    [b"UTF-8", b"UTF8", b"UTF-16", b"UTF16"];
-const ONE_BYTE_ENCODINGS: [&[u8]; 10] = [
-    b"ISO-8859-",
-    b"ISO8859-",
-    b"ISO_8859-",
-    b"ISO-LATIN-",
-    b"ISO LATIN ",
-    b"LATIN",
-    b"ASCII",
-    b"US-ASCII",
-    b"WINDOWS-125",
-    b"CP125",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortName {
     bytes: [u8; LONGEST_NAME_KEPT],
@@ -45,15 +31,6 @@ impl ShortName {
 
     pub fn is(&self, name: &[u8]) -> bool {
         self.length == name.len() && self.bytes.starts_with(name)
-    }
-
-    fn starts_with(&self, name: &[u8]) -> bool {
-        self.bytes.starts_with(name)
-    }
-
-    const fn in_capitals(mut self) -> Self {
-        self.bytes.make_ascii_uppercase();
-        self
     }
 }
 
@@ -402,10 +379,15 @@ impl<'o> PropertyList<'o> {
     fn instruction(&mut self, starts_at: u64) -> Result<Token, InputError> {
         let is_first = starts_at == self.first_token_at;
         let target = self.name()?;
-        self.fault_in_this_token |= target.name.length == 0;
+        let goes_on_well = self
+            .characters
+            .peeked()?
+            .is_some_and(|next| is_space(next.ascii))
+            || self.closes_the_declaration()?;
+        self.fault_in_this_token |= target.name.length == 0 || !goes_on_well;
         if target.name.is(b"xml") && target.prefix.is_none() {
             if is_first {
-                self.list_declaration(starts_at)?;
+                self.list_declaration()?;
             } else {
                 self.fault_in_this_token = true;
             }
@@ -414,57 +396,119 @@ impl<'o> PropertyList<'o> {
         Ok(Token::Other)
     }
 
-    fn list_declaration(&mut self, starts_at: u64) -> Result<(), InputError> {
-        loop {
-            self.skip_spaces()?;
-            let Some(next) = self.characters.peeked()? else {
-                self.ended_early(starts_at);
-                return Ok(());
-            };
-            if !starts_a_name(next.ascii) {
-                return Ok(());
-            }
-            let name = self.name()?.name;
-            self.skip_spaces()?;
-            if !self.next_is(b'=')? {
-                self.fault_in_this_token = true;
-                return Ok(());
-            }
-            self.skip_spaces()?;
-            let Some(quote) = self
-                .characters
-                .next()?
-                .filter(|next| matches!(next.ascii, b'"' | b'\''))
-            else {
-                self.fault_in_this_token = true;
-                return Ok(());
-            };
-            let mut value = ShortName::EMPTY;
-            while let Some(next) = self.characters.next()? {
-                if next.ascii == quote.ascii {
-                    break;
-                }
-                value.push(next.ascii);
-            }
-            if name.is(b"encoding") {
-                self.read_as(value.in_capitals());
-            }
-        }
+    fn list_declaration(&mut self) -> Result<(), InputError> {
+        let is_whole = self.whole_declaration()?;
+        self.fault_in_this_token |= !is_whole;
+        Ok(())
     }
 
-    fn read_as(&mut self, encoding: ShortName) {
-        if ONE_BYTE_ENCODINGS
-            .iter()
-            .any(|known| encoding.starts_with(known))
-        {
-            self.characters.read_one_byte_a_character();
-        } else if !ENCODINGS_THAT_ARE_UTF8_OR_ITS_OWN_MARK
-            .iter()
-            .any(|known| encoding.starts_with(known))
-        {
-            self.characters.read_one_byte_a_character();
-            self.fault_in_this_token = true;
+    fn whole_declaration(&mut self) -> Result<bool, InputError> {
+        if !self.skip_spaces()? || !self.passes_word(b"version")? {
+            return Ok(false);
         }
+        let Some(version) = self.quoted_after_equals(|byte| matches!(byte, b'0'..=b'9' | b'.'))?
+        else {
+            return Ok(false);
+        };
+        let [b'1', b'.', minor @ ..] = version.as_slice() else {
+            return Ok(false);
+        };
+        if minor.contains(&b'.') {
+            return Ok(false);
+        }
+        let spaced = self.skip_spaces()?;
+        if self.closes_the_declaration()? {
+            return Ok(true);
+        }
+        if !spaced {
+            return Ok(false);
+        }
+        if self.next_starts_a_word_with(b'e')? {
+            if !self.passes_word(b"encoding")? {
+                return Ok(false);
+            }
+            let Some(mut encoding) = self.quoted_after_equals(is_in_an_encoding_name)? else {
+                return Ok(false);
+            };
+            encoding.make_ascii_uppercase();
+            let is_known = self.characters.are_said_to_be_in(&encoding);
+            if !is_known || !encoding.first().is_some_and(u8::is_ascii_alphabetic) {
+                return Ok(false);
+            }
+            let spaced = self.skip_spaces()?;
+            if self.closes_the_declaration()? {
+                return Ok(true);
+            }
+            if !spaced {
+                return Ok(false);
+            }
+        }
+        if !self.passes_word(b"standalone")? {
+            return Ok(false);
+        }
+        let answer = self.quoted_after_equals(|byte| byte.is_ascii_lowercase())?;
+        if !matches!(answer.as_deref(), Some(b"yes" | b"no")) {
+            return Ok(false);
+        }
+        self.skip_spaces()?;
+        self.closes_the_declaration()
+    }
+
+    fn next_starts_a_word_with(&mut self, first: u8) -> Result<bool, InputError> {
+        Ok(self
+            .characters
+            .peeked()?
+            .is_some_and(|next| next.ascii == first))
+    }
+
+    fn closes_the_declaration(&mut self) -> Result<bool, InputError> {
+        let mut ahead = self.characters.clone();
+        let mark = [ahead.next()?, ahead.next()?].map(|next| next.map(|next| next.ascii));
+        Ok(mark == [Some(b'?'), Some(b'>')])
+    }
+
+    fn passes_word(&mut self, word: &[u8]) -> Result<bool, InputError> {
+        for byte in word {
+            if !self.next_is(*byte)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn quoted_after_equals(
+        &mut self,
+        may_hold: impl Fn(u8) -> bool,
+    ) -> Result<Option<Vec<u8>>, InputError> {
+        self.skip_spaces()?;
+        if !self.next_is(b'=')? {
+            return Ok(None);
+        }
+        self.skip_spaces()?;
+        let Some(quote) = self.a_quote()? else {
+            return Ok(None);
+        };
+        let mut value = Vec::new();
+        while !self.next_is(quote)? {
+            let Some(next) = self.characters.peeked()? else {
+                return Ok(None);
+            };
+            if !may_hold(next.ascii) || value.len() >= LONGEST_ENCODING_NAME {
+                return Ok(None);
+            }
+            value.push(next.ascii);
+            self.characters.next()?;
+        }
+        Ok(Some(value))
+    }
+
+    fn a_quote(&mut self) -> Result<Option<u8>, InputError> {
+        for quote in *b"\"'" {
+            if self.next_is(quote)? {
+                return Ok(Some(quote));
+            }
+        }
+        Ok(None)
     }
 
     fn declaration(&mut self, starts_at: u64) -> Result<Token, InputError> {
@@ -480,9 +524,10 @@ impl<'o> PropertyList<'o> {
                 self.skip_past(b"]]>", starts_at)?;
             }
             _ => {
-                let name = self.name()?.name;
-                self.fault_in_this_token |= !name.is(b"DOCTYPE") || self.a_root_was_read;
-                self.document_type(starts_at)?;
+                let starts_well =
+                    self.passes_word(b"DOCTYPE")? && self.names_what_it_describes()?;
+                self.fault_in_this_token |= !starts_well || self.a_root_was_read;
+                self.rest_of_the_document_type(starts_at)?;
             }
         }
         Ok(Token::Other)
@@ -508,7 +553,54 @@ impl<'o> PropertyList<'o> {
         Ok(())
     }
 
-    fn document_type(&mut self, starts_at: u64) -> Result<(), InputError> {
+    fn names_what_it_describes(&mut self) -> Result<bool, InputError> {
+        self.skip_spaces()?;
+        let starts_well = self
+            .characters
+            .peeked()?
+            .is_some_and(|next| starts_a_name(next.ascii));
+        self.name()?;
+        self.skip_spaces()?;
+        let is_public = self.next_starts_a_word_with(b'P')?;
+        let is_listed_elsewhere = is_public || self.next_starts_a_word_with(b'S')?;
+        if is_listed_elsewhere {
+            self.entities_may_be_declared = true;
+            let word: &[u8] = if is_public { b"PUBLIC" } else { b"SYSTEM" };
+            if !self.passes_word(word)? || !self.skip_spaces()? {
+                return Ok(false);
+            }
+            let is_whole =
+                !is_public || (self.passes_quoted(is_in_a_public_name)? && self.skip_spaces()?);
+            if !is_whole || !self.passes_quoted(|_| true)? {
+                return Ok(false);
+            }
+            self.skip_spaces()?;
+        }
+        let ends_or_goes_on = self
+            .characters
+            .peeked()?
+            .is_some_and(|next| matches!(next.ascii, b'[' | b'>'));
+        Ok(starts_well && ends_or_goes_on)
+    }
+
+    fn passes_quoted(&mut self, may_hold: impl Fn(u8) -> bool) -> Result<bool, InputError> {
+        let Some(quote) = self.a_quote()? else {
+            return Ok(false);
+        };
+        while !self.next_is(quote)? {
+            let Some(next) = self.characters.peeked()? else {
+                return Ok(false);
+            };
+            self.fault_in_this_token |= !next.is_allowed;
+            if !may_hold(next.ascii) {
+                return Ok(false);
+            }
+            self.characters.next()?;
+        }
+        Ok(true)
+    }
+
+    fn rest_of_the_document_type(&mut self, starts_at: u64) -> Result<(), InputError> {
         let mut quote = None;
         let mut in_brackets = false;
         while let Some(next) = self.characters.next()? {
@@ -696,14 +788,16 @@ impl<'o> PropertyList<'o> {
     }
 
     fn next_is(&mut self, wanted: u8) -> Result<bool, InputError> {
-        let is = self
+        let Some(next) = self
             .characters
             .peeked()?
-            .is_some_and(|next| next.ascii == wanted);
-        if is {
-            self.characters.next()?;
-        }
-        Ok(is)
+            .filter(|next| next.ascii == wanted)
+        else {
+            return Ok(false);
+        };
+        self.fault_in_this_token |= !next.is_allowed;
+        self.characters.next()?;
+        Ok(true)
     }
 
     fn skip_past(&mut self, ending: &[u8], starts_at: u64) -> Result<(), InputError> {
@@ -737,21 +831,28 @@ fn piece_the_markup_ends_in(
     if matches!(second, Some(b'!' | b'?')) {
         return Ok(piece_of(read_to));
     }
-    let keeps_quotes = second != Some(b'/');
+    let mut keeps_quotes = second != Some(b'/');
     let mut quote = None;
+    let mut an_end_was_met = false;
     while let Some(next) = markup.next()? {
         match (quote, next.ascii) {
-            (Some(open), ascii) => {
-                if ascii == open {
-                    quote = None;
-                }
+            (_, b'<') if an_end_was_met => break,
+            (_, b'<') => {
+                keeps_quotes = true;
+                quote = None;
             }
-            (None, b'"' | b'\'') if keeps_quotes => quote = Some(next.ascii),
             (None, b'>') => return Ok(piece_of(markup.at())),
-            (None, _) => {}
+            (Some(_), b'>') => an_end_was_met = true,
+            (Some(open), ascii) if ascii == open => quote = None,
+            (None, b'"' | b'\'') if keeps_quotes => quote = Some(next.ascii),
+            _ => {}
         }
     }
-    Ok(u64::MAX)
+    Ok(if an_end_was_met {
+        piece_of(markup.at())
+    } else {
+        u64::MAX
+    })
 }
 
 pub fn piece_showing_the_next_node(mut following: ListCharacters<'_>) -> Result<u64, InputError> {
@@ -805,7 +906,7 @@ impl ReferredTo {
     }
 
     fn is_a_name(&self) -> bool {
-        self.name.length > 0 && !self.name.starts_with(b"#")
+        self.name.length > 0 && self.name.bytes.first() != Some(&b'#')
     }
 
     pub fn character(&self) -> Option<u8> {
@@ -844,6 +945,38 @@ const fn is_plain_in_text(byte: u8) -> bool {
 
 pub const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+const fn is_in_an_encoding_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+const fn is_in_a_public_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b' ' | b'\r'
+                | b'\n'
+                | b'-'
+                | b'\''
+                | b'('
+                | b')'
+                | b'+'
+                | b','
+                | b'.'
+                | b'/'
+                | b':'
+                | b'='
+                | b'?'
+                | b';'
+                | b'!'
+                | b'*'
+                | b'#'
+                | b'@'
+                | b'$'
+                | b'_'
+                | b'%'
+        )
 }
 
 const fn starts_a_name(byte: u8) -> bool {

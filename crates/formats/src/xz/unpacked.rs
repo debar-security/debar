@@ -59,8 +59,11 @@ pub struct Unpacked<'o> {
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
+    a_whole_stream_was_read: bool,
+    follows_a_whole_stream: bool,
     decoded: Vec<u8>,
     handed_out: u64,
+    entropy_coded: u64,
     work: WorkMeter,
 }
 
@@ -129,8 +132,11 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
+            a_whole_stream_was_read: false,
+            follows_a_whole_stream: false,
             decoded: Vec::new(),
             handed_out: 0,
+            entropy_coded: 0,
             work: source.work(),
         }
     }
@@ -170,6 +176,10 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
                 DamagedContent::ScannedUpToTheDamage
             }
         }
+    }
+
+    fn what_is_damaged_follows_it(&self) -> bool {
+        self.follows_a_whole_stream
     }
 
     fn history_outgrown(&self) -> bool {
@@ -223,6 +233,14 @@ impl<'o> Unpacked<'o> {
         }
     }
 
+    pub const fn entropy_coded_bytes_taken(&self) -> u64 {
+        self.entropy_coded
+    }
+
+    pub fn bytes_taken(&self) -> u64 {
+        self.input.taken()
+    }
+
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let written = self.next_bytes(into, &NothingKept)?;
         Ok(Filled {
@@ -247,7 +265,10 @@ impl Unpacked<'_> {
                     flags,
                     blocks: BlocksSummary::default(),
                 }),
-                Read::Damaged(found) => self.damaged(at, found),
+                Read::Damaged(found) => {
+                    self.follows_a_whole_stream = self.a_whole_stream_was_read;
+                    self.damaged(at, found)
+                }
                 Read::InputEnded => self.input_ended(at),
             },
             Phase::BlockOrIndex(stream) => self.block_or_index(stream)?,
@@ -266,7 +287,10 @@ impl Unpacked<'_> {
                     Read::InputEnded => self.input_ended(at),
                 }
             }
-            Phase::StreamPadding => self.stream_padding()?,
+            Phase::StreamPadding => {
+                self.a_whole_stream_was_read = true;
+                self.stream_padding()?
+            }
         };
         Ok(Made::Nothing)
     }
@@ -332,6 +356,7 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         self.decoded.clear();
+        let plain_before = block.decoder.plain_bytes();
         let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
                 input,
@@ -350,6 +375,11 @@ impl Unpacked<'_> {
                 block.decoder.decode(input, &mut self.decoded, into.len())
             }
         };
+        let plain = block.decoder.plain_bytes().saturating_sub(plain_before);
+        self.entropy_coded = self
+            .entropy_coded
+            .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX))
+            .saturating_sub(plain);
         for _ in 0..step.chunks_begun {
             self.work
                 .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
@@ -447,7 +477,10 @@ impl Unpacked<'_> {
             for _ in 0..STREAM_PADDING_BYTES {
                 match self.input.next_byte()? {
                     Some(0) => {}
-                    Some(_) => return Ok(self.damaged(at, FoundAt::TheLastByteRead)),
+                    Some(_) => {
+                        self.follows_a_whole_stream = true;
+                        return Ok(self.damaged(at, FoundAt::TheLastByteRead));
+                    }
                     None => return Ok(self.input_ended(at)),
                 }
             }

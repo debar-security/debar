@@ -43,6 +43,12 @@ impl<'o> Adc<'o> {
         })
     }
 
+    pub fn bytes_taken(&self) -> u64 {
+        let waiting = self.input.len().saturating_sub(self.taken);
+        self.read
+            .saturating_sub(u64::try_from(waiting).unwrap_or(u64::MAX))
+    }
+
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let mut written = 0usize;
         while self.ended.is_none() && written < into.len() {

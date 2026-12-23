@@ -36,7 +36,7 @@ enum RunUnpacked {
 pub fn unpacked_by_the_reference(
     image: &Object<'_>,
     list_starts_at: u64,
-    table: &BlockTable,
+    table: &mut BlockTable,
     context: &mut ModuleContext,
 ) -> Result<Unpacked, ModuleError> {
     let Some(sectors) = sectors_counted(image, list_starts_at, table)? else {
@@ -116,12 +116,12 @@ struct Written<'w> {
 
 fn runs_unpacked(
     image: &Object<'_>,
-    table: &BlockTable,
+    table: &mut BlockTable,
     context: &ModuleContext,
     written: &mut Written<'_>,
 ) -> Result<RunUnpacked, ModuleError> {
     let mut all_as_declared = true;
-    for run in table.runs.as_slice() {
+    for run in table.runs.as_mut_slice() {
         if !run.holding.is_read_by_the_reference() {
             all_as_declared &= run.holding == Holding::Nothing;
             continue;
@@ -141,7 +141,7 @@ fn runs_unpacked(
 
 fn run_unpacked(
     image: &Object<'_>,
-    run: &Run,
+    run: &mut Run,
     context: &ModuleContext,
     written: &mut Written<'_>,
 ) -> Result<RunUnpacked, ModuleError> {
@@ -174,7 +174,6 @@ fn run_unpacked(
         Ok(None) => return Ok(RunUnpacked::Refused),
         Err(limit) => return Err(crate::byte_store::StoreError::Refused(limit).into()),
     };
-    written.lies.read_on_from(window);
     let keeps_whole_pieces_when_cut = run.holding == Holding::Bzip2;
     let largest_file = context.largest_file();
     let mut piece = vec![0u8; PIECE_BYTES];
@@ -213,9 +212,16 @@ fn run_unpacked(
             written.production.write(piece)?;
         }
         if ends {
-            if run.holding == Holding::Zlib && produced == 0 {
+            if run.holding == Holding::Zlib && produced == 0 && filled.decoding == Decoding::Ended {
                 return Ok(RunUnpacked::Refused);
             }
+            if holds_bytes && filled.decoding == Decoding::Ended {
+                run.length = decoder.bytes_taken();
+            }
+            written.lies.read_on_from(ObjectWindow {
+                length: run.length.min(window.length),
+                ..window
+            });
             return Ok(RunUnpacked::Whole {
                 is_as_declared: filled.decoding == Decoding::Ended
                     && produced == run.bytes_declared(),

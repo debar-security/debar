@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 7] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
+    ),
+    (
+        "apple_disk_image.rs",
+        "a resource of an image that was handed on before",
     ),
     (
         "apple_disk_image.rs",
