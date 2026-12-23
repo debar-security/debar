@@ -71,7 +71,11 @@ use acceptance::apple_disk_image::{
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
-use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
+use acceptance::hfs_plus_volume::{
+    File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
+    chunks_in_a_resource, hfs_plus_volume,
+};
+use acceptance::lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
@@ -91,6 +95,59 @@ const TEXT: &[u8] = b"Quarterly notes\n\nThe team met on Monday to review the pl
 const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4,delta,120.00\n";
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
+
+fn hfs_plus_volumes() {
+    let zlib = |contents: &[u8]| {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, contents).unwrap();
+        encoder.finish().unwrap()
+    };
+    let (notes, records, source) = (TEXT.repeat(9), CSV.repeat(9), C_SOURCE.repeat(9));
+    let lzfse = lzfse_stream(&source, &[BlockKind::PackedWeights], source.len());
+    let compressed = |name, method, contents: &[u8], packed| {
+        HfsPlusFile::compressed(name, method, contents.len(), packed)
+    };
+    let ordinary = vec![
+        HfsPlusFile::holding("notes.txt", &notes).with_a_resource_fork(&records),
+        HfsPlusFile::holding("main.c", &source)
+            .with_an_attribute("com.apple.quarantine", Value::InTheRecord(b"0083".to_vec())),
+    ];
+    let every_method = vec![
+        compressed("zlib", 3, &notes, Packed::InTheAttribute(zlib(&notes))),
+        compressed(
+            "zlib-in-chunks",
+            4,
+            &records,
+            Packed::InTheResourceFork(chunks_in_a_resource(&[zlib(&records)])),
+        ),
+        compressed(
+            "lzvn",
+            7,
+            &source,
+            Packed::InTheAttribute(bare_lzvn(&source)),
+        ),
+        compressed(
+            "lzfse-in-chunks",
+            12,
+            &source,
+            Packed::InTheResourceFork(chunks_between_offsets(&[lzfse])),
+        ),
+    ];
+    let in_pieces = vec![HfsPlusFile::holding("notes.txt", &notes.repeat(40)).in_pieces(12)];
+    for (name, files) in [
+        ("ordinary_files.dmg", ordinary),
+        ("every_compression.dmg", every_method),
+        ("a_file_in_pieces.dmg", in_pieces),
+    ] {
+        let volume = hfs_plus_volume(&HfsPlusVolume::of(files)).bytes;
+        let partition = Partition::named("disk image (Apple_HFS : 1)")
+            .followed_by(Holding::Stored, volume.len() / SECTOR, volume)
+            .terminated();
+        let image = apple_disk_image(&DiskImage::of(vec![partition]));
+        out("hfs_plus_volume", name, &image.bytes);
+    }
+}
 
 fn disk_images() {
     let in_sectors = |text: &[u8]| {
@@ -705,6 +762,7 @@ fn executables_from_builders() {
 fn main() {
     archives();
     disk_images();
+    hfs_plus_volumes();
     ole2();
     rtf();
     pdf_encrypted();

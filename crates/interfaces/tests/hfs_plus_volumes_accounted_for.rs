@@ -218,8 +218,8 @@ fn a_method_that_is_not_read_is_named() {
 fn content_that_is_not_all_there_is_named_and_what_there_is_is_scanned() {
     let contents = text(1, 3 * CHUNK);
     for method in [8, 10, 12, 4] {
-        let Packed::InTheResourceFork(mut fork) = packed_by(method, &contents) else {
-            unreachable!();
+        let mut fork = match packed_by(method, &contents) {
+            Packed::InTheResourceFork(packed) | Packed::InTheAttribute(packed) => packed,
         };
         let end = if method == 4 {
             fork.len() - 74

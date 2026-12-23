@@ -1,3 +1,5 @@
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+
 use std::ops::Range;
 
 pub const BLOCK: usize = 4096;

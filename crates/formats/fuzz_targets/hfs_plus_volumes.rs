@@ -5,13 +5,7 @@ use std::alloc::System;
 use std::sync::OnceLock;
 
 #[path = "../../../acceptance/src/hfs_plus_volume.rs"]
-#[allow(
-    dead_code,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::must_use_candidate
-)]
+#[allow(dead_code, clippy::unwrap_used, clippy::must_use_candidate)]
 mod hfs_plus_volume;
 
 use cap::Cap;

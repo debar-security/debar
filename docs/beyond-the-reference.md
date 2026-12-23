@@ -132,6 +132,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/apple-disk-images.lazyspec.md`, "What The Reference Scanner Passes Over In A DMG Is Scanned Too".
 - **Never a false positive because**: every detection is a signature's own, in bytes the image's block tables say a partition holds, as macOS would read them, or in bytes that lie in the image beside them.
 
+## What the reference scanner passes over in an HFS+ volume is scanned
+
+- **Debar reports**: the detections in files compressed with LZVN or LZFSE, or stored by the same means; in the part of a fork beyond its first eight pieces; in extended attributes and the text of symbolic links; in the files after one that cannot be read; in bytes behind the end of a file, beside the volume's header or behind the volume, unless they are one byte repeated; and in an HFS+ volume wrapped in an HFS one.
+- **The reference scanner reports**: only the forks of regular files, by their first eight pieces, and what files compressed with zlib unpack to, up to the first that cannot be read.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/hfs-plus-volumes.lazyspec.md`, "What The Reference Scanner Passes Over In An HFS+ Volume Is Scanned Too".
+- **Never a false positive because**: every detection is a signature's own, in bytes the volume's own catalog and attributes say a file holds, as macOS would read them, or in bytes that lie in the volume beside them.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

@@ -12,7 +12,7 @@ const LEAF: u8 = 0xff;
 const HEIGHT_OF_A_LEAF: u8 = 1;
 const FIRST_LEAF_AT: usize = 24;
 const NODE_SIZE_AT: usize = 32;
-const LONGEST_KEY_AT: usize = 34;
+const KEY_LENGTH_AT: usize = 34;
 const NODES_AT: usize = 36;
 const TREE_HEADER_BYTES: usize = 40;
 const LARGEST_NODE: u32 = 32768;
@@ -65,7 +65,7 @@ impl Tree {
             header.get(11).copied().unwrap_or(0),
         ];
         let node_size = u32::from(big_endian_u16(&header, NODE_SIZE_AT));
-        let longest_key = big_endian_u16(&header, LONGEST_KEY_AT);
+        let longest_key = big_endian_u16(&header, KEY_LENGTH_AT);
         let is_a_header = kind_height_and_records == HEADER_AND_ITS_THREE_RECORDS
             && big_endian_u32(&header, 4) == 0;
         let has_its_keys = match file {
