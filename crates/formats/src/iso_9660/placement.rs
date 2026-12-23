@@ -20,6 +20,8 @@ const BLOCK_SIZE_AT: usize = 128;
 const PATH_TABLE_SIZE_AT: usize = 132;
 const FIELDS_THAT_AGREE_IN_A_DESCRIPTOR: usize = 3;
 const MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE: u64 = 15;
+const UDF_IDENTIFIERS: [&[u8]; 3] = [b"BEA01", b"NSR02", b"NSR03"];
+const OTHER_RECOGNISED_IDENTIFIERS: [&[u8]; 3] = [b"TEA01", b"BOOT2", b"CDW02"];
 
 pub enum Placement {
     At(Placed),
@@ -74,8 +76,16 @@ impl Descriptor {
         self.0.first().copied().unwrap_or(0)
     }
 
-    pub fn identifier(&self) -> &[u8] {
+    fn identifier(&self) -> &[u8] {
         self.0.get(1..6).unwrap_or_default()
+    }
+
+    pub fn belongs_to_a_udf_volume(&self) -> bool {
+        UDF_IDENTIFIERS.contains(&self.identifier())
+    }
+
+    pub fn belongs_to_another_standard(&self) -> bool {
+        self.belongs_to_a_udf_volume() || OTHER_RECOGNISED_IDENTIFIERS.contains(&self.identifier())
     }
 
     pub fn is_blank(&self) -> bool {
@@ -239,9 +249,14 @@ impl Place<'_, '_> {
             if at >= self.mark_at {
                 break;
             }
-            if !Descriptor::read(self.object, volume, sector)?
-                .is_some_and(|descriptor| descriptor.is_of_the_standard())
+            let descriptor = Descriptor::read(self.object, volume, sector)?;
+            if descriptor
+                .as_ref()
+                .is_some_and(Descriptor::belongs_to_another_standard)
             {
+                continue;
+            }
+            if !descriptor.is_some_and(|descriptor| descriptor.is_of_the_standard()) {
                 first.lead_to_the_mark = false;
                 break;
             }

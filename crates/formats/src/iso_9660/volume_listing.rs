@@ -22,8 +22,6 @@ const BOOT_RECORD: u8 = 0;
 const PRIMARY: u8 = 1;
 const TERMINATOR: u8 = 0xff;
 const SECTORS_THAT_MAY_HOLD_DESCRIPTORS: u64 = 84;
-const UDF_IDENTIFIERS: [&[u8]; 3] = [b"BEA01", b"NSR02", b"NSR03"];
-const OTHER_RECOGNISED_IDENTIFIERS: [&[u8]; 3] = [b"TEA01", b"BOOT2", b"CDW02"];
 const RECORDS_OF_A_DIRECTORY_ITSELF: u32 = 2;
 const UNITS_FOR_A_RECORD: u64 = 40;
 const UNITS_FOR_A_SECTOR: u64 = 16;
@@ -221,9 +219,9 @@ impl VolumeListing {
                 break;
             };
             if !descriptor.is_of_the_standard() {
-                if UDF_IDENTIFIERS.contains(&descriptor.identifier()) {
+                if descriptor.belongs_to_a_udf_volume() {
                     self.left.something_is_not_built = true;
-                } else if !OTHER_RECOGNISED_IDENTIFIERS.contains(&descriptor.identifier())
+                } else if !descriptor.belongs_to_another_standard()
                     && ((ended && !descriptor.is_blank())
                         || sector >= from_sector.saturating_add(SECTORS_THAT_MAY_HOLD_DESCRIPTORS))
                 {

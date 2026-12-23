@@ -354,6 +354,24 @@ fn a_file_only_the_first_session_lists_is_read_whatever_became_of_its_mark() {
 }
 
 #[test]
+fn a_first_session_behind_a_udf_volumes_marks_is_read_for_its_own_mark_alone() {
+    let mut disc = two_sessions().described_at(
+        DESCRIPTORS + 3,
+        &[descriptor(PRIMARY, b"", ROOT), terminator()],
+    );
+    for (nth, name) in [b"BEA01", b"NSR02", b"TEA01"].into_iter().enumerate() {
+        disc = disc.with(DESCRIPTORS + nth, &[&[0][..], name, &[1]].concat());
+    }
+
+    let found = disc.scanned();
+
+    assert_eq!(found.handed_on.len(), 2);
+    for name in ["first", "second"] {
+        assert!(holds(&found, name), "{name}");
+    }
+}
+
+#[test]
 fn damage_to_the_first_session_is_named_for_its_own_mark_alone() {
     let lost = file("LOST;1", 9_000, 60);
     let disc = two_sessions().with(ROOT, &listing(ROOT, &[first(), lost]));
