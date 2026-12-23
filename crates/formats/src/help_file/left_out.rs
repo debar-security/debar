@@ -1,12 +1,13 @@
+use std::cell::Cell;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, DecodingWork, WorkMeter};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 
-const UNITS_FOR_A_STRETCH: u64 = 4;
 const BYTES_LOOKED_AT_ONCE: u64 = 4096;
 
 pub struct HandedOn {
@@ -34,7 +35,9 @@ impl HandedOn {
         if stretch.length == 0 || self.noted == Noted::NotEveryOne {
             return;
         }
-        if work.charge_within_the_budget(UNITS_FOR_A_STRETCH).is_err()
+        if work
+            .charge_decoding_within_the_budget(DecodingWork::HelpFileStretch)
+            .is_err()
             || !self.stretches.pushed(stretch)
         {
             self.noted = Noted::NotEveryOne;
@@ -46,11 +49,14 @@ impl HandedOn {
     }
 
     pub fn put_in_order(&mut self, work: &WorkMeter) -> Result<Overlapping, InputError> {
-        let stretches = u64::try_from(self.stretches.len()).unwrap_or(u64::MAX);
-        let halvings = u64::from(stretches.checked_ilog2().unwrap_or(0)).saturating_add(1);
-        work.charge_within_the_budget(stretches.saturating_mul(halvings))?;
-        self.stretches
-            .sort_by_key(|stretch| (stretch.offset, stretch.length));
+        let looks = Cell::new(u64::try_from(self.stretches.len()).unwrap_or(u64::MAX));
+        self.stretches.sort_by_key(|stretch| {
+            looks.set(looks.get().saturating_add(1));
+            (stretch.offset, stretch.length)
+        });
+        work.charge_decoding_within_the_budget(DecodingWork::HelpFileStretchesSorted {
+            looks: looks.get(),
+        })?;
         self.looked_up_to = 0;
         let some_overlap = self
             .stretches
@@ -73,7 +79,7 @@ impl HandedOn {
         let mut at = from;
         let mut before = None;
         while at < end {
-            work.charge_within_the_budget(UNITS_FOR_A_STRETCH)?;
+            work.charge_decoding_within_the_budget(DecodingWork::HelpFileStretch)?;
             let next = self.stretches.as_slice().get(self.looked_up_to).copied();
             let Some(next) = next else {
                 break;

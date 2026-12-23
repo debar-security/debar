@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::help_file::header::Header;
@@ -13,8 +14,6 @@ const FREE_SPACE_AT: usize = 4;
 const INDEX_CHUNK: &[u8] = b"PMGI";
 const INDEX_ENTRIES_AT: usize = 8;
 const SYSTEM_NAME: &[u8] = b"::";
-const UNITS_FOR_AN_ENTRY: u64 = 4;
-pub const UNITS_FOR_A_CHUNK: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -129,7 +128,7 @@ impl Listing {
                 self.next_chunk = None;
                 return Ok(Listed::ChunkCutShort);
             }
-            file.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
+            file.charge_decoding(DecodingWork::HelpFileChunk)?;
             self.bytes
                 .resize(usize::try_from(length).unwrap_or(usize::MAX), 0);
             if self.read_before {
@@ -152,13 +151,14 @@ impl Listing {
                 return Ok(Listed::ChunkNotAsItSays);
             }
         }
-        file.work().charge_within_the_budget(UNITS_FOR_AN_ENTRY)?;
         self.entries_left = self.entries_left.saturating_sub(1);
         let by_the_reference =
             self.chunks == Chunks::TheReferenceReads && !self.a_number_was_unreadable;
         let end = self.entries_end();
         let mut cursor = Cursor::starting(self.bytes.get(..end).unwrap_or_default(), self.at);
-        let Some((name, place)) = entry(&mut cursor, &mut self.a_number_was_unreadable) else {
+        let entry = entry(&mut cursor, &mut self.a_number_was_unreadable);
+        file.charge_decoding(cursor.work_done())?;
+        let Some((name, place)) = entry else {
             self.entries_left = 0;
             self.unused_space = self.unused_space.lies(self.at, self.entries_end());
             return Ok(Listed::RestOfTheChunkUnreadable);
@@ -188,12 +188,13 @@ impl Listing {
     fn passed_over_an_index_as_it_says(&mut self, file: &Object<'_>) -> Result<bool, InputError> {
         let end = self.entries_end();
         let entries = Fields::of(&self.bytes).u16_at(end);
-        let mut cursor =
-            Cursor::starting(self.bytes.get(..end).unwrap_or_default(), INDEX_ENTRIES_AT);
+        let within = self.bytes.get(..end).unwrap_or_default();
         let mut read_up_to = INDEX_ENTRIES_AT;
         for _ in 0..entries {
-            file.work().charge_within_the_budget(UNITS_FOR_AN_ENTRY)?;
-            if cursor.name().is_none() || cursor.number().is_none() {
+            let mut cursor = Cursor::starting(within, read_up_to);
+            let leads_on = cursor.name().and_then(|_| cursor.number());
+            file.charge_decoding(cursor.work_done())?;
+            if leads_on.is_none() {
                 break;
             }
             read_up_to = cursor.at();

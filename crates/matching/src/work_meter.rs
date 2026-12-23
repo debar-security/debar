@@ -36,6 +36,12 @@ const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
 const INSTRUCTIONS_FOR_LZX_STARTED_AFRESH: u64 = 500;
+const INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK: u64 = 500;
+const INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY: u64 = 90;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY: u64 = 9;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH: u64 = 60;
+const INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH: u64 = 8;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 1_750;
 const INSTRUCTIONS_FOR_A_COPIED_BYTE: u64 = 2;
 const INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL: u64 = 90;
 const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP: u64 = 70;
@@ -252,6 +258,11 @@ pub enum DecodingWork {
     LzxStartedAfresh,
     Mszip(Decoded),
     Lzx(Decoded),
+    HelpFileChunk,
+    HelpFileEntry { bytes: u64 },
+    HelpFileStretch,
+    HelpFileStretchesSorted { looks: u64 },
+    HelpFileStep,
     BytesTakenByMszip { bytes: u64 },
     BytesTakenByLzx { bytes: u64 },
     Rar(Decoded),
@@ -267,6 +278,15 @@ impl DecodingWork {
             Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
             Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
             Self::LzxStartedAfresh => INSTRUCTIONS_FOR_LZX_STARTED_AFRESH,
+            Self::HelpFileChunk => INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK,
+            Self::HelpFileEntry { bytes } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY)
+                .saturating_add(INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY),
+            Self::HelpFileStretch => INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH,
+            Self::HelpFileStretchesSorted { looks } => {
+                looks.saturating_mul(INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH)
+            }
+            Self::HelpFileStep => INSTRUCTIONS_FOR_A_HELP_FILE_STEP,
             Self::Mszip(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL),
             Self::Lzx(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_LZX_SYMBOL),
             Self::BytesTakenByMszip { bytes } => {
