@@ -53,14 +53,17 @@ impl BootCatalog {
 
     pub fn goes_on_past_what_was_read(&self) -> bool {
         self.entries
-            .chunks_exact(ENTRY_BYTES)
+            .as_chunks::<ENTRY_BYTES>()
+            .0
             .last()
             .is_some_and(|last| last.iter().any(|byte| *byte != 0))
     }
 
     pub fn images(&self) -> impl Iterator<Item = BootImage> + '_ {
         self.entries
-            .chunks_exact(ENTRY_BYTES)
+            .as_chunks::<ENTRY_BYTES>()
+            .0
+            .iter()
             .enumerate()
             .skip(1)
             .filter_map(|(place, entry)| {
@@ -79,7 +82,7 @@ impl BootCatalog {
 }
 
 impl BootImage {
-    pub fn lies_in(&self, volume: &Volume, files: &FilesListed) -> Option<(u64, u64)> {
+    pub fn lies_in(self, volume: &Volume, files: &FilesListed) -> Option<(u64, u64)> {
         let address = volume.address_of(u64::from(self.block));
         if address < SYSTEM_AREA_SECTORS.saturating_mul(SECTOR_DATA_BYTES) {
             return None;

@@ -5,6 +5,7 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::module::{ObjectWindow, PartBytes};
 use crate::object::{Object, Regenerable};
+use crate::pulled::Reading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strided {
@@ -159,12 +160,7 @@ impl<'o> ScatteredBytes<'o> {
             .piece_from(position.checked_sub(placed.position)?)
     }
 
-    fn read_by(
-        &self,
-        offset: u64,
-        into: &mut [u8],
-        read: &dyn Fn(u64, &mut [u8]) -> Result<(), InputError>,
-    ) -> Result<(), InputError> {
+    fn read_by(&self, offset: u64, into: &mut [u8], reading: Reading) -> Result<(), InputError> {
         let wanted = into.length();
         let mut position = offset;
         let mut left = into;
@@ -178,7 +174,10 @@ impl<'o> ScatteredBytes<'o> {
                 .unwrap_or(usize::MAX)
                 .min(left.len());
             let (fresh, rest) = left.split_at_mut(now);
-            read(piece.offset, fresh)?;
+            match reading {
+                Reading::First => self.object.read_at(piece.offset, fresh)?,
+                Reading::Again => self.object.read_again_at(piece.offset, fresh)?,
+            }
             position = position.saturating_add(u64::try_from(now).unwrap_or(u64::MAX));
             left = rest;
         }
@@ -192,13 +191,11 @@ impl ObjectBytes for ScatteredBytes<'_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.read_by(offset, into, &|at, bytes| self.object.read_at(at, bytes))
+        self.read_by(offset, into, Reading::First)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        self.read_by(offset, into, &|at, bytes| {
-            self.object.read_again_at(at, bytes)
-        })
+        self.read_by(offset, into, Reading::Again)
     }
 }
 

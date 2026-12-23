@@ -65,7 +65,7 @@ impl RecordsInASector {
             let step = match self.standing {
                 Standing::WhereARecordBegins if record.length() == 0 && !is_whole => {
                     self.at = self.after_an_ended_block(at);
-                    if self.at >= self.end || self.at % self.block_bytes == 0 {
+                    if self.at >= self.end || self.at.is_multiple_of(self.block_bytes) {
                         continue;
                     }
                     self.standing = Standing::Anywhere;

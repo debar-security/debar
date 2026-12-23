@@ -43,8 +43,7 @@ pub struct VolumeListing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LeftUnread {
     pub something_was_damaged: bool,
-    pub udf_beside_it: bool,
-    pub interleaved_in_raw_sectors: bool,
+    pub something_is_not_built: bool,
     pub for_want_of_room: bool,
 }
 
@@ -181,7 +180,7 @@ impl VolumeListing {
             };
             if !descriptor.is_of_the_standard() {
                 if UDF_IDENTIFIERS.contains(&descriptor.identifier()) {
-                    self.left.udf_beside_it = true;
+                    self.left.something_is_not_built = true;
                 } else if !OTHER_RECOGNISED_IDENTIFIERS.contains(&descriptor.identifier()) {
                     break;
                 }
@@ -499,7 +498,7 @@ impl VolumeListing {
             return;
         };
         let Some(first_piece_at) = self.volume.place_of_contiguous(reading.stretch.address) else {
-            self.left.interleaved_in_raw_sectors = true;
+            self.left.something_is_not_built = true;
             return;
         };
         let piece_bytes = self.volume.address_of(u64::from(unit));

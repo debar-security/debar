@@ -29,8 +29,9 @@ fn narrowed(stored: &[u8]) -> Vec<u8> {
         .unwrap_or(stored);
     let mut narrow = Vec::with_capacity(stored.len().saturating_mul(2));
     let mut units = text
-        .chunks_exact(2)
-        .filter_map(|pair| pair.first_chunk::<2>())
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_be_bytes(*pair))
         .peekable();
     while let Some(unit) = units.next() {

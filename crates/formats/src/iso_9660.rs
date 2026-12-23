@@ -10,6 +10,7 @@ mod sector_records;
 mod stretches_read;
 mod volume;
 mod volume_listing;
+mod zisofs;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;
