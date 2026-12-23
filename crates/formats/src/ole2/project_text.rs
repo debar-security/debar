@@ -10,6 +10,7 @@ const LONGEST_PROJECT_NAME: usize = 128;
 const LONGEST_DOCSTRING: usize = 2000;
 const LONGEST_HELP_FILE_PATH: usize = 260;
 const NAME_TERMINATOR_BYTES: usize = 2;
+const TEXT_GIVEN_AT_ONCE: usize = 64 * 1024;
 
 const SYSKIND: u16 = 0x0001;
 const LCID: u16 = 0x0002;
@@ -65,19 +66,45 @@ pub enum ProjectUnread {
     WithoutUnicodeModuleNames,
 }
 
-pub fn project_text(dir: &[u8]) -> Result<Vec<ProjectSegment>, ProjectUnread> {
-    let mut writer = Writer {
-        records: Records { bytes: dir, at: 0 },
-        text: BANNER.to_vec(),
-        segments: Vec::new(),
-        codepage: LATIN_1,
-        unread: ProjectUnread::Damaged,
-    };
-    if !writer.project() {
-        return Err(writer.unread);
+pub struct ProjectText<'d> {
+    writer: Writer<'d>,
+    ended: bool,
+}
+
+impl<'d> ProjectText<'d> {
+    pub fn of(dir: &'d [u8]) -> Self {
+        Self {
+            writer: Writer {
+                records: Records { bytes: dir, at: 0 },
+                text: BANNER.to_vec(),
+                source: None,
+                codepage: LATIN_1,
+                unread: ProjectUnread::Damaged,
+            },
+            ended: false,
+        }
     }
-    writer.end_the_text();
-    Ok(writer.segments)
+
+    pub fn next_segment(&mut self) -> Result<Option<ProjectSegment>, ProjectUnread> {
+        if let Some(source) = self.writer.source.take() {
+            return Ok(Some(ProjectSegment::Source(source)));
+        }
+        if !self.ended {
+            match self.writer.project() {
+                Written::PartWay => {}
+                Written::ToTheEnd => self.ended = true,
+                Written::NoFurther => return Err(self.writer.unread),
+            }
+        }
+        let text = std::mem::take(&mut self.writer.text);
+        Ok((!text.is_empty()).then_some(ProjectSegment::Text(text)))
+    }
+}
+
+enum Written {
+    PartWay,
+    ToTheEnd,
+    NoFurther,
 }
 
 struct Records<'d> {
@@ -142,23 +169,19 @@ impl<'d> Records<'d> {
 struct Writer<'d> {
     records: Records<'d>,
     text: Vec<u8>,
-    segments: Vec<ProjectSegment>,
+    source: Option<ModuleSource>,
     codepage: Codepage,
     unread: ProjectUnread,
 }
 
 impl<'d> Writer<'d> {
-    fn end_the_text(&mut self) {
-        if !self.text.is_empty() {
-            self.segments
-                .push(ProjectSegment::Text(std::mem::take(&mut self.text)));
-        }
-    }
-
-    fn project(&mut self) -> bool {
+    fn project(&mut self) -> Written {
         while self.records.remaining() > 0 {
+            if self.source.is_some() || self.text.len() >= TEXT_GIVEN_AT_ONCE {
+                return Written::PartWay;
+            }
             let Some(record) = self.records.next() else {
-                return false;
+                return Written::NoFurther;
             };
             let written = match record.id {
                 SYSKIND => self.syskind(record.data),
@@ -179,14 +202,18 @@ impl<'d> Writer<'d> {
                 MODULES => self.decimal_line(b"REM PROJECTMODULES: ", record.data),
                 COOKIE => self.hex_line(b"REM PROJECTCOOKIE: ", record.data, 2, 4),
                 MODULE_NAME => self.module(record.data),
-                TERMINATOR => return true,
+                TERMINATOR => return Written::ToTheEnd,
                 _ => true,
             };
             if !written {
-                return false;
+                return Written::NoFurther;
             }
         }
-        true
+        if self.source.is_some() {
+            Written::PartWay
+        } else {
+            Written::ToTheEnd
+        }
     }
 
     fn syskind(&mut self, data: &[u8]) -> bool {
@@ -386,12 +413,11 @@ impl<'d> Writer<'d> {
         if !self.module_type() || !self.module_flags_and_end() {
             return false;
         }
-        self.end_the_text();
-        self.segments.push(ProjectSegment::Source(ModuleSource {
+        self.source = Some(ModuleSource {
             stream_name: lookup,
             offset,
             codepage: self.codepage,
-        }));
+        });
         true
     }
 

@@ -56,6 +56,17 @@ pub enum Limit {
 
 impl Limit {
     #[must_use]
+    pub const fn of_extra_content(self) -> Self {
+        match self {
+            Self::ScanTime => Self::AddedScanTime,
+            Self::MostFiles => Self::ExtraFiles,
+            Self::MostProducedBytesHeld => Self::ExtraSize,
+            Self::DeepestLevel => Self::ExtraDepth,
+            limit => limit,
+        }
+    }
+
+    #[must_use]
     pub const fn bounds_only_extra_content(self) -> bool {
         match self {
             Self::ExtraSize

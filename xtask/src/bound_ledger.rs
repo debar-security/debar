@@ -838,6 +838,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/instruction_decoding.rs",
+        name: "LONGEST_INSTRUCTION",
+        basis: Basis::Observed {
+            note: "knowledge/disassembly-and-emulation.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/signature_program/host_calls.rs",
         name: "LONGEST_NEEDLE",
         basis: Basis::Observed {

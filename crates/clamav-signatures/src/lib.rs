@@ -8,6 +8,7 @@ mod container;
 mod container_lines;
 mod database_files;
 mod default_file_types;
+mod disassembled_instructions;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
