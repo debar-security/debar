@@ -12,8 +12,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
+    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -147,7 +147,12 @@ fn fuzzed(input: &[u8]) {
     let document = hangul_document_from(hangul_flags, streams);
     let object = document.as_slice();
     let most_files = u64::from(files % 64).saturating_add(1);
+    let extra_content = ExtraContentLimits {
+        most_files: u64::from(files / 64).saturating_mul(8).saturating_add(1),
+        ..ExtraContentLimits::default()
+    };
     let limits = Limits {
+        extra_content,
         longest_scan: Some(ScanTime::from_milliseconds(
             u64::from(files).saturating_add(1),
         )),
@@ -176,7 +181,7 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
+        most_files: most_files.saturating_add(extra_content.most_files),
         finished: 0,
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
