@@ -147,6 +147,15 @@ impl Cursor<'_, '_> {
         Ok(ended)
     }
 
+    fn metadata_ended(&mut self, grammar: Grammar) -> Read<bool> {
+        if grammar == Grammar::OfTheReference || self.next_byte()? & 0b11 != 0b11 {
+            return Ok(false);
+        }
+        let end = self.u16()?;
+        holds(u32::from(end) == long_end_of(METADATA_BLOCK))?;
+        Ok(true)
+    }
+
     fn expect_the_end_of(&mut self, kind: u32) -> Read<()> {
         let ended = self.ended(kind)?;
         holds(ended)
@@ -162,6 +171,10 @@ impl Cursor<'_, '_> {
 
 const fn end_of(kind: u32) -> u32 {
     kind << 2 | 0b01
+}
+
+const fn long_end_of(kind: u32) -> u32 {
+    kind << 2 | 0b11
 }
 
 pub fn read_package(
@@ -199,7 +212,7 @@ fn read_elements(
         *read_up_to = cursor.at();
     }
     let end = cursor.u16()?;
-    holds(u32::from(end) == PACKAGE << 2 | 0b11)?;
+    holds(u32::from(end) == long_end_of(PACKAGE))?;
     *read_up_to = cursor.at();
     Ok(())
 }
@@ -411,7 +424,7 @@ pub fn past_the_declarations(cursor: &mut Cursor<'_, '_>, grammar: Grammar) -> R
     while next_declared(cursor)?.is_some() {}
     let mut kind = cursor.any_start()?;
     if kind == METADATA_BLOCK {
-        while !cursor.ended(METADATA_BLOCK)? {
+        while !cursor.metadata_ended(grammar)? {
             cursor.expect(Width::ThirtyTwo, METADATA)?;
             if cursor.compact()? > 4 && grammar == Grammar::OfTheReference {
                 return Err(Unread::LeavesTheReferenceWithoutAnAnswer);

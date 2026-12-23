@@ -9,7 +9,7 @@ use std::path::Path;
 
 use acceptance::onenote_file::{
     ENCRYPTION_KEY, FILE_DATA_FOOTER, FILE_DATA_HEADER, FILE_DATA_REFERENCE, Id, Object, Package,
-    SECTION, Value, attachment, author, file_data_object, id, image, node, outline,
+    SECTION, Stream, Value, attachment, author, file_data_object, id, image, node, outline,
     outline_element, page, section_of, section_on_disk, section_on_disk_with, section_saved_online,
 };
 use acceptance::{
@@ -109,6 +109,30 @@ fn digests(contents: &[&[u8]]) -> Vec<String> {
 fn in_order(mut digests: Vec<String>) -> Vec<String> {
     digests.sort();
     digests
+}
+
+fn telling_how_often_objects_change(section: &[u8]) -> Vec<u8> {
+    const END_OF_THE_DECLARATIONS_AND_START_OF_THE_DATA: [u8; 3] = [0x75, 0xf4, 0x00];
+    let mut told = Stream::default();
+    told.start_long(0x79, true, 0);
+    for how_often in [1, 4] {
+        told.start_long(0x78, false, 1);
+        told.compact(how_often);
+    }
+    told.0.extend_from_slice(&[0xe7, 0x01]);
+    let mut file = Vec::new();
+    let mut left = section;
+    while let Some(at) = left
+        .windows(END_OF_THE_DECLARATIONS_AND_START_OF_THE_DATA.len())
+        .position(|window| window == END_OF_THE_DECLARATIONS_AND_START_OF_THE_DATA)
+    {
+        file.extend_from_slice(&left[..=at]);
+        file.extend_from_slice(&told.0);
+        left = &left[at + 1..];
+    }
+    assert!(file.len() > told.0.len());
+    file.extend_from_slice(left);
+    file
 }
 
 fn first_place_of(wanted: &[u8], within: &[u8]) -> usize {
@@ -291,6 +315,19 @@ fn what_else_a_onenote_section_holds_is_scanned_in_native_mode_as_extra_content(
             "{REQUIREMENT}: {case}"
         );
     }
+
+    let picture_beside_metadata = objects(
+        &directory,
+        &compiled.image,
+        &telling_how_often_objects_change(&saved_online),
+        &[UNPROVED],
+    );
+    let every = objects(&directory, &compiled.image, &saved_online, &[UNPROVED]);
+    assert_eq!(
+        in_order(contents_reported(&picture_beside_metadata)),
+        in_order(contents_reported(&every)),
+        "{REQUIREMENT}: how often objects change told"
+    );
 
     let mut filled_up = section_on_disk(&[FIRST]).bytes;
     filled_up.extend_from_slice(&[0; 3000]);

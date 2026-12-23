@@ -20,7 +20,7 @@ What a scan finds inside a OneNote section (`.one`), as a user of the supported 
 
 - In a section kept on a disk that is the embedded files after one that does not fit, whether a list of the section still names them or not, and what follows the section's own end.
 - In a section handed out by OneDrive or SharePoint that is every other file it holds: pictures, files attached to a paragraph below another, on an earlier version of a page or on none, and what follows the section's end or the properties of an object.
-- Bytes scanned as an embedded file above are not scanned again, and zeros that fill up the file are nothing.
+- An embedded file scanned above is not scanned again where the format gives it the same bytes, and zeros that fill up the file are nothing.
 - A comparison report leaves it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
 ## A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read
