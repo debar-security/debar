@@ -555,7 +555,7 @@ fn a_vba_project_missing_the_source_of_one_module_is_named() {
             "a codepage Debar does not read",
             vec![("One", source.clone()), ("Two", source)],
             10_001,
-            vec!["VbaProjectCodePage"],
+            vec!["Content(\"vba-project-code-page\")"],
         ),
     ] {
         let (document, _) = project(&modules, codepage, &both);
