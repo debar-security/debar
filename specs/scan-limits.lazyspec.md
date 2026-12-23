@@ -109,6 +109,13 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
 - It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded RAR 3.x or 7z content, BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
 
+## Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged
+
+- With the official databases, the instructions spent scanning a file of many small objects, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for members of ZIP, tar, cpio, 7z, CAB and RAR archives, attachments and text parts of a mail message, streams of a PDF, streams of an OLE2 document, packages of an RTF document and files carried in the addresses of a web page.
+- It holds for objects of plain text, wide text, random bytes, web pages, mail messages, scripts, compressed files, archives, PDFs, RTF documents, pictures, Windows programs and Linux programs, and for members with the longest names.
+- It holds for a file repeating the mark of an archive, an installer, a PDF or a Windows program, whether or not a whole one follows it.
+
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
