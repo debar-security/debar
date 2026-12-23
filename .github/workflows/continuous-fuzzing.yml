@@ -10,6 +10,7 @@ on:
       - "!crates/updater/**"
       - "fuzz/**"
       - "acceptance/src/held_bytes_losses.rs"
+      - "acceptance/src/hfs_plus_volume.rs"
       - "acceptance/src/scan_time_stop.rs"
       - "Cargo.toml"
       - "Cargo.lock"
