@@ -105,7 +105,8 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Native mode reads every entry of an OLE2 directory, whichever entries link to it, and scans each stream the links do not lead to as extra content (`extra-content`).
 - A stream whose name cannot be read is scanned; an entry marked unused is no stream, and is not named.
 - `damaged-structure` is named among the limits reached for a stream that holds fewer bytes than it declares, for an entry of an unknown kind or a second root that declares bytes, for a link past the directory's last entry, and for a directory cut short; what such a stream still holds is scanned.
-- A sector two of those streams claim is read for the first of them, and the other is named as holding fewer bytes than it declares.
+- What an entry holds depends on that entry alone: a sector several streams share is read for each of them, in whatever order the directory lists them, and streams only native mode reads that share one name `damaged-structure`.
+- Shared sectors are read again for at most the document's length and `limits.extra-size` bytes together; a stream that would pass that is left out and names `extra-size`. A stream that shares no sector is always read.
 - A comparison report names none of it, as the reference scanner does not.
 
 ## Work On An OLE2 Directory Grows With The File, Whatever The Directory Says
@@ -116,6 +117,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - Each compressed storage in a `PowerPoint Document` stream, such as an embedded workbook or a VBA project, is inflated and scanned as an object one level below the document, whatever instance its record gives.
 - Where the reference scanner reads none of a document's storages, or loses its place after a damaged one, native mode scans them as extra content (`extra-content`), as it does a storage held uncompressed; a comparison report leaves those out.
+- Native mode scans every storage the presentation's own list of its records leads to, whatever lies before it or holds it, beside those the records lead to one after another. A presentation whose list cannot be followed names `damaged-structure`; one in the format before PowerPoint 97, which has no such list, does not.
 - A storage that is cut short, does not inflate, or does not inflate to the length it declares names `damaged-structure` in native mode, and what it did inflate to is scanned.
 - A storage larger than the file-size limit, or than what remains of the scan-size limit, is not scanned and names that limit.
 
@@ -128,7 +130,8 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 
 - A VBA project, a macro sheet's listing, a drawing group's pictures, a PowerPoint document's storages, a packaged file and a compressed stream are read from the streams only native mode reaches as from any other, and each is scanned as extra content (`extra-content`), as an object one level below the document.
-- Native mode reads a VBA project whatever streams the document holds beside it.
+- Native mode reads a VBA project whatever streams the document holds beside it, and whatever else links to its entries: the entries joined to one another as siblings are one storage's, a module not among them is looked for by its name in the whole document, and each stream of that name gives its text.
+- A project with a module whose stream is nowhere in the document names `damaged-structure`.
 - A password-protected document is named as `encrypted-document` whichever entry says that it is.
 - A comparison report holds none of it; `debar comparison-report --unproved-extra-content` adds it.
 

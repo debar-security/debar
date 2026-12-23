@@ -35,7 +35,7 @@ mod type_names;
 mod url_lines;
 
 pub use account::{
-    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
+    Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 pub use body_pattern::MalformedBody;
 pub use byte_comparison_subsignatures::MalformedByteComparison;

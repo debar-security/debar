@@ -100,9 +100,15 @@ impl Findings {
         Ok(())
     }
 
-    fn note_a_streams_name(&mut self, name: &str) {
+    pub fn note_a_streams_name(&mut self, name: &str) {
         self.project.names_a_macro_stream |= MACRO_STREAM_NAMES.contains(&name);
         self.project.holds_a_vba_project |= name == VBA_PROJECT_NAME;
+    }
+
+    pub fn are_read_from_a_stream_named(name: &str) -> bool {
+        name == HANGUL_HEADER_NAME
+            || WORKBOOK_NAMES.contains(&name)
+            || WORD_LIKE_NAMES.contains(&name)
     }
 
     pub fn of_a_stream(name: &str, stream: &ChainedStream<'_>) -> Result<Self, InputError> {
