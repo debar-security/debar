@@ -104,14 +104,14 @@ impl Program {
         object: &dyn ObjectBytes,
         work: u64,
         meter: &WorkMeter,
-        program_work_in_a_unit: u64,
+        units_for_program_work: u64,
     ) -> Result<RunEnd, RunFailure> {
         self.run_with(
             object,
             work,
             ScanTimeCharge {
                 meter,
-                program_work_in_a_unit,
+                units_for_program_work,
             },
             &ProgramBuffersInMemory::bounded_by(None),
         )
@@ -1191,7 +1191,7 @@ fn a_number_read_is_charged_one_unit_for_every_three_bytes_it_examines() {
 }
 
 #[test]
-fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
+fn a_read_from_the_object_is_charged_two_units_and_one_for_every_123_bytes_it_moves() {
     let program = host_then_return(
         HostCall::ReadObject,
         vec![
@@ -1201,7 +1201,7 @@ fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
         vec![8],
     );
     let entry_frame = 1;
-    let (call, arguments, moved, return_) = (1, 2, 8_u64.div_ceil(123), 1);
+    let (call, arguments, moved, return_) = (3, 2, 8_u64.div_ceil(123), 1);
     let whole_run = SETUP + entry_frame + call + arguments + moved + return_;
     assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
     assert_eq!(
@@ -1817,7 +1817,7 @@ fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_u
     const RATE: u64 = 3;
     let program = finishing_after(30);
     let work = least_work_to_finish(|work| program.run_over(b"", work));
-    let units = work.div_ceil(RATE);
+    let units = work * RATE;
     assert!(matches!(
         program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units), RATE),
         Ok(RunEnd::Finished { result: 7, .. })
@@ -1995,7 +1995,7 @@ fn a_search_of_memory_works_in_pieces_and_its_work_grows_with_the_haystack_not_t
                 u64::MAX,
                 ScanTimeCharge {
                     meter: &WorkMeter::unlimited(),
-                    program_work_in_a_unit: 1,
+                    units_for_program_work: 1,
                 },
                 &buffers,
             )
@@ -2038,7 +2038,7 @@ fn a_search_of_memory_whose_needle_starts_everywhere_charges_each_comparison_and
             10_000_000,
             ScanTimeCharge {
                 meter: &WorkMeter::unlimited(),
-                program_work_in_a_unit: 1,
+                units_for_program_work: 1,
             },
             &buffers,
         )
@@ -2092,4 +2092,59 @@ fn an_allocation_the_format_refuses_answers_a_null_pointer_and_takes_no_region_n
     assert_eq!(allocating_then_returning_its_region(16), 8);
     assert_eq!(allocating_then_returning_its_region(0), 0);
     assert_eq!(allocating_then_returning_its_region((1 << 30) + 1), 0);
+}
+
+#[test]
+fn writing_content_is_paid_for_by_its_length_and_once_more_for_each_write() {
+    const COPY_BYTES_PER_UNIT: u64 = 235;
+    const HELD: u64 = 100 * COPY_BYTES_PER_UNIT;
+    let work_of_writing = |length: u64| {
+        let program = Program {
+            globals: starting_with(vec![b'w'; usize::try_from(HELD).unwrap()]),
+            frame_bytes: 24,
+            constants: vec![pointer_to_global(0), length],
+            instructions: vec![
+                I::Host {
+                    call: HostCall::WriteContent,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                I::Return {
+                    width: Width::Word,
+                    value: Operand::Frame(0),
+                },
+            ],
+            arguments: vec![
+                Argument {
+                    value: Program::constant(0),
+                    width: Width::Double,
+                    to: 0,
+                },
+                Argument {
+                    value: Program::constant(1),
+                    width: Width::Word,
+                    to: 0,
+                },
+            ],
+        };
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    units_for_program_work: 1,
+                },
+                &ProgramBuffersInMemory::bounded_by(None),
+            )
+            .unwrap();
+        assert_eq!(u64::from(returning(run.end)), length);
+        run.work
+    };
+
+    let nothing = work_of_writing(0);
+    let one_block = work_of_writing(COPY_BYTES_PER_UNIT);
+    assert!(one_block > nothing + 1, "a write costs more than its bytes");
+    assert_eq!(work_of_writing(HELD) - one_block, 99);
 }

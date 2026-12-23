@@ -59,13 +59,13 @@ use crate::not_scanned::{
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
-use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
-use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
+use crate::scan_time::SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
@@ -2849,6 +2849,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .saturating_sub(state_held_by_others),
         };
         let buffers = self.kept;
+        let blocks_read = Rc::clone(
+            self.current_mut()
+                .blocks_programs_read
+                .get_or_insert_default(),
+        );
         let mut content = ContentOfARun {
             scan: self,
             written: None,
@@ -2858,12 +2863,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let run = run_program_charged(
             rules,
             code,
-            &ReadThroughAWindow::over(&object),
+            &ReadByBlocks::over(&object, &blocks_read),
             facts,
             bounds,
             ScanTimeCharge {
                 meter: &meter,
-                program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
+                units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
             },
             ProgramHost {
                 executable,
@@ -2915,7 +2920,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 detection,
                 result: returned,
             } => {
-                result = Some(returned);
+                result = detection.is_none().then_some(returned);
                 match detection {
                     Some(name) => {
                         let indicator = self.program_rules()?.name_classes.class_of(&name);

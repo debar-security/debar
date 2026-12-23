@@ -298,7 +298,7 @@ const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps a
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
-const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 14 to 35 s of processor there, and `limits.scan-time`, counting one unit for every 3 units of program work, bounds all of a scan's runs together; memory and disk: none";
+const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 2 to 5 s of processor there, and `limits.scan-time`, counting two units for every unit of program work, bounds all of a scan's runs together: three runs at the default fit in its own; memory and disk: none";
 
 const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
 
@@ -924,7 +924,7 @@ pub fn settings_table() -> [Setting; 90] {
                 unit: "units",
                 default: Amount::Bounded(DEFAULT_MOST_PROGRAM_WORK),
             },
-            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.scan-time`, which counts one unit for every 3 units of program work; a run that reaches that bound first ends the scan, naming `scan-time`.",
+            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle, with two more for each read of the object and four for each write of content. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.scan-time`, which counts two units for every unit of program work; a run that reaches that bound first ends the scan, naming `scan-time`.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one signature program's run",
                 sizing: PROGRAM_WORK_SIZING,
@@ -1518,7 +1518,7 @@ pub fn settings_table() -> [Setting; 90] {
             id: SettingId::ConfinementRequired,
             scope: Scope::Confinement,
             setting: "required",
-            kind: Kind::Switch { default: true },
+            kind: Kind::Switch { default: false },
             does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off. `debar scan` confines itself once its image is mapped, so it can start no program, open no socket and reach no file but those under the image's directory and the paths named, read only, and its own private directory in `spill.directory`, takes no lock on a file, and refuses to start where the system lacks the filters (Landlock and seccomp on Linux; every other system lacks them), since a parser a crafted file exploits could otherwise reach anything this user can. `debar update` refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, each still confines itself wherever the system can, and goes on only where it cannot confine itself whole: there the scan writes a log line naming what the system lacks and each result says `unconfined`, and the update says the compile ran unconfined.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,

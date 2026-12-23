@@ -13,7 +13,7 @@ use debar_platform::mapped_file::{
     Overlay, SharedFolder,
 };
 
-const PROGRAM_WORK: u64 = 4_400_000_000;
+const PROGRAM_WORK: u64 = 600_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
 
 fn main() -> ExitCode {

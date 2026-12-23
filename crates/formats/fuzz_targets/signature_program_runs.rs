@@ -383,7 +383,7 @@ fn fuzzed(data: &[u8]) {
         },
         ScanTimeCharge {
             meter: &meter,
-            program_work_in_a_unit: 1,
+            units_for_program_work: 1,
         },
         ProgramHost {
             executable: Some(&executable),

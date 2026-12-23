@@ -9,6 +9,7 @@ use debar_platform::input::InputError;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::program_runs::BlocksRead;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -68,6 +69,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
+    pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -123,6 +125,7 @@ impl<'o> Layer<'o> {
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
+            blocks_programs_read: None,
         }
     }
 

@@ -43,7 +43,7 @@ pub use scan::{
     scan_with_modules_unless_stopped,
 };
 pub use scan_time::{
-    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
+    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
     ScanTime,
 };
 pub use settings::{

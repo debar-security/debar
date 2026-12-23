@@ -25,6 +25,8 @@ const OBJECT_READ_PIECE: usize = 4096;
 const MEMORY_SEARCH_PIECE: u32 = 4096;
 const MEMORY_SEARCH_PIECE_BYTES: usize = 4096;
 const INSTRUCTION_DECODING_WORK: u64 = 8;
+const CONTENT_WRITE_WORK: u64 = 4;
+const OBJECT_READ_WORK: u64 = 2;
 const NULL_POINTER: u64 = 0;
 const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
@@ -178,6 +180,7 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
         return Ok(0);
     }
     run.memory.check(buffer, count)?;
+    run.charge_work(OBJECT_READ_WORK)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let (object, position) = (run.object, run.position);
     if let Some(into) = run.memory.held_bytes_mut(buffer, count)? {
@@ -643,6 +646,7 @@ fn write_content(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Run
     if run.content.admits(u64::from(length))? == Admitted::PastALimit {
         return Ok(FAILED);
     }
+    run.charge_work(CONTENT_WRITE_WORK)?;
     run.charge_bytes(ByteWork::Copy, u64::from(length))?;
     let mut piece = [0u8; OBJECT_READ_PIECE];
     let mut moved = 0u32;

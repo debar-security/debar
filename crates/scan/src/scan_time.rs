@@ -1,7 +1,7 @@
 use debar_matching::{ScanStop, WorkMeter};
 
 const WORK_PER_MILLISECOND: u64 = 31_590;
-pub const PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME: u64 = 3;
+pub const SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK: u64 = 2;
 pub const DEFAULT_LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
 pub const DEFAULT_LONGEST_CERTIFICATE_TRUST: ScanTime = ScanTime::from_milliseconds(10_000);
 

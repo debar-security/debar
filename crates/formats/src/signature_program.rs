@@ -73,7 +73,7 @@ pub struct ProgramBounds {
 #[derive(Debug, Clone, Copy)]
 pub struct ScanTimeCharge<'m> {
     pub meter: &'m WorkMeter,
-    pub program_work_in_a_unit: u64,
+    pub units_for_program_work: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -168,7 +168,7 @@ impl From<InputError> for RunStop {
 }
 
 const ENTRY_FUNCTION: u32 = 0;
-const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
+const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 4_096;
 const NAME_PIECE_BYTES: usize = 4_096;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
@@ -213,7 +213,7 @@ pub fn run_program(
         bounds,
         ScanTimeCharge {
             meter: &uncharged,
-            program_work_in_a_unit: 1,
+            units_for_program_work: 1,
         },
         ProgramHost {
             executable: None,
@@ -678,20 +678,14 @@ impl<'r> Run<'r> {
     }
 
     fn charge_the_scan_time_owed(&mut self) -> Result<(), RunStop> {
-        let owed = self
-            .work_done()
-            .checked_div(self.charge.program_work_in_a_unit)
-            .unwrap_or(0)
-            .saturating_sub(self.units_charged);
-        self.charge.meter.charge_within_the_budget(owed)?;
-        self.units_charged = self.units_charged.saturating_add(owed);
+        self.charge_what_is_left()?;
         Ok(())
     }
 
     fn charge_what_is_left(&mut self) -> Result<(), InputError> {
         let owed = self
             .work_done()
-            .div_ceil(self.charge.program_work_in_a_unit.max(1))
+            .saturating_mul(self.charge.units_for_program_work)
             .saturating_sub(self.units_charged);
         self.units_charged = self.units_charged.saturating_add(owed);
         self.charge.meter.charge_within_the_budget(owed)

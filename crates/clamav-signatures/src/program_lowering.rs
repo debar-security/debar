@@ -1420,7 +1420,7 @@ impl FunctionLowering<'_> {
 mod tests {
     #![allow(clippy::panic, clippy::indexing_slicing)]
 
-    use super::{Lowering, ProgramNeed, lower};
+    use super::{Lowering, ProgramNeed, lower, program_rules};
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
         ProgramOperation, ProgramType, ProgramValue,
@@ -1432,6 +1432,15 @@ mod tests {
     const I32: u16 = 32;
     const POINTER_TO_I16: u16 = 66;
     const FIRST_DEFINED: u16 = 69;
+
+    #[test]
+    fn a_program_ends_a_reading_with_one_result_and_is_told_when_its_content_lies_too_deep() {
+        let hooks = program_rules().hooks;
+
+        assert_eq!(hooks.result_that_stops, Some(0xc_ea5e));
+        assert_eq!(hooks.hand_back_answers.scanned, 0);
+        assert_eq!(hooks.hand_back_answers.too_deep, 23);
+    }
 
     fn value(type_id: u16, stack_allocated: bool) -> ProgramValue {
         ProgramValue {
