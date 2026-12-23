@@ -35,6 +35,7 @@ mod starts_tried;
 mod steps_met;
 mod text_finder;
 mod text_present;
+mod texts_ahead;
 mod types_found;
 
 mod verification;

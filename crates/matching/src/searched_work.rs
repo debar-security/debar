@@ -20,6 +20,7 @@ pub(crate) struct SearchedWork<'w> {
     work: &'w WorkMeter,
     charged_bytes: Cell<u64>,
     charged_parts: Cell<u64>,
+    most_parts: Cell<u64>,
 }
 
 impl<'w> SearchedWork<'w> {
@@ -32,6 +33,7 @@ impl<'w> SearchedWork<'w> {
             work,
             charged_bytes: Cell::new(charged_bytes),
             charged_parts: Cell::new(0),
+            most_parts: Cell::new(u64::MAX),
         }
     }
 
@@ -41,6 +43,14 @@ impl<'w> SearchedWork<'w> {
 
     pub(crate) const fn charged_parts(&self) -> u64 {
         self.charged_parts.get()
+    }
+
+    pub(crate) fn may_cost(&self, most_parts: u64) {
+        self.most_parts.set(most_parts);
+    }
+
+    pub(crate) const fn costs_more_than_it_may(&self) -> bool {
+        self.charged_parts.get() > self.most_parts.get()
     }
 
     pub(crate) fn searched(&self, bytes: usize) -> Result<(), InputError> {

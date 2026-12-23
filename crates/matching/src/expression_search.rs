@@ -263,6 +263,10 @@ impl<'a, 'w> LazyStepping<'a, 'w> {
                 .searched
                 .expression_worked(ExpressionWork::StateMade(made))
                 .err();
+            if self.searched.costs_more_than_it_may() {
+                self.cache.give_up();
+                return None;
+            }
         }
         self.refused.is_none().then_some(reached.state)
     }

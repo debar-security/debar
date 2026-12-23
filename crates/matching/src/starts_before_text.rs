@@ -52,15 +52,6 @@ impl<'a> StartsBeforeText<'a> {
         self.inner.longest_before.is_some()
     }
 
-    pub(crate) fn is_a_text_met_from(
-        &mut self,
-        from: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<bool, ExpressionSearchFailure> {
-        Ok(self.met.last().is_some_and(|text| text.at >= from)
-            || self.next_text(from, searched)?.is_some())
-    }
-
     pub(crate) fn first_match_from(
         &mut self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
@@ -81,6 +72,7 @@ impl<'a> StartsBeforeText<'a> {
                 EarliestStart::NotKnown => return Ok(FirstMatch::NoneBefore(from)),
                 EarliestStart::At(start) => start,
             };
+            searched.may_cost(allowance.is_spent_at());
             let end = end_of_the_match_starting_at(
                 expression,
                 cache,
@@ -200,6 +192,7 @@ impl<'a> StartsBeforeText<'a> {
         allowance: &mut WasteAllowance,
         searched: &SearchedWork<'_>,
     ) -> Result<EarliestStart, ExpressionSearchFailure> {
+        searched.may_cost(allowance.is_spent_at());
         let start = start_furthest_back_from(
             &self.inner.before,
             &mut self.cache,
@@ -296,9 +289,9 @@ mod tests {
                 let object = drawn(letters, round % 40, &mut seed);
                 let mut cache = LazyExpressionCache::of(&lazy);
                 let mut starts = StartsBeforeText::of(&inner, &object, 0).unwrap();
-                let mut unlimited = WasteAllowance::of(u64::MAX, 0);
+                let mut unlimited = WasteAllowance::of(u64::MAX);
                 let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0).unwrap();
-                let mut soon_spent = WasteAllowance::of(90_000, 0);
+                let mut soon_spent = WasteAllowance::of(90_000);
                 let work = WorkMeter::unlimited();
                 for from in 0..=object.len() {
                     let found = starts

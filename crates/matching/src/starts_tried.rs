@@ -52,6 +52,8 @@ impl<'a> StartsTried<'a> {
             let Some(start) = self.next_start(may_start, from, searched)? else {
                 return Ok(FirstMatch::Known(None));
             };
+            allowance.reach(start);
+            searched.may_cost(allowance.is_spent_at());
             let end = end_of_the_match_starting_at(
                 expression,
                 cache,
@@ -64,7 +66,6 @@ impl<'a> StartsTried<'a> {
                 MatchEnd::NotKnown => return Ok(FirstMatch::NoneBefore(start)),
                 MatchEnd::Nowhere => from = start.saturating_add(1),
             }
-            allowance.reach(start);
             allowance.wasted_up_to(searched.charged_parts());
         }
         Ok(FirstMatch::NoneBefore(from))
@@ -131,7 +132,7 @@ mod tests {
                     .collect();
                 for parts_allowed in [1, 40_000, u64::MAX] {
                     let starts = StartsTried::of(&lazy, (&object, &first));
-                    let mut allowance = WasteAllowance::of(parts_allowed, 0);
+                    let mut allowance = WasteAllowance::of(parts_allowed);
                     let mut cache = LazyExpressionCache::of(&lazy);
                     let work = WorkMeter::unlimited();
                     let ended = starts

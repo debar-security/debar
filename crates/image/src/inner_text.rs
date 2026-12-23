@@ -17,6 +17,7 @@ pub struct InnerText {
 
 pub struct ExpressionTexts {
     pub first: Vec<Vec<u8>>,
+    pub in_order: Vec<Vec<Vec<u8>>>,
     pub inside: Option<InnerText>,
 }
 
@@ -26,6 +27,7 @@ pub fn texts_of(expression: &str) -> Result<ExpressionTexts, AutomatonMalformed>
     let parts = parts_of(expression);
     Ok(ExpressionTexts {
         first: first_texts(&parts),
+        in_order: texts_in_order(&parts),
         inside: text_inside(parts)?,
     })
 }
@@ -39,6 +41,28 @@ fn first_texts(parts: &[Hir]) -> Vec<Vec<u8>> {
         .get(looks..)
         .and_then(texts_starting)
         .unwrap_or_default()
+}
+
+fn texts_in_order(parts: &[Hir]) -> Vec<Vec<Vec<u8>>> {
+    let mut texts = Vec::new();
+    let mut parts = parts;
+    while let Some((first, rest)) = parts.split_first() {
+        texts.extend(texts_starting(parts));
+        parts = rest;
+        if holds_one_text(first) {
+            let joined = parts.iter().take_while(|part| holds_one_text(part)).count();
+            parts = parts.get(joined..).unwrap_or_default();
+        }
+    }
+    texts
+}
+
+fn holds_one_text(part: &Hir) -> bool {
+    match part.kind() {
+        HirKind::Literal(_) => true,
+        HirKind::Class(class) => only_letter_of(class).is_some(),
+        _ => false,
+    }
 }
 
 fn text_inside(parts: Vec<Hir>) -> Result<Option<InnerText>, AutomatonMalformed> {
@@ -144,6 +168,20 @@ mod tests {
         for nothing in ["[a-z]word", "(word)?x", "(word|.x)y", "word|.x", ""] {
             assert_eq!(first(nothing), Vec::<String>::new(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn the_texts_every_match_holds_are_in_the_order_it_holds_them_in() {
+        let in_order = |expression| {
+            let texts = texts_of(expression).unwrap().in_order;
+            texts.into_iter().map(as_strings).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            in_order(r"(?i)\beval.(on|if(ice)?)[a-z](x|yy)(zz)?9"),
+            [vec!["eval"], vec!["on", "if"], vec!["x", "yy"], vec!["9"]]
+        );
+        assert_eq!(in_order("ab(cd)+ef.g"), [["abcd"], ["cd"], ["ef"], ["g"]]);
+        assert_eq!(in_order("(ab|.)(c)*[de]"), Vec::<Vec<String>>::new());
     }
 
     #[test]

@@ -226,6 +226,10 @@ impl MeasuredCache {
         self.gave_up = self.needs_more_than_it_holds;
     }
 
+    pub(crate) const fn give_up(&mut self) {
+        self.gave_up = true;
+    }
+
     pub(crate) const fn gave_up(&self) -> bool {
         self.gave_up
     }

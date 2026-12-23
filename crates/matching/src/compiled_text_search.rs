@@ -8,18 +8,21 @@ use crate::expression_search::{
 use crate::searched_work::SearchedWork;
 use crate::starts_before_text::StartsBeforeText;
 use crate::starts_tried::StartsTried;
+use crate::texts_ahead::TextsAhead;
 use crate::waste_allowance::WasteAllowance;
-use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
+use crate::work_meter::ExpressionWork;
 
-const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
+const SHORTCUTS: u64 = 2;
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
     cache: LazyExpressionCache,
     anchored: Anchored,
+    texts_ahead: Option<TextsAhead<'a>>,
     around_text: Option<StartsBeforeText<'a>>,
     at_each_start: Option<StartsTried<'a>>,
-    allowance: WasteAllowance,
+    for_starts: WasteAllowance,
+    for_the_text: WasteAllowance,
 }
 
 impl<'a> CompiledTextSearch<'a> {
@@ -28,12 +31,11 @@ impl<'a> CompiledTextSearch<'a> {
             expression,
             cache: LazyExpressionCache::of(expression),
             anchored,
+            texts_ahead: None,
             around_text: None,
             at_each_start: None,
-            allowance: WasteAllowance::of(
-                0,
-                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
-            ),
+            for_starts: WasteAllowance::of(0),
+            for_the_text: WasteAllowance::of(0),
         }
     }
 
@@ -52,15 +54,14 @@ impl<'a> CompiledTextSearch<'a> {
         }
         .parts();
         Self {
+            texts_ahead: Some(TextsAhead::of(&texts.in_order, object)),
             around_text: texts
                 .inside
                 .as_ref()
                 .and_then(|inside| StartsBeforeText::of(inside, object, from)),
             at_each_start: Some(StartsTried::of(self.expression, (object, &texts.first))),
-            allowance: WasteAllowance::of(
-                parts_compiling_it,
-                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
-            ),
+            for_starts: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
+            for_the_text: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
             ..self
         }
     }
@@ -99,8 +100,8 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        if let Some(around_text) = &mut self.around_text
-            && !around_text.is_a_text_met_from(from, searched)?
+        if let Some(texts) = &mut self.texts_ahead
+            && !texts.are_met_from(from, searched)?
         {
             return Ok(FirstMatch::Known(None));
         }
@@ -119,7 +120,9 @@ impl<'a> CompiledTextSearch<'a> {
         };
         let mut from = from;
         for first_match_by in shortcuts {
-            match first_match_by(self, from, searched)? {
+            let ended = first_match_by(self, from, searched)?;
+            searched.may_cost(u64::MAX);
+            match ended {
                 FirstMatch::NoneBefore(start) => from = start,
                 known @ FirstMatch::Known(_) => return Ok(known),
             }
@@ -148,7 +151,8 @@ impl<'a> CompiledTextSearch<'a> {
 
     fn went_without_shortcuts_since(&mut self, charged_before: u64, searched: &SearchedWork<'_>) {
         let parts = searched.charged_parts().saturating_sub(charged_before);
-        self.allowance.went_without_for(parts);
+        self.for_starts.went_without_for(parts);
+        self.for_the_text.went_without_for(parts);
     }
 
     fn around_the_text(
@@ -159,7 +163,7 @@ impl<'a> CompiledTextSearch<'a> {
         match &mut self.around_text {
             Some(starts) => starts.first_match_from(
                 (self.expression, &mut self.cache),
-                &mut self.allowance,
+                &mut self.for_the_text,
                 from,
                 searched,
             ),
@@ -175,7 +179,7 @@ impl<'a> CompiledTextSearch<'a> {
         match &self.at_each_start {
             Some(starts) => starts.first_match_from(
                 (self.expression, &mut self.cache),
-                &mut self.allowance,
+                &mut self.for_starts,
                 from,
                 searched,
             ),

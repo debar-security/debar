@@ -1,19 +1,19 @@
-const PARTS_GONE_WITHOUT_FOR_A_PART_WASTED: u64 = 2;
+use crate::work_meter::PARTS_OF_A_LAZY_STEP;
+
+const PARTS_GONE_WITHOUT_FOR_A_PART_WASTED: u64 = 4;
 
 pub(crate) struct WasteAllowance {
     parts_allowed: u64,
     parts_wasted: u64,
-    parts_for_a_byte_reached: u64,
     reached: usize,
     parts_counted: u64,
 }
 
 impl WasteAllowance {
-    pub(crate) const fn of(parts_at_first: u64, parts_for_a_byte_reached: u64) -> Self {
+    pub(crate) const fn of(parts_at_first: u64) -> Self {
         Self {
             parts_allowed: parts_at_first,
             parts_wasted: 0,
-            parts_for_a_byte_reached,
             reached: 0,
             parts_counted: 0,
         }
@@ -21,7 +21,7 @@ impl WasteAllowance {
 
     pub(crate) fn reach(&mut self, at: usize) {
         let further = u64::try_from(at.saturating_sub(self.reached)).unwrap_or(u64::MAX);
-        self.allow(further.saturating_mul(self.parts_for_a_byte_reached));
+        self.allow(further.saturating_mul(PARTS_OF_A_LAZY_STEP));
         self.reached = self.reached.max(at);
     }
 
@@ -43,42 +43,48 @@ impl WasteAllowance {
         self.parts_counted = parts_of_the_search;
     }
 
+    pub(crate) const fn is_spent_at(&self) -> u64 {
+        self.parts_counted
+            .saturating_add(self.parts_allowed.saturating_sub(self.parts_wasted))
+    }
+
     pub(crate) const fn is_spent(&self) -> bool {
         self.parts_wasted >= self.parts_allowed
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
-    use super::WasteAllowance;
+    use super::{PARTS_GONE_WITHOUT_FOR_A_PART_WASTED, WasteAllowance};
+    use crate::work_meter::PARTS_OF_A_LAZY_STEP;
 
     #[test]
-    fn what_may_be_wasted_grows_with_bytes_reached_for_the_first_time() {
-        let mut allowance = WasteAllowance::of(5_000, 2);
+    fn a_step_may_be_wasted_for_each_byte_reached_for_the_first_time() {
+        let mut allowance = WasteAllowance::of(5_000);
         allowance.wasted_up_to(2_000);
         allowance.wasted_up_to(4_999);
         assert!(!allowance.is_spent());
+        assert_eq!(allowance.is_spent_at(), 5_000);
         allowance.wasted_up_to(5_000);
         assert!(allowance.is_spent());
 
         allowance.goes_on_after(0);
         allowance.reach(10);
-        allowance.wasted_up_to(19);
-        assert!(!allowance.is_spent());
-
+        assert_eq!(allowance.is_spent_at(), 10 * PARTS_OF_A_LAZY_STEP);
         allowance.reach(10);
-        allowance.wasted_up_to(20);
+        allowance.wasted_up_to(10 * PARTS_OF_A_LAZY_STEP);
         assert!(allowance.is_spent());
     }
 
     #[test]
-    fn what_was_wasted_beyond_the_allowance_is_owed_until_going_without_has_cost_twice_as_much() {
-        let mut allowance = WasteAllowance::of(100, 0);
+    fn what_was_wasted_beyond_the_allowance_is_owed_until_going_without_has_cost_more() {
+        let mut allowance = WasteAllowance::of(100);
         allowance.wasted_up_to(1_100);
-        allowance.went_without_for(2_000);
+        allowance.went_without_for(1_000 * PARTS_GONE_WITHOUT_FOR_A_PART_WASTED);
         assert!(allowance.is_spent());
 
-        allowance.went_without_for(2);
+        allowance.went_without_for(PARTS_GONE_WITHOUT_FOR_A_PART_WASTED);
         assert!(!allowance.is_spent());
     }
 }
