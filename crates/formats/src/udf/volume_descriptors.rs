@@ -375,3 +375,30 @@ impl VolumeDescribed {
         self.descriptor_at.saturating_add(MAPS_FROM_THE_DESCRIPTOR)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::StatedByASequence;
+
+    #[test]
+    fn only_sequences_of_one_sector_size_contradict_each_other() {
+        let of_the_first = StatedByASequence {
+            sector_bytes: 2_048,
+            of_the_partitions: [0; 32],
+            of_the_file_sets: [0; 32],
+            of_the_maps: [0; 32],
+        };
+        let of_the_same_sectors = StatedByASequence {
+            of_the_partitions: [1; 32],
+            of_the_maps: [1; 32],
+            ..of_the_first
+        };
+        let of_other_sectors = StatedByASequence {
+            sector_bytes: 512,
+            ..of_the_same_sectors
+        };
+
+        assert!(of_the_same_sectors.states_two_things_otherwise_than(&of_the_first));
+        assert!(!of_other_sectors.states_two_things_otherwise_than(&of_the_first));
+    }
+}

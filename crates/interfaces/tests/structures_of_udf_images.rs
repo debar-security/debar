@@ -1127,6 +1127,48 @@ fn a_metadata_file_is_read_through_the_spared_packets_beneath_it() {
 }
 
 #[test]
+fn a_metadata_file_written_again_is_named_and_one_without_a_mirror_is_not() {
+    let nodes = [file("one"), file("two")];
+    let mut without_a_mirror = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
+    without_a_mirror.change(LOGICAL_VOLUME, |volume| volume[490..494].fill(0xff));
+    is_wholly_scanned(&without_a_mirror, &["one", "two"]);
+
+    let mut written_again = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
+    written_again.change(PARTITION, |entry| {
+        entry[20..22].copy_from_slice(&4096u16.to_le_bytes());
+    });
+    is_named_as_damaged(&written_again, &["one", "two"]);
+}
+
+#[test]
+fn a_volume_of_blocks_shorter_than_its_sectors_is_read_and_named() {
+    let blocks_of_a_sector = 2;
+    let embedded = |name: &str| {
+        UdfNode::File(UdfFile {
+            form: Form::Embedded,
+            ..UdfFile::new(name, &text(name))
+        })
+    };
+    let volume = Volume {
+        embedded_directories: true,
+        ..Volume::default()
+    };
+    let mut disc = Disc(udf_image(volume, &[embedded("one"), embedded("two")]));
+    let block_bytes = SECTOR / blocks_of_a_sector;
+    for block in 0..=ENTRY_OF_TWO {
+        let stored = disc.block(block)[..block_bytes].to_vec();
+        disc.block(block).fill(0);
+        let at = PARTITION * SECTOR + block * block_bytes;
+        disc.0[at..at + block_bytes].copy_from_slice(&stored);
+    }
+    disc.change(LOGICAL_VOLUME, |volume| {
+        volume[212..216].copy_from_slice(&low_32(block_bytes));
+    });
+
+    is_named_as_damaged(&disc, &["one", "two"]);
+}
+
+#[test]
 fn two_maps_of_one_partition_beneath_a_metadata_file_are_named() {
     let nodes = [file("one"), file("two")];
     let mut disc = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
