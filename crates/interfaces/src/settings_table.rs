@@ -124,7 +124,7 @@ pub enum SettingId {
     NormalisedPageSize,
     PageWithoutTagsSize,
     NormalisedTextSize,
-    ContainerEntries,
+    ExcessContainerRecords,
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
@@ -338,7 +338,7 @@ pub const SETTINGS_NO_LONGER_TAKEN: [SettingNoLongerTaken; 16] = [
     SettingNoLongerTaken {
         scope: Scope::Limits,
         setting: "module-outputs",
-        instead: "use limits.container-entries, its name now",
+        instead: "use limits.excess-container-records, its name now",
     },
     SettingNoLongerTaken {
         scope: Scope::Limits,
@@ -497,7 +497,7 @@ pub fn settings_table() -> [Setting; 84] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_SOLID_BLOCKS),
             },
-            does: "The most decoded bytes the solid blocks a scan keeps at once hold together, at every depth. A solid block is a folder of an archive whose files are compressed together, such as a 7z folder or an LZX CAB folder: a 7z folder and an LZX CAB folder are decoded once, as far as each of their files needs when the walk reaches it; its bytes up to the end of the last of its files that can be scanned, by their size against `limits.file-size` and what remains of `limits.scan-size`, are kept in the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, and its files are read from them. A 7z folder whose kept bytes would take the solid blocks kept past this is not decoded and its files are not scanned; an LZX CAB folder is kept only as far as fits, and its files kept whole are scanned; either way `decoded-solid-archive-size` is named among the limits reached for a file left unscanned and the scan is not wholly scanned. The default, 2GiB, holds the largest folder a supported format allows, whatever `limits.scan-size` is.",
+            does: "Together, across all archives, the most decoded bytes of solid blocks one scan keeps at once, at every depth. A solid block is a folder of an archive whose files are compressed together, such as a 7z folder or an LZX CAB folder: a 7z folder and an LZX CAB folder are decoded once, as far as each of their files needs when the walk reaches it; its bytes up to the end of the last of its files that can be scanned, by their size against `limits.file-size` and what remains of `limits.scan-size`, are kept in the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, and its files are read from them. A 7z folder whose kept bytes would take the solid blocks kept past this is not decoded and its files are not scanned; an LZX CAB folder is kept only as far as fits, and its files kept whole are scanned; either way `decoded-solid-archive-size` is named among the limits reached for a file left unscanned and the scan is not wholly scanned. The default, 2GiB, holds the largest folder a supported format allows, whatever `limits.scan-size` is.",
             bound: Bound::Ceiling {
                 bounds: "the decoded solid blocks one scan keeps at once",
                 sizing: "the content one scan keeps, in memory up to `memory.produced-bytes` and in its spill beyond it, grows by up to this amount; a lower value costs no processor time, and leaves the files of a larger folder, or of a CAB folder past what fits, unscanned",
@@ -612,17 +612,17 @@ pub fn settings_table() -> [Setting; 84] {
             applies: Applies::Live,
         },
         Setting {
-            id: SettingId::ContainerEntries,
+            id: SettingId::ExcessContainerRecords,
             scope: Scope::Limits,
-            setting: "container-entries",
+            setting: "excess-container-records",
             kind: Kind::BoundedCount {
-                unit: "outputs",
+                unit: "records",
                 default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
-            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
+            does: "The most records read from the containers of one scan beyond one for each byte of those containers. A record is an archive's listing of one file, a view of a page or text, or a note such as one of damage; the files taken out are counted by `limits.objects` instead. Past it the scan ends incomplete.",
             bound: Bound::Ceiling {
-                bounds: "the outputs format modules hand one scan",
-                sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
+                bounds: "the records read from one scan's containers",
+                sizing: "a record is held only while it is tested, so this bounds no memory; an archive listing more than 100,000 empty files in very few bytes reaches the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

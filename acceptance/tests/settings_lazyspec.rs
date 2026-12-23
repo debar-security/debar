@@ -785,7 +785,12 @@ const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 16] = [
         "2m",
         "limits.certificate-trust-work",
     ),
-    ("limits", "module-outputs", "10", "limits.container-entries"),
+    (
+        "limits",
+        "module-outputs",
+        "10",
+        "limits.excess-container-records",
+    ),
     (
         "limits",
         "solid-blocks-kept",

@@ -28,7 +28,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - `unbounded` is its default.
 - Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
-## limits.container-entries Bounds The Views, Entries And Facts Format Modules Hand One Scan
+## limits.excess-container-records Bounds The Records Read From One Scan's Containers Beyond One For Each Of Their Bytes
 
 - A scan may take this many, plus one for each byte of each object a format module reads; one handed more ends incomplete, naming the bound.
 

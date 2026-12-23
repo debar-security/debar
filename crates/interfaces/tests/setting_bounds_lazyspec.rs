@@ -495,9 +495,9 @@ impl<'o> PartSource<'o> for Facts {
 }
 
 #[test]
-fn limits_container_entries_bounds_the_views_entries_and_facts_format_modules_hand_one_scan() {
-    const REQUIREMENT: &str =
-        "limits.container-entries Bounds The Views, Entries And Facts Format Modules Hand One Scan";
+fn limits_excess_container_records_bounds_the_records_read_from_one_scans_containers_beyond_one_for_each_of_their_bytes()
+ {
+    const REQUIREMENT: &str = "limits.excess-container-records Bounds The Records Read From One Scan's Containers Beyond One For Each Of Their Bytes";
     let image = outputs_image();
     let image = Image::open(&image).unwrap();
     let object = b"TOYC and some bytes";
@@ -506,7 +506,7 @@ fn limits_container_entries_bounds_the_views_entries_and_facts_format_modules_ha
         scan_with_modules(
             &image,
             &Held(object),
-            &settings(&[("limits.container-entries", most.to_string())]),
+            &settings(&[("limits.excess-container-records", most.to_string())]),
             FormatModules::new(&modules),
             &mut Unobserved,
         )

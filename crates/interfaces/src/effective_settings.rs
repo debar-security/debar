@@ -184,7 +184,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ContainerEntries
+            | SettingId::ExcessContainerRecords
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -291,7 +291,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ContainerEntries
+            | SettingId::ExcessContainerRecords
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -441,7 +441,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ContainerEntries
+            | SettingId::ExcessContainerRecords
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
@@ -1568,7 +1568,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::NormalisedTextSize, Value::Amount(amount)) => {
             limits.largest_text_normalised = amount.limit();
         }
-        (SettingId::ContainerEntries, Value::Count(count)) => {
+        (SettingId::ExcessContainerRecords, Value::Count(count)) => {
             limits.most_uncounted_module_outputs = count;
         }
         (SettingId::ReadsPerScannedByte, Value::Count(count)) => {
@@ -1720,7 +1720,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::NormalisedPageSize
             | SettingId::PageWithoutTagsSize
             | SettingId::NormalisedTextSize
-            | SettingId::ContainerEntries
+            | SettingId::ExcessContainerRecords
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries

@@ -52,7 +52,7 @@ Two words are used throughout:
 
 - never changes required content's results, bounds, charge or residence, and uses none of the required stack, the kept bound, the touch model or the `memory.read-ahead` cache; it reads a required object's bytes through a path of its own that touches neither the model nor that cache;
 - when one detection is asked for, never ends a scan and is never the one detection reported until required content has been scanned without a detection, so the one name reported is one the reference scanner reports (Constitution §1);
-- counts against `limits.depth`, like every object, so no nesting of it outgrows the scan core's call stack, and against its own budgets, `memory.extra-content`, `limits.extra-content-objects` and `limits.extra-content-work`, and against nothing else that fails or cuts required content: not `limits.scan-work`, `limits.reads-per-scanned-byte`, `limits.container-entries` or the limits ledger;
+- counts against `limits.depth`, like every object, so no nesting of it outgrows the scan core's call stack, and against its own budgets, `memory.extra-content`, `limits.extra-content-objects` and `limits.extra-content-work`, and against nothing else that fails or cuts required content: not `limits.scan-work`, `limits.reads-per-scanned-byte`, `limits.excess-container-records` or the limits ledger;
 - never spills, never waits and never makes a scan fail;
 - is left out only by `limits.depth` and its own budgets, never by a memory cap, and what is left out is an `extra-not-scanned` finding naming why; the work it is charged, and so what it leaves out, never depends on where it lives or on any memory setting;
 - holds memory bounded by `memory.extra-content`, which refuses `unbounded`, as do `limits.extra-content-objects` and `limits.extra-content-work`; that memory is part of the scan's peak and of what `memory.budget` admits, and every 32 MiB memory requirement still holds at the defaults.
@@ -187,7 +187,7 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 | Cause | Meaning | How the scan ends |
 | --- | --- | --- |
 | **a limit** (the setting) | a limit stopped or cut content there: the scan work limit, `limits.depth`, `limits.file-size`, `limits.walk-size` and the like; under `memory-only`, `memory.produced-bytes` and `stream.memory`; `spill.space`, when the caps are below required content's worst case; and for extra content, `limits.depth` and its own budgets | limit-reached |
-| **a bound that fails the scan** (the setting) | required content passed `limits.reads-per-scanned-byte` or `limits.container-entries` | incomplete, naming the setting |
+| **a bound that fails the scan** (the setting) | required content passed `limits.reads-per-scanned-byte` or `limits.excess-container-records` | incomplete, naming the setting |
 | **not built** | required content Debar does not produce yet, a Constitution §1 floor gap tracked per part | as the rest of the scan |
 | **unsupported** | inside a supported structure, content stored by a method no supported format defines a way to open, such as a member compressed by an unknown method | as the rest of the scan |
 | **encrypted** | content that needs a key; whatever the signatures expect to see without one is still matched | as the rest of the scan |
@@ -212,7 +212,7 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 | Debar's own bound | Why it never binds first |
 | --- | --- |
 | `limits.depth` | at most 99; the study folder's "Scan limits" note shows it never binds before the format's own limit |
-| `limits.container-entries` | a harness case at the default |
+| `limits.excess-container-records` | a harness case at the default |
 | `limits.reads-per-scanned-byte` | only required content's logical reads count; the harness re-checks its default once build step 2 changes what it counts |
 | `limits.walk-size` | its default follows `limits.scan-size`, and a package applies that rule to the limits it maps; a harness case at the default and at a raised `limits.scan-size`, set from the study's notes on what the reference keeps while it walks an object |
 | `limits.intermediate-size` | its default rule (below) |

@@ -563,7 +563,7 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
 fn bound_that_ended(failure: &ScanFailure) -> Option<SettingId> {
     match failure {
         ScanFailure::Input(error) => input_bound_that_ended(error),
-        ScanFailure::ModuleOutputsBeyondBound { .. } => Some(SettingId::ContainerEntries),
+        ScanFailure::ModuleOutputsBeyondBound { .. } => Some(SettingId::ExcessContainerRecords),
         ScanFailure::Image(_)
         | ScanFailure::Patterns(_)
         | ScanFailure::Typing(_)
