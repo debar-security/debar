@@ -6,6 +6,7 @@ use crate::strided_bytes::{BetweenThePieces, Strided};
 
 pub const SECTOR_DATA_BYTES: u64 = 2048;
 pub const SYSTEM_AREA_SECTORS: u64 = 16;
+pub const BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR: u32 = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Volume {
@@ -29,6 +30,14 @@ impl Volume {
             block_bytes,
             object_length: object.length(),
         })
+    }
+
+    pub fn in_sectors_and_in_blocks(self) -> impl Iterator<Item = Self> {
+        let in_sectors = Self {
+            block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
+            ..self
+        };
+        std::iter::once(in_sectors).chain((self != in_sectors).then_some(self))
     }
 
     pub const fn sector_at(&self, sector: u64) -> u64 {
@@ -91,6 +100,26 @@ impl Volume {
             left = rest;
         }
         Ok(true)
+    }
+
+    pub fn read_what_is_there<'b>(
+        &self,
+        address: u64,
+        into: &'b mut [u8],
+        object: &Object<'_>,
+    ) -> Result<&'b [u8], InputError> {
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        let there = self
+            .run_from(address, wanted)
+            .length_before(self.object_length);
+        let read = into
+            .get_mut(..usize::try_from(there).unwrap_or(usize::MAX))
+            .unwrap_or_default();
+        Ok(if self.read_at_the_address(address, read, object)? {
+            read
+        } else {
+            &[]
+        })
     }
 
     pub fn run_from(&self, address: u64, length: u64) -> Strided {

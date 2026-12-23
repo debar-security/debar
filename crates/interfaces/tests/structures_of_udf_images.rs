@@ -870,11 +870,7 @@ fn a_file_the_reference_reads_for_the_udf_mark_is_not_scanned_for_the_iso_9660_o
     );
 
     holds_once(&scanned_for_both_marks(&disc), &["one", "two"]);
-    let with_udf_images_switched_off = scanned_by(&ISO_9660_IMAGES, &disc.0);
-    assert_eq!(
-        with_udf_images_switched_off.found_by(FoundBy::TheReference),
-        [text("one")]
-    );
+    holds_once(&scanned_by(&ISO_9660_IMAGES, &disc.0), &["one"]);
 }
 
 #[test]

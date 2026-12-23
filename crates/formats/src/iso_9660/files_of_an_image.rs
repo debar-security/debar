@@ -20,7 +20,7 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::strided_bytes::{RunsInOrder, ScatteredBytes, Strided, part_bytes_of};
+use crate::strided_bytes::{RunsInOrder, ScatteredBytes, Strided, file_of_an_image};
 
 pub struct FilesOfAnImage<'o> {
     object: Object<'o>,
@@ -155,14 +155,22 @@ impl<'o> FilesOfAnImage<'o> {
                 if file.length == 0 || self.files.holds([run].as_slice()) {
                     continue;
                 }
+                let is_there = volume.the_reference_reads_all_of(file.block, file.length);
+                let the_rest_is_read_too = context.content_the_reference_passes_over_is_scanned();
+                if !is_there && the_rest_is_read_too {
+                    if context.admit_what_is_not_there(run.length).is_err() {
+                        continue;
+                    }
+                    return Ok(Walked::TreeEnded);
+                }
                 if context.admit(run.length).is_err() {
                     let _ = self.files.list([run].as_slice());
                     continue;
                 }
-                if !volume.the_reference_reads_all_of(file.block, file.length) {
+                if !is_there {
                     return Ok(Walked::TreeEnded);
                 }
-                let Some(part) = self.part_of([run].as_slice(), FoundBy::TheReference, context)
+                let Some(part) = self.part_of([run].as_slice(), FoundBy::TheReference, context)?
                 else {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
                     continue;
@@ -294,20 +302,8 @@ impl<'o> FilesOfAnImage<'o> {
         runs: &(impl RunsInOrder + ?Sized),
         found_by: FoundBy,
         context: &ModuleContext,
-    ) -> Option<Part<'o>> {
-        let bytes = part_bytes_of(
-            &self.object,
-            runs,
-            context.regenerated_reading(),
-            context.accounts(),
-        )?;
-        Some(Part {
-            bytes,
-            role: PartRole::Child {
-                kind: None,
-                found_by,
-            },
-        })
+    ) -> Result<Option<Part<'o>>, InputError> {
+        file_of_an_image(&self.object, runs, found_by, context)
     }
 
     fn listing_of_the_rest(&mut self, context: &mut ModuleContext) -> Result<Phase, ModuleError> {
@@ -370,7 +366,7 @@ impl<'o> FilesOfAnImage<'o> {
         while let Some(file) = listing.next_file(object)? {
             match file {
                 FileFound::Listed(runs) => {
-                    let part = self.part_of(runs.as_slice(), FoundBy::DebarAlone, beyond);
+                    let part = self.part_of(runs.as_slice(), FoundBy::DebarAlone, beyond)?;
                     self.note_if_packed(runs, beyond)?;
                     if part.is_some() {
                         return Ok(part);
@@ -378,7 +374,7 @@ impl<'o> FilesOfAnImage<'o> {
                     beyond.reached_silently(Limit::RegeneratedReadingMemory);
                 }
                 FileFound::OfAUdfVolume { .. } => {
-                    let part = self.part_of(&file, FoundBy::DebarAlone, beyond);
+                    let part = self.part_of(&file, FoundBy::DebarAlone, beyond)?;
                     if part.is_some() {
                         return Ok(part);
                     }

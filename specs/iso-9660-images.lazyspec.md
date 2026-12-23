@@ -39,6 +39,11 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 - A directory without a record, and a record whose length or name length is broken, are named; the records after it are read.
 - An image whose directories are missing, or whose descriptors lead to none, is not wholly scanned and names it too.
 
+## What An ISO 9660 Image States Twice In Two Ways Is Read Both Ways Or Named
+
+- Where the two places that hold a file's first block or its size disagree, the file is scanned as each of them states it.
+- Where both disagree, the file is scanned as each side states it, and `damaged-structure` is named, since a mix of the two may be meant.
+
 ## Each Session Of An ISO 9660 Image Is Read And No File Is Scanned Twice For Two Marks Of One Volume
 
 - An image of several sessions holds a mark for each: the files each session lists are scanned, also where an earlier session's mark is damaged.

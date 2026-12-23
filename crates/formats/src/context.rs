@@ -484,6 +484,7 @@ impl<'s> ModuleContext<'s> {
                         limit => limit.of_extra_content(),
                     });
                 }
+                Reached::ByTheReferenceAlone(_) => {}
                 Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
             }
         }
@@ -614,7 +615,7 @@ impl<'s> ModuleContext<'s> {
             Reached::Alerting(recorded)
             | Reached::Silently(recorded)
             | Reached::BeyondTheReference(recorded) => *recorded == limit,
-            Reached::DecliningTrust(_) => false,
+            Reached::ByTheReferenceAlone(_) | Reached::DecliningTrust(_) => false,
         })
     }
 
@@ -670,6 +671,17 @@ impl<'s> ModuleContext<'s> {
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_what_is_not_there(&mut self, stated: u64) -> Result<(), Limit> {
+        let admitted = self.room().admit(stated);
+        if let Err(limit) = admitted {
+            self.record(match limit {
+                Limit::LargestFile | Limit::LargestScan => Reached::ByTheReferenceAlone(limit),
+                limit => Reached::Alerting(limit),
+            });
+        }
+        admitted
     }
 
     pub fn admit_a_declared_size(&mut self, declared: Option<u64>) -> Result<(), Limit> {

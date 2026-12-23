@@ -2006,7 +2006,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
-            if !matches!(reached, Reached::DecliningTrust(_)) {
+            if !matches!(
+                reached,
+                Reached::DecliningTrust(_) | Reached::ByTheReferenceAlone(_)
+            ) {
                 self.the_module_named_what_it_left_out();
             }
             flow = match (flow, reached) {
@@ -2016,10 +2019,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 (
                     Flow::Abort,
-                    Reached::Alerting(_) | Reached::Silently(_) | Reached::BeyondTheReference(_),
+                    Reached::Alerting(_)
+                    | Reached::Silently(_)
+                    | Reached::BeyondTheReference(_)
+                    | Reached::ByTheReferenceAlone(_),
                 ) => Flow::Abort,
                 (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
                 (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
+                (Flow::Continue, Reached::ByTheReferenceAlone(limit)) => {
+                    self.alert_the_limit(limit)?
+                }
                 (Flow::Continue, Reached::BeyondTheReference(limit)) => {
                     self.limit_reached_beyond_the_reference(limit)
                 }

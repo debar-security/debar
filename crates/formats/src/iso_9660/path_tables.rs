@@ -1,13 +1,18 @@
 use debar_platform::input::InputError;
 
-use crate::iso_9660::directory_records::StoredTwice;
 use crate::iso_9660::placement::Descriptor;
 use crate::iso_9660::volume::Volume;
+use crate::little_endian::Fields;
 use crate::object::Object;
+use crate::stated_twice::StatedTwice;
 
 const SIZE_AT: usize = 132;
-const LITTLE_ENDIAN_TABLE_AT: usize = 140;
-const BIG_ENDIAN_TABLE_AT: usize = 148;
+const TABLES_AT: [(StoredFirst, usize); 4] = [
+    (StoredFirst::LowByte, 140),
+    (StoredFirst::LowByte, 144),
+    (StoredFirst::HighByte, 148),
+    (StoredFirst::HighByte, 152),
+];
 const ENTRY_BYTES_BEFORE_ITS_NAME: usize = 8;
 const SMALLEST_ENTRY: u64 = 10;
 
@@ -21,7 +26,7 @@ pub enum StoredFirst {
 pub struct PathTable {
     pub address: u64,
     pub length: u64,
-    stored_first: StoredFirst,
+    pub stored_first: StoredFirst,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,24 +42,27 @@ pub struct EntriesOfAPathTable {
 }
 
 impl PathTable {
-    pub fn each_named_by(descriptor: &Descriptor, volume: &Volume) -> [Option<Self>; 2] {
-        [StoredFirst::LowByte, StoredFirst::HighByte].map(|stored_first| {
-            let size = StoredTwice::at(&descriptor.0, SIZE_AT);
-            let block = match stored_first {
-                StoredFirst::LowByte => {
-                    StoredTwice::at(&descriptor.0, LITTLE_ENDIAN_TABLE_AT).little_endian
-                }
-                StoredFirst::HighByte => {
-                    StoredTwice::at(&descriptor.0, BIG_ENDIAN_TABLE_AT.saturating_sub(4)).big_endian
-                }
-            };
-            let address = volume.address_of(u64::from(block));
-            (block != 0 && volume.holds(address)).then_some(Self {
-                address,
-                length: u64::from(size.little_endian.max(size.big_endian)),
-                stored_first,
+    pub fn each_named_by(
+        descriptor: &Descriptor,
+        volume: Volume,
+    ) -> impl Iterator<Item = Self> + use<> {
+        let length = u64::from(StatedTwice::at(&descriptor.0, SIZE_AT).largest());
+        let fields = Fields::of(&descriptor.0);
+        let stored = TABLES_AT.map(|(stored_first, at)| (stored_first, fields.u32_at(at)));
+        stored
+            .into_iter()
+            .filter_map(move |(stored_first, stored)| {
+                let block = match stored_first {
+                    StoredFirst::LowByte => stored,
+                    StoredFirst::HighByte => stored.swap_bytes(),
+                };
+                let address = volume.address_of(u64::from(block));
+                (block != 0 && volume.holds(address)).then_some(Self {
+                    address,
+                    length,
+                    stored_first,
+                })
             })
-        })
     }
 
     pub const fn entries_between(&self, start: u64, end: u64) -> EntriesOfAPathTable {

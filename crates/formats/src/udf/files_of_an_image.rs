@@ -1,12 +1,13 @@
 use debar_image::FoundBy;
+use debar_platform::input::InputError;
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::files_of_an_image::name_what_was_left_unread;
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, Part, PartRole, PartSource};
+use crate::module::{ModuleError, ModuleOutput, Part, PartSource};
 use crate::object::Object;
-use crate::strided_bytes::{RunsInOrder, Strided, part_bytes_of};
+use crate::strided_bytes::{RunsInOrder, Strided, file_of_an_image};
 use crate::udf::extents::RunsOfExtents;
 use crate::udf::recognition::FIRST_MARK_AT;
 use crate::udf::reference_reading::{FoundInOrder, VolumesTheReferenceReads};
@@ -69,7 +70,7 @@ impl<'o> FilesOfAUdfImage<'o> {
                 return Ok(None);
             }
             return Ok(self
-                .part_of(run.as_slice(), FoundBy::TheReference, context)
+                .part_of(run.as_slice(), FoundBy::TheReference, context)?
                 .map(|part| context.content_owed().handed_on_as(part)));
         }
     }
@@ -79,20 +80,8 @@ impl<'o> FilesOfAUdfImage<'o> {
         runs: &(impl RunsInOrder + ?Sized),
         found_by: FoundBy,
         context: &ModuleContext,
-    ) -> Option<Part<'o>> {
-        let bytes = part_bytes_of(
-            &self.object,
-            runs,
-            context.regenerated_reading(),
-            context.accounts(),
-        )?;
-        Some(Part {
-            bytes,
-            role: PartRole::Child {
-                kind: None,
-                found_by,
-            },
-        })
+    ) -> Result<Option<Part<'o>>, InputError> {
+        file_of_an_image(&self.object, runs, found_by, context)
     }
 
     fn listing_of_the_rest(&mut self, context: &mut ModuleContext) -> Result<Phase, ModuleError> {
@@ -130,10 +119,10 @@ impl<'o> FilesOfAUdfImage<'o> {
                     volume: listing.volume(),
                 };
                 let part = self.part_of(&runs, FoundBy::DebarAlone, &beyond);
-                if part.is_none() {
+                if matches!(part, Ok(None)) {
                     beyond.reached_silently(Limit::RegeneratedReadingMemory);
                 }
-                Ok(part)
+                part
             }
             Ok(None) => {
                 name_what_was_left_unread(listing.left_unread(), &mut beyond);

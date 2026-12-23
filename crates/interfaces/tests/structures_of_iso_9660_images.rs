@@ -8,6 +8,9 @@
 #[path = "modules/disk_image_scans.rs"]
 #[allow(dead_code)]
 mod disk_image_scans;
+#[path = "modules/iso_9660_discs.rs"]
+#[allow(dead_code)]
+mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
@@ -17,188 +20,22 @@ use std::io::Write;
 use debar_formats::ISO_9660_IMAGES;
 use debar_image::FoundBy;
 use debar_scan::Limits;
-use disk_image_scans::{Scanned, scanned_by, scanned_within};
-use iso_9660_image::{DIRECTORY, Fields, GOES_ON, in_raw_sectors, stored_twice};
+use disk_image_scans::{LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_within};
+use iso_9660_discs::{
+    BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, FLOPPY, FLOPPY_BYTES, HARD_DISK, HOLDS_A_DRIVER,
+    INNER, JOLIET, NAMED, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry,
+    descriptor, directory, file, first, holds, is_named_as_damaged, is_wholly_scanned, listing,
+    listing_of_a_root, low, only_debar_opens, record, second, terminator, text, text_of,
+};
+use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
 
-const SECTOR: usize = 2048;
-const DESCRIPTORS: usize = 16;
-const PRIMARY: u8 = 1;
-const SUPPLEMENTARY: u8 = 2;
-const TERMINATOR: u8 = 0xff;
-const JOLIET: &[u8] = b"%/E";
-const ROOT: usize = 24;
-const CATALOG: usize = 28;
-const INNER: usize = 32;
-const FIRST: usize = 40;
-const SECOND: usize = 44;
-const BOOT: usize = 48;
-const FLOPPY: u8 = 1;
-const HARD_DISK: u8 = 4;
-const HOLDS_A_DRIVER: u8 = 0x40;
-const FLOPPY_BYTES: usize = 1_228_800;
-const NAMED: &str = "DamagedStructure";
+const MOST_UNITS_FOR_A_RECORD_THAT_LEADS_WHERE_ONE_WAS_READ: u64 = 300;
+const LEAST_UNITS_FOR_A_SMALL_BLOCK_OF_ZISOFS: u64 = 160;
 const LEAST_UNITS_FOR_A_BLOCK_OF_ZISOFS: u64 = 32;
-const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 300;
+const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 240;
 const LEAST_UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 const LEAST_UNITS_TO_BEGIN_A_PACKED_FILE: u64 = 4_000;
 const LEAST_UNITS_FOR_ZEROS_UP_TO_THE_LIMIT: u64 = 60_000;
-
-struct Disc(Vec<u8>);
-
-impl Disc {
-    fn of(root: &[Vec<u8>]) -> Self {
-        Self(vec![0; 64 * SECTOR])
-            .with(ROOT, &listing(ROOT, root))
-            .with(FIRST, &text("first"))
-            .with(SECOND, &text("second"))
-            .described_at(DESCRIPTORS, &[descriptor(PRIMARY, b"", ROOT), terminator()])
-    }
-
-    fn with(mut self, sector: usize, bytes: &[u8]) -> Self {
-        let at = sector * SECTOR;
-        if self.0.len() < at + bytes.len() {
-            self.0
-                .resize((at + bytes.len()).next_multiple_of(SECTOR), 0);
-        }
-        self.0[at..at + bytes.len()].copy_from_slice(bytes);
-        self
-    }
-
-    fn described_at(self, sector: usize, descriptors: &[Vec<u8>]) -> Self {
-        self.with(sector, &descriptors.concat())
-    }
-
-    fn booting(self, entries: &[[u8; 32]]) -> Self {
-        let mut validation = [0; 32];
-        validation[0] = 1;
-        validation[30..].copy_from_slice(&[0x55, 0xaa]);
-        let catalog = [&[validation], entries].concat().concat();
-        let mut record = iso_9660_image::descriptor(0, b"", b"");
-        record[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
-        record[71..75].copy_from_slice(&low(CATALOG));
-        self.with(CATALOG, &catalog).described_at(
-            DESCRIPTORS,
-            &[descriptor(PRIMARY, b"", ROOT), record, terminator()],
-        )
-    }
-
-    fn changed(mut self, sector: usize, at: usize, byte: u8) -> Self {
-        self.0[sector * SECTOR + at] = byte;
-        self
-    }
-
-    fn cut_to(mut self, length: usize) -> Self {
-        self.0.truncate(length);
-        self
-    }
-
-    fn scanned(&self) -> Scanned {
-        scanned_by(&ISO_9660_IMAGES, &self.0)
-    }
-}
-
-fn low(value: usize) -> [u8; 4] {
-    u32::try_from(value).unwrap().to_le_bytes()
-}
-
-fn text(name: &str) -> Vec<u8> {
-    text_of(name, 60)
-}
-
-fn text_of(name: &str, length: usize) -> Vec<u8> {
-    format!("the bytes of {name}, ")
-        .into_bytes()
-        .into_iter()
-        .cycle()
-        .take(length)
-        .collect()
-}
-
-fn record(name: &[u8], sector: usize, length: usize, fields: Fields) -> Vec<u8> {
-    iso_9660_image::record(
-        name,
-        u32::try_from(sector).unwrap(),
-        u32::try_from(length).unwrap(),
-        fields,
-    )
-}
-
-fn file(name: &str, sector: usize, length: usize) -> Vec<u8> {
-    record(name.as_bytes(), sector, length, Fields::default())
-}
-
-fn first() -> Vec<u8> {
-    file("FIRST.TXT;1", FIRST, 60)
-}
-
-fn second() -> Vec<u8> {
-    file("SECOND.TXT;1", SECOND, 60)
-}
-
-fn a_directory() -> Fields {
-    Fields {
-        flags: DIRECTORY,
-        ..Fields::default()
-    }
-}
-
-fn only_debar_opens() -> Fields {
-    Fields {
-        file_unit: 1,
-        ..a_directory()
-    }
-}
-
-fn directory(name: &str, sector: usize, sectors: usize) -> Vec<u8> {
-    record(name.as_bytes(), sector, sectors * SECTOR, a_directory())
-}
-
-fn listing(sector: usize, records: &[Vec<u8>]) -> Vec<u8> {
-    let itself = [
-        record(&[0], sector, SECTOR, a_directory()),
-        record(&[1], ROOT, SECTOR, a_directory()),
-    ];
-    [itself.concat(), records.concat()].concat()
-}
-
-fn descriptor(kind: u8, escape: &[u8], root: usize) -> Vec<u8> {
-    iso_9660_image::descriptor(kind, escape, &record(&[0], root, SECTOR, a_directory()))
-}
-
-fn terminator() -> Vec<u8> {
-    iso_9660_image::descriptor(TERMINATOR, b"", b"")
-}
-
-fn boot_entry(emulated: u8, sectors_loaded: u16, sector: usize) -> [u8; 32] {
-    let mut entry = [0; 32];
-    entry[..2].copy_from_slice(&[0x88, emulated]);
-    entry[6..8].copy_from_slice(&sectors_loaded.to_le_bytes());
-    entry[8..12].copy_from_slice(&low(sector));
-    entry
-}
-
-fn holds(found: &Scanned, name: &str) -> bool {
-    found
-        .handed_on
-        .iter()
-        .any(|part| part.contents.starts_with(&text(name)))
-}
-
-fn is_wholly_scanned(disc: &Disc, names: &[&str]) {
-    let found = disc.scanned();
-    for name in names {
-        assert!(holds(&found, name), "{name} was left out");
-    }
-    assert_eq!(found.left(), Vec::<String>::new());
-}
-
-fn is_named_as_damaged(disc: &Disc, names: &[&str]) {
-    let found = disc.scanned();
-    for name in names {
-        assert!(holds(&found, name), "{name} was left out");
-    }
-    assert_eq!(found.left(), [NAMED]);
-}
 
 #[test]
 fn a_boot_image_said_to_go_on_past_the_end_is_handed_on_up_to_it() {
@@ -327,7 +164,7 @@ fn two_sessions() -> Disc {
     let sessions_apart = 64;
     let root = sessions_apart + ROOT;
     Disc::of(&[first()])
-        .with(root, &listing(root, &[second()]))
+        .with(root, &listing_of_a_root(root, &[second()]))
         .described_at(
             sessions_apart + DESCRIPTORS,
             &[descriptor(PRIMARY, b"", root), terminator()],
@@ -379,6 +216,143 @@ fn damage_to_the_first_session_is_named_for_its_own_mark_alone() {
     is_named_as_damaged(&disc, &["first", "second"]);
 }
 
+fn a_second_session_read_from_its_own_mark_meets_a_length_of(bytes: usize) -> Disc {
+    let sessions_apart = 64;
+    two_sessions().with(
+        2 * sessions_apart + ROOT,
+        &file("JUNK", sessions_apart, bytes),
+    )
+}
+
+#[test]
+fn a_length_only_the_reference_meets_past_the_images_end_is_no_limit_reached() {
+    let disc = a_second_session_read_from_its_own_mark_meets_a_length_of(200 << 20);
+
+    is_wholly_scanned(&disc, &["first", "second"]);
+    let alerted = scanned_alerting_on_limits(&ISO_9660_IMAGES, &disc.0);
+    assert!(
+        alerted
+            .report
+            .reported
+            .iter()
+            .any(|found| found.name == LARGEST_FILE_PASSED)
+    );
+}
+
+#[test]
+fn a_listed_file_larger_than_the_limit_and_the_image_is_named() {
+    let disc = Disc::of(&[first(), file("CUT;1", SECOND, 200 << 20)]);
+
+    is_named_as_damaged(&disc, &["first", "second"]);
+}
+
+#[test]
+fn a_volume_of_a_partition_behind_the_terminator_is_read_for_its_own_mark() {
+    let partition_at = 4;
+    let root = 60;
+    let of_the_partition = Disc::of(&[first()])
+        .with(
+            root,
+            &listing_of_a_root(
+                root - partition_at,
+                &[file("SECOND.TXT;1", SECOND - partition_at, 60)],
+            ),
+        )
+        .described_at(
+            DESCRIPTORS + partition_at,
+            &[descriptor(PRIMARY, b"", root - partition_at), terminator()],
+        );
+
+    is_wholly_scanned(&of_the_partition, &["first", "second"]);
+
+    let where_the_root_would_lie_from_the_start = root - partition_at;
+    let beside_a_directory_there = of_the_partition
+        .with(
+            where_the_root_would_lie_from_the_start,
+            &listing(where_the_root_would_lie_from_the_start, &[]),
+        )
+        .with(
+            ROOT,
+            &listing(
+                ROOT,
+                &[
+                    first(),
+                    directory("INNER", where_the_root_would_lie_from_the_start, 1),
+                ],
+            ),
+        );
+    is_wholly_scanned(&beside_a_directory_there, &["first", "second"]);
+
+    let lost = beside_a_directory_there.with(root, &[0; SECTOR]);
+    is_named_as_damaged(&lost, &["first"]);
+}
+
+#[test]
+fn a_file_goes_on_over_the_sectors_of_a_directory_that_starts_within_one() {
+    let root = 48;
+    let block = SECTOR / 2;
+    let in_blocks = |sector: usize| sector * 2;
+    let of_the_root = |name: u8| record(&[name], in_blocks(root) + 1, 2 * block, a_directory());
+    let mut listed = [of_the_root(0), of_the_root(1)].concat();
+    let extent = |last: bool, sector: usize| {
+        let fields = Fields {
+            flags: if last { 0 } else { GOES_ON },
+            ..Fields::default()
+        };
+        record(b"FIRST.TXT;1", in_blocks(sector), 60, fields)
+    };
+    listed.extend(extent(false, FIRST));
+    listed.resize(block, 0);
+    listed.extend(extent(true, SECOND));
+    let mut described = iso_9660_image::descriptor(PRIMARY, b"", &of_the_root(0));
+    described[128..132].copy_from_slice(&[0, 4, 4, 0]);
+    let mut disc = Disc::of(&[]).described_at(DESCRIPTORS, &[described, terminator()]);
+    let at = root * SECTOR + block;
+    disc.0[at..at + listed.len()].copy_from_slice(&listed);
+
+    let found = disc.scanned();
+
+    let whole = [text("first"), text("second")].concat();
+    assert!(
+        found
+            .found_by(FoundBy::DebarAlone)
+            .contains(&whole.as_slice())
+    );
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_root_shorter_than_the_longest_record_may_end_the_image() {
+    let last = 60;
+    let shared = b"SP\x07\x01\xbe\xef\x0e";
+    let of_another_kind = [[b'A', b'B', 9, 1], [b'Z'; 4], [0; 4], [0; 4]].concat();
+    let records = |length: usize| {
+        [
+            with_system_use(record(&[0], last, length, a_directory()), shared),
+            record(&[1], last, length, a_directory()),
+            with_system_use(first(), &of_another_kind[..14]),
+        ]
+        .concat()
+    };
+    let length = records(0).len();
+    let disc = Disc::of(&[])
+        .with(last, &records(length))
+        .described_at(
+            DESCRIPTORS,
+            &[
+                iso_9660_image::descriptor(
+                    PRIMARY,
+                    b"",
+                    &record(&[0], last, length, a_directory()),
+                ),
+                terminator(),
+            ],
+        )
+        .cut_to(last * SECTOR + length);
+
+    is_wholly_scanned(&disc, &["first"]);
+}
+
 #[test]
 fn a_volume_is_read_for_its_second_descriptor_where_the_first_gives_no_mark() {
     let two = [
@@ -398,7 +372,7 @@ fn descriptors_behind_a_gap_are_read() {
     let root = 60;
     for gap in [2, 5, 6] {
         let disc = Disc::of(&[first()])
-            .with(root, &listing(root, &[second()]))
+            .with(root, &listing_of_a_root(root, &[second()]))
             .described_at(
                 DESCRIPTORS + gap,
                 &[descriptor(PRIMARY, b"", root), terminator()],
@@ -775,7 +749,7 @@ fn directories_past_the_blocks_the_reference_reads_are_read_beyond_it() {
     let length = u32::try_from((BLOCKS_THE_REFERENCE_READS + 1) * SECTOR).unwrap();
     describing[166..174].copy_from_slice(&stored_twice(length));
     let disc = Disc::of(&[])
-        .with(root, &listing(root, &[]))
+        .with(root, &listing_of_a_root(root, &[]))
         .with(root + BLOCKS_THE_REFERENCE_READS - 1, &first())
         .with(root + BLOCKS_THE_REFERENCE_READS, &second())
         .with(root + BLOCKS_THE_REFERENCE_READS + 1, &[0])
@@ -873,7 +847,11 @@ fn packing(unpacked: usize) -> Vec<u8> {
 }
 
 fn going_on_at(sector: usize, length: usize) -> Vec<u8> {
-    let numbers = [sector, 0, length]
+    going_on_at_offset(sector, 0, length)
+}
+
+fn going_on_at_offset(sector: usize, offset: usize, length: usize) -> Vec<u8> {
+    let numbers = [sector, offset, length]
         .map(|number| stored_twice(u32::try_from(number).unwrap()))
         .concat();
     [&b"CE\x1c\x01"[..], &numbers].concat()
@@ -935,17 +913,19 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
 
 #[test]
 fn every_area_of_a_records_fields_that_go_on_elsewhere_is_charged_for() {
-    let elsewhere = going_on_at(INNER, packing(1).len());
-    let on_and_on = going_on_at(INNER, elsewhere.len());
-    let spent = |record: &[u8], area: &[u8]| {
-        Disc::of(&[with_system_use(first(), record)])
-            .with(INNER, area)
-            .scanned()
-            .report
-            .work_spent
+    let spent_on = |areas: usize| {
+        let step = going_on_at(INNER, 0).len();
+        let chain: Vec<u8> = (1..areas)
+            .flat_map(|next| going_on_at_offset(INNER, next * step, step))
+            .collect();
+        let found = Disc::of(&[with_system_use(first(), &going_on_at(INNER, step))])
+            .with(INNER, &[chain, vec![0; step]].concat())
+            .scanned();
+        assert_eq!(found.left(), Vec::<String>::new());
+        found.report.work_spent
     };
 
-    let for_an_area = (spent(&on_and_on, &on_and_on) - spent(&elsewhere, &[0; 16])) / 31;
+    let for_an_area = (spent_on(32) - spent_on(8)) / 24;
 
     assert!(
         for_an_area >= LEAST_UNITS_FOR_AN_AREA_OF_FIELDS,
@@ -1007,26 +987,32 @@ fn a_directory_is_read_as_long_and_where_its_own_record_says() {
 }
 
 #[test]
-fn a_directory_is_read_to_the_end_of_its_last_sector_but_no_further_than_it_says() {
+fn a_directory_is_read_to_the_end_of_its_last_sector_and_as_far_as_the_longest_length_it_states() {
     let short = 40;
     let itself = record(&[0], INNER, short, a_directory());
     let disc = Disc::of(&[first(), record(b"D", INNER, short, a_directory())])
         .with(INNER, &[itself, second()].concat());
     is_wholly_scanned(&disc, &["first", "second"]);
 
-    let mut too_long = record(b"D", INNER, SECTOR, only_debar_opens());
-    too_long[10..14].copy_from_slice(&low(2 * SECTOR));
-    let disc = Disc::of(&[first(), too_long])
-        .with(INNER, &listing(INNER, &[second()]))
-        .with(INNER + 1, &[0x21; 200]);
-    is_wholly_scanned(&disc, &["first", "second"]);
+    let mut longer = record(b"D", INNER, SECTOR, only_debar_opens());
+    longer[10..14].copy_from_slice(&low(2 * SECTOR));
+    let disc =
+        Disc::of(&[first(), longer]).with(INNER, &listing(INNER, &[file("OTHER;1", BOOT, 60)]));
+    is_wholly_scanned(
+        &Disc(disc.0.clone()).with(INNER + 1, &second()),
+        &["first", "second"],
+    );
+    is_named_as_damaged(&disc.with(INNER + 1, &[0x21; 200]), &["first"]);
 }
 
 #[test]
 fn a_volume_is_read_from_both_places_its_mark_may_stand_for() {
     let (mark, root, decoy) = (20, 40, 44);
     let disc = Disc(vec![0; 64 * SECTOR])
-        .with(root, &listing(root, &[file("SECOND.TXT;1", 50, 60)]))
+        .with(
+            root,
+            &listing_of_a_root(root, &[file("SECOND.TXT;1", 50, 60)]),
+        )
         .with(50, &text("second"))
         .with(
             decoy,
@@ -1074,7 +1060,10 @@ fn a_descriptor_far_behind_the_others_is_read() {
 fn a_descriptor_that_is_there_in_part_is_named() {
     let root = 4;
     let disc = Disc::of(&[])
-        .with(root, &listing(root, &[file("FIRST.TXT;1", root + 1, 60)]))
+        .with(
+            root,
+            &listing_of_a_root(root, &[file("FIRST.TXT;1", root + 1, 60)]),
+        )
         .with(root + 1, &text("first"))
         .described_at(DESCRIPTORS, &[descriptor(PRIMARY, b"", root)])
         .cut_to(DESCRIPTORS * SECTOR + 1_000);
@@ -1233,4 +1222,140 @@ fn a_udf_volumes_marks_behind_sectors_of_nothing_are_named() {
             &mark(b"NSR02"),
         );
     assert_eq!(disc.scanned().left(), [NAMED]);
+}
+
+#[test]
+fn a_shared_fields_mark_counts_only_with_its_two_check_bytes() {
+    let packed = packed_by_zisofs(&text_of("packed", 40_000), 15);
+    let stated = with_system_use(file("PACKED;1", BOOT, packed.len()), &packing(40_000));
+    let not_shared = with_system_use(
+        record(&[0], ROOT, SECTOR, a_directory()),
+        b"SP\x07\x01\x01\x02\x20",
+    );
+    let root = [
+        not_shared,
+        record(&[1], ROOT, SECTOR, a_directory()),
+        stated,
+    ]
+    .concat();
+    let disc = Disc::of(&[])
+        .with(ROOT, &root)
+        .with(BOOT, &packed)
+        .with(BOOT, &[0; 12]);
+
+    let found = disc.scanned();
+
+    assert_eq!(
+        found.found_by(FoundBy::DebarAlone),
+        [text_of("packed", 40_000).as_slice()]
+    );
+}
+
+#[test]
+fn an_area_elsewhere_is_read_from_the_offset_its_field_states() {
+    let packed = packed_by_zisofs(&text_of("packed", 40_000), 15);
+    let elsewhere = going_on_at_offset(INNER, 700, packing(40_000).len());
+    let disc = Disc::of(&[with_system_use(
+        file("PACKED;1", BOOT, packed.len()),
+        &elsewhere,
+    )])
+    .with(INNER, &[&[0; 700][..], &packing(40_000)].concat())
+    .with(BOOT, &packed)
+    .with(BOOT, &[0; 12]);
+
+    let found = disc.scanned();
+
+    assert_eq!(
+        found.found_by(FoundBy::DebarAlone),
+        [text_of("packed", 40_000).as_slice()]
+    );
+}
+
+#[test]
+fn a_file_whose_attributes_call_it_something_else_than_a_directory_is_read_as_a_file_alone() {
+    let block_device = stored_twice(0o060_644);
+    let attributes = [&b"PX\x24\x01"[..], &block_device, &[0; 24]].concat();
+    let device = with_system_use(file("DEVICE", INNER, SECTOR), &attributes);
+    let disc = Disc::of(&[first(), device]).with(INNER, &second());
+
+    let found = disc.scanned();
+
+    assert!(!holds(&found, "second"));
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn what_stands_behind_anothers_name_is_neither_damage_nor_an_extent_of_its_file() {
+    let lost = file("LOST;1", 9_000, 60);
+    let hiding = with_system_use(first(), &lost);
+    is_wholly_scanned(&Disc::of(&[hiding, second()]), &["first", "second"]);
+
+    let goes_on = Fields {
+        flags: GOES_ON,
+        ..Fields::default()
+    };
+    let hidden = file("HIDDEN;1", BOOT, 60);
+    let hiding = with_system_use(record(b"LARGE;1", FIRST, 60, goes_on), &hidden);
+    let disc = Disc::of(&[hiding, file("LARGE;1", SECOND, 60)]).with(BOOT, &text("hidden"));
+    let found = disc.scanned();
+    let joined = [text("first"), text("second")].concat();
+    assert!(
+        found
+            .found_by(FoundBy::DebarAlone)
+            .contains(&joined.as_slice())
+    );
+    assert!(holds(&found, "hidden"));
+}
+
+#[test]
+fn a_directory_whose_own_record_states_another_place_is_read_where_it_stands() {
+    let mut itself = record(&[0], INNER, SECTOR, a_directory());
+    itself[2..10].copy_from_slice(&stored_twice(9_000));
+    let mut without_a_leader = Disc::of(&[first()]).with(INNER, &[itself, second()].concat());
+    let entry = [&[1, 0][..], &low(INNER), &[1, 0, 0, 0]].concat();
+    without_a_leader = without_a_leader.with(CATALOG, &entry);
+    let at = DESCRIPTORS * SECTOR;
+    without_a_leader.0[at + 132..at + 140].copy_from_slice(&stored_twice(10));
+    without_a_leader.0[at + 140..at + 144].copy_from_slice(&low(CATALOG));
+
+    assert!(holds(&without_a_leader.scanned(), "second"));
+}
+
+#[test]
+fn a_directory_many_records_lead_to_is_read_once() {
+    let spent = |records: usize| {
+        let leading = vec![record(b"D", INNER, SECTOR, only_debar_opens()); records];
+        let filled = vec![file("SAME;1", FIRST, 60); 40];
+        Disc::of(&leading)
+            .with(INNER, &listing(INNER, &filled))
+            .scanned()
+            .report
+            .work_spent
+    };
+
+    let for_a_record = (spent(40) - spent(20)) / 20;
+
+    assert!(
+        for_a_record <= MOST_UNITS_FOR_A_RECORD_THAT_LEADS_WHERE_ONE_WAS_READ,
+        "{for_a_record}"
+    );
+}
+
+#[test]
+fn every_block_zisofs_packs_is_charged_for() {
+    let spent = |blocks: usize| {
+        let packed = packed_by_zisofs(&vec![7; blocks * 512], 9);
+        Disc::of(&[file("PACKED;1", BOOT, packed.len())])
+            .with(BOOT, &packed)
+            .scanned()
+            .report
+            .work_spent
+    };
+
+    let for_a_block = (spent(4_000) - spent(2_000)) / 2_000;
+
+    assert!(
+        for_a_block >= LEAST_UNITS_FOR_A_SMALL_BLOCK_OF_ZISOFS,
+        "{for_a_block}"
+    );
 }

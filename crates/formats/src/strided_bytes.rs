@@ -1,11 +1,15 @@
+use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, WhereItLies};
 use crate::charged_list::ChargedList;
+use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
-use crate::module::{ObjectWindow, PartBytes};
+use crate::module::{ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::{Object, Regenerable};
 use crate::pulled::Reading;
+
+const UNITS_TO_HAND_A_FILE_ON: u64 = 1_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strided {
@@ -275,7 +279,7 @@ impl Regenerable for ScatteredBytes<'_> {
     }
 }
 
-pub fn part_bytes_of<'o>(
+fn part_bytes_of<'o>(
     object: &Object<'o>,
     runs: &(impl RunsInOrder + ?Sized),
     memory: &BoundedMemory,
@@ -295,6 +299,30 @@ pub fn part_bytes_of<'o>(
     }
     ScatteredBytes::of(object.clone(), runs, memory, accounts)
         .map(|scattered| PartBytes::Regenerable(Box::new(scattered)))
+}
+
+pub fn file_of_an_image<'o>(
+    image: &Object<'o>,
+    runs: &(impl RunsInOrder + ?Sized),
+    found_by: FoundBy,
+    context: &ModuleContext,
+) -> Result<Option<Part<'o>>, InputError> {
+    context
+        .work()
+        .charge_within_the_budget(UNITS_TO_HAND_A_FILE_ON)?;
+    let bytes = part_bytes_of(
+        image,
+        runs,
+        context.regenerated_reading(),
+        context.accounts(),
+    );
+    Ok(bytes.map(|bytes| Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    }))
 }
 
 #[cfg(test)]

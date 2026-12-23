@@ -1,12 +1,14 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::iso_9660::directory_records::{DirectoryRecord, SHORTEST_RECORD, StoredTwice};
+use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, SHORTEST_RECORD};
 use crate::iso_9660::reference_reading::{
     ImageTheReferenceReads, STANDARD_IDENTIFIER, root_record_of, sector_bytes_shown_by,
 };
-use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
-use crate::little_endian::Fields;
+use crate::iso_9660::volume::{
+    BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR, SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume,
+};
 use crate::object::Object;
+use crate::stated_twice::StatedTwice;
 
 pub const DESCRIPTOR_BYTES: usize = 2048;
 const DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES: u64 = 2454;
@@ -36,8 +38,9 @@ pub struct Placed {
     pub volume: Volume,
     pub first_descriptor: u64,
     pub first_session_before: Option<FirstSession>,
-    pub where_the_object_starts: Option<Box<Self>>,
-    pub another_block_size_may_be_meant: bool,
+    pub another_reading_may_be_meant: bool,
+    pub other_places: Vec<Self>,
+    pub its_root_is_only_a_directory: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,8 +55,9 @@ impl Placed {
             volume,
             first_descriptor: SYSTEM_AREA_SECTORS,
             first_session_before: None,
-            where_the_object_starts: None,
-            another_block_size_may_be_meant: false,
+            another_reading_may_be_meant: false,
+            other_places: Vec::new(),
+            its_root_is_only_a_directory: false,
         }
     }
 }
@@ -91,6 +95,10 @@ impl Descriptor {
         self.belongs_to_a_udf_volume() || OTHER_RECOGNISED_IDENTIFIERS.contains(&self.identifier())
     }
 
+    pub fn states_another_block_size_than(&self, volume: &Volume) -> bool {
+        block_sizes_stated_by(&self.0).any(|size| size != volume.block_bytes)
+    }
+
     pub fn is_blank(&self) -> bool {
         self.0.iter().all(|byte| *byte == 0)
     }
@@ -123,28 +131,29 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         object,
         mark_at,
         sector_bytes,
-        block_sizes: block_sizes_of(&stored),
+        block_sizes: block_sizes_to_try(&stored),
         root: &root,
     };
     let describes_a_volume = describes_a_volume(&stored);
     for evidence in [RootEvidence::StatesItsPlace, RootEvidence::IsADirectory] {
         if let Some(found) = place.volume_with_its_first_descriptor_at(Some(mark_at), evidence)? {
-            return place.beside_one_where_the_object_starts(Placed::at(&found));
+            return place.beside_the_other_places(Placed::at(&found));
         }
         if evidence == RootEvidence::IsADirectory
             && let Some(image) = ImageTheReferenceReads::at_the_mark(object, mark_at)?
             && image.a_record_stands_in_its_root(object)?
         {
-            return place.beside_one_where_the_object_starts(Placed::alone(image.volume));
+            return place.beside_the_other_places(Placed::alone(image.volume));
         }
         if !describes_a_volume {
             continue;
         }
         if let Some(placement) = place.behind_other_descriptors(evidence)? {
-            return Ok(placement);
+            return place.named_where_its_root_is_none(placement);
         }
-        if let Placement::At(placed) = place.where_the_object_starts(evidence)? {
-            return Ok(Placement::At(placed));
+        let where_the_object_starts = place.where_the_object_starts(evidence)?;
+        if matches!(where_the_object_starts, Placement::At(_)) {
+            return place.named_where_its_root_is_none(where_the_object_starts);
         }
     }
     if let Some(found) =
@@ -175,16 +184,14 @@ fn bears_the_mark(descriptor_and_the_next_ones_mark: &[u8]) -> bool {
 }
 
 fn describes_a_volume(descriptor: &[u8]) -> bool {
-    let short_fields = Fields::of(descriptor);
-    let short_ones = SHORT_FIELDS_STORED_TWICE_AT.iter().filter(|at| {
-        let little_endian = short_fields.u16_at(**at);
-        little_endian != 0
-            && little_endian == short_fields.u16_at(at.saturating_add(2)).swap_bytes()
-    });
+    let short_ones = SHORT_FIELDS_STORED_TWICE_AT
+        .into_iter()
+        .map(|at| StatedTwice::short_at(descriptor, at))
+        .filter(|field| !field.is_said_to_be(0) && field.agrees());
     let long_ones = [VOLUME_BLOCKS_AT, PATH_TABLE_SIZE_AT]
         .into_iter()
-        .map(|at| StoredTwice::at(descriptor, at))
-        .filter(|field| field.little_endian != 0 && field.agrees());
+        .map(|at| StatedTwice::at(descriptor, at))
+        .filter(|field| !field.is_said_to_be(0) && field.agrees());
     short_ones.count().saturating_add(long_ones.count()) >= FIELDS_THAT_AGREE_IN_A_DESCRIPTOR
 }
 
@@ -196,13 +203,19 @@ fn is_followed_by_another_descriptor(stored: &[u8]) -> bool {
     is_versioned(stored) && next.is_some_and(is_versioned)
 }
 
-fn block_sizes_of(descriptor: &[u8]) -> [u32; 3] {
-    let fields = Fields::of(descriptor);
-    [
-        u32::from(fields.u16_at(BLOCK_SIZE_AT)),
-        u32::from(fields.u16_at(BLOCK_SIZE_AT.saturating_add(2)).swap_bytes()),
-        2048,
-    ]
+fn block_sizes_stated_by(descriptor: &[u8]) -> impl Iterator<Item = u32> {
+    StatedTwice::short_at(descriptor, BLOCK_SIZE_AT)
+        .each()
+        .filter(|size| *size != 0)
+        .map(u32::from)
+}
+
+fn block_sizes_to_try(descriptor: &[u8]) -> Vec<u32> {
+    let mut sizes: Vec<u32> = block_sizes_stated_by(descriptor).collect();
+    if !sizes.contains(&BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR) {
+        sizes.push(BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR);
+    }
+    sizes
 }
 
 struct FirstDescriptors {
@@ -214,7 +227,7 @@ struct Place<'p, 'o> {
     object: &'p Object<'o>,
     mark_at: u64,
     sector_bytes: u64,
-    block_sizes: [u32; 3],
+    block_sizes: Vec<u32>,
     root: &'p DirectoryRecord<'p>,
 }
 
@@ -233,7 +246,7 @@ struct VolumeFound {
 impl Placed {
     fn at(found: &VolumeFound) -> Self {
         Self {
-            another_block_size_may_be_meant: found.another_block_size_may_be_meant,
+            another_reading_may_be_meant: found.another_block_size_may_be_meant,
             ..Self::alone(found.volume)
         }
     }
@@ -245,14 +258,12 @@ impl Place<'_, '_> {
         evidence: RootEvidence,
     ) -> Result<Option<Placement>, InputError> {
         for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
-            let first_at = self
-                .mark_at
-                .checked_sub(before.saturating_mul(self.sector_bytes));
+            let first_at = self.first_descriptor_after(before);
             let Some(found) = self.volume_with_its_first_descriptor_at(first_at, evidence)? else {
                 continue;
             };
             return match self.beside_the_first_descriptors_of(&found)? {
-                Placement::At(placed) => self.beside_one_where_the_object_starts(placed),
+                Placement::At(placed) => self.beside_the_other_places(placed),
                 Placement::ReadForAnEarlierMark
                 | Placement::NoPlaceHoldsItsRoot
                 | Placement::NoVolume => self
@@ -279,16 +290,7 @@ impl Place<'_, '_> {
         };
         let mut best: Option<(RootEvidence, Volume)> = None;
         let mut sizes_that_lead_to_a_root = 0u32;
-        for (nth, block_bytes) in self.block_sizes.into_iter().enumerate() {
-            if block_bytes == 0
-                || self
-                    .block_sizes
-                    .iter()
-                    .take(nth)
-                    .any(|size| *size == block_bytes)
-            {
-                continue;
-            }
+        for (nth, block_bytes) in self.block_sizes.iter().copied().enumerate() {
             let Some(volume) =
                 Volume::starting_before(at, self.sector_bytes, block_bytes, self.object)
             else {
@@ -313,13 +315,41 @@ impl Place<'_, '_> {
     }
 
     fn evidence_of_a_root_in(&self, volume: &Volume) -> Result<Option<RootEvidence>, InputError> {
-        let extent = self.root.extent();
         let attribute_blocks = self.root.extended_attribute_blocks();
-        let low_byte_first =
-            evidence_of_a_directory(self.object, volume, extent.little_endian, attribute_blocks)?;
-        let high_byte_first =
-            evidence_of_a_directory(self.object, volume, extent.big_endian, attribute_blocks)?;
-        Ok(low_byte_first.max(high_byte_first))
+        let mut strongest = None;
+        for block in self.root.extent().each() {
+            let evidence = evidence_of_a_directory(self.object, volume, block, attribute_blocks)?;
+            strongest = strongest.max(evidence);
+        }
+        Ok(strongest)
+    }
+
+    fn named_where_its_root_is_none(&self, placement: Placement) -> Result<Placement, InputError> {
+        let Placement::At(placed) = placement else {
+            return Ok(placement);
+        };
+        let another_reading_may_be_meant = placed.another_reading_may_be_meant
+            || !self.a_root_is_its_own_parent_in(&placed.volume)?;
+        Ok(Placement::At(Placed {
+            another_reading_may_be_meant,
+            ..placed
+        }))
+    }
+
+    fn a_root_is_its_own_parent_in(&self, volume: &Volume) -> Result<bool, InputError> {
+        let mut stored = [0u8; 2 * LONGEST_RECORD_READ];
+        for block in self.root.extent().each() {
+            let first =
+                u64::from(block).saturating_add(u64::from(self.root.extended_attribute_blocks()));
+            let there =
+                volume.read_what_is_there(volume.address_of(first), &mut stored, self.object)?;
+            let length = DirectoryRecord::at_the_start_of(there).length();
+            let parent = DirectoryRecord::at_the_start_of(there.get(length..).unwrap_or_default());
+            if parent.names_its_parent() && parent.extent().is_said_to_be(block) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn first_descriptors_of(&self, volume: &Volume) -> Result<FirstDescriptors, InputError> {
@@ -376,17 +406,50 @@ impl Place<'_, '_> {
         )
     }
 
-    fn beside_one_where_the_object_starts(
-        &self,
-        mut placed: Placed,
-    ) -> Result<Placement, InputError> {
-        if placed.volume.starts_at > 0
-            && let Placement::At(other) =
-                self.where_the_object_starts(self.evidence_asked_for_where_the_object_starts()?)?
-        {
-            placed.where_the_object_starts = Some(Box::new(other));
+    fn beside_the_other_places(&self, mut placed: Placed) -> Result<Placement, InputError> {
+        if self.mark_at.checked_rem(self.sector_bytes) == Some(0) {
+            let evidence = self.evidence_asked_for_where_the_object_starts()?;
+            let first_at = self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS);
+            self.add_another_place(&mut placed, first_at, evidence)?;
+        }
+        for before in 0..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
+            let first_at = self.first_descriptor_after(before);
+            self.add_another_place(&mut placed, first_at, RootEvidence::StatesItsPlace)?;
         }
         Ok(Placement::At(placed))
+    }
+
+    fn add_another_place(
+        &self,
+        placed: &mut Placed,
+        first_descriptor_at: Option<u64>,
+        evidence: RootEvidence,
+    ) -> Result<(), InputError> {
+        let is_known = |starts_at: u64| {
+            std::iter::once(&*placed)
+                .chain(&placed.other_places)
+                .any(|known| known.volume.starts_at == starts_at)
+        };
+        let starts_at = first_descriptor_at
+            .and_then(|at| at.checked_sub(self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS)?));
+        if starts_at.is_none_or(is_known) {
+            return Ok(());
+        }
+        if let Some(found) =
+            self.volume_with_its_first_descriptor_at(first_descriptor_at, evidence)?
+            && let Placement::At(other) = self.beside_the_first_descriptors_of(&found)?
+        {
+            placed.other_places.push(Placed {
+                its_root_is_only_a_directory: !self.a_root_is_its_own_parent_in(&found.volume)?,
+                ..other
+            });
+        }
+        Ok(())
+    }
+
+    fn first_descriptor_after(&self, others: u64) -> Option<u64> {
+        self.mark_at
+            .checked_sub(others.saturating_mul(self.sector_bytes))
     }
 
     fn evidence_asked_for_where_the_object_starts(&self) -> Result<RootEvidence, InputError> {
@@ -410,6 +473,30 @@ impl Place<'_, '_> {
                 self.beside_the_first_descriptors_of(&found)
             })
     }
+}
+
+pub fn a_volume_of_its_own_starts_at(
+    object: &Object<'_>,
+    volume: &Volume,
+    sector: u64,
+) -> Result<bool, InputError> {
+    let mark_at = volume.sector_at(sector);
+    let stored = descriptor_and_the_next_ones_mark(object, mark_at)?;
+    if !bears_the_mark(&stored) {
+        return Ok(false);
+    }
+    let root = root_record_of(&stored);
+    let place = Place {
+        object,
+        mark_at,
+        sector_bytes: volume.sector_bytes,
+        block_sizes: vec![volume.block_bytes],
+        root: &root,
+    };
+    let its_own = place
+        .volume_with_its_first_descriptor_at(Some(mark_at), RootEvidence::StatesItsPlace)?
+        .filter(|found| found.volume.starts_at != volume.starts_at);
+    Ok(its_own.is_some() && !place.a_root_is_its_own_parent_in(volume)?)
 }
 
 pub fn begins_as_a_directory(

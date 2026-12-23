@@ -69,6 +69,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod stated_twice;
 mod strided_bytes;
 mod tar;
 mod udf;
