@@ -29,7 +29,7 @@ copy-directory = "/tmp"
 - `spill.directory = "/tmp"`: the function's temporary space holds what a scan spills.
 - `threads.scans = 1`: one object, one scan. The start check sizes for every scan `threads.scans` lets run at once, so at its default, one for each core, a function is asked for that many times one scan's room.
 - `spill.check-at-start = true`: before it scans, `debar scan` removes the spill directories an earlier invocation left (one killed at its time limit, for example), then refuses to start when the memory the process may use is below one scan's peak for each scan `threads.scans` runs at once (at most `memory.budget`), or when `/tmp` has less free space than `spill.space` for each of them. At `auto`, both are sized from what the function has (below), so it refuses only when even the minimum cannot fit: memory below one scan's peak, or a `/tmp` too small to give each scan one 16 MiB spill step. Memory or free space it cannot read, such as a control group limit it is not allowed to read, refuses the start too. A refused start scans nothing, exits 4 and names both amounts. Without it, an under-sized function fails only on the large object that needs the room.
-- `confinement.required` stays on where the platform offers Landlock and seccomp. A platform that does not makes `debar scan` refuse to start, naming what is missing; turn it off there only knowing that a parser a crafted object exploits is then not confined.
+- `confinement.required` stays on where the platform offers Landlock and seccomp. A platform that does not makes `debar scan` refuse to start, naming what is missing; turn it off there only knowing that a parser a crafted object exploits is then not confined ([gVisor](#on-gvisor) is one).
 
 ## How large the function must be
 
@@ -40,7 +40,7 @@ copy-directory = "/tmp"
 
 `debar settings` prints both resolved values and where they came from. A result's settings digest covers them, so a verdict is reproduced elsewhere by setting those bytes explicitly.
 
-**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,885,060 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
+**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,885,060 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
 
 ```toml
 [limits]
@@ -64,7 +64,26 @@ The function's handler, outside Debar, fetches the object with the platform's ow
 How the handler gives Debar the object depends on its size:
 
 - **Up to 16 MiB**: run `debar scan --settings-file /var/task/debar.toml --stdin-length "$LENGTH" -`, with `LENGTH` the object's size in bytes, write the object to its standard input and close it. Nothing of the object is written to `/tmp`. A stream that ends before that length or goes on past it gets an error record and exit code 3, never a verdict. Close standard input even when the object has been written whole: Debar reads one byte past the length to tell a stream that ends there, and waits for as long as the stream stays open.
-- **Larger**: write the object to `/tmp` and scan it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`. Given as a stream, it gets a `stream-too-large` error record and exit code 3, never a verdict; reading larger streams is open work ([#692](https://github.com/debar-security/debar/issues/692)).
+- **Larger**: write the object to `/tmp` and scan it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`. Remove it after the scan, and before the next one if an invocation was killed: Debar removes only what it made itself, and the start check finds that much less space. Given as a stream, it gets a `stream-too-large` error record and exit code 3, never a verdict; reading larger streams is open work ([#692](https://github.com/debar-security/debar/issues/692)).
+
+## On gVisor
+
+gVisor, which some function platforms run containers in, gives a function less than Linux does:
+
+- **It has no Landlock, so with `confinement.required` on, `debar scan` refuses to start**: exit 4, naming what is missing, with nothing scanned. To scan there, turn it off:
+
+  ```toml
+  [confinement]
+  required = false
+  ```
+
+  Every result then says `"confinement":"unconfined"`, and standard error names what is missing. Starting a program and opening a socket are still refused, by the system call filter, which gVisor does have. What is lost is the rule on files: a parser that a crafted object exploits could read every file the function's user can read, and write wherever that user can. So keep nothing in the function that such a parser should not read, and rely on the platform to give each caller's objects a sandbox of their own.
+- **The image is mapped in place only when the container's root filesystem is writable**, as it is by default. Debar runs as a user who can write neither the image nor its directory. With a read-only root, gVisor shows the root as 9p, not overlay, so `image.map-overlay-in-place` does nothing, and every invocation, not only a cold start, first copies the whole image into `image.copy-directory`, about 0.5 GB with the official databases. A `/tmp` of 1 GiB is then too small, and the start is refused.
+- Memory and temporary space limits are read as on Linux, a function short of either is refused at start, and the directory a killed invocation left is swept.
+
+## Try the recipe in a container
+
+`serverless-recipe/check [RUNTIME...]` builds a function's container image from the settings on this page and starts it as a function would run: no network, a user other than root, 1.5 GiB of memory and a 1 GiB `/tmp` that counts against it. It scans a detected object, a clean one, one too large to stream and a decompression bomb, kills an invocation while it spills and scans again in the same sandbox, and checks that a function with too little memory or temporary space, or that cannot be confined, is refused at start. `RUNTIME` is `runc`, the default, or `runsc`, gVisor. It needs Docker, and builds Debar in the toolchain image. CI runs it under both, on amd64 and arm64.
 
 ## Isolation
 
