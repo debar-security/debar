@@ -301,9 +301,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## VBA projects in a code page Debar does not decode
 
-- **What**: The project text of a VBA project whose code page is none Debar decodes: a number that names no code page, a Macintosh code page other than Roman, or ISO 2022 text that switches between character sets.
+- **What**: The project text of a VBA project whose code page is none Debar decodes: a number that names no code page or a Macintosh code page other than Roman.
 - **What Debar does instead**: The project is written out and matched with its bytes as they are stored, so its ASCII is matched and the rest is not decoded. With nothing detected, the file is reported not wholly scanned, naming `vba-project-code-page` (`specs/ole2-documents.lazyspec.md`, "A VBA Project's Text Is Converted From The Code Page It Names").
-- **Why**: Signatures are written against decoded text, and the scanner whose signatures Debar supports decodes none of these but ISO 2022.
+- **Why**: Signatures are written against decoded text, and the scanner whose signatures Debar supports decodes none of these either.
 - **Status**: Not yet. No issue.
 
 ## ZIP members compressed by a method Debar does not read

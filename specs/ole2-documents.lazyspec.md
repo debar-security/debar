@@ -51,7 +51,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A VBA Project's Text Is Converted From The Code Page It Names
 
-- The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, UTF-7, UTF-8, UTF-16 and UTF-32.
+- The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, those that switch between character sets as the text goes on (ISO 2022) included, UTF-7, UTF-8, UTF-16 and UTF-32.
 - A source its code page cannot convert is written as `<Error decoding module data>`, and a name as `<error decoding string>`.
 - Where a source or name is not converted, or an ASCII byte in one is given another character, native mode also matches the project's text with every ASCII byte as it is written, as extra content (`extra-content`).
 - A project in a code page Debar does not decode, a number that names no code page included, is named `vba-project-code-page`, and a file in which nothing is detected is `incomplete`.

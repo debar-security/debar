@@ -1,11 +1,13 @@
+mod beyond_two_bytes;
 mod compositions;
 mod decoder;
 mod encodings;
 mod four_byte_runs;
+mod switching;
 
 use debar_platform::input::ObjectBytes;
 
-use crate::ole2::codepages::decoder::{AsciiKeeper, Decoder, Kept, Undecodable};
+use crate::ole2::codepages::decoder::{AsciiKeeper, Decoder, Kept};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Codepage(pub u16);
@@ -55,17 +57,15 @@ pub fn to_utf8(bytes: &[u8], codepage: Codepage, decoding: Decoding) -> (Option<
 enum Reading {
     Copied,
     Decoded(Decoder),
-    Failed(Undecodable),
+    Failed,
+    UnknownCodepage,
 }
 
 impl Reading {
     fn of(codepage: Codepage) -> Self {
         match codepage {
             US_ASCII | UTF_8 => Self::Copied,
-            Codepage(number) => Decoder::of(number).map_or(
-                Self::Failed(Undecodable::BeyondWhatDebarReads),
-                Self::Decoded,
-            ),
+            Codepage(number) => Decoder::of(number).map_or(Self::UnknownCodepage, Self::Decoded),
         }
     }
 }
@@ -120,8 +120,8 @@ impl ConversionCheck {
         self.converted_length = self
             .converted_length
             .saturating_add(u64::try_from(converted).unwrap_or(u64::MAX));
-        if let Err(undecodable) = taken {
-            self.reading = Reading::Failed(undecodable);
+        if taken.is_err() {
+            self.reading = Reading::Failed;
         }
     }
 
@@ -129,7 +129,7 @@ impl ConversionCheck {
         let fits = |bytes: u64| bytes.saturating_add(1) <= largest_allocation;
         match self.reading {
             Reading::Copied => fits(self.length),
-            Reading::Decoded(_) | Reading::Failed(_) => {
+            Reading::Decoded(_) | Reading::Failed | Reading::UnknownCodepage => {
                 let first_attempt = self.length.saturating_mul(2);
                 fits(first_attempt)
                     && (self.converted_length <= first_attempt
@@ -153,7 +153,7 @@ impl ConversionCheck {
             Reading::Decoded(decoder) if decoder.ends_whole() => {
                 Decoder::of(self.codepage.0).map(Converting::Decoding)
             }
-            Reading::Decoded(_) | Reading::Failed(_) => None,
+            Reading::Decoded(_) | Reading::Failed | Reading::UnknownCodepage => None,
         };
         let losses = Losses {
             ascii_reads_otherwise: match self.reading {
@@ -161,12 +161,9 @@ impl ConversionCheck {
                 Reading::Decoded(decoder) => {
                     !(decoder.ends_whole() && decoder.gives_every_ascii_byte_as_itself())
                 }
-                Reading::Failed(_) => true,
+                Reading::Failed | Reading::UnknownCodepage => true,
             },
-            codepage_is_not_decoded: matches!(
-                self.reading,
-                Reading::Failed(Undecodable::BeyondWhatDebarReads)
-            ),
+            codepage_is_not_decoded: matches!(self.reading, Reading::UnknownCodepage),
         };
         let converting = match decoding {
             Decoding::AsTheReference => as_the_reference,
@@ -175,7 +172,7 @@ impl ConversionCheck {
                     position: 0,
                     zeroed_from: None,
                 },
-                Reading::Decoded(_) | Reading::Failed(_) => {
+                Reading::Decoded(_) | Reading::Failed | Reading::UnknownCodepage => {
                     Converting::KeepingAscii(AsciiKeeper::of(self.codepage.0))
                 }
             }),
@@ -492,6 +489,29 @@ mod tests {
     }
 
     #[test]
+    fn text_that_switches_character_sets_keeps_the_set_it_switched_to_whole_and_in_pieces() {
+        for (codepage, bytes, text) in [
+            (
+                50220,
+                b"a\x1b$B$\"\n$$\x1b(J\\~\x1b(B\\".as_slice(),
+                "a\u{3042}\n\u{3044}\u{a5}\u{203e}\\",
+            ),
+            (50220, b"\x1b$@$\"\x1b(!", "\u{3042}\u{1b}\u{2500}"),
+            (50220, b"\x1b(X", "\u{1b}(X"),
+            (
+                50221,
+                b"\x1b$A0!\x1b$(C0!\x1b$(D0!\x1b(I1",
+                "\u{554a}\u{ac00}\u{4e02}\u{ff71}",
+            ),
+            (50221, b"\x1b.A\x1bNi\x1b.F\x1bNa", "\u{e9}\u{3b1}"),
+            (50222, b"\x1b$(O$w\x1b$(P!!", "\u{304b}\u{309a}\u{20089}"),
+            (50225, b"\x1b$)Ca\x0e0!\x0fb\x1bc", "a\u{ac00}b\u{1b}c"),
+        ] {
+            converts_alike_in_every_piece_size(bytes, Codepage(codepage), Some(text.as_bytes()));
+        }
+    }
+
+    #[test]
     fn hebrew_and_vietnamese_marks_join_their_letter_and_a_letter_left_waiting_is_dropped() {
         for (codepage, bytes, text) in [
             (1255, b"\xe0\xc7 ".as_slice(), "\u{fb2e} "),
@@ -517,7 +537,14 @@ mod tests {
             (12000, b"\x00\xd8\x00\x00"),
             (65000, b"\\"),
             (65000, b"a+"),
-            (50220, b"\x1b$B$\x22"),
+            (50220, b"\x1b$B$"),
+            (50220, b"\x1b$B$\x1b(B"),
+            (50220, b"a\x1b("),
+            (50221, b"\x1b$("),
+            (50221, b"\x1bNa"),
+            (50225, b"\x0e0!\n0!"),
+            (50225, b"\x0e\x1b(B"),
+            (50225, b"a\x1b$)"),
             (0, b"a"),
             (10007, b"a"),
         ] {
@@ -581,7 +608,10 @@ mod tests {
             (65001, b"\xe2\x82", NOTHING),
             (20127, b"a\xff", NOTHING),
             (50220, b"a", NOTHING),
-            (50220, b"\x1b(B", THE_CODEPAGE),
+            (50220, b"\x1b(B", ASCII),
+            (50220, b"\x1b(", ASCII),
+            (50225, b"a\x0f", ASCII),
+            (50225, b"a\x0e0", ASCII),
             (0, b"a", THE_CODEPAGE),
             (0, b"", NOTHING),
         ] {

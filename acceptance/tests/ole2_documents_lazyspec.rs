@@ -3745,7 +3745,7 @@ struct InALanguage {
     greeting: (&'static [u8], &'static str),
 }
 
-const LANGUAGES: [InALanguage; 15] = [
+const LANGUAGES: [InALanguage; 19] = [
     InALanguage {
         language: "Japanese",
         codepage: 932,
@@ -3859,6 +3859,33 @@ const LANGUAGES: [InALanguage; 15] = [
         codepage: 10000,
         module: (b"Mod\x8fle", "Modèle"),
         greeting: (b"O\x9d \x90tes-vous", "Où êtes-vous"),
+    },
+    InALanguage {
+        language: "Japanese by escapes",
+        codepage: 50220,
+        module: (b"\x1b$BI8=`\x1b(B1", "\u{6a19}\u{6e96}1"),
+        greeting: (
+            b"\x1b$B$3$s$K$A$O\x1b(B",
+            "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}",
+        ),
+    },
+    InALanguage {
+        language: "Japanese and Korean by escapes",
+        codepage: 50221,
+        module: (b"\x1b$(C8p5b\x1b(B", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x1b$B$3\x1b$(C>H3g\x1b(B", "\u{3053}\u{c548}\u{b155}"),
+    },
+    InALanguage {
+        language: "Japanese of two planes by escapes",
+        codepage: 50222,
+        module: (b"\x1b$(QF|K\\\x1b(B", "\u{65e5}\u{672c}"),
+        greeting: (b"\x1b$(P!!\x1b(B", "\u{20089}"),
+    },
+    InALanguage {
+        language: "Korean by shifts",
+        codepage: 50225,
+        module: (b"\x1b$)C\x0e8p5b\x0f", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x0e>H3g\x0f", "\u{c548}\u{b155}"),
     },
 ];
 const ASCII_PATH: &[u8] = b"C:\\Temp\\Report.txt";
@@ -4019,7 +4046,6 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
         (999, b"Hello"),
         (10007, b"\x8f\xf0\xe8\xe2\xe5\xf2"),
         (u16::MAX, b"Hello"),
-        (50220, b"\x1b$B$3$s\x1b(B"),
     ] {
         let document = project_with_a_module_named(
             codepage,

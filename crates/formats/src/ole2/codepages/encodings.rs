@@ -1,8 +1,11 @@
 use crate::ole2::codepages::four_byte_runs::{FOUR_BYTE_RUNS, UNDEFINED};
+use crate::ole2::codepages::switching::Scheme;
 
 const UNDEFINED_CELL: u16 = 0xffff;
 const CELL_BYTES: usize = 2;
 const CHARACTERS_IN_A_ROW: usize = 256;
+const POSTAL_CODE_MARK_AT: (u8, u8) = (0xa2, 0xe8);
+const GREEK_CODEPAGE: u16 = 28597;
 const POSTAL_CODE_MARK: char = '\u{327e}';
 const EUC_TRAILS: (u8, u8) = (0xa1, 0xfe);
 
@@ -50,7 +53,18 @@ static JOHAB: Cells = Cells {
     trails: (0x31, 0xfe),
 };
 
-struct Cells {
+pub static JIS_X_0213_FIRST_PLANE: Cells = Cells {
+    characters: include_bytes!("tables/jis_x_0213_plane_1.table"),
+    leads: (0x21, 0x7e),
+    trails: (0x21, 0x7e),
+};
+pub static JIS_X_0213_SECOND_PLANE: Cells = Cells {
+    characters: include_bytes!("tables/jis_x_0213_plane_2.table"),
+    leads: (0x21, 0x7e),
+    trails: (0x21, 0x7e),
+};
+
+pub struct Cells {
     characters: &'static [u8],
     leads: (u8, u8),
     trails: (u8, u8),
@@ -58,6 +72,10 @@ struct Cells {
 
 impl Cells {
     fn at(&self, lead: u8, trail: u8) -> Option<char> {
+        char::from_u32(u32::from(self.unit_at(lead, trail)?))
+    }
+
+    pub fn unit_at(&self, lead: u8, trail: u8) -> Option<u16> {
         let (first_trail, last_trail) = self.trails;
         if lead > self.leads.1 || trail > last_trail {
             return None;
@@ -65,7 +83,7 @@ impl Cells {
         let row = usize::from(lead.checked_sub(self.leads.0)?);
         let column = usize::from(trail.checked_sub(first_trail)?);
         let columns = usize::from(last_trail.checked_sub(first_trail)?).checked_add(1)?;
-        cell(
+        unit(
             self.characters,
             row.checked_mul(columns)?.checked_add(column)?,
         )
@@ -73,12 +91,14 @@ impl Cells {
 }
 
 fn cell(characters: &[u8], number: usize) -> Option<char> {
+    char::from_u32(u32::from(unit(characters, number)?))
+}
+
+fn unit(characters: &[u8], number: usize) -> Option<u16> {
     let at = number.checked_mul(CELL_BYTES)?;
     let bytes = characters.get(at..at.checked_add(CELL_BYTES)?)?;
     let unit = u16::from_le_bytes(bytes.try_into().ok()?);
-    (unit != UNDEFINED_CELL)
-        .then(|| char::from_u32(u32::from(unit)))
-        .flatten()
+    (unit != UNDEFINED_CELL).then_some(unit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +115,7 @@ pub enum Encoding {
     Utf16 { big_endian: bool },
     Utf32 { big_endian: bool },
     Utf7,
-    SwitchedByEscapes,
+    Switching(Scheme),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +144,10 @@ impl Encoding {
             12000 => Self::Utf32 { big_endian: false },
             12001 => Self::Utf32 { big_endian: true },
             20932 | 51932 => Self::EucJapanese,
-            50220 | 50221 | 50222 | 50225 => Self::SwitchedByEscapes,
+            50220 => Self::Switching(Scheme::Japanese),
+            50221 => Self::Switching(Scheme::JapaneseWithOtherLanguages),
+            50222 => Self::Switching(Scheme::JapaneseOfTwoPlanes),
+            50225 => Self::Switching(Scheme::Korean),
             51949 => Self::EucKorean,
             54936 => Self::Gb18030,
             65000 => Self::Utf7,
@@ -157,7 +180,7 @@ impl Encoding {
             (Self::Gb18030, _) => gb_18030(bytes),
             (Self::Utf16 { big_endian }, _) => utf_16(bytes, big_endian),
             (Self::Utf32 { big_endian }, _) => utf_32(bytes, big_endian),
-            (Self::Utf7 | Self::SwitchedByEscapes, [byte, ..]) => {
+            (Self::Utf7 | Self::Switching(_), [byte, ..]) => {
                 byte.is_ascii().then_some(char::from(*byte)).into()
             }
         }
@@ -199,7 +222,40 @@ fn shift_jis_cell(lead: u8, trail: u8) -> Option<char> {
     JIS_X_0208.at(row, column.checked_add(EUC_TRAILS.0)?)
 }
 
-fn halfwidth_katakana(byte: u8) -> Option<char> {
+pub fn roman_character(byte: u8) -> char {
+    match byte {
+        b'\\' => '\u{a5}',
+        b'~' => '\u{203e}',
+        _ => char::from(byte),
+    }
+}
+
+pub fn japanese_character(lead: u8, trail: u8) -> Option<char> {
+    JIS_X_0208.at(lead, trail)
+}
+
+pub fn japanese_supplementary_character(lead: u8, trail: u8) -> Option<char> {
+    JIS_X_0212.at(lead, trail)
+}
+
+pub fn chinese_national_character(lead: u8, trail: u8) -> Option<char> {
+    GB_2312.at(lead, trail)
+}
+
+pub fn korean_character(lead: u8, trail: u8) -> Option<char> {
+    if (lead, trail) == POSTAL_CODE_MARK_AT {
+        return Some(POSTAL_CODE_MARK);
+    }
+    UNIFIED_HANGUL.at(lead, trail)
+}
+
+pub fn greek_character(byte: u8) -> Option<char> {
+    let row = ONE_BYTE_CODEPAGES.binary_search(&GREEK_CODEPAGE).ok()?;
+    let start = row.checked_mul(CHARACTERS_IN_A_ROW)?;
+    cell(ONE_BYTE, start.checked_add(usize::from(byte))?)
+}
+
+pub fn halfwidth_katakana(byte: u8) -> Option<char> {
     let place = u32::from(byte.checked_sub(0xa1)?);
     (byte <= 0xdf)
         .then(|| char::from_u32(place.saturating_add(0xff61)))

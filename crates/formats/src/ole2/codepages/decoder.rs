@@ -1,17 +1,11 @@
 use crate::ole2::codepages::compositions::{Composition, HEBREW, VIETNAMESE};
 use crate::ole2::codepages::encodings::{Encoding, Read};
+use crate::ole2::codepages::switching::{CharacterSets, NotDefined};
 
 const BYTES_OF_THE_LONGEST_CHARACTER: usize = 4;
 const HEBREW_CODEPAGE: u16 = 1255;
 const VIETNAMESE_CODEPAGE: u16 = 1258;
 const STANDING_FOR_A_LONE_LOW_SURROGATE: char = '?';
-const SHIFTS_AND_ESCAPE: [u8; 3] = [0x0e, 0x0f, 0x1b];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Undecodable {
-    NotDefined,
-    BeyondWhatDebarReads,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Marks {
@@ -56,6 +50,7 @@ pub struct Decoder {
     held: HeldBytes,
     waiting_for_a_mark: Option<char>,
     base_64: Option<Base64>,
+    switching: Option<CharacterSets>,
     changes_ascii: bool,
 }
 
@@ -80,19 +75,20 @@ impl Decoder {
             held: HeldBytes::default(),
             waiting_for_a_mark: None,
             base_64: None,
+            switching: match encoding {
+                Encoding::Switching(scheme) => Some(CharacterSets::of(scheme)),
+                _ => None,
+            },
             changes_ascii: !encoding.extends_ascii(),
         })
     }
 
-    pub fn take(&mut self, byte: u8, mut emit: impl FnMut(char)) -> Result<(), Undecodable> {
-        match self.encoding {
-            Encoding::Utf7 => return self.take_utf_7(byte, emit),
-            Encoding::SwitchedByEscapes
-                if !byte.is_ascii() || SHIFTS_AND_ESCAPE.contains(&byte) =>
-            {
-                return Err(Undecodable::BeyondWhatDebarReads);
-            }
-            _ => {}
+    pub fn take(&mut self, byte: u8, mut emit: impl FnMut(char)) -> Result<(), NotDefined> {
+        if self.encoding == Encoding::Utf7 {
+            return self.take_utf_7(byte, emit);
+        }
+        if let Some(sets) = &mut self.switching {
+            return sets.take(byte, &mut emit);
         }
         self.held.push(byte);
         match self.encoding.character(self.held.as_slice()) {
@@ -105,16 +101,20 @@ impl Decoder {
                 Ok(())
             }
             Read::NeedsAnotherByte if !self.held.is_full() => Ok(()),
-            Read::NeedsAnotherByte | Read::NotDefined => Err(Undecodable::NotDefined),
+            Read::NeedsAnotherByte | Read::NotDefined => Err(NotDefined),
         }
     }
 
     pub fn ends_whole(&self) -> bool {
-        self.held.count == 0 && self.base_64.is_none_or(|base_64| base_64.has_begun)
+        self.held.count == 0
+            && self.switching.is_none_or(|sets| sets.ends_whole())
+            && self.base_64.is_none_or(|base_64| base_64.has_begun)
     }
 
-    pub const fn gives_every_ascii_byte_as_itself(&self) -> bool {
-        !self.changes_ascii && self.waiting_for_a_mark.is_none()
+    pub fn gives_every_ascii_byte_as_itself(&self) -> bool {
+        !self.changes_ascii
+            && self.waiting_for_a_mark.is_none()
+            && !self.switching.is_some_and(|sets| sets.has_switched())
     }
 
     fn with_its_marks(&mut self, character: char, emit: &mut impl FnMut(char)) {
@@ -149,7 +149,7 @@ impl Decoder {
         }
     }
 
-    fn take_utf_7(&mut self, byte: u8, mut emit: impl FnMut(char)) -> Result<(), Undecodable> {
+    fn take_utf_7(&mut self, byte: u8, mut emit: impl FnMut(char)) -> Result<(), NotDefined> {
         let Some(mut base_64) = self.base_64.take() else {
             if byte == b'+' {
                 self.changes_ascii = true;
@@ -167,7 +167,7 @@ impl Decoder {
             return Ok(());
         }
         if !base_64.ends_whole() {
-            return Err(Undecodable::NotDefined);
+            return Err(NotDefined);
         }
         match byte {
             b'-' if base_64.has_begun => {}
@@ -186,7 +186,7 @@ fn composition(compositions: &[Composition], letter: char, mark: char) -> Option
 }
 
 impl Base64 {
-    fn take(&mut self, digit: u32) -> Result<Option<char>, Undecodable> {
+    fn take(&mut self, digit: u32) -> Result<Option<char>, NotDefined> {
         self.has_begun = true;
         self.bits = (self.bits << 6) | digit;
         self.bits_held = self.bits_held.saturating_add(6);
@@ -205,7 +205,7 @@ impl Base64 {
             (None, _) => char::from_u32(u32::from(unit)),
             (Some(high), _) => char::decode_utf16([high, unit]).next().and_then(Result::ok),
         };
-        character.map(Some).ok_or(Undecodable::NotDefined)
+        character.map(Some).ok_or(NotDefined)
     }
 
     const fn ends_whole(&self) -> bool {
@@ -213,11 +213,11 @@ impl Base64 {
     }
 }
 
-fn standing_for_itself(byte: u8) -> Result<char, Undecodable> {
+fn standing_for_itself(byte: u8) -> Result<char, NotDefined> {
     match byte {
-        b'\\' => Err(Undecodable::NotDefined),
+        b'\\' => Err(NotDefined),
         b'\t' | b'\n' | b'\r' | b' '..=b'}' => Ok(char::from(byte)),
-        _ => Err(Undecodable::NotDefined),
+        _ => Err(NotDefined),
     }
 }
 
