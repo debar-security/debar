@@ -469,6 +469,7 @@ impl<'o> StreamsLeftOut<'o> {
             entry.chain,
             &mut self.units_read,
             self.read_otherwise_by_the_reference.as_deref(),
+            context.accounts(),
         )? {
             ReadAlone::Read(read) => *read,
             ReadAlone::SharesMoreThanMayBeReadAgain => {

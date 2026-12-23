@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -59,6 +60,7 @@ pub struct ModuleContext<'s> {
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
+    accounts: Option<Accounts>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,13 +294,25 @@ impl<'s> ModuleContext<'s> {
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            accounts: None,
         }
+    }
+
+    #[must_use]
+    pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     #[must_use]
     pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
         self.links_in_mail = links_in_mail;
         self
+    }
+
+    #[must_use]
+    pub const fn accounts(&self) -> Option<&Accounts> {
+        self.accounts.as_ref()
     }
 
     #[must_use]
@@ -581,6 +595,15 @@ impl<'s> ModuleContext<'s> {
 
     pub fn trust_declined_for(&mut self, limit: Limit) {
         self.record(Reached::DecliningTrust(limit));
+    }
+
+    pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
+        self.refusals.iter().any(|reached| match reached {
+            Reached::Alerting(recorded)
+            | Reached::Silently(recorded)
+            | Reached::BeyondTheReference(recorded) => *recorded == limit,
+            Reached::DecliningTrust(_) => false,
+        })
     }
 
     fn record(&mut self, reached: Reached) {

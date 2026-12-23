@@ -7,6 +7,7 @@ pub mod working_image;
 
 use debar_image::{FoundBy, ObjectKind};
 
+use crate::accounts::AccountsForItself;
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::{PackingLayout, narrow_packing_layout, wide_packing_layout};
 use crate::facts::Unsupported;
@@ -38,6 +39,12 @@ impl FormatModule for PackedExecutables {
 
     fn stage(&self) -> Stage {
         Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "packed executable",
+        }
     }
 
     fn open<'o>(

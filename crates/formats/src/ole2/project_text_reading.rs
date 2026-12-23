@@ -56,6 +56,13 @@ pub struct LeftOutOfTheText {
     pub cut_by_the_module_size: bool,
     pub damaged: bool,
     pub read_too_often: bool,
+    pub not_read_right: NotReadRight,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotReadRight {
+    pub copied_from_before_its_start: bool,
+    pub in_an_unread_codepage: bool,
 }
 
 type ModuleKey = (String, u32, u16);
@@ -186,6 +193,10 @@ impl<'o> ProjectSources<'o> {
         check: Check,
     ) -> Option<SourceText> {
         self.left_out.cut_by_the_module_size |= check.cut_by_the_module_size;
+        self.left_out.not_read_right.copied_from_before_its_start |=
+            check.copies_from_before_its_start;
+        self.left_out.not_read_right.in_an_unread_codepage |=
+            matches!(check.verdict, Verdict::Undecodable) && !check.cut_by_the_module_size;
         match check.verdict {
             Verdict::Damaged | Verdict::Empty => None,
             Verdict::Undecodable => Some(SourceText::Undecodable),
@@ -236,6 +247,7 @@ struct Check {
     verdict: Verdict,
     kept: u64,
     cut_by_the_module_size: bool,
+    copies_from_before_its_start: bool,
 }
 
 impl Check {
@@ -261,6 +273,7 @@ fn checked(
         verdict,
         kept: 0,
         cut_by_the_module_size,
+        copies_from_before_its_start: false,
     };
     let mut container = StreamedContainer::new(stream, Reading::First);
     let mut decompression = Decompression::from(u64::from(source.offset), work.clone());
@@ -312,6 +325,7 @@ fn checked(
         verdict,
         kept,
         cut_by_the_module_size: past_the_largest || !converts_within,
+        copies_from_before_its_start: decompression.copied_from_before_its_start(),
     })
 }
 

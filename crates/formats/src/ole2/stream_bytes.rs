@@ -3,8 +3,10 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Accounts, Holds, WhereItLies};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::ChargedRoom;
+use crate::module::ObjectWindow;
 use crate::object::{Object, ReadApart, ReadingCharged, Regenerable};
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
@@ -31,6 +33,7 @@ pub struct ChainedStream<'o> {
     length: u64,
     cursor: RefCell<Cursor>,
     units: Option<ChargedList<i32>>,
+    lies: RefCell<Option<Box<WhereItLies>>>,
     _held: ChargedRoom,
 }
 
@@ -39,6 +42,23 @@ impl<'o> ChainedStream<'o> {
         sectors: Rc<Sectors<'o>>,
         chain: StreamChain,
     ) -> Result<Option<Self>, InputError> {
+        Self::measured_for(sectors, chain, None)
+    }
+
+    pub fn to_hand_on(
+        sectors: Rc<Sectors<'o>>,
+        chain: StreamChain,
+        accounts: Option<&Accounts>,
+    ) -> Result<Option<Self>, InputError> {
+        Self::measured_for(sectors, chain, accounts)
+    }
+
+    fn measured_for(
+        sectors: Rc<Sectors<'o>>,
+        chain: StreamChain,
+        accounts: Option<&Accounts>,
+    ) -> Result<Option<Self>, InputError> {
+        let mut lies = PlaceNoted::in_the(accounts);
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
             return Ok(None);
         };
@@ -51,6 +71,7 @@ impl<'o> ChainedStream<'o> {
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
             whole &= unit.lies_whole_in_the_document();
+            lies.reads(&unit);
         }
         if !whole || length < u64::from(chain.declared_size) {
             sectors.note_a_stream_not_read_whole();
@@ -58,12 +79,14 @@ impl<'o> ChainedStream<'o> {
         drop(measuring);
         drop(charge);
         let cursor = RefCell::new(Cursor::reading(&sectors, chain, length));
+        let reading = HowTheSectorsAreRead::of(&sectors);
         Ok(Some(Self {
             sectors,
             chain,
             length,
             cursor,
             units: None,
+            lies: lies.of_a_stream(chain, length, reading),
             _held: held,
         }))
     }
@@ -86,6 +109,7 @@ impl<'o> ChainedStream<'o> {
             length,
             cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
             units: None,
+            lies: RefCell::new(None),
             _held: held,
         }))
     }
@@ -104,6 +128,7 @@ impl<'o> ChainedStream<'o> {
             length: self.length,
             cursor: RefCell::new(Cursor::reading(sectors, self.chain, self.length)),
             units: None,
+            lies: RefCell::new(None),
             _held: sectors.room_for(held_beside_a_stream())?,
         })
     }
@@ -168,7 +193,9 @@ impl<'o> ChainedStream<'o> {
         chain: StreamChain,
         units_read: &mut UnitsRead,
         other_reading: Option<&Sectors<'_>>,
+        accounts: Option<&Accounts>,
     ) -> Result<ReadAlone<'o>, InputError> {
+        let mut lies = PlaceNoted::in_the(accounts);
         let before = units_read.bytes_that_may_be_read_again;
         let cleared = units_read.followed.cleared();
         sectors.charge_a_bitmap_cleared(cleared)?;
@@ -187,6 +214,7 @@ impl<'o> ChainedStream<'o> {
             }
             length = length.saturating_add(unit.taken);
             whole &= unit.lies_whole_in_the_document();
+            lies.reads(&unit);
             other = match other {
                 Some((reading, mut along)) => along
                     .next_unit(reading)?
@@ -205,6 +233,7 @@ impl<'o> ChainedStream<'o> {
                 length,
                 cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
                 units: None,
+                lies: lies.of_a_stream(chain, length, HowTheSectorsAreRead::of(sectors)),
                 _held: held,
             },
             is_read_whole: whole && length >= declared,
@@ -308,6 +337,10 @@ impl Regenerable for ChainedStream<'_> {
         Ok(fragments)
     }
 
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        self.lies.borrow_mut().take()
+    }
+
     fn waits_holding_only_its_place(&self) -> bool {
         self.sectors.a_waiting_stream_holds_only_its_place()
     }
@@ -399,6 +432,119 @@ struct Unit {
 impl Unit {
     const fn lies_whole_in_the_document(&self) -> bool {
         self.span.present >= self.taken
+    }
+
+    fn in_the_document(&self) -> (ObjectWindow, ObjectWindow) {
+        let taken = self.taken.min(self.span.present);
+        (
+            ObjectWindow {
+                offset: self.span.offset,
+                length: taken,
+            },
+            ObjectWindow {
+                offset: self.span.offset.saturating_add(taken),
+                length: self.span.present.saturating_sub(taken),
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HowTheSectorsAreRead {
+    AsTheFormatStates,
+    AsOnlyTheReferenceDoes,
+}
+
+impl HowTheSectorsAreRead {
+    fn of(sectors: &Sectors<'_>) -> Self {
+        let geometry = sectors.geometry();
+        if geometry.read_by_the_format().reads_as(geometry) {
+            Self::AsTheFormatStates
+        } else {
+            Self::AsOnlyTheReferenceDoes
+        }
+    }
+}
+
+struct PlaceNoted(Option<Box<WhereItLies>>);
+
+impl PlaceNoted {
+    fn in_the(accounts: Option<&Accounts>) -> Self {
+        Self(accounts.map(|accounts| Box::new(WhereItLies::noted_in(Some(accounts)))))
+    }
+
+    fn reads(&mut self, unit: &Unit) {
+        if let Some(lies) = &mut self.0 {
+            let (taken, beside) = unit.in_the_document();
+            lies.read_on_from(taken);
+            lies.ends_beside(beside);
+        }
+    }
+
+    fn of_a_stream(
+        mut self,
+        chain: StreamChain,
+        length: u64,
+        reading: HowTheSectorsAreRead,
+    ) -> RefCell<Option<Box<WhereItLies>>> {
+        if let Some(lies) = &mut self.0
+            && reading == HowTheSectorsAreRead::AsTheFormatStates
+            && length < u64::from(chain.declared_size)
+        {
+            lies.now_holds(Holds::LessThanItDeclares);
+        }
+        RefCell::new(self.0)
+    }
+}
+
+pub struct InsideAStream<'o> {
+    bytes: Object<'o>,
+    accounts: Option<Accounts>,
+}
+
+impl<'o> InsideAStream<'o> {
+    pub fn of_a_stream_handed_on(bytes: Object<'o>, accounts: Option<&Accounts>) -> Self {
+        Self {
+            bytes,
+            accounts: accounts.cloned(),
+        }
+    }
+}
+
+impl ObjectBytes for InsideAStream<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_again_at(offset, into)
+    }
+}
+
+impl Regenerable for InsideAStream<'_> {
+    fn release_reading_state(&self) {
+        self.bytes.release_reading_state();
+    }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        self.bytes.most_reading_state_bytes()
+    }
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
+        self.bytes.fragments_in_its_container(sorted_starts, apart)
+    }
+
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        let accounts = self.accounts.as_ref()?;
+        Some(Box::new(WhereItLies::noted_in(Some(accounts))))
     }
 }
 
