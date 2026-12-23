@@ -124,8 +124,18 @@ impl Disc {
             .unwrap()
     }
 
+    fn names_of_parents(&self) -> Vec<usize> {
+        (PARTITION * SECTOR..self.0.len() - 38)
+            .step_by(4)
+            .filter(|at| self.0[*at..at + 2] == [1, 1] && self.0[at + 18] & 8 != 0)
+            .collect()
+    }
+
     fn name_leads(&mut self, entry: usize, to: usize, length: usize) {
-        let at = self.name_of(entry);
+        self.name_at_leads(self.name_of(entry), to, length);
+    }
+
+    fn name_at_leads(&mut self, at: usize, to: usize, length: usize) {
         self.0[at + 20..at + 24].copy_from_slice(&low_32(length));
         self.0[at + 24..at + 28].copy_from_slice(&low_32(to));
         sealed_again(&mut self.0[at..]);
@@ -1384,6 +1394,25 @@ fn a_deleted_files_entry_a_virtual_table_leads_to_is_named_where_it_is_lost() {
     disc.block(59 - ENTRY_OF_ONE).fill(0);
 
     is_named_as_damaged(&disc, &["two"]);
+}
+
+#[test]
+fn a_parent_that_leads_to_no_entry_hides_no_file() {
+    let mut disc = Disc::of(&[file("one"), UdfNode::directory("inner", vec![file("two")])]);
+    for names_the_parent in disc.names_of_parents() {
+        disc.name_at_leads(names_the_parent, FREE_BLOCK, SECTOR);
+    }
+    is_wholly_scanned(&disc, &["one", "two"]);
+
+    disc.block(FREE_BLOCK).fill(b'x');
+
+    is_wholly_scanned(&disc, &["one", "two"]);
+
+    disc.copy(PARTITION + ENTRY_OF_ONE, PARTITION + FREE_BLOCK, FREE_BLOCK);
+    disc.block(FREE_BLOCK)[200] ^= 1;
+    disc.block(FREE_BLOCK)[4] ^= 1;
+
+    is_named_as_damaged(&disc, &["one", "two"]);
 }
 
 #[test]

@@ -84,6 +84,7 @@ enum SaidToBe {
 enum Missing {
     Damage,
     Expected,
+    HidesNoFile,
     TheEnd,
 }
 
@@ -244,7 +245,9 @@ impl UdfListing {
         if let Some(mut directory) = read.directory.take() {
             if let Some(identifier) = directory.next(&self.volume, object, &mut self.left)? {
                 if identifier.is_the_parent {
-                    self.add_if_named(read, Some(identifier.entry), SaidToBe::Anything);
+                    if identifier.entry.length > 0 {
+                        self.add(read, EntryToRead::named_as_a_parent(&identifier));
+                    }
                 } else {
                     self.add(read, EntryToRead::named_by(&identifier));
                 }
@@ -313,7 +316,7 @@ impl UdfListing {
                 read.partitions
                     .a_table_says_where_it_lies(wanted.at.place, &self.volume, object)?
             }
-            Missing::TheEnd => false,
+            Missing::HidesNoFile | Missing::TheEnd => false,
         };
         Ok(None)
     }
@@ -337,6 +340,7 @@ impl UdfListing {
                         object,
                     )?
             }
+            Missing::HidesNoFile => is_a_damaged_tag && tag.location == wanted.at.place.block,
             Missing::TheEnd => is_a_damaged_tag,
         };
         Ok(())
@@ -544,6 +548,14 @@ impl SaidToBe {
 }
 
 impl EntryToRead {
+    const fn named_as_a_parent(identifier: &FileIdentifier) -> Self {
+        Self {
+            at: identifier.entry,
+            missing: Missing::HidesNoFile,
+            said_to_be: SaidToBe::Anything,
+        }
+    }
+
     const fn named_by(identifier: &FileIdentifier) -> Self {
         if identifier.was_deleted {
             return Self {
