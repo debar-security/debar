@@ -69,7 +69,9 @@ How the handler gives Debar the object depends on its size:
 Two rules hold for every handler. `serverless-recipe/handler`, a small one in shell, is an example:
 
 - **One invocation at a time in a sandbox.** The function is sized for one scan. Set the platform to give a sandbox one object at a time, or make the others wait. Give each object a file of its own, never a shared name.
-- **A failure of the handler itself is never a verdict.** A full `/tmp`, an object cut short, a length that is wrong or a process that cannot start ends as an error, never with a code that means clean, detected or not wholly scanned. Take an object as clean only when there is a result line that says so.
+- **A failure of the handler itself is never a verdict.** A full `/tmp`, an object cut short, a length that is wrong or a process that cannot start ends as an error, never with a code that means clean, detected or not wholly scanned. Take a verdict only from the result line, never from the exit code alone: the shell or the system can fail before the handler has a say.
+
+A platform that ends an invocation early must end all its processes, and the sandbox's first process must reap those it is left with, as `docker run --init` does: a scan that is killed and never reaped can keep its object's space in `/tmp`.
 
 ## On gVisor
 

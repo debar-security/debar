@@ -53,7 +53,7 @@ length_of() {
 }
 
 start_sandbox() {
-    sandbox="$(docker run --rm --detach \
+    sandbox="$(docker run --rm --detach --init \
         --runtime "$runtime" $root_filesystem --network none \
         --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
         --memory "$1" --memory-swap "$1" \
@@ -103,10 +103,11 @@ fail() {
 expect_in_sandbox() {
     description="$1"
     shift
-    if docker exec "$sandbox" sh -c "$1" 2> "$context/stderr"; then
+    if docker exec "$sandbox" timeout --kill-after 1 30 sh -c "$1" 2> "$context/stderr"; then
         echo "ok: $description"
     else
         fail "$description"
+        cat "$context/stderr" >&2
     fi
 }
 
@@ -206,23 +207,39 @@ check_recipe() {
     expect_of_length "an object cut short on its way to temporary space is an error" 3 \
         "received 17825792 bytes" too-large-to-stream 17825793
     expect_of_length "a length that is no number is an error" 3 "not a number" clean -1
+    expect_of_length "an object longer than its length is an error" 3 \
+        "received 17825792 bytes" too-large-to-stream 17825791
     expect_each_its_own_result_at_once
+    expect_in_sandbox "an invocation waits for the one before it" '
+        { printf x; exec sleep 2; } | { LENGTH=1 /var/task/handler; echo first >> /tmp/ended; } > /dev/null 2>&1 &
+        while flock --nonblock /tmp/one-invocation-at-a-time true; do
+            kill -0 $! || exit 1
+        done
+        printf x | { LENGTH=1 /var/task/handler; echo second >> /tmp/ended; } > /dev/null 2>&1
+        wait
+        test "$(tr "\n" " " < /tmp/ended)" = "first second "
+    '
     expect "a decompression bomb ends its invocation not wholly scanned" 2 '"limit":"file-size"' bomb
     expect "the invocation after a bomb is unaffected" 1 "$detected_name" detected
     kill_an_invocation_while_it_spills
     expect "the invocation after a killed one is unaffected" 1 "$detected_name" detected
     expect_in_sandbox "what the killed invocation left is removed" \
         'read -r left < /tmp/left-by-the-killed-invocation && test ! -e "$left"'
-    expect_in_sandbox "an invocation killed while it receives an object leaves nothing of it" '
-        free_blocks() { stat --file-system --format %f /tmp; }
-        free_before="$(free_blocks)"
-        { head -c 17825792 /dev/zero; exec sleep 60; } | LENGTH=17825793 /var/task/handler &
+    expect_in_sandbox "an invocation killed while it receives an object leaves nothing of it" "$space_of_the_sandbox"'
+        LENGTH=17825793 setsid sh -c "{ head -c 17825792 /dev/zero; exec sleep 60; } | /var/task/handler" &
         while [ $((free_before - $(free_blocks))) -lt 4096 ]; do
             kill -0 $! || exit 1
         done
-        kill -KILL -1
-        wait
-        test $((free_before - $(free_blocks))) -lt 16
+        kill -s KILL -- -$!
+        its_space_returns
+    '
+    expect_in_sandbox "an invocation killed while it scans an object leaves nothing of it" "$space_of_the_sandbox"'
+        LENGTH=17825792 setsid sh -c "head -c 17825792 /dev/zero | /var/task/handler" > /dev/null 2>&1 &
+        until cat /proc/[0-9]*/comm 2> /dev/null | grep -qx -e debar -e exe; do
+            kill -0 $! || exit 1
+        done
+        kill -s KILL -- -$!
+        its_space_returns
     '
     expect "the invocation after it is unaffected" 1 "$detected_name" detected
     stop_sandbox
@@ -256,6 +273,19 @@ check_recipe() {
     fi
 }
 
+space_of_the_sandbox='
+    free_blocks() { stat --file-system --format %f /tmp; }
+    its_space_returns() {
+        for tenth_of_a_second in $(seq 100); do
+            if [ $((free_before - $(free_blocks))) -lt 16 ]; then
+                return 0
+            fi
+            sleep 0.1
+        done
+        return 1
+    }
+    free_before="$(free_blocks)"
+'
 failures=0
 sandbox=
 trap stop_sandbox EXIT
