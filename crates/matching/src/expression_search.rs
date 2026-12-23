@@ -13,7 +13,7 @@ use crate::backtracking_search::SubjectBytes;
 use crate::measured_cache::{MeasuredCache, StateReached};
 use crate::searched_work::SearchedWork;
 use crate::whole_object::{ObjectPages, PagedSubject};
-use crate::work_meter::{ExpressionWork, Walked, WorkMeter};
+use crate::work_meter::{ExpressionWork, StepsWalked, Walked, WorkMeter};
 
 #[derive(Debug)]
 pub(crate) enum ExpressionSearchFailure {
@@ -145,6 +145,8 @@ enum SearchedFor {
 trait Stepping {
     type State: Copy;
 
+    const WALKED_AS: fn(StepsWalked) -> Walked;
+
     fn refusal(&mut self) -> Option<InputError> {
         None
     }
@@ -166,6 +168,8 @@ struct InPlaceStepping<'a, 'm>(&'a InPlaceAutomaton<'m>);
 
 impl Stepping for InPlaceStepping<'_, '_> {
     type State = StateID;
+
+    const WALKED_AS: fn(StepsWalked) -> Walked = Walked::InPlace;
 
     fn start(&mut self, look_behind: Option<u8>, anchored: Anchored) -> Option<StateID> {
         self.0
@@ -246,6 +250,8 @@ impl<'a> LazyStepping<'a> {
 
 impl Stepping for LazyStepping<'_> {
     type State = LazyStateID;
+
+    const WALKED_AS: fn(StepsWalked) -> Walked = Walked::Lazily;
 
     fn refusal(&mut self) -> Option<InputError> {
         self.refused.take()
@@ -488,7 +494,7 @@ fn match_end<F: Stepping>(
     subject.visit_forward(from, |bytes| {
         let before = scan.at;
         let fed = scan.feed(forward, bytes);
-        let walked = scan.walked_since_last_asked();
+        let walked = scan.walked_since_last_asked::<F>();
         charged_once_walked(
             searched,
             scan.at.saturating_sub(before),
@@ -561,12 +567,12 @@ impl<State: Copy> ForwardScan<State> {
         })
     }
 
-    fn walked_since_last_asked(&mut self) -> Walked {
-        Walked {
+    fn walked_since_last_asked<F: Stepping<State = State>>(&mut self) -> Walked {
+        F::WALKED_AS(StepsWalked {
             stepped: std::mem::take(&mut self.stepped),
             leaps: std::mem::take(&mut self.leaps),
             stops: std::mem::take(&mut self.stops),
-        }
+        })
     }
 
     fn is_stopped(&self) -> bool {
@@ -718,7 +724,7 @@ pub(crate) fn first_match_ends_sharing_one_read(
             let stopped = scan
                 .feed(&mut InPlaceStepping(search.forward), fed)
                 .is_break();
-            let walked = scan.walked_since_last_asked();
+            let walked = scan.walked_since_last_asked::<InPlaceStepping<'_, '_>>();
             charged_once_walked(
                 searched,
                 scan.at.saturating_sub(before),
@@ -800,6 +806,7 @@ fn match_start<R: Stepping>(
     };
     let mut state = reached_by(reverse, |reverse| reverse.start(look_behind, Anchored::Yes))?;
     let mut found = None;
+    let mut stops = 0u64;
     let mut at = end;
     let mut stopped = Reached::Searching;
     let mut refused = None;
@@ -815,6 +822,7 @@ fn match_start<R: Stepping>(
             state = next;
             at = at.saturating_sub(1);
             if reverse.is_special(state) {
+                stops = stops.saturating_add(1);
                 match reverse.reached(state) {
                     Reached::Searching => {}
                     Reached::Match => found = Some(at.saturating_add(1)),
@@ -827,10 +835,11 @@ fn match_start<R: Stepping>(
             }
         }
         let bytes = before.saturating_sub(at);
-        let walked_back = Walked {
+        let walked_back = R::WALKED_AS(StepsWalked {
             stepped: u64::try_from(bytes).unwrap_or(u64::MAX),
-            ..Walked::default()
-        };
+            leaps: 0,
+            stops: std::mem::take(&mut stops),
+        });
         charged_once_walked(searched, bytes, walked_back, &mut refused)?;
         walked
     })?;

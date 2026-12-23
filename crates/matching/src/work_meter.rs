@@ -48,6 +48,8 @@ const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP: u64 = 35;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP: u64 = 80;
 const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
@@ -397,8 +399,14 @@ pub(crate) enum ExpressionWork {
     StateMade { of_states: u64 },
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Walked {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Walked {
+    InPlace(StepsWalked),
+    Lazily(StepsWalked),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepsWalked {
     pub stepped: u64,
     pub leaps: u64,
     pub stops: u64,
@@ -415,14 +423,17 @@ impl ExpressionWork {
                 u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)
             }
             Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
-            Self::Walked(Walked {
+            Self::Walked(Walked::InPlace(StepsWalked {
                 stepped,
                 leaps,
                 stops,
-            }) => stepped
+            })) => stepped
                 .saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STEP)
                 .saturating_add(leaps.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP))
                 .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STOP)),
+            Self::Walked(Walked::Lazily(StepsWalked { stepped, stops, .. })) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP)
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP)),
             Self::StateMade { of_states } => of_states
                 .saturating_mul(INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE)
                 .saturating_add(INSTRUCTIONS_FOR_A_STATE_MADE),

@@ -2481,9 +2481,9 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
         })
     }
 
-    fn long_names_searched_with_few_states(entries: usize) -> Vec<u8> {
+    fn names_searched_with_few_states(entries: usize) -> Vec<u8> {
         seven_zip_named(entries, |number| {
-            format!("{number}parcel{}.exe", "x".repeat(LONG_NAME_BYTES))
+            format!("{number}parcel{}.exe", "x".repeat(4 * LONG_NAME_BYTES))
         })
     }
 
@@ -2595,8 +2595,8 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
             ("ZIPs inside another file", zips_inside_another_file),
             ("names of 4,000 bytes", long_names),
             (
-                "names of 4,000 bytes that keep little of an expression in play",
-                long_names_searched_with_few_states,
+                "names of 16,000 bytes that keep little of an expression in play",
+                names_searched_with_few_states,
             ),
             (
                 "names that keep most of an expression in play",

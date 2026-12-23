@@ -828,7 +828,7 @@ fn a_long_name_that_keeps_little_of_an_expression_in_play_is_charged_by_its_leng
 
     let for_each_byte = (charged(30_000) - charged(20_000)) / 10_000;
 
-    assert!(for_each_byte <= 1, "{for_each_byte}");
+    assert!((1..=2).contains(&for_each_byte), "{for_each_byte}");
 }
 
 #[test]
