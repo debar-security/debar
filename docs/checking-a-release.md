@@ -38,7 +38,7 @@ Where you build it, when, with how many processors and under which user make no 
 - every dependency at the version and SHA-256 digest `Cargo.lock` names;
 - the toolchain image, named by its digest in `toolchain-image`, which holds the Rust and C compilers, the linker, `tar` and `gzip`.
 
-The task builds a copy of the commit that it takes out of git itself, so a changed, ignored or hidden file in your clone plays no part. It refuses to build when a Cargo configuration outside the commit applies, such as one in a folder above the clone: `./in-toolchain` keeps those out.
+The task builds a copy of the commit that it takes out of git itself, so a changed, ignored or hidden file in your clone plays no part, and neither do git's settings. It refuses to build when a Cargo configuration outside the commit applies, such as one in a folder above the clone: `./in-toolchain` keeps those out. Cargo checks a dependency's digest when it downloads it, and `./in-toolchain` keeps the download for the next build in the Docker volume `debar-cargo-registry`: with a new volume, everything is downloaded and checked afresh.
 
 The programs name the folders they were built from as `/debar` and `/dependencies`, so they tell nothing about the machine that built them, and the archive's files carry the time of the commit, no owner's name and fixed permissions.
 

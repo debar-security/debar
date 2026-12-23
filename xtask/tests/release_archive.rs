@@ -67,7 +67,8 @@ impl Checkout {
         }
         write(&root.join("xtask/Cargo.toml"), "");
         write(&root.join(".gitignore"), "/target/\n");
-        write(&root.join("COPYING"), "the licence\n");
+        write(&root.join("COPYING"), "the licence of $Format:%H$\n");
+        write(&root.join(".cargo/config.toml"), "[alias]\nb = \"build\"\n");
         run(root, "cargo", &["generate-lockfile", "--offline"]);
         run(root, "git", &["init", "--quiet"]);
         let checkout = Self {
@@ -160,6 +161,19 @@ fn the_same_commit_gives_the_same_archive_wherever_and_however_it_is_built() {
     assert!(said.contains("jobs 1"), "{said}");
 
     assert_eq!(first, second, "the digests the two builds print");
+    let name = expected_name();
+    let printed: Vec<&str> = first
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        printed,
+        [
+            format!("{name}.tar.gz"),
+            format!("{name}/debar"),
+            format!("{name}/debar-compiler"),
+        ]
+    );
     assert!(
         read(&here.archive()) == read(&there.archive()),
         "the two archives differ"
@@ -259,8 +273,137 @@ fn the_commit_is_built_whatever_git_hides_in_the_checkout() {
     );
     write(&hiding.root.join(source), "fn main() {}\n");
     assert_eq!(succeeded(&hiding.release_archive("022", &[])), expected);
+}
 
-    let line_ends = folder.join("line-ends");
+#[test]
+fn the_commit_is_built_whatever_the_repository_is_set_to_do_with_it() {
+    let folder = new_directory("a-repository-with-settings");
+    let plain = Checkout::new(&folder.join("plain"));
+    let expected = succeeded(&plain.release_archive("022", &[]));
+
+    let changing = "* export-subst ident eol=crlf\n/COPYING export-ignore\n";
+    let attributes = plain.clone_to(folder.join("attributes"));
+    write(&attributes.root.join(".git/info/attributes"), changing);
+    assert_eq!(
+        succeeded(&attributes.release_archive("022", &[])),
+        expected,
+        "attributes of the clone"
+    );
+
+    let home = folder.join("home");
+    write(&home.join(".config/git/attributes"), changing);
+    assert_eq!(
+        succeeded(&plain.release_archive("022", &[("HOME", &home.to_string_lossy())])),
+        expected,
+        "attributes of the person"
+    );
+
+    let settings = home.join(".config");
+    assert_eq!(
+        succeeded(
+            &plain.release_archive("022", &[("XDG_CONFIG_HOME", &settings.to_string_lossy())])
+        ),
+        expected,
+        "attributes in another folder of the person"
+    );
+
+    let replaced = plain.clone_to(folder.join("replaced"));
+    write(&replaced.root.join("COPYING"), "another licence\n");
+    replaced.commit();
+    run(&replaced.root, "git", &["replace", "HEAD~1", "HEAD"]);
+    run(
+        &replaced.root,
+        "git",
+        &["reset", "--quiet", "--hard", "HEAD~1"],
+    );
+    assert_eq!(
+        succeeded(&replaced.release_archive("022", &[])),
+        expected,
+        "a commit replaced by another"
+    );
+}
+
+#[test]
+fn a_clone_without_the_history_gives_the_same_archive() {
+    let folder = new_directory("without-the-history");
+    let whole = Checkout::new(&folder.join("whole"));
+    write(&whole.root.join("COPYING"), "another licence\n");
+    whole.commit();
+    let shallow = folder.join("shallow");
+    run(
+        &folder,
+        "git",
+        &[
+            "clone",
+            "--quiet",
+            "--depth=1",
+            &format!("file://{}", whole.root.display()),
+            &shallow.to_string_lossy(),
+        ],
+    );
+    let shallow = Checkout { root: shallow };
+    assert_eq!(
+        succeeded(&shallow.release_archive("022", &[])),
+        succeeded(&whole.release_archive("022", &[]))
+    );
+}
+
+#[test]
+fn a_second_working_folder_of_a_repository_gives_the_same_archive() {
+    let folder = new_directory("a-second-working-folder");
+    let first = Checkout::new(&folder.join("first"));
+    let second = folder.join("second");
+    run(
+        &first.root,
+        "git",
+        &["worktree", "add", "--quiet", &second.to_string_lossy()],
+    );
+    let second = Checkout { root: second };
+    assert_eq!(
+        succeeded(&second.release_archive("022", &[])),
+        succeeded(&first.release_archive("022", &[]))
+    );
+}
+
+#[test]
+fn a_repository_of_either_object_format_and_any_message_is_built() {
+    let folder = new_directory("any-repository");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    fs::remove_dir_all(checkout.root.join(".git")).unwrap_or_else(|error| panic!("{error}"));
+    run(
+        &checkout.root,
+        "git",
+        &["init", "--quiet", "--object-format=sha256"],
+    );
+    run(
+        &checkout.root,
+        "git",
+        &["config", "i18n.commitEncoding", "ISO-8859-1"],
+    );
+    fs::write(
+        folder.join("message"),
+        b"caf\xe9\n\ncommitter nobody 1 +0000\n",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    run(&checkout.root, "git", &["config", "user.name", "A Person"]);
+    run(
+        &checkout.root,
+        "git",
+        &["config", "user.email", "person@example.org"],
+    );
+    run(&checkout.root, "git", &["add", "--all"]);
+    run(
+        &checkout.root,
+        "git",
+        &["commit", "--quiet", "--file", "../message"],
+    );
+    succeeded(&checkout.release_archive("022", &[]));
+}
+
+#[test]
+fn a_committed_configuration_with_other_line_ends_is_refused() {
+    let folder = new_directory("line-ends");
+    Checkout::new(&folder.join("plain"));
     run(
         &folder,
         "git",
@@ -273,8 +416,14 @@ fn the_commit_is_built_whatever_git_hides_in_the_checkout() {
             "line-ends",
         ],
     );
-    let line_ends = Checkout { root: line_ends };
-    assert_eq!(succeeded(&line_ends.release_archive("022", &[])), expected);
+    let line_ends = Checkout {
+        root: folder.join("line-ends"),
+    };
+    let said = line_ends.refusal(&[]);
+    assert!(
+        said.contains(".cargo/config.toml") && said.contains("differs from the commit"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -309,8 +458,28 @@ fn a_cargo_configuration_from_outside_the_commit_is_refused() {
         fs::remove_file(&above).unwrap_or_else(|error| panic!("{error}"));
     }
 
-    let hidden = checkout.root.join(".cargo/config.toml");
-    write(&checkout.root.join(".git/info/exclude"), ".cargo/\n");
+    let home = folder.join("home");
+    let in_the_home = home.join(".cargo/config.toml");
+    write(&in_the_home, configuration);
+    let said = checkout.refusal(&[("CARGO_HOME", ""), ("HOME", &home.to_string_lossy())]);
+    assert!(said.contains(&*in_the_home.to_string_lossy()), "{said}");
+
+    let elsewhere = folder.join("elsewhere");
+    let above_the_target = elsewhere.join(".cargo/config.toml");
+    write(&above_the_target, configuration);
+    fs::create_dir_all(elsewhere.join("target")).unwrap_or_else(|error| panic!("{error}"));
+    let linked = checkout.clone_to(folder.join("linked"));
+    write(&linked.root.join(".git/info/exclude"), "/target\n");
+    std::os::unix::fs::symlink(elsewhere.join("target"), linked.root.join("target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let said = linked.refusal(&[]);
+    assert!(
+        said.contains(&*above_the_target.to_string_lossy()),
+        "{said}"
+    );
+
+    let hidden = checkout.root.join(".cargo/config");
+    write(&checkout.root.join(".git/info/exclude"), ".cargo/config\n");
     write(&hidden, configuration);
     let said = checkout.refusal(&[]);
     assert!(said.contains(&*hidden.to_string_lossy()), "{said}");
@@ -332,6 +501,18 @@ fn a_program_that_names_the_folder_it_was_built_in_is_refused() {
     let said = checkout.refusal(&[]);
     assert!(
         said.contains("debar-compiler") && said.contains(&*checkout.root.to_string_lossy()),
+        "{said}"
+    );
+
+    let dependencies = folder_of_the_dependencies(&checkout.root);
+    write(
+        &checkout.root.join("crates/compiler/src/main.rs"),
+        &format!("fn main() {{\n    println!(\"{dependencies}/weezl\");\n}}\n"),
+    );
+    checkout.commit();
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar-compiler") && said.contains(&dependencies),
         "{said}"
     );
 }
@@ -392,22 +573,30 @@ fn expected_name() -> String {
     archive_name(VERSION, std::env::consts::ARCH).unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn another_cargo_home(folder: &Path) -> String {
+fn folder_of_the_dependencies(workspace: &Path) -> String {
     let metadata = run(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
+        workspace,
         "cargo",
         &["metadata", "--format-version", "1", "--locked", "--offline"],
     );
-    let registry = path_remappings(&metadata)
+    path_remappings(&metadata)
         .unwrap_or_else(|error| panic!("{error}"))
         .last()
         .and_then(|remapping| {
-            let folder = remapping
+            remapping
                 .strip_prefix("--remap-path-prefix=")?
-                .strip_suffix("=/dependencies")?;
-            Path::new(folder).ancestors().nth(2).map(Path::to_path_buf)
+                .strip_suffix("=/dependencies")
+                .map(str::to_owned)
         })
-        .unwrap_or_else(|| panic!("no dependency comes from a registry"));
+        .unwrap_or_else(|| panic!("no dependency comes from a registry"))
+}
+
+fn another_cargo_home(folder: &Path) -> String {
+    let dependencies = folder_of_the_dependencies(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let registry = Path::new(&dependencies)
+        .ancestors()
+        .nth(2)
+        .unwrap_or_else(|| panic!("{dependencies} is not in a registry"));
     let home = folder.join("another cargo home");
     fs::create_dir_all(&home).unwrap_or_else(|error| panic!("{error}"));
     std::os::unix::fs::symlink(registry, home.join("registry"))

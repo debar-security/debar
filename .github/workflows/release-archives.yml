@@ -11,6 +11,7 @@ on:
       - "**/Cargo.lock"
       - "**/build.rs"
       - "**/.cargo/**"
+      - "**/.gitattributes"
       - "!fuzz/**"
       - "!acceptance/**"
       - "!cost-search/**"

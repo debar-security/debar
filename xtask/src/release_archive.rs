@@ -24,16 +24,7 @@ const ENVIRONMENT_THAT_FINDS_THE_TOOLCHAIN: [&str; 4] =
 const TOOLCHAIN_CHOSEN_BY_THE_CALLER: &str = "RUSTUP_TOOLCHAIN";
 const CONFIGURATION_FOLDER: &str = ".cargo";
 const CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
-const FILES_AS_COMMITTED: [&str; 8] = [
-    "-c",
-    "core.autocrlf=false",
-    "-c",
-    "core.eol=lf",
-    "-c",
-    "core.attributesFile=/dev/null",
-    "-c",
-    "tar.umask=0022",
-];
+const NO_SETTINGS_OF_THE_MACHINE: [&str; 2] = ["GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM"];
 const FOR_EVERYBODY_TO_RUN: u32 = 0o755;
 const FOR_EVERYBODY_TO_READ: u32 = 0o644;
 
@@ -62,7 +53,7 @@ impl fmt::Display for ArchiveError {
             Self::Folder { path, reason } => write!(formatter, "{}: {reason}", path.display()),
             Self::ConfiguredOutsideTheCommit(path) => write!(
                 formatter,
-                "{} configures Cargo and is not in the commit, so it could change the programs; build with ./in-toolchain, or from a clone where no such file applies",
+                "{} configures Cargo and is not in the commit or differs from the commit, so it could change the programs; build with ./in-toolchain, or from a clone where no such file applies",
                 path.display()
             ),
             Self::NamesItsFolder { program, folder } => write!(
@@ -96,11 +87,13 @@ pub fn build_release_archive(
     jobs: Option<NonZeroUsize>,
 ) -> Result<String, ArchiveError> {
     refuse_uncommitted_work(root)?;
-    let commit = commit_and_time(root)?;
     let directory = root.join(RELEASE_ARCHIVE_DIRECTORY);
     empty_directory(&directory)?;
+    let directory = resolved(&directory)?;
+    let commit = Commit::checked_out(root, &directory)?;
+    let commit_time = commit.time()?;
     let source = directory.join("source");
-    export_commit(root, &commit.name, &directory, &source)?;
+    commit.export(&directory, &source)?;
     refuse_configuration_outside_the_commit(root, &source)?;
     let metadata =
         output_of(cargo(&source).args(["metadata", "--format-version", "1", "--locked"]))?;
@@ -122,7 +115,7 @@ pub fn build_release_archive(
         FOR_EVERYBODY_TO_READ,
     )?;
     let archive = format!("{name}.tar.gz");
-    pack(&directory, &name, &archive, &commit.time)?;
+    pack(&directory, &name, &archive, &commit_time)?;
     digests(&directory, &name, &archive)
 }
 
@@ -213,32 +206,87 @@ fn refuse_uncommitted_work(root: &Path) -> Result<(), ArchiveError> {
     }
 }
 
-fn export_commit(
-    root: &Path,
-    commit: &str,
-    directory: &Path,
-    source: &Path,
-) -> Result<(), ArchiveError> {
-    let exported = directory.join("source.tar");
-    run(Command::new("git")
-        .args(FILES_AS_COMMITTED)
-        .args(["archive", "--format=tar", "--output"])
-        .arg(&exported)
-        .arg(commit)
-        .current_dir(root))?;
-    empty_directory(source)?;
-    let mut tar = Command::new("tar");
-    only_what_finds_the_toolchain(&mut tar);
-    run(tar
-        .args(["--extract", "--no-same-owner", "--file"])
-        .arg(&exported)
-        .current_dir(source))
+struct Commit {
+    name: String,
+    repository: PathBuf,
+}
+
+impl Commit {
+    fn checked_out(root: &Path, directory: &Path) -> Result<Self, ArchiveError> {
+        let asked = |arguments: &[&str]| {
+            output_of(Command::new("git").args(arguments).current_dir(root))
+                .map(|answer| answer.trim_end_matches('\n').to_owned())
+        };
+        let commit = Self {
+            name: asked(&["rev-parse", "HEAD"])?,
+            repository: directory.join("repository"),
+        };
+        let objects = asked(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ])?;
+        let format = asked(&["rev-parse", "--show-object-format"])?;
+        run(commit
+            .git()
+            .args(["init", "--quiet", "--bare", "--template="])
+            .arg(format!("--object-format={format}")))?;
+        let information = commit.repository.join("objects/info");
+        empty_directory(&information)?;
+        let borrowed = information.join("alternates");
+        std::fs::write(&borrowed, format!("{objects}\n"))
+            .map_err(|error| folder_error(&borrowed, &error))?;
+        Ok(commit)
+    }
+
+    fn git(&self) -> Command {
+        let mut git = Command::new("git");
+        only_what_finds_the_toolchain(&mut git);
+        git.env_remove("HOME")
+            .envs(NO_SETTINGS_OF_THE_MACHINE.map(|name| (name, "1")))
+            .env("GIT_DIR", &self.repository);
+        git
+    }
+
+    fn time(&self) -> Result<String, ArchiveError> {
+        let mut log = self.git();
+        log.args(["log", "--no-walk", "--format=%ct", &self.name]);
+        let time = output_of(&mut log)?.trim().to_owned();
+        if time.is_empty() {
+            return Err(failure(&log, "the commit names no time".to_owned()));
+        }
+        Ok(time)
+    }
+
+    fn export(&self, directory: &Path, source: &Path) -> Result<(), ArchiveError> {
+        let exported = directory.join("source.tar");
+        run(self
+            .git()
+            .args([
+                "-c",
+                "core.abbrev=no",
+                "archive",
+                "--format=tar",
+                "--output",
+            ])
+            .arg(&exported)
+            .arg(&self.name))?;
+        empty_directory(source)?;
+        let mut tar = Command::new("tar");
+        only_what_finds_the_toolchain(&mut tar);
+        run(tar
+            .args(["--extract", "--no-same-owner", "--file"])
+            .arg(&exported)
+            .current_dir(source))
+    }
 }
 
 fn refuse_configuration_outside_the_commit(root: &Path, source: &Path) -> Result<(), ArchiveError> {
     let committed = |name: &str| std::fs::read(source.join(CONFIGURATION_FOLDER).join(name)).ok();
     let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
+        .filter(|home| !home.is_empty())
+        .map(|home| source.join(home))
         .or_else(|| std::env::home_dir().map(|home| home.join(CONFIGURATION_FOLDER)));
     let above = source
         .ancestors()
@@ -335,25 +383,6 @@ fn digests(directory: &Path, name: &str, archive: &str) -> Result<String, Archiv
     output_of(sha256sum.current_dir(directory))
 }
 
-struct Commit {
-    name: String,
-    time: String,
-}
-
-fn commit_and_time(root: &Path) -> Result<Commit, ArchiveError> {
-    let mut git = Command::new("git");
-    git.args(["log", "-1", "--format=%H %ct"]).current_dir(root);
-    let said = output_of(&mut git)?;
-    let (name, time) = said
-        .trim()
-        .split_once(' ')
-        .ok_or_else(|| failure(&git, "it named no commit".to_owned()))?;
-    Ok(Commit {
-        name: name.to_owned(),
-        time: time.to_owned(),
-    })
-}
-
 fn cargo(root: &Path) -> Command {
     let mut cargo = Command::new("cargo");
     cargo
@@ -369,6 +398,11 @@ fn only_what_finds_the_toolchain(command: &mut Command) {
             command.env(name, value);
         }
     }
+}
+
+fn resolved(path: &Path) -> Result<PathBuf, ArchiveError> {
+    path.canonicalize()
+        .map_err(|error| folder_error(path, &error))
 }
 
 fn empty_directory(directory: &Path) -> Result<(), ArchiveError> {
