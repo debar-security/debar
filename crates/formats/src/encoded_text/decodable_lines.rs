@@ -11,7 +11,7 @@ enum Alphabet {
 }
 
 impl Alphabet {
-    const fn value(self, character: u8) -> Option<u64> {
+    fn value(self, character: u8) -> Option<u64> {
         let (from, value_of_the_first) = match (self, character) {
             (Self::Uuencoding, b'~') => (b'~', 62),
             (Self::Uuencoding, b' '..=b'_') => (b' ', 0),
@@ -23,7 +23,7 @@ impl Alphabet {
             (Self::Xxencoding, b'a'..=b'z') => (b'a', 38),
             _ => return None,
         };
-        Some((character.wrapping_sub(from) as u64).wrapping_add(value_of_the_first))
+        Some(u64::from(character.wrapping_sub(from)).saturating_add(value_of_the_first))
     }
 
     const fn may_lack(self, bytes: u64) -> u64 {

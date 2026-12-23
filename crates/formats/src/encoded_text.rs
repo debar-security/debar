@@ -643,7 +643,7 @@ mod tests {
             (true, format!("begin-encoded-base64 644 YQ==\n{base64}\n")),
             (false, format!("begin 644 a\n{line}###\n")),
             (false, format!("begin 644 a\n{}\n", line.replace('@', ""))),
-            (false, format!("begin 644 a\nthis is not encoded\n")),
+            (false, "begin 644 a\nthis is not encoded\n".to_owned()),
             (false, format!("begin 00100644 a\n{line}\n")),
             (false, format!("begin 44 a\n{line}\n")),
             (false, format!("begin 644 \n{line}\n")),
