@@ -10,9 +10,9 @@
 mod test_container;
 
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
-    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, StoreFault, TrustJudged,
-    TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
+    AccountsForItself, AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule,
+    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage,
+    StoreFault, TrustJudged, TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
 };
 use debar_image::{
     Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
@@ -81,6 +81,12 @@ impl FormatModule for OpeningExecutablesToNothing {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn open<'o>(
         &self,
         _object: Object<'o>,
@@ -118,6 +124,12 @@ impl FormatModule for ReportingDamageInTheTable {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -164,6 +176,12 @@ impl FormatModule for RefiningTheTable {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -221,6 +239,12 @@ impl FormatModule for LeavingTheTablePartlyUnopened {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         Some(FeatureSwitch {
             feature: EngineFeature::UnpackUpx,
@@ -259,6 +283,12 @@ impl FormatModule for NotingTheTableLeftUnopenedByItsSwitch {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -361,6 +391,12 @@ impl FormatModule for ListingCertificatesByMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
