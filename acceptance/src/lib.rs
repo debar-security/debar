@@ -18,6 +18,7 @@ pub mod coded_streams;
 pub mod database_container;
 mod held_bytes_losses;
 pub mod image_swap_cost;
+pub mod install_shield;
 pub mod largest_file;
 pub mod lzx_compression;
 pub mod ole2_document;

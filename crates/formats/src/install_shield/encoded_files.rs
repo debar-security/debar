@@ -1,0 +1,176 @@
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::byte_store::{Production, write_within};
+use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
+use crate::install_shield::scrambled_names::{NAME_BYTES, Unscrambler};
+use crate::little_endian::{Fields, read_within};
+use crate::module::{ModuleError, ObjectWindow};
+use crate::object::Object;
+
+pub const MARK_BYTES: u64 = 14;
+pub const PACKAGE_HEADER_BYTES: u64 = 32;
+pub const FILE_HEADER_BYTES: u64 = 312;
+const FIRST_ZERO_AT: usize = 8;
+const DATA_LENGTH_AT: usize = 268;
+const PIECE_BYTES: usize = 8192;
+const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
+const UNITS_FOR_A_FILE: u64 = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageHeader {
+    Counts(u32),
+    WithFieldsTheReferenceRefuses { count: u32 },
+    CutShort,
+}
+
+pub fn package_header(object: &Object<'_>) -> Result<PackageHeader, InputError> {
+    let Some(header) = read_within(object, MARK_BYTES, PACKAGE_HEADER_BYTES)? else {
+        return Ok(PackageHeader::CutShort);
+    };
+    let count = Fields::of(&header).u32_at(0);
+    let zeros = header.get(FIRST_ZERO_AT..).unwrap_or_default();
+    Ok(if zeros.iter().all(|byte| *byte == 0) {
+        PackageHeader::Counts(count)
+    } else {
+        PackageHeader::WithFieldsTheReferenceRefuses { count }
+    })
+}
+
+pub struct EncodedFile {
+    pub header: ObjectWindow,
+    pub data: ObjectWindow,
+    unscrambler: Option<Unscrambler>,
+}
+
+impl EncodedFile {
+    pub fn header_at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
+        let Some(header) = read_within(object, at, FILE_HEADER_BYTES)? else {
+            return Ok(None);
+        };
+        object.work().charge_within_the_budget(UNITS_FOR_A_FILE)?;
+        let fields = Fields::of(&header);
+        let low = u64::from(fields.u32_at(DATA_LENGTH_AT));
+        let high = u64::from(fields.u32_at(DATA_LENGTH_AT.saturating_add(4)));
+        Ok(Some(Self {
+            header: ObjectWindow {
+                offset: at,
+                length: FILE_HEADER_BYTES,
+            },
+            data: ObjectWindow {
+                offset: at.saturating_add(FILE_HEADER_BYTES),
+                length: low | (high << 32),
+            },
+            unscrambler: Unscrambler::for_the_name(header.get(..NAME_BYTES).unwrap_or_default()),
+        }))
+    }
+
+    pub const fn is_named(&self) -> bool {
+        self.unscrambler.is_some()
+    }
+
+    pub fn lies_within(&self, object: &Object<'_>) -> bool {
+        self.data.length <= object.length().saturating_sub(self.data.offset)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeforeTheDamage {
+    KeptAsTheReferenceKeepsIt,
+    AllKept,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    AtItsOwnEnd,
+    WithItsData,
+    AtTheDamage,
+    PastTheMostWritten,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unpacked {
+    pub data_read: u64,
+    pub data_in_the_stream: u64,
+    pub end: StreamEnd,
+}
+
+pub fn unpack(
+    object: &Object<'_>,
+    file: EncodedFile,
+    before_the_damage: BeforeTheDamage,
+    most_written: u64,
+    production: &mut dyn Production,
+) -> Result<Unpacked, ModuleError> {
+    let available = file
+        .data
+        .length
+        .min(object.length().saturating_sub(file.data.offset));
+    let mut unpacked = Unpacked {
+        data_read: 0,
+        data_in_the_stream: 0,
+        end: StreamEnd::WithItsData,
+    };
+    let Some(mut unscrambler) = file.unscrambler else {
+        return Ok(unpacked);
+    };
+    let mut inflating = DeflateDecoder::zlib(object.work());
+    let mut piece = Vec::with_capacity(PIECE_BYTES);
+    let mut output = Vec::with_capacity(PIECE_BYTES);
+    while unpacked.data_read < available {
+        let length = available
+            .saturating_sub(unpacked.data_read)
+            .min(as_count(PIECE_BYTES));
+        object
+            .work()
+            .charge_within_the_budget(length.div_ceil(UNSCRAMBLED_FOR_A_UNIT))?;
+        piece.resize(usize::try_from(length).unwrap_or(0), 0);
+        object.read_at(
+            file.data.offset.saturating_add(unpacked.data_read),
+            &mut piece,
+        )?;
+        unscrambler.unscramble(&mut piece);
+        unpacked.data_read = unpacked.data_read.saturating_add(length);
+        let mut left = piece.as_slice();
+        loop {
+            output.clear();
+            let decoded = inflating.decode(left, &mut output, PIECE_BYTES);
+            left = left.get(decoded.used..).unwrap_or_default();
+            unpacked.data_in_the_stream = unpacked.data_read.saturating_sub(as_count(left.len()));
+            object.charge_decoded(output.len())?;
+            let damaged = match decoded.stop {
+                DeflateStop::Corrupt | DeflateStop::NeedsADictionary => true,
+                DeflateStop::WorkSpent => return Err(InputError::WorkSpent.into()),
+                DeflateStop::OutputFull | DeflateStop::InputShort | DeflateStop::StreamEnd => false,
+            };
+            if damaged && before_the_damage == BeforeTheDamage::KeptAsTheReferenceKeepsIt {
+                unpacked.end = StreamEnd::AtTheDamage;
+                return Ok(unpacked);
+            }
+            write_within(production, &output, most_written)?;
+            if damaged {
+                unpacked.end = StreamEnd::AtTheDamage;
+                return Ok(unpacked);
+            }
+            if production.length() >= most_written {
+                unpacked.end = StreamEnd::PastTheMostWritten;
+                return Ok(unpacked);
+            }
+            match decoded.stop {
+                DeflateStop::StreamEnd => {
+                    unpacked.end = StreamEnd::AtItsOwnEnd;
+                    return Ok(unpacked);
+                }
+                DeflateStop::OutputFull => {}
+                DeflateStop::InputShort
+                | DeflateStop::Corrupt
+                | DeflateStop::NeedsADictionary
+                | DeflateStop::WorkSpent => break,
+            }
+        }
+    }
+    Ok(unpacked)
+}
+
+fn as_count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}

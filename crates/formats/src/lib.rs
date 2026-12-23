@@ -35,6 +35,7 @@ mod held_bytes;
 mod html;
 mod in_place_sort;
 mod inflater;
+mod install_shield;
 mod installer_payloads;
 mod instruction_decoding;
 mod kept_window;
@@ -131,6 +132,7 @@ pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
+pub use install_shield::{INSTALL_SHIELD_PACKAGES, InstallShieldPackages};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
@@ -184,4 +186,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
+    &INSTALL_SHIELD_PACKAGES,
 ];

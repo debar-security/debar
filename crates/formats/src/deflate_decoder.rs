@@ -300,7 +300,14 @@ fn adler_after(adler: (u32, u32), bytes: &[u8]) -> (u32, u32) {
     (low, high)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrapping {
+    Zlib,
+    None,
+}
+
 pub struct DeflateDecoder {
+    wrapping: Wrapping,
     held: Vec<u8>,
     bit_at: usize,
     state: State,
@@ -316,13 +323,30 @@ pub struct DeflateDecoder {
 impl DeflateDecoder {
     #[must_use]
     pub fn zlib(work: WorkMeter) -> Self {
+        Self::starting_in(State::ZlibHeader, Wrapping::Zlib, History::empty(), work)
+    }
+
+    #[must_use]
+    pub fn raw(work: WorkMeter) -> Self {
+        let mut history = History::empty();
+        history.start();
+        Self::starting_in(State::BlockHeader, Wrapping::None, history, work)
+    }
+
+    const fn starting_in(
+        state: State,
+        wrapping: Wrapping,
+        history: History,
+        work: WorkMeter,
+    ) -> Self {
         Self {
+            wrapping,
             held: Vec::new(),
             bit_at: 0,
-            state: State::ZlibHeader,
+            state,
             last_block: false,
             pending: None,
-            history: History::empty(),
+            history,
             adler: (1, 0),
             adler_from: 0,
             stopped: None,
@@ -599,6 +623,9 @@ impl DeflateDecoder {
     }
 
     fn adler_caught_up(&mut self, output: &[u8]) {
+        if self.wrapping == Wrapping::None {
+            return;
+        }
         let fresh = output.get(self.adler_from..).unwrap_or_default();
         self.adler = adler_after(self.adler, fresh);
         self.adler_from = output.len();
@@ -622,7 +649,10 @@ impl DeflateDecoder {
                 None => Some(Unit::Corrupt),
             },
             State::Dynamic(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
-            State::Trailer => Self::trailer(&mut bits, self.adler),
+            State::Trailer => match self.wrapping {
+                Wrapping::Zlib => Self::trailer(&mut bits, self.adler),
+                Wrapping::None => Some(Unit::StreamEnded),
+            },
             State::StoredData { .. } => Some(Unit::Corrupt),
         };
         let touched = bits.touched();
@@ -939,6 +969,28 @@ mod tests {
             stop = result.stop;
         }
         (output, stop)
+    }
+
+    #[test]
+    fn a_stream_with_no_wrapping_ends_with_its_last_block_and_leaves_what_follows() {
+        let stream = [stored(b"first ", false), stored(b"second", true)].concat();
+        let file = [stream.as_slice(), b"\x00\x00next"].concat();
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        let decoded = decoder.decode(&file, &mut output, usize::MAX);
+        assert_eq!(output, b"first second");
+        assert_eq!(decoded.stop, DeflateStop::StreamEnd);
+        assert_eq!(decoded.used, stream.len());
+    }
+
+    #[test]
+    fn a_stream_with_no_wrapping_that_copies_from_before_its_start_is_corrupt() {
+        let copy_first = [0b0000_0011, 0b0000_0010, 0];
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        let decoded = decoder.decode(&copy_first, &mut output, usize::MAX);
+        assert_eq!(output, b"");
+        assert_eq!(decoded.stop, DeflateStop::Corrupt);
     }
 
     fn units_spent_decoding(stream: &[u8], piece: usize) -> (u64, DeflateStop) {
