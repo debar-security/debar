@@ -16,29 +16,47 @@ const FILE_TYPES: &str = "\
 0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:52656365697665643a20:Raw mail:CL_TYPE_ANY:CL_TYPE_MAIL
 ";
+const RULES_THAT_NO_LINE_HOLDS: usize = 300;
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
+const BYTES_OF_A_FOLDED_LINE: usize = 900;
+const HEADED: &str = "From: a@b.c\nSubject: s\n";
 const BYTES_OF_EACH_MESSAGE: usize = 64 * 1024;
 const DEPTHS: [usize; 3] = [1, 8, 63];
 const NESTED_COSTS_AT_MOST_TIMES_ONE_SECTION: u64 = 4;
+
+fn file_types() -> String {
+    (0..RULES_THAT_NO_LINE_HOLDS).fold(FILE_TYPES.to_owned(), |mut rules, number| {
+        writeln!(
+            rules,
+            "0:0:46726f6d3a20{number:08x}:Rule {number}:CL_TYPE_ANY:CL_TYPE_MAIL"
+        )
+        .unwrap();
+        rules
+    })
+}
 
 fn image(test: &str) -> (ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
-    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("types.ftm"), file_types().as_bytes()).unwrap();
     write_file(&databases.join("local.ndb"), PATTERNS.as_bytes()).unwrap();
     let compiled = compile(&databases, &directory, test).unwrap();
     (directory, compiled)
 }
 
 fn sections(subtype: &str, depth: usize) -> String {
+    sections_delimited_by(subtype, depth, "b")
+}
+
+fn sections_delimited_by(subtype: &str, depth: usize, boundary: &str) -> String {
     let mut nested = String::from("From: a@b.c\nSubject: s\nMIME-Version: 1.0\n");
     for level in 0..depth {
         write!(
             nested,
-            "Content-Type: multipart/{subtype}; boundary=\"b{level}\"\n\n--b{level}\n"
+            "Content-Type: multipart/{subtype}; boundary=\"{boundary}{level}\"\n\n--{boundary}{level}\n"
         )
         .unwrap();
     }
@@ -48,6 +66,27 @@ fn sections(subtype: &str, depth: usize) -> String {
 fn filled(start: &str, repeated: &str) -> String {
     let left = BYTES_OF_EACH_MESSAGE.saturating_sub(start.len());
     format!("{start}{}", repeated.repeat(left.div_ceil(repeated.len())))
+}
+
+fn folded(start: &str, parameter: &str) -> String {
+    filled(
+        start,
+        &format!(
+            "{}\n",
+            parameter.repeat(BYTES_OF_A_FOLDED_LINE.div_euclid(parameter.len()))
+        ),
+    )
+}
+
+fn numbered(start: &str, line: impl Fn(usize) -> String) -> String {
+    let mut message = start.to_owned();
+    for number in 0.. {
+        if message.len() >= BYTES_OF_EACH_MESSAGE {
+            break;
+        }
+        message.push_str(&line(number));
+    }
+    message
 }
 
 fn repeated_lines() -> Vec<(&'static str, String)> {
@@ -71,6 +110,17 @@ fn repeated_lines() -> Vec<(&'static str, String)> {
             format!("Content-Transfer-Encoding:{}\n", " b x8 qp".repeat(100)),
         ),
         ("folded parameters", " a=b\n".to_owned()),
+        ("folded names", " name=a\n".to_owned()),
+        (
+            "parameters of content types",
+            format!("Content-Type: a/b{}\n", ";a=b".repeat(240)),
+        ),
+        (
+            "names close to a media type",
+            "\n--b0\nContent-Type: mmuuiixxtteeaassaaggee/a\n\n".to_owned(),
+        ),
+        ("uuencoded blocks", "begin 644 a\n#86)C\n\n\n".to_owned()),
+        ("dropped bytes", "\0\0\0\0\0\n".to_owned()),
         ("starts of mail", "From: a\n".to_owned()),
         ("starts of received mail", "Received: \n".to_owned()),
         (
@@ -87,6 +137,117 @@ fn repeated_lines() -> Vec<(&'static str, String)> {
         (
             "attached messages",
             "Content-Type: message/rfc822\n\nFrom: a\n".to_owned(),
+        ),
+    ]
+}
+
+fn headers_of_many_parameters() -> Vec<(String, String)> {
+    let in_a_part = sections("mixed", 1);
+    vec![
+        (
+            "parameters of a header".to_owned(),
+            filled(&format!("{HEADED}Content-Type: text/plain"), "; a=\"b\""),
+        ),
+        (
+            "a header that quotes on".to_owned(),
+            filled(&format!("{HEADED}Content-Type: text/plain; a=\"\n"), " b\n"),
+        ),
+        (
+            "a header that quotes on without folding".to_owned(),
+            filled(&format!("{HEADED}Content-Type: text/plain; a=\"\n"), "b\n"),
+        ),
+        (
+            "one header naming encodings".to_owned(),
+            filled(&format!("{HEADED}Content-Transfer-Encoding:"), " b x8 qp"),
+        ),
+        (
+            "one long folded header of parameters without an equals sign".to_owned(),
+            folded(&format!("{in_a_part}Content-Type: a/b;\n"), " :b"),
+        ),
+        (
+            "one long folded header of empty quoted parameters".to_owned(),
+            folded(&format!("{in_a_part}Content-Type: a/b;\n"), " a:\"\""),
+        ),
+        (
+            "one long folded header of media types in one header".to_owned(),
+            folded(&format!("{in_a_part}Content-Type: a/b\n"), " a/"),
+        ),
+        (
+            "one long folded header of known media types in one header".to_owned(),
+            folded(&format!("{in_a_part}Content-Type: text/b\n"), " text/"),
+        ),
+        (
+            "one long folded header of unfinished continuations".to_owned(),
+            folded(&format!("{in_a_part}Content-Type: a/b;\n"), " id*0*=*"),
+        ),
+        (
+            "a folded parameter for every line, each another one".to_owned(),
+            numbered(&in_a_part, |number| format!(" name={number:06}\n")),
+        ),
+        (
+            "header parameters of a few bytes".to_owned(),
+            filled(
+                &in_a_part,
+                &format!("Content-Type:a/b;{}\n", "id=\"\"".repeat(150)),
+            ),
+        ),
+        (
+            "parameters of a header without a media type, each another one".to_owned(),
+            numbered(&in_a_part, |number| {
+                (0..50).fold(
+                    "\nContent-Type: 1/2;".to_owned(),
+                    |mut header, parameter| {
+                        write!(header, " name**=''{number:x}{parameter:02x}").unwrap();
+                        header
+                    },
+                )
+            }),
+        ),
+        (
+            "content types of an attached message, each parameter another one".to_owned(),
+            numbered(
+                &format!("{HEADED}Content-Type: message/rfc822\n\n"),
+                |number| {
+                    (0..250).fold("Content-Type: a/b".to_owned(), |mut header, parameter| {
+                        write!(header, ";id={number:03}{parameter:03}").unwrap();
+                        header
+                    }) + "\n"
+                },
+            ),
+        ),
+    ]
+}
+
+fn messages_of_one_section() -> Vec<(String, String)> {
+    let in_a_part = sections("mixed", 1);
+    vec![
+        (
+            "lines that start as mail does".to_owned(),
+            filled(&format!("{HEADED}\n"), "Fabcde\n"),
+        ),
+        (
+            "encoded words".to_owned(),
+            filled(HEADED, "Subject: =?utf-8?q?a?= =?utf-8?b?YQ==?=\n"),
+        ),
+        ("messages of a mailbox".to_owned(), filled("", "From a\n\n")),
+        (
+            "messages of a mailbox with a body".to_owned(),
+            filled("", "From a\nFrom: a\n\nx\n\n"),
+        ),
+        (
+            "parts of a few bytes".to_owned(),
+            filled(&in_a_part, "\n--b0\nContent-Type: a/b\n\nab"),
+        ),
+        (
+            "dashes compared with the boundaries of dashes".to_owned(),
+            filled(
+                &sections_delimited_by("mixed", 62, &"-".repeat(300)),
+                &format!("{}z\n", "-".repeat(600)),
+            ),
+        ),
+        (
+            "parts with a header and lines of text".to_owned(),
+            filled(&in_a_part, "\tb\n\n multipart/\n--b0\n"),
         ),
     ]
 }
@@ -121,26 +282,8 @@ fn hostile_messages() -> Vec<(String, String)> {
             }
         }
     }
-    let headed = "From: a@b.c\nSubject: s\n";
-    messages.extend([
-        (
-            "parameters of a header".to_owned(),
-            filled(&format!("{headed}Content-Type: text/plain"), "; a=\"b\""),
-        ),
-        (
-            "a header that quotes on".to_owned(),
-            filled(&format!("{headed}Content-Type: text/plain; a=\"\n"), " b\n"),
-        ),
-        (
-            "encoded words".to_owned(),
-            filled(headed, "Subject: =?utf-8?q?a?= =?utf-8?b?YQ==?=\n"),
-        ),
-        (
-            "one header naming encodings".to_owned(),
-            filled(&format!("{headed}Content-Transfer-Encoding:"), " b x8 qp"),
-        ),
-        ("messages of a mailbox".to_owned(), filled("", "From a\n\n")),
-    ]);
+    messages.extend(headers_of_many_parameters());
+    messages.extend(messages_of_one_section());
     messages
 }
 

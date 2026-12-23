@@ -1,10 +1,11 @@
-use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::mail::header_text::{contains, starts_with_ignoring_case, without_comments_or_as_is};
+use crate::mail::lines::charge_work_on;
 use crate::object::Object;
 
-const WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES: usize = 64;
+const WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES: usize = 160;
+const TIMES_A_LINE_IS_COMPARED_WITH_A_BOUNDARY: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delimits {
@@ -59,12 +60,10 @@ fn charge_a_comparison(
 ) -> Result<(), InputError> {
     let work = line
         .len()
-        .saturating_add(boundary.len())
+        .saturating_mul(TIMES_A_LINE_IS_COMPARED_WITH_A_BOUNDARY)
+        .saturating_add(boundary.len().min(line.len()))
         .saturating_add(WORK_OF_COMPARING_WITH_A_BOUNDARY_IN_BYTES);
-    object.work().charge_bytes_within_the_budget(
-        ByteWork::ConvertedAgain,
-        u64::try_from(work).unwrap_or(u64::MAX),
-    )
+    charge_work_on(object, work)
 }
 
 pub fn is_boundary_start(line: &[u8], boundary: Option<&[u8]>) -> bool {
@@ -160,5 +159,12 @@ mod tests {
         assert!(is_boundary_end(b"--ABC-- trailing", b"abc"));
         assert!(!is_boundary_end(b"--abc", b"abc"));
         assert!(!is_boundary_end(b"--abc-", b"abc"));
+    }
+
+    #[test]
+    fn a_comment_may_come_before_the_dashes_of_a_delimiter() {
+        let object = Object::held(Vec::new(), debar_matching::WorkMeter::unlimited());
+        let found = delimits(&object, b"(c)--abc", b"abc");
+        assert!(found.is_ok_and(|found| found == Some(Delimits::StartsAPart)));
     }
 }

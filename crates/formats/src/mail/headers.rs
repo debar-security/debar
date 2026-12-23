@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::limits::Limit;
 use crate::mail::header_text::{
     field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
@@ -20,6 +22,61 @@ const KEPT_PARAMETERS: [&[u8]; 8] = [
     b"type",
 ];
 const UNKNOWN_FILENAME: &[u8] = b"filename=unknown";
+const BOUNDARY: &[u8] = b"boundary";
+const FILENAME: &[u8] = b"filename";
+const NAME: &[u8] = b"name";
+const FILENAME_IS: &[u8] = b"filename=";
+const NAME_IS: &[u8] = b"name=";
+const WORK_OF_LOOKING_FOR_A_PARAMETER_READ_BEFORE_IN_BYTES: usize = 64;
+const TIMES_A_PARAMETER_IS_COMPARED: usize = 2;
+const WORK_OF_COMPARING_TWO_NAMES_IN_BYTES: usize = 384;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum FirstParameter {
+    #[default]
+    Absent,
+    WithoutAValue,
+    Value(Vec<u8>),
+}
+
+impl FirstParameter {
+    fn keep(&mut self, name: &[u8], parameter: &[u8]) {
+        if *self != Self::Absent {
+            return;
+        }
+        let after = without_leading_spaces(parameter.get(name.len()..).unwrap_or_default());
+        *self = match after.split_first() {
+            Some((b'=', value)) => Self::Value(without_its_quotes(value).to_vec()),
+            _ => Self::WithoutAValue,
+        };
+    }
+
+    fn value(&self) -> Option<&[u8]> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Absent | Self::WithoutAValue => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Parameters {
+    boundary: FirstParameter,
+    filename: FirstParameter,
+    name: FirstParameter,
+}
+
+impl Parameters {
+    fn keep(&mut self, parameter: &[u8]) {
+        if starts_with_ignoring_case(parameter, BOUNDARY) {
+            self.boundary.keep(BOUNDARY, parameter);
+        } else if starts_with_ignoring_case(parameter, FILENAME) {
+            self.filename.keep(FILENAME, parameter);
+        } else if starts_with_ignoring_case(parameter, NAME) {
+            self.name.keep(NAME, parameter);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaType {
@@ -107,9 +164,10 @@ pub struct PartHeaders {
     pub subtype: Vec<u8>,
     pub encodings: Vec<TransferEncoding>,
     disposition: Option<Vec<u8>>,
-    parameters: Vec<Option<Vec<u8>>>,
+    parameters: Box<Parameters>,
+    parameters_read_before_the_media_type: BTreeSet<Vec<u8>>,
     pub limits_reached: Vec<Limit>,
-    encoding_names_compared: usize,
+    work_of_comparing_names_in_bytes: usize,
 }
 
 impl PartHeaders {
@@ -130,8 +188,8 @@ impl PartHeaders {
         }
     }
 
-    pub fn take_encoding_names_compared(&mut self) -> usize {
-        std::mem::take(&mut self.encoding_names_compared)
+    pub fn take_work_of_comparing_names_in_bytes(&mut self) -> usize {
+        std::mem::take(&mut self.work_of_comparing_names_in_bytes)
     }
 
     pub fn read_header_line(&mut self, line: &[u8]) -> HeaderLine {
@@ -187,74 +245,49 @@ impl PartHeaders {
             }
             from
         };
-        let mut index = 1usize;
-        let mut read = 0usize;
-        while let Some(parameter) = field(parameters_from, index, b";") {
-            read = read.saturating_add(1);
-            if read > MOST_PARAMETERS_READ {
+        let parameters = parameters_from
+            .split(|byte| *byte == b';')
+            .skip(1)
+            .filter(|parameter| !parameter.is_empty());
+        for (read, parameter) in parameters.enumerate() {
+            if read >= MOST_PARAMETERS_READ {
                 self.reached(Limit::EmailMimeArguments);
                 break;
             }
             self.add_parameters(parameter);
-            index = index.saturating_add(1);
         }
     }
 
     fn read_type_and_subtype(&mut self, value: &[u8]) {
-        let Some(first) = field(value, 0, b";") else {
-            return;
-        };
-        let mut words = first.to_vec();
-        loop {
-            let (media, subtype) = match first_token_and_rest(&words, b'/') {
-                Some((media, subtype)) => (Some(media.to_vec()), subtype.map(<[u8]>::to_vec)),
-                None => (None, None),
-            };
-            let set = self.set_media_type(media.as_deref());
-            let Some(mut subtype) = subtype else {
+        let mut words = field(value, 0, b";").unwrap_or_default();
+        let mut last_named = None;
+        while let Some((media, after)) = first_token_and_rest(words, b'/') {
+            let is_set = self.set_media_type(media);
+            let Some(mut subtype) = after else {
                 break;
             };
-            if set {
-                subtype = self.read_subtype(&subtype);
+            if is_set {
+                let (read, names_one) = without_its_closing_quote(subtype);
+                subtype = read;
+                if names_one {
+                    last_named = Some(read);
+                }
             }
             let Some(space) = subtype.iter().position(|byte| is_c_space(*byte)) else {
                 break;
             };
-            let after = subtype.get(space.saturating_add(1)..).unwrap_or_default();
-            if after.is_empty() {
-                break;
-            }
-            words = after.to_vec();
+            words = subtype.get(space.saturating_add(1)..).unwrap_or_default();
+        }
+        if let Some(named) = last_named {
+            self.subtype = named
+                .split(|byte| *byte == b' ')
+                .next()
+                .unwrap_or_default()
+                .to_vec();
         }
     }
 
-    fn read_subtype(&mut self, subtype: &[u8]) -> Vec<u8> {
-        let stripped = without_trailing_unprintables(subtype).to_vec();
-        if stripped.is_empty() {
-            self.subtype = Vec::new();
-            return stripped;
-        }
-        let (named, kept) = match stripped.split_last() {
-            Some((b'"', before)) => {
-                let unquoted = without_trailing_unprintables(before).to_vec();
-                (!unquoted.is_empty(), unquoted)
-            }
-            _ => (stripped.len() > 1, stripped),
-        };
-        if named {
-            self.subtype = if kept.contains(&b' ') {
-                field(&kept, 0, b" ").map_or_else(Vec::new, <[u8]>::to_vec)
-            } else {
-                kept.clone()
-            };
-        }
-        kept
-    }
-
-    fn set_media_type(&mut self, word: Option<&[u8]>) -> bool {
-        let Some(word) = word else {
-            return false;
-        };
+    fn set_media_type(&mut self, word: &[u8]) -> bool {
         let Some(letter) = word.iter().position(u8::is_ascii_alphabetic) else {
             return false;
         };
@@ -274,6 +307,7 @@ impl PartHeaders {
         } else if word.eq_ignore_ascii_case(b"plain") {
             MediaType::Text
         } else {
+            self.a_name_is_compared(MEDIA_TYPES.len());
             closest_media_type(word)
         };
         true
@@ -296,6 +330,12 @@ impl PartHeaders {
         }
     }
 
+    fn a_name_is_compared(&mut self, times: usize) {
+        self.work_of_comparing_names_in_bytes = self
+            .work_of_comparing_names_in_bytes
+            .saturating_add(times.saturating_mul(WORK_OF_COMPARING_TWO_NAMES_IN_BYTES));
+    }
+
     fn add_one_transfer_encoding(&mut self, token: &[u8]) {
         let initial = token.first().copied().unwrap_or(0).to_ascii_lowercase();
         let mut best = 0;
@@ -305,7 +345,7 @@ impl PartHeaders {
             if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
                 continue;
             }
-            self.encoding_names_compared = self.encoding_names_compared.saturating_add(1);
+            self.a_name_is_compared(1);
             let score = similarity(token, name);
             if score == IDENTICAL {
                 if !self.encodings.contains(&encoding) {
@@ -345,150 +385,153 @@ impl PartHeaders {
     }
 
     pub fn add_parameters(&mut self, text: &[u8]) {
+        let mut equals_signs = NextPlace::of(b'=', text);
+        let mut colons = NextPlace::of(b':', text);
+        let mut quotes = NextPlace::of(b'"', text);
         let mut at = 0usize;
         while let Some(&byte) = text.get(at) {
             if is_c_space(byte) || byte == b';' {
                 at = at.saturating_add(1);
                 continue;
             }
-            let key = text.get(at..).unwrap_or_default();
-            let Some(equals) = key
-                .iter()
-                .position(|byte| *byte == b'=')
-                .or_else(|| key.iter().position(|byte| *byte == b':'))
-            else {
+            let Some(separator) = equals_signs.from(at).or_else(|| colons.from(at)) else {
                 return;
             };
-            let mut value_at = equals.saturating_add(1);
-            while key.get(value_at).is_some_and(|byte| is_c_space(*byte)) {
+            let mut value_at = separator.saturating_add(1);
+            while text.get(value_at).is_some_and(|byte| is_c_space(*byte)) {
                 value_at = value_at.saturating_add(1);
             }
-            if key.get(value_at) == Some(&b'"') {
-                let name = key.get(..equals).unwrap_or_default();
-                let quoted = key.get(value_at.saturating_add(1)..).unwrap_or_default();
-                let closing = quoted.iter().position(|byte| *byte == b'"');
-                at = match closing {
-                    None => text.len(),
-                    Some(closing) => at
-                        .saturating_add(value_at)
-                        .saturating_add(closing)
-                        .saturating_add(2),
-                };
-                if !is_kept_parameter(name) {
-                    continue;
+            let Some(&first) = text.get(value_at) else {
+                return;
+            };
+            if first == b'"' {
+                let name = text.get(at..separator).unwrap_or_default();
+                let quoted_at = value_at.saturating_add(1);
+                let closing = quotes.from(quoted_at).unwrap_or(text.len());
+                at = closing.saturating_add(1);
+                if is_kept_parameter(name) {
+                    let value = text.get(quoted_at..closing).unwrap_or_default();
+                    self.add_parameter(&[name, b"=", value].concat());
                 }
-                let value =
-                    closing.map_or(quoted, |closing| quoted.get(..closing).unwrap_or_default());
-                let mut parameter = name.to_vec();
-                parameter.push(b'=');
-                parameter.extend_from_slice(value);
-                self.add_parameter(&parameter);
             } else {
-                if key.get(value_at).is_none() {
-                    return;
-                }
                 let mut end = value_at.saturating_add(1);
-                while key.get(end).is_some_and(|byte| !is_c_space(*byte)) {
+                while text.get(end).is_some_and(|byte| !is_c_space(*byte)) {
                     end = end.saturating_add(1);
                 }
-                let parameter = key.get(..end).unwrap_or_default().to_vec();
-                at = at.saturating_add(end);
-                self.add_parameter(&parameter);
+                self.add_parameter(text.get(at..end).unwrap_or_default());
+                at = end;
             }
         }
     }
 
     pub fn add_parameter(&mut self, text: &[u8]) {
-        let start = text
-            .iter()
-            .position(|byte| !is_c_space(*byte))
-            .unwrap_or(text.len());
-        let text = text.get(start..).unwrap_or_default();
-        if text.is_empty() || !is_kept_parameter(text) {
+        let text = without_leading_spaces(text);
+        if !is_kept_parameter(text) {
             return;
-        }
-        let mut slot = self.parameters.len();
-        for (index, existing) in self.parameters.iter().enumerate() {
-            match existing {
-                None => {
-                    slot = index;
-                    break;
-                }
-                Some(existing) if existing.eq_ignore_ascii_case(text) => return,
-                Some(_) => {}
-            }
         }
         let mut value = parameter_value(text);
         if !value.contains(&b'=') {
-            if value.starts_with(b"filename") {
-                if let Some(ninth) = value.get_mut(8) {
-                    *ninth = b'=';
-                }
-            } else {
-                self.place_parameter(slot, None);
+            if !value.starts_with(FILENAME) {
                 return;
             }
+            if let Some(ninth) = value.get_mut(FILENAME.len()) {
+                *ninth = b'=';
+            }
         }
-        let names_a_file = starts_with_ignoring_case(&value, b"filename=")
-            || starts_with_ignoring_case(&value, b"name=");
-        self.place_parameter(slot, Some(value));
-        if names_a_file && self.media_type == MediaType::Unstated {
-            self.media_type = MediaType::Application;
+        if self.media_type == MediaType::Unstated && !self.was_read_before(text, &value) {
+            let names_a_file = starts_with_ignoring_case(&value, FILENAME_IS)
+                || starts_with_ignoring_case(&value, NAME_IS);
+            if names_a_file {
+                self.media_type = MediaType::Application;
+            }
         }
+        self.parameters.keep(&value);
     }
 
-    fn place_parameter(&mut self, slot: usize, value: Option<Vec<u8>>) {
-        match self.parameters.get_mut(slot) {
-            Some(existing) => *existing = value,
-            None => self.parameters.push(value),
+    fn was_read_before(&mut self, text: &[u8], value: &[u8]) -> bool {
+        self.work_of_comparing_names_in_bytes = self
+            .work_of_comparing_names_in_bytes
+            .saturating_add(WORK_OF_LOOKING_FOR_A_PARAMETER_READ_BEFORE_IN_BYTES)
+            .saturating_add(text.len().saturating_mul(TIMES_A_PARAMETER_IS_COMPARED));
+        if self
+            .parameters_read_before_the_media_type
+            .contains(&text.to_ascii_lowercase())
+        {
+            return true;
         }
+        self.parameters_read_before_the_media_type
+            .insert(value.to_ascii_lowercase());
+        false
     }
 
-    pub fn parameter(&self, name: &[u8]) -> Option<Vec<u8>> {
-        let value = self.value_after(name)?;
-        let quoted = value.len() > 1
-            && value.first() == Some(&b'"')
-            && value.get(1..).is_some_and(|rest| rest.contains(&b'"'));
-        if !quoted {
-            return Some(value.to_vec());
-        }
-        let mut unquoted = value.get(1..).unwrap_or_default().to_vec();
-        if unquoted.contains(&b'"') {
-            unquoted.pop();
-        }
-        Some(unquoted)
-    }
-
-    fn value_after(&self, name: &[u8]) -> Option<&[u8]> {
-        let existing = self
-            .parameters
-            .iter()
-            .flatten()
-            .filter(|existing| !existing.is_empty())
-            .find(|existing| starts_with_ignoring_case(existing, name))?;
-        let after = existing.get(name.len()..).unwrap_or_default();
-        let start = after
-            .iter()
-            .position(|byte| !is_c_space(*byte))
-            .unwrap_or(after.len());
-        let after = after.get(start..).unwrap_or_default();
-        if after.first() != Some(&b'=') {
-            return None;
-        }
-        after.get(1..)
-    }
-
-    pub fn has_parameter(&self, name: &[u8]) -> bool {
-        self.value_after(name).is_some()
+    pub fn boundary(&self) -> Option<&[u8]> {
+        self.parameters.boundary.value()
     }
 
     pub fn has_filename(&self) -> bool {
-        self.has_parameter(b"filename") || self.has_parameter(b"file")
+        self.parameters.filename.value().is_some()
     }
 
-    pub fn filename(&self) -> Option<Vec<u8>> {
-        self.parameter(b"filename")
-            .or_else(|| self.parameter(b"name"))
+    pub fn filename(&self) -> Option<&[u8]> {
+        self.parameters
+            .filename
+            .value()
+            .or_else(|| self.parameters.name.value())
+    }
+}
+
+struct NextPlace<'t> {
+    byte: u8,
+    text: &'t [u8],
+    place: Option<usize>,
+}
+
+impl<'t> NextPlace<'t> {
+    fn of(byte: u8, text: &'t [u8]) -> Self {
+        Self {
+            byte,
+            text,
+            place: text.iter().position(|other| *other == byte),
+        }
+    }
+
+    fn from(&mut self, at: usize) -> Option<usize> {
+        if self.place.is_some_and(|place| place < at) {
+            self.place = self
+                .text
+                .get(at..)
+                .and_then(|rest| rest.iter().position(|other| *other == self.byte))
+                .map(|after| at.saturating_add(after));
+        }
+        self.place
+    }
+}
+
+fn without_leading_spaces(text: &[u8]) -> &[u8] {
+    let start = text
+        .iter()
+        .position(|byte| !is_c_space(*byte))
+        .unwrap_or(text.len());
+    text.get(start..).unwrap_or_default()
+}
+
+fn without_its_quotes(value: &[u8]) -> &[u8] {
+    match value.split_first() {
+        Some((b'"', rest)) if rest.contains(&b'"') => {
+            rest.split_last().map_or(rest, |(_, unquoted)| unquoted)
+        }
+        _ => value,
+    }
+}
+
+fn without_its_closing_quote(subtype: &[u8]) -> (&[u8], bool) {
+    let stripped = without_trailing_unprintables(subtype);
+    match stripped.split_last() {
+        Some((b'"', before)) => {
+            let unquoted = without_trailing_unprintables(before);
+            (unquoted, !unquoted.is_empty())
+        }
+        _ => (stripped, stripped.len() != 1),
     }
 }
 
@@ -534,8 +577,8 @@ mod tests {
         let read = headers(&[b"Content-Type: multipart/mixed; charset=x; boundary=\"b 1\""]);
         assert_eq!(read.media_type, MediaType::Multipart);
         assert_eq!(read.subtype, b"mixed");
-        assert_eq!(read.parameter(b"boundary").unwrap(), b"b 1");
-        assert_eq!(read.parameter(b"charset"), None);
+        assert_eq!(read.boundary().unwrap(), b"b 1");
+        assert_eq!(read.filename(), None);
     }
 
     #[test]
@@ -560,5 +603,47 @@ mod tests {
         let read = headers(&[b"Content-Type: application/octet-stream; name=\"a.bin\""]);
         assert_eq!(read.filename().unwrap(), b"a.bin");
         assert!(!read.has_filename());
+    }
+
+    #[test]
+    fn a_parameter_read_before_the_media_type_was_known_does_not_state_it_when_it_repeats() {
+        let once = {
+            let mut headers = PartHeaders::default();
+            headers.add_parameter(b"filename*=''b");
+            headers
+        };
+        assert_eq!(once.media_type, MediaType::Application);
+        let mut repeated = PartHeaders::default();
+        repeated.add_parameter(b"filename**=''''b");
+        repeated.add_parameter(b"FILENAME*=''b");
+        assert_eq!(repeated.media_type, MediaType::Unstated);
+    }
+
+    #[test]
+    fn the_first_parameter_of_a_name_is_the_one_kept_even_without_a_value() {
+        let read = headers(&[b"Content-Type: a/b; boundary=one; boundary=two"]);
+        assert_eq!(read.boundary().unwrap(), b"one");
+        let mut without = PartHeaders::default();
+        without.add_parameter(b"boundaryx=one");
+        without.add_parameter(b"boundary=two");
+        assert_eq!(without.boundary(), None);
+    }
+
+    #[test]
+    fn parameters_separated_by_spaces_are_each_read_whatever_separates_their_values() {
+        let mut read = PartHeaders::default();
+        read.add_parameters(b"x:y a=\"b c\" boundary = \"d e\" name=f");
+        assert_eq!(read.boundary().unwrap(), b"d e");
+        assert_eq!(read.filename().unwrap(), b"f");
+        let mut colons = PartHeaders::default();
+        colons.add_parameters(b"a:b filename:c");
+        assert_eq!(colons.filename().unwrap(), b"c");
+    }
+
+    #[test]
+    fn the_last_known_media_type_of_a_header_and_its_subtype_are_the_ones_read() {
+        let read = headers(&[b"Content-Type: text/plain multipart/\"mixed\" odd/x\""]);
+        assert_eq!(read.media_type, MediaType::Multipart);
+        assert_eq!(read.subtype, b"\"mixed\"");
     }
 }
