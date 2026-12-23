@@ -644,7 +644,9 @@ impl<'o> Walk<'o> {
         beyond: &mut ModuleContext,
     ) -> Result<(), InputError> {
         self.next = LeftOut::StretchesOfTheSection { from: 0 };
-        if self.section(file, beyond)?.is_none() && self.system.lists_content() {
+        if self.section(file, beyond)?.is_none()
+            && Section::is_declared(file, &self.header, &self.system)?
+        {
             beyond.reached_silently(Limit::DamagedStructure);
         }
         if let Some(handed_on) = &mut self.handed_on {

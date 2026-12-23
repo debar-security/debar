@@ -60,10 +60,6 @@ impl SystemFiles {
         self.content == Some(place)
     }
 
-    pub fn lists_content(&self) -> bool {
-        self.content.is_some_and(|content| content.length > 0)
-    }
-
     pub const fn listed_twice(&self) -> bool {
         self.listed_twice
     }
@@ -147,6 +143,23 @@ impl Section {
             length,
             content,
         }))
+    }
+
+    pub fn is_declared(
+        file: &Object<'_>,
+        header: &Header,
+        system: &SystemFiles,
+    ) -> Result<bool, InputError> {
+        let content = place_of(file, header, system.content, CONTENT)?;
+        if content.is_some_and(|(content, _)| content.length > 0) {
+            return Ok(true);
+        }
+        let (length, _) = section_length(file, header, system)?;
+        Ok(length.is_some()
+            || matches!(
+                reset_table(file, header, system)?,
+                TableFound::Usable(table) if table.decoded_length > 0
+            ))
     }
 
     pub const fn interval_bytes(&self) -> u64 {

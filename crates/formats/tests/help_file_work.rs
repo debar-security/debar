@@ -42,8 +42,7 @@ const DOUBLINGS: u32 = 4;
 const SECTION_BYTES: usize = 8 * FRAME_BYTES;
 const PAGE_BYTES: usize = 9;
 const UNITS_FOR_AN_ENTRY: u64 = 80;
-const UNITS_FOR_A_DECODED_BYTE: u64 = 7;
-const FEWEST_UNITS_FOR_A_DECODED_BYTE: u64 = 6;
+const UNITS_FOR_A_DECODED_BYTE: u64 = 3;
 const STEPS_OF_AN_INDEX_THAT_LEADS_TO_ITSELF: u32 = 50_000;
 const FEWEST_UNITS_FOR_A_STEP_OF_THE_INDEX: u64 = 40;
 const UNITS_FOR_THE_FILE: u64 = 20_000;
@@ -286,13 +285,6 @@ fn a_help_file_costs_work_in_step_with_what_is_decoded_and_memory_that_does_not_
                 "{case}: {} units for {entries} entries, more than {most}",
                 work.spent()
             );
-            let least =
-                u64::try_from(hostile.decoded)?.saturating_mul(FEWEST_UNITS_FOR_A_DECODED_BYTE);
-            assert!(
-                case != "pages from either end" || work.spent() >= least,
-                "{case}: {} units, fewer than {least}",
-                work.spent()
-            );
         }
     }
     Ok(())
@@ -323,6 +315,57 @@ fn reading_a_help_file_stops_soon_after_its_work_runs_out() -> Result<(), &'stat
                 work.spent()
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_section_is_paid_for_by_what_its_decoding_costs() -> Result<(), Box<dyn std::error::Error>> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let one_letter = vec![b'a'; SECTION_BYTES];
+    let without_a_pattern: Vec<u8> = (0..SECTION_BYTES)
+        .scan(1u32, |state, _| {
+            *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Some(state.to_be_bytes()[0])
+        })
+        .collect();
+    for (case, bytes, blocks, least, most) in [
+        ("long matches", &one_letter, LzxBlocks::Verbatim, 1, 2),
+        (
+            "copied bytes",
+            &text(SECTION_BYTES),
+            LzxBlocks::Uncompressed,
+            1,
+            2,
+        ),
+        (
+            "bytes of no pattern",
+            &without_a_pattern,
+            LzxBlocks::Verbatim,
+            8,
+            10,
+        ),
+    ] {
+        let help = HelpFile::of(&[("/page.htm", bytes)]).compressed_by(LzxSettings {
+            window_bits: 16,
+            blocks,
+            translation_size: None,
+        });
+        let work = WorkMeter::unlimited();
+        opened(help.written().ok_or("not written")?.bytes, &work)
+            .map_err(|error| format!("{error:?}"))?;
+        let decoded = u64::try_from(SECTION_BYTES)?;
+        let paid = decoded.saturating_mul(least)
+            ..=decoded
+                .saturating_mul(most)
+                .saturating_add(UNITS_FOR_THE_FILE);
+        assert!(
+            paid.contains(&work.spent()),
+            "{case}: {} units",
+            work.spent()
+        );
     }
     Ok(())
 }

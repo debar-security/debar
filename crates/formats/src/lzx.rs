@@ -20,7 +20,8 @@ pub use crate::lzx::window::LzxWindow;
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
 const UNITS_FOR_A_BYTE_COPIED: u64 = 1;
-const UNITS_FOR_A_BYTE_DECODED: u64 = 6;
+const UNITS_FOR_A_SYMBOL: u64 = 8;
+const SYMBOLS_PAID_FOR_AT_ONCE: usize = 32;
 const UNITS_FOR_A_TREE: u64 = 100;
 const SYMBOLS_PLACED_FOR_A_UNIT: u64 = 2;
 const LITERALS: usize = 256;
@@ -182,18 +183,14 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         self
     }
 
-    fn charge_a_run(&self, run: usize, kind: BlockKind) -> Result<(), InputError> {
+    fn charge_a_run(&self, run: usize) -> Result<(), InputError> {
         let object = self.input.object();
         object.charge_decoded(run)?;
         if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
-            let units_for_a_byte = match kind {
-                BlockKind::Uncompressed => UNITS_FOR_A_BYTE_COPIED,
-                BlockKind::Verbatim | BlockKind::Aligned => UNITS_FOR_A_BYTE_DECODED,
-            };
             object.work().charge_within_the_budget(
                 u64::try_from(run)
                     .unwrap_or(u64::MAX)
-                    .saturating_mul(units_for_a_byte),
+                    .saturating_mul(UNITS_FOR_A_BYTE_COPIED),
             )?;
         }
         Ok(())
@@ -297,7 +294,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             };
             let run = block.remaining.min(wanted);
             let kind = block.kind;
-            self.charge_a_run(run, kind).map_err(Halt::Input)?;
+            self.charge_a_run(run).map_err(Halt::Input)?;
             let produced = match kind {
                 BlockKind::Uncompressed => self.copied_bytes(run)?,
                 BlockKind::Verbatim | BlockKind::Aligned => self.coded_bytes(run, kind)?,
@@ -520,7 +517,13 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
 
     fn coded_run(&mut self, run: usize, kind: BlockKind, codes: &Codes) -> Step<usize> {
         let mut produced = 0usize;
+        let mut symbols_paid_for = 0usize;
         while produced < run {
+            if symbols_paid_for == 0 {
+                self.charge_symbols(SYMBOLS_PAID_FOR_AT_ONCE)?;
+                symbols_paid_for = SYMBOLS_PAID_FOR_AT_ONCE;
+            }
+            symbols_paid_for = symbols_paid_for.saturating_sub(1);
             let symbol = usize::from(self.symbol(&codes.main)?);
             if symbol < LITERALS {
                 self.put(u8::try_from(symbol).map_err(|_| Halt::Malformed)?)?;
@@ -617,6 +620,18 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
 
     fn held_at(&self, position: usize) -> usize {
         position & self.window_size.saturating_sub(1)
+    }
+
+    fn charge_symbols(&self, symbols: usize) -> Step<()> {
+        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
+            let symbols = u64::try_from(symbols).unwrap_or(u64::MAX);
+            self.input
+                .object()
+                .work()
+                .charge_within_the_budget(symbols.saturating_mul(UNITS_FOR_A_SYMBOL))
+                .map_err(Halt::Input)?;
+        }
+        Ok(())
     }
 
     fn charge_a_tree(&self, symbols: usize) -> Step<()> {

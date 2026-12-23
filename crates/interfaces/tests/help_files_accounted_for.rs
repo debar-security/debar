@@ -705,7 +705,14 @@ fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
         .with_unlisted_compressed(&text("a page no entry lists", 900))
         .written()
         .unwrap();
+    let mut its_content_renamed = its_section.bytes.clone();
+    let name_at = its_content_renamed
+        .windows(CONTENT.len())
+        .position(|window| window == CONTENT.as_bytes())
+        .unwrap();
+    its_content_renamed[name_at + CONTENT.len() - 1] = b'x';
     for (case, file) in [
+        ("a section no entry says the place of", its_content_renamed),
         (
             "a section nothing says how to read",
             changed(&its_section, CONTROL_DATA, 4, b"none"),
