@@ -29,8 +29,14 @@ impl SortedAsTheReferenceDoes<'_> {
             };
             let above_starts_at = rest.len().saturating_sub(split.above);
             let (front, above) = rest.split_at_mut(above_starts_at);
-            self.sort(front.get_mut(..split.below).unwrap_or_default())?;
-            rest = above;
+            let below = front.get_mut(..split.below).unwrap_or_default();
+            let (smaller, larger) = if below.len() < above.len() {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            self.sort(smaller)?;
+            rest = larger;
         }
         self.sort_by_insertion(rest)
     }
@@ -160,5 +166,63 @@ fn swap_the_ends(runs: &mut [Run], start: usize, end: usize, length: usize) {
             start.saturating_add(step),
             end.saturating_sub(length).saturating_add(step),
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use super::*;
+    use crate::apple_disk_image::block_table::Holding;
+
+    fn run(first_sector: u64, offset: u64) -> Run {
+        Run {
+            holding: Holding::Stored,
+            first_sector,
+            sectors: 1,
+            offset,
+            length: 0,
+        }
+    }
+
+    fn sorted(sectors: impl Iterator<Item = u64>) -> Vec<Run> {
+        let mut runs: Vec<Run> = (0..)
+            .zip(sectors)
+            .map(|(at, first)| run(first, at))
+            .collect();
+        let work = WorkMeter::unlimited();
+        SortedAsTheReferenceDoes { work: &work }
+            .sort(&mut runs)
+            .unwrap();
+        runs
+    }
+
+    #[test]
+    fn equal_runs_are_left_in_the_order_the_reference_leaves_them_in() {
+        let runs = sorted((0..24).map(|at| (at * 7) % 5));
+        let order: Vec<u64> = runs.iter().map(|run| run.offset).collect();
+        assert_eq!(
+            order,
+            [
+                5, 10, 20, 0, 15, 23, 3, 8, 13, 18, 6, 16, 1, 21, 11, 9, 14, 4, 19, 12, 2, 7, 22,
+                17
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_table_is_sorted_within_a_small_stack() {
+        const RUNS: u64 = 60_000;
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                for scattered in [1, 7, 29_989, RUNS - 1] {
+                    let runs = sorted((0..RUNS).map(|at| (at * scattered) % RUNS));
+                    assert!(runs.is_sorted_by_key(|run| run.first_sector), "{scattered}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
