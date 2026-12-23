@@ -1,6 +1,6 @@
 use debar_formats::{
-    EncodedText, EncryptedContent, Fact, FileSystemVolume, MacroLanguage, UnopenedFormat,
-    Unsupported, XmlDocument,
+    EncryptedContent, Fact, FileSystemVolume, MacroLanguage, UnopenedFormat, Unsupported,
+    XmlDocument,
 };
 use debar_image::ObjectKind;
 
@@ -70,6 +70,7 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
@@ -156,6 +157,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
+        ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(recorded_inside(content_shown_by(
             "arj-archive",
@@ -169,7 +171,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftHelp => Some(content("chm-file")),
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
-        ObjectKind::BinHex => Some(content("binhex-file")),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
         ObjectKind::SymbianInstaller => Some(content("sis-file")),
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
@@ -193,11 +195,11 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
-        ObjectKind::Uuencoded => Some(content_shown_by(
-            "uuencoded-file",
-            Structure::UuencodedLines,
-        )),
-        ObjectKind::ScriptEncoded => Some(content("encoded-script")),
+        ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
+        ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(content("encoded-script"))
+        }
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::Flash => Some(COMPRESSED_FLASH_FILE),
@@ -214,7 +216,6 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
         FileSystemVolume::Hfs => "hfs-volume",
         FileSystemVolume::Ext => "ext-volume",
         FileSystemVolume::Xfs => "xfs-volume",
-        FileSystemVolume::Btrfs => "btrfs-volume",
         FileSystemVolume::SquashFs => "squashfs-volume",
     })
 }
@@ -237,14 +238,6 @@ pub(crate) const fn xml_document_left_unopened(document: XmlDocument) -> LeftUns
         XmlDocument::Word2003 => "word-2003-xml-document",
         XmlDocument::Excel2003 => "excel-2003-xml-document",
         XmlDocument::Hangul => "hwp-xml-document",
-    })
-}
-
-pub(crate) const fn encoded_text_left_undecoded(encoded: EncodedText) -> LeftUnscanned {
-    not_built(match encoded {
-        EncodedText::BinHex => "binhex-file",
-        EncodedText::Uuencoded => "uuencoded-file",
-        EncodedText::Script => "encoded-script",
     })
 }
 

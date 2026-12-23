@@ -2,13 +2,13 @@ use debar_platform::input::{InputError, ObjectBytes};
 use memchr::memmem;
 
 use crate::object::Object;
+use crate::utf_16::ascii_of;
 
-const START_READ: u64 = 16 * 1024;
+const READ_PAST_A_LONG_PROLOG: u64 = 16 * 1024;
 const SPREADSHEET_NAMESPACE: &[u8] = b"urn:schemas-microsoft-com:office:spreadsheet";
 const WORD_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/word/2003/wordml";
 const PACKAGE_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/2006/xmlPackage";
 const WORD_PROGRAM: &[u8] = b"Word.Document";
-const NOT_ASCII: u8 = 0x7f;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmlDocument {
@@ -17,14 +17,25 @@ pub enum XmlDocument {
     Hangul,
 }
 
-pub fn office_document_in_xml(object: &Object<'_>) -> Result<Option<XmlDocument>, InputError> {
-    let read = object.length().min(START_READ);
+pub fn office_document_in_xml(
+    first_bytes: &[u8],
+    object: &Object<'_>,
+) -> Result<Option<XmlDocument>, InputError> {
+    match document_starting(first_bytes) {
+        Ok(document) => return Ok(document),
+        Err(CutShort) if ObjectBytes::length(first_bytes) >= object.length() => return Ok(None),
+        Err(CutShort) => {}
+    }
+    let read = object.length().min(READ_PAST_A_LONG_PROLOG);
     let mut start = vec![0u8; usize::try_from(read).unwrap_or(0)];
     object.read_at(0, &mut start)?;
-    Ok(document_starting(&start))
+    Ok(document_starting(&start).unwrap_or(None))
 }
 
-fn document_starting(start: &[u8]) -> Option<XmlDocument> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CutShort;
+
+fn document_starting(start: &[u8]) -> Result<Option<XmlDocument>, CutShort> {
     if let Some(utf_8) = start.strip_prefix(b"\xef\xbb\xbf") {
         return document_in(utf_8);
     }
@@ -37,53 +48,58 @@ fn document_starting(start: &[u8]) -> Option<XmlDocument> {
     document_in(start)
 }
 
-fn ascii_of(units: &[u8], unit: fn([u8; 2]) -> u16) -> Vec<u8> {
-    units
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|bytes| {
-            u8::try_from(unit(*bytes))
-                .ok()
-                .filter(u8::is_ascii)
-                .unwrap_or(NOT_ASCII)
-        })
-        .collect()
-}
-
-fn document_in(text: &[u8]) -> Option<XmlDocument> {
+fn document_in(text: &[u8]) -> Result<Option<XmlDocument>, CutShort> {
     let mut rest = text.trim_ascii_start();
     let mut made_by_word = false;
     loop {
-        let markup = rest.strip_prefix(b"<")?;
-        let (skipped, end): (&[u8], &[u8]) = if markup.starts_with(b"?") {
-            (markup, b"?>")
+        let Some(markup) = rest.strip_prefix(b"<") else {
+            return Ok(None);
+        };
+        let end: &[u8] = if markup.starts_with(b"?") {
+            b"?>"
         } else if markup.starts_with(b"!--") {
-            (markup, b"-->")
+            b"-->"
         } else if markup.starts_with(b"!") {
-            (markup, b">")
+            b">"
         } else {
             return document_of_the_root(markup, made_by_word);
         };
-        let at = memmem::find(skipped, end)?;
-        let (body, after) = skipped.split_at_checked(at)?;
+        let at = memmem::find(markup, end).ok_or(CutShort)?;
+        let (body, from_the_end) = markup.split_at_checked(at).ok_or(CutShort)?;
         made_by_word |= body.starts_with(b"?mso-application") && holds(body, WORD_PROGRAM);
-        rest = after.strip_prefix(end)?.trim_ascii_start();
+        rest = from_the_end
+            .strip_prefix(end)
+            .unwrap_or_default()
+            .trim_ascii_start();
     }
 }
 
-fn document_of_the_root(markup: &[u8], made_by_word: bool) -> Option<XmlDocument> {
-    let tag = markup.split(|byte| *byte == b'>').next()?;
-    let name = tag
-        .split(|byte| byte.is_ascii_whitespace() || *byte == b'/')
-        .next()?;
-    let local = name.rsplit(|byte| *byte == b':').next()?;
-    match local {
-        b"Workbook" if holds(tag, SPREADSHEET_NAMESPACE) => Some(XmlDocument::Excel2003),
-        b"wordDocument" if holds(tag, WORD_NAMESPACE) => Some(XmlDocument::Word2003),
-        b"package" if made_by_word && holds(tag, PACKAGE_NAMESPACE) => Some(XmlDocument::Word2003),
-        b"HWPML" => Some(XmlDocument::Hangul),
-        _ => None,
+fn document_of_the_root(
+    markup: &[u8],
+    made_by_word: bool,
+) -> Result<Option<XmlDocument>, CutShort> {
+    let tag_ends = memchr::memchr(b'>', markup);
+    let tag = markup
+        .get(..tag_ends.unwrap_or(markup.len()))
+        .unwrap_or_default();
+    let name_ends = tag
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace() || *byte == b'/')
+        .or(tag_ends)
+        .ok_or(CutShort)?;
+    let name = tag.get(..name_ends).unwrap_or_default();
+    let local = name.rsplit(|byte| *byte == b':').next().unwrap_or(name);
+    let (document, namespace) = match local {
+        b"Workbook" => (XmlDocument::Excel2003, SPREADSHEET_NAMESPACE),
+        b"wordDocument" => (XmlDocument::Word2003, WORD_NAMESPACE),
+        b"package" if made_by_word => (XmlDocument::Word2003, PACKAGE_NAMESPACE),
+        b"HWPML" => return Ok(Some(XmlDocument::Hangul)),
+        _ => return Ok(None),
+    };
+    match (holds(tag, namespace), tag_ends) {
+        (true, _) => Ok(Some(document)),
+        (false, Some(_)) => Ok(None),
+        (false, None) => Err(CutShort),
     }
 }
 
@@ -93,6 +109,10 @@ fn holds(text: &[u8], sought: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     const WORKBOOK: &str = "<?xml version='1.0'?>\n<!-- made by a program -->\n<ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">";
@@ -110,7 +130,7 @@ mod tests {
             spread(u16::to_le_bytes, b"\xff\xfe"),
             spread(u16::to_be_bytes, b"\xfe\xff"),
         ] {
-            assert_eq!(document_starting(&start), Some(XmlDocument::Excel2003));
+            assert_eq!(document_starting(&start), Ok(Some(XmlDocument::Excel2003)));
         }
     }
 
@@ -143,10 +163,42 @@ mod tests {
                 None,
             ),
             ("<!-- <HWPML> -->", None),
+            (
+                "<!-- a > b --><HWPML Version=\"2.91\">",
+                Some(XmlDocument::Hangul),
+            ),
             ("words <HWPML>", None),
             ("", None),
         ] {
-            assert_eq!(document_starting(start.as_bytes()), document, "{start}");
+            assert_eq!(document_starting(start.as_bytes()), Ok(document), "{start}");
+        }
+    }
+
+    #[test]
+    fn a_prolog_longer_than_the_first_bytes_is_read_on() {
+        let prolog = format!("<!--{}-->", " made by a program".repeat(200));
+        let element = "<HWPML Version=\"2.91\">";
+        for (text, first_bytes, document) in [
+            (
+                format!("{prolog}{element}"),
+                1024,
+                Some(XmlDocument::Hangul),
+            ),
+            (
+                format!("{element}{prolog}"),
+                1024,
+                Some(XmlDocument::Hangul),
+            ),
+            (format!("<note>{prolog}"), 1024, None),
+            (format!("words {prolog}"), 1024, None),
+            ("<!-- cut".to_owned(), 8, None),
+        ] {
+            let work = WorkMeter::unlimited();
+            let object = Object::held(text.clone().into_bytes(), work);
+            assert_eq!(
+                office_document_in_xml(&text.as_bytes()[..first_bytes], &object).unwrap(),
+                document
+            );
         }
     }
 }

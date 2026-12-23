@@ -2520,6 +2520,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_volume_is_named_by_its_header(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
+    encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
@@ -2673,6 +2674,8 @@ fn only_what_is_named_is_left(
 
 const NOT_BUILT: &str = "not-built";
 const UUENCODED_LINES: &str = "begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n`\nend\n";
+const LINES_LIKE_UUENCODING: &str =
+    "begin 644 x\nbegin-base64 644 x\n(This file must be converted with BinHex\n#@~^\n";
 const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
 const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
 const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
@@ -2682,6 +2685,10 @@ const WORKBOOK_ELEMENT: &str =
 
 fn after_a_line(contents: &str) -> Vec<u8> {
     format!("The file you asked for:\n\n{contents}").into_bytes()
+}
+
+fn far_into_a_text(contents: &str) -> Vec<u8> {
+    format!("{}{contents}", "a line of a long text\n".repeat(20_000)).into_bytes()
 }
 
 fn in_utf_16(text: &str) -> Vec<u8> {
@@ -2768,6 +2775,86 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
     Ok(())
 }
 
+fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-encoded-data-in-texts")?;
+    for (name, contents, what) in [
+        (
+            "uu-far-into-a-text",
+            far_into_a_text(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-base64-far-into-a-text",
+            far_into_a_text(BASE64_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "binhex-far-into-a-text",
+            far_into_a_text(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-far-into-a-text",
+            far_into_a_text(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-after-a-byte-order-mark",
+            [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-utf-16",
+            in_utf_16(&format!("caf\u{e9}\n{UUENCODED_LINES}")),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-a-text-in-utf-8",
+            format!("caf\u{e9} \u{2014} o\u{f9}\n{UUENCODED_LINES}").into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-quoted",
+            format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "script-in-a-text-like-utf-16",
+            [
+                b"' caf\xe9 \xa9 2014\n".as_slice(),
+                ENCODED_SCRIPT.as_bytes(),
+            ]
+            .concat(),
+            "encoded-script",
+        ),
+        (
+            "script-in-utf-16",
+            in_utf_16(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-far-into-an-sql-script",
+            [b"begin work;\n".to_vec(), far_into_a_text(UUENCODED_LINES)].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-after-many-lines-like-it",
+            format!("{}{UUENCODED_LINES}", LINES_LIKE_UUENCODING.repeat(4_000)).into_bytes(),
+            "uuencoded-file",
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            Some((what, NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
 fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-like-a-kind")?;
@@ -2783,6 +2870,10 @@ fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()
         (
             "sql",
             "begin transaction;\ncreate table zones (id int);\n".into(),
+        ),
+        (
+            "many-lines-like-uuencoding",
+            LINES_LIKE_UUENCODING.repeat(4_000).into(),
         ),
         (
             "example-of-uuencoding",

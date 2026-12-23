@@ -1,15 +1,15 @@
 use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, EncodedText, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
-    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, encoded_part_of_a_text,
-    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
-    office_document_in_xml, program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header, unopened_format,
+    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
+    ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
+    ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge,
+    ScannedFor, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    holds_an_mbr_partition_table, office_document_in_xml, program_executable_facts,
+    recognised_picture, run_program_charged, starts_with_an_arj_main_header, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -35,7 +35,8 @@ use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
 use crate::archives_ending_the_object::{
-    EndingArchiveSearch, admitting_only_archives_ending, admitting_only_kinds_acting_in,
+    EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
+    admitting_only_kinds_acting_in, holds_encoded_data,
 };
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
@@ -54,8 +55,8 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    encoded_text_left_undecoded, format_left_unopened, kind_left_unopened, left_unscanned_by,
-    volume_left_unopened, xml_document_left_unopened,
+    format_left_unopened, kind_left_unopened, left_unscanned_by, volume_left_unopened,
+    xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -1107,21 +1108,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Err(limit) = self.ledger.count(length) {
             return self.limit_reached(limit);
         }
-        let kind = if let Some(kind) = given_kind {
-            kind
+        let (kind, first_bytes) = if let Some(kind) = given_kind {
+            (kind, None)
         } else {
-            let kind = self.kind_of_the_object()?;
+            let first_bytes = self.first_bytes()?;
+            let kind = self.kind_of_the_object(&first_bytes)?;
             if self.ledger.scan_time_spent() {
                 return self.limit_reached(Limit::ScanTime);
             }
-            kind
+            (kind, Some(first_bytes))
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
             return self.raw_only_pass();
         }
         self.current_mut().hooks_reached_as = Some(kind);
-        self.note_a_kind_left_unopened(kind)?;
+        self.note_a_kind_left_unopened(kind, first_bytes)?;
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -2521,13 +2523,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.alert_once_until_the_next_pass(name.text, name.indicator)
     }
 
-    fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
+    fn note_a_kind_left_unopened(
+        &mut self,
+        kind: ObjectKind,
+        first_bytes: Option<Vec<u8>>,
+    ) -> Result<(), ScanFailure> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        if let Some(left) = left_unopened_by_its_own_marks(kind, &self.current().bytes)? {
-            self.record_left_unscanned(left);
-            return Ok(());
+        if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
+            let first_bytes = match first_bytes {
+                Some(read) => read,
+                None => self.first_bytes()?,
+            };
+            let bytes = &self.current().bytes;
+            if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
+                self.record_left_unscanned(left);
+                return Ok(());
+            }
         }
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
@@ -3388,7 +3401,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
-        self.note_a_kind_left_unopened(kind)?;
+        self.note_a_kind_left_unopened(kind, None)?;
         self.run_modules(kind, Stage::BeforeOwnBytes)
     }
 
@@ -3433,9 +3446,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     search,
                 ))
             }
-            GroupSelection::ForKindRecognisingTypes(host_kind) => Some(
-                admitting_only_kinds_acting_in(self.image, host_kind, search),
-            ),
+            GroupSelection::ForKindRecognisingTypes(host_kind) => {
+                let kind = self.current_kind();
+                let text = holds_encoded_data(kind).then(|| {
+                    bytes
+                        .clone()
+                        .read_again_and_metered_by(self.work_beyond_the_reference())
+                });
+                Some(admitting_only_kinds_acting_in(
+                    self.image,
+                    host_kind,
+                    MarksNamedIn::an_object(kind, text),
+                    search,
+                ))
+            }
             GroupSelection::ForKind(_)
             | GroupSelection::TypeRecognitionOnly(_)
             | GroupSelection::TypeRecognitionAtEveryOffset(_) => None,
@@ -3446,6 +3470,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         search: EndingArchiveSearch,
     ) -> Result<(), ScanFailure> {
+        for kind in search.kinds_left_unopened() {
+            if let Some(unopened) = kind_left_unopened(kind) {
+                self.record_left_unscanned(unopened.left_unscanned());
+            }
+        }
         if let Some(limit) = search.left_unproved_by()? {
             let parent = self.current().id;
             self.omission_recorded_at(limit, parent, OmittedContent::Extra);
@@ -4209,8 +4238,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(kinds.typing_rules())
     }
 
-    fn kind_of_the_object(&mut self) -> Result<ObjectKind, ScanFailure> {
-        let typed = self.kind_from_first_bytes()?;
+    fn kind_of_the_object(&mut self, first_bytes: &[u8]) -> Result<ObjectKind, ScanFailure> {
+        let typed = self.kind_from_first_bytes(first_bytes)?;
         for bound in typed.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(bound));
         }
@@ -4255,16 +4284,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn kind_from_first_bytes(&mut self) -> Result<TypedFromFirstBytes, ScanFailure> {
-        let work = self.ledger.work().clone();
+    fn first_bytes(&self) -> Result<Vec<u8>, ScanFailure> {
         let bytes = &self.current().bytes;
         let prefix_length = u64::from(self.typing_rules()?.prefix_length).min(bytes.length());
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
         bytes.read_at(0, &mut first_bytes)?;
+        Ok(first_bytes)
+    }
+
+    fn kind_from_first_bytes(
+        &mut self,
+        first_bytes: &[u8],
+    ) -> Result<TypedFromFirstBytes, ScanFailure> {
+        let work = self.ledger.work().clone();
         let modules = self.modules;
         Ok(kind_from_first_bytes_and_structure(
             self.image,
-            &first_bytes,
+            first_bytes,
             &self.settings.limits.matching,
             &work,
             &|first_bytes| modules.kind_in_binary_data(first_bytes),
@@ -4401,30 +4437,28 @@ fn shows_its_structure(
         Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
         Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
         Some(Structure::UuencodedLines) => {
-            encoded_part_of_a_text(from)? == Some(EncodedText::Uuencoded)
+            EncodedDataInAText::new(from.clone()).starts_at(EncodedText::Uuencoded, 0)?
         }
     })
 }
 
 fn left_unopened_by_its_own_marks(
     kind: ObjectKind,
+    first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
     if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
-        && let Some(volume) = file_system_volume(object)?
+        && let Some(volume) = file_system_volume(first_bytes, object)?
     {
         return Ok(Some(volume_left_unopened(volume)));
     }
     if kind == ObjectKind::BinaryData {
-        return Ok(unopened_format(object)?.map(format_left_unopened));
+        return Ok(unopened_format(first_bytes).map(format_left_unopened));
     }
     if !KINDS_OF_PLAIN_TEXT.contains(&kind) {
         return Ok(None);
     }
-    if let Some(document) = office_document_in_xml(object)? {
-        return Ok(Some(xml_document_left_unopened(document)));
-    }
-    Ok(encoded_part_of_a_text(object)?.map(encoded_text_left_undecoded))
+    Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
 }
 
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {
@@ -4459,9 +4493,9 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
-const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
+pub(crate) const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
     [ObjectKind::BinaryData, ObjectKind::MasterBootRecord];
-const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
+pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,
     ObjectKind::TextUtf16LittleEndian,
@@ -4547,6 +4581,10 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::UuencodedDataInAText
+        | ObjectKind::BinHexDataInAText
+        | ObjectKind::EncodedScriptInAText
+        | ObjectKind::BtrfsVolume
         | ObjectKind::SevenZipSelfExtracting
         | ObjectKind::CabinetSelfExtracting
         | ObjectKind::ArjSelfExtracting

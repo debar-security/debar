@@ -69,6 +69,7 @@ mod tar;
 mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
+mod utf_16;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -90,7 +91,7 @@ pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
-pub use encoded_text::{EncodedText, encoded_part_of_a_text};
+pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };

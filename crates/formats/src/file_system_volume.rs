@@ -24,11 +24,18 @@ const LARGEST_EXT_BLOCK_SIZE_EXPONENT: u32 = 6;
 const EXT_REVISION_AT: usize = 76;
 const XFS_BLOCK_SIZE_AT: usize = 4;
 const XFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 512..=65536;
+type ReadsAVersion = fn([u8; 2]) -> u16;
+const SQUASHFS_MARKS: [(&[u8; 4], ReadsAVersion); 7] = [
+    (b"hsqs", u16::from_le_bytes),
+    (b"shsq", u16::from_le_bytes),
+    (b"hsqt", u16::from_le_bytes),
+    (b"sqlz", u16::from_le_bytes),
+    (b"sqsh", u16::from_be_bytes),
+    (b"qshs", u16::from_be_bytes),
+    (b"tqsh", u16::from_be_bytes),
+];
 const SQUASHFS_VERSION_AT: usize = 28;
 const SQUASHFS_VERSIONS: std::ops::RangeInclusive<u16> = 1..=4;
-const BTRFS_MARK: &[u8] = b"_BHRfS_M";
-const BTRFS_MARK_AT: u64 = 65_600;
-const BTRFS_MARK_BYTES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileSystemVolume {
@@ -40,7 +47,6 @@ pub enum FileSystemVolume {
     Hfs,
     Ext,
     Xfs,
-    Btrfs,
     SquashFs,
 }
 
@@ -53,44 +59,30 @@ const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
     (82, b"FAT32   ", FileSystemVolume::Fat),
 ];
 
-pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume>, InputError> {
-    let mut start = [0u8; BOOT_SECTOR_BYTES];
+pub fn file_system_volume(
+    first_bytes: &[u8],
+    object: &Object<'_>,
+) -> Result<Option<FileSystemVolume>, InputError> {
     let mut header = [0u8; HEADER_AFTER_THE_BOOT_BLOCKS_BYTES];
-    if !holds_bytes_to(object, HEADER_AFTER_THE_BOOT_BLOCKS_AT, header.len()) {
+    let header_end = HEADER_AFTER_THE_BOOT_BLOCKS_AT
+        .saturating_add(u64::try_from(header.len()).unwrap_or(u64::MAX));
+    let Some(start) = first_bytes.get(..BOOT_SECTOR_BYTES) else {
+        return Ok(None);
+    };
+    if object.length() < header_end {
         return Ok(None);
     }
-    object.read_at(0, &mut start)?;
-    let begun = marked_by_its_boot_sector(&start)
-        .or_else(|| marked_as_apfs(&start))
-        .or_else(|| marked_as_xfs(&start))
-        .or_else(|| marked_as_squashfs(&start));
+    let begun = marked_by_its_boot_sector(start)
+        .or_else(|| marked_as_apfs(start))
+        .or_else(|| marked_as_xfs(start))
+        .or_else(|| marked_as_squashfs(start));
     if begun.is_some() {
         return Ok(begun);
     }
     object.read_at(HEADER_AFTER_THE_BOOT_BLOCKS_AT, &mut header)?;
-    let after_the_boot_blocks = marked_as_hfs_plus(&header)
+    Ok(marked_as_hfs_plus(&header)
         .or_else(|| marked_as_hfs(&header))
-        .or_else(|| marked_as_ext(&header));
-    if after_the_boot_blocks.is_some() {
-        return Ok(after_the_boot_blocks);
-    }
-    marked_as_btrfs(object)
-}
-
-fn holds_bytes_to(object: &Object<'_>, at: u64, length: usize) -> bool {
-    u64::try_from(length)
-        .ok()
-        .and_then(|length| at.checked_add(length))
-        .is_some_and(|end| end <= object.length())
-}
-
-fn marked_as_btrfs(object: &Object<'_>) -> Result<Option<FileSystemVolume>, InputError> {
-    let mut mark = [0u8; BTRFS_MARK_BYTES];
-    if !holds_bytes_to(object, BTRFS_MARK_AT, mark.len()) {
-        return Ok(None);
-    }
-    object.read_at(BTRFS_MARK_AT, &mut mark)?;
-    Ok((mark == *BTRFS_MARK).then_some(FileSystemVolume::Btrfs))
+        .or_else(|| marked_as_ext(&header)))
 }
 
 fn marked_as_xfs(start: &[u8]) -> Option<FileSystemVolume> {
@@ -103,9 +95,9 @@ fn marked_as_xfs(start: &[u8]) -> Option<FileSystemVolume> {
 
 fn marked_as_squashfs(start: &[u8]) -> Option<FileSystemVolume> {
     let version = *start.get(SQUASHFS_VERSION_AT..)?.first_chunk::<2>()?;
-    let marked = holds(start, 0, b"hsqs")
-        && SQUASHFS_VERSIONS.contains(&u16::from_le_bytes(version))
-        || holds(start, 0, b"sqsh") && SQUASHFS_VERSIONS.contains(&u16::from_be_bytes(version));
+    let marked = SQUASHFS_MARKS.iter().any(|(mark, version_read_by)| {
+        start.starts_with(*mark) && SQUASHFS_VERSIONS.contains(&version_read_by(version))
+    });
     marked.then_some(FileSystemVolume::SquashFs)
 }
 
@@ -183,7 +175,7 @@ mod tests {
     use super::*;
 
     fn volume_in(bytes: &[u8]) -> Option<FileSystemVolume> {
-        file_system_volume(&Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()
+        file_system_volume(bytes, &Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()
     }
 
     fn volume_marked(parts: &[(usize, &[u8])]) -> Option<FileSystemVolume> {
@@ -289,27 +281,28 @@ mod tests {
         assert_eq!(ext(&[]), Some(FileSystemVolume::Ext));
         assert_eq!(ext(&[(1024, &[0])]), None);
         assert_eq!(ext(&[(1048, &[7])]), None);
+        assert_eq!(ext(&[(1056, &[0; 4])]), None);
         assert_eq!(ext(&[(1100, &[2])]), None);
 
-        for (block_size, volume) in [(4096u32, Some(FileSystemVolume::Xfs)), (4097, None)] {
+        for (block_size, volume) in [
+            (512u32, Some(FileSystemVolume::Xfs)),
+            (4096, Some(FileSystemVolume::Xfs)),
+            (4097, None),
+            (256, None),
+            (131_072, None),
+        ] {
             let parts: [(usize, &[u8]); 2] = [(0, b"XFSB"), (4, &block_size.to_be_bytes())];
             assert_eq!(volume_marked(&parts), volume);
         }
         for (mark, version, volume) in [
             (b"hsqs", [4, 0], Some(FileSystemVolume::SquashFs)),
             (b"sqsh", [0, 3], Some(FileSystemVolume::SquashFs)),
+            (b"shsq", [3, 0], Some(FileSystemVolume::SquashFs)),
+            (b"tqsh", [0, 4], Some(FileSystemVolume::SquashFs)),
             (b"hsqs", [0, 4], None),
             (b"sqsh", [0, 0], None),
         ] {
             assert_eq!(volume_marked(&[(0, mark), (28, &version)]), volume);
         }
-    }
-
-    #[test]
-    fn a_btrfs_volume_holds_its_mark_64_kib_in() {
-        let mut bytes = vec![0u8; 65_608];
-        bytes[65_600..].copy_from_slice(b"_BHRfS_M");
-        assert_eq!(volume_in(&bytes), Some(FileSystemVolume::Btrfs));
-        assert_eq!(volume_in(&bytes[..65_607]), None);
     }
 }

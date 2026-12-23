@@ -1,17 +1,23 @@
 use std::cell::{Cell, RefCell};
 
-use debar_formats::{ExtentFound, Limit, ModuleError, Object, StoreError};
+use debar_formats::{
+    EncodedDataInAText, EncodedText, ExtentFound, Limit, ModuleError, Object, StoreError,
+};
 use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::AdmitsBeyondTheReference;
+use debar_platform::input::InputError;
 
 use crate::format_modules::FormatModules;
 use crate::report::ScanFailure;
-use crate::scan::{extra_content_left_out_by, kind_described};
+use crate::scan::{
+    KINDS_A_VOLUME_IS_TYPED_AS, KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described,
+};
 
 #[derive(Default)]
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
+    left_unopened: RefCell<Vec<ObjectKind>>,
 }
 
 impl EndingArchiveSearch {
@@ -21,6 +27,18 @@ impl EndingArchiveSearch {
             return Ok(None);
         }
         Ok(cut_short)
+    }
+
+    pub(crate) fn kinds_left_unopened(&self) -> Vec<ObjectKind> {
+        self.left_unopened.take()
+    }
+
+    fn shown_by_its_mark(&self, kind: ObjectKind, shown: Result<bool, InputError>) {
+        match shown {
+            Ok(true) => self.left_unopened.borrow_mut().push(kind),
+            Ok(false) => {}
+            Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
+        }
     }
 
     fn failed(&self) -> bool {
@@ -96,13 +114,77 @@ pub(crate) fn admitting_only_archives_ending<'a>(
     })
 }
 
+#[derive(Clone, Copy)]
+enum MarkNaming {
+    EncodedData(EncodedText),
+    AVolume,
+}
+
+const MARKS_NAMING_WHAT_IS_LEFT_UNOPENED: [(ObjectKind, MarkNaming); 4] = [
+    (
+        ObjectKind::UuencodedDataInAText,
+        MarkNaming::EncodedData(EncodedText::Uuencoded),
+    ),
+    (
+        ObjectKind::BinHexDataInAText,
+        MarkNaming::EncodedData(EncodedText::BinHex),
+    ),
+    (
+        ObjectKind::EncodedScriptInAText,
+        MarkNaming::EncodedData(EncodedText::Script),
+    ),
+    (ObjectKind::BtrfsVolume, MarkNaming::AVolume),
+];
+
+impl MarkNaming {
+    fn of(kind: ObjectKind) -> Option<Self> {
+        MARKS_NAMING_WHAT_IS_LEFT_UNOPENED
+            .iter()
+            .find(|(named, _)| *named == kind)
+            .map(|(_, mark)| *mark)
+    }
+}
+
+pub(crate) fn holds_encoded_data(kind: ObjectKind) -> bool {
+    kind == ObjectKind::Uuencoded || KINDS_OF_PLAIN_TEXT.contains(&kind)
+}
+
+pub(crate) struct MarksNamedIn<'o> {
+    may_be_a_volume: bool,
+    text: Option<EncodedDataInAText<'o>>,
+}
+
+impl<'o> MarksNamedIn<'o> {
+    pub(crate) fn an_object(kind: ObjectKind, text: Option<Object<'o>>) -> Self {
+        Self {
+            may_be_a_volume: KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind),
+            text: text.map(EncodedDataInAText::new),
+        }
+    }
+
+    fn shows(&mut self, mark: MarkNaming, at: u64) -> Result<bool, InputError> {
+        match (mark, &mut self.text) {
+            (MarkNaming::EncodedData(encoded), Some(text)) => text.starts_at(encoded, at),
+            (MarkNaming::EncodedData(_), None) => Ok(false),
+            (MarkNaming::AVolume, _) => Ok(self.may_be_a_volume),
+        }
+    }
+}
+
 pub(crate) fn admitting_only_kinds_acting_in<'a>(
     image: &'a Image<'a>,
     host_kind: ObjectKind,
+    mut named_in_the_object: MarksNamedIn<'a>,
     search: &'a EndingArchiveSearch,
 ) -> Box<AdmitsBeyondTheReference<'a>> {
-    Box::new(move |kind, _offset| {
+    Box::new(move |kind, offset| {
         if search.failed() {
+            return false;
+        }
+        if let Some(mark) = MarkNaming::of(kind) {
+            if !search.left_unopened.borrow().contains(&kind) {
+                search.shown_by_its_mark(kind, named_in_the_object.shows(mark, offset));
+            }
             return false;
         }
         match kind_described(image, kind) {
