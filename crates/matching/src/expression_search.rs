@@ -864,7 +864,7 @@ mod tests {
     use regex_automata::dfa::{StartKind, dense};
     use regex_automata::nfa::thompson;
     use regex_automata::util::syntax;
-    use regex_automata::{Anchored, Input, MatchKind};
+    use regex_automata::{Anchored, Input, MatchKind, hybrid};
 
     use super::{
         ExpressionSearchFailure, FirstMatchEnd, HeldSubject, LazyExpressionCache, SearchedBytes,
@@ -1138,6 +1138,100 @@ mod tests {
         }
     }
 
+    fn letters(count: usize) -> Vec<u8> {
+        let mut drawn = Haystacks(0x1eaf);
+        (0..count)
+            .map(|_| b"ab"[(drawn.next() % 2) as usize])
+            .collect()
+    }
+
+    fn found_one_after_another(
+        lazy: &debar_image::LazyExpression,
+        cache: &mut LazyExpressionCache,
+        object: &[u8],
+    ) -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some((start, end)) = search_lazily(
+            lazy,
+            cache,
+            &mut HeldSubject(object),
+            from,
+            Anchored::No,
+            &mut SearchedWork::charging(&WorkMeter::unlimited()),
+        )
+        .unwrap()
+        {
+            found.push((start, end));
+            from = end;
+        }
+        found
+    }
+
+    fn found_by_the_compiled_text(expression: &str, object: &[u8]) -> Vec<(usize, usize)> {
+        compile_text(expression)
+            .unwrap()
+            .find_iter(object)
+            .map(|found| (found.start(), found.end()))
+            .collect()
+    }
+
+    fn cleared_every_few_states(expression: &str) -> debar_image::LazyExpression {
+        const ROOM_FOR_A_FEW_STATES: usize = 1_500;
+        hybrid::regex::Builder::new()
+            .syntax(syntax::Config::new().unicode(false).utf8(false))
+            .thompson(thompson::Config::new().utf8(false))
+            .dfa(
+                hybrid::dfa::Config::new()
+                    .cache_capacity(ROOM_FOR_A_FEW_STATES)
+                    .skip_cache_capacity_check(true),
+            )
+            .build(expression)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_lazy_search_finds_what_the_compiled_text_finds_after_its_automaton_was_cleared() {
+        let object: Vec<u8> = letters(20_000)
+            .chunks(300)
+            .flat_map(|run| [run, b"c"].concat())
+            .collect();
+        for expression in ["[ab]*a[ab]{3}", "a[ab]{2}b*a", "([ab]*b)?a[ab]{4}c?"] {
+            let lazy = cleared_every_few_states(expression);
+            let mut cache = LazyExpressionCache::of(&lazy);
+
+            for _ in 0..3 {
+                assert_eq!(
+                    found_one_after_another(&lazy, &mut cache, &object),
+                    found_by_the_compiled_text(expression, &object),
+                    "{expression}"
+                );
+            }
+
+            assert!(
+                cache.forward.times_cleared() + cache.reverse.times_cleared() > 100,
+                "{expression}: {} and {}",
+                cache.forward.times_cleared(),
+                cache.reverse.times_cleared()
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_of_an_object_is_told_apart_from_a_byte_met_in_the_same_state_before() {
+        const EXPRESSION: &str = "b+$|b";
+        let lazy = compile_text_lazily(EXPRESSION).unwrap();
+        let mut cache = LazyExpressionCache::of(&lazy);
+
+        for object in [b"bb\0".as_slice(), b"bb", b"bb\0"] {
+            assert_eq!(
+                found_one_after_another(&lazy, &mut cache, object),
+                found_by_the_compiled_text(EXPRESSION, object),
+                "{object:?}"
+            );
+        }
+    }
+
     fn word_run() -> ExpressionTree {
         ExpressionTree::Repetition(Box::new(TreeRepetition {
             min: 1,
@@ -1174,6 +1268,8 @@ mod tests {
                     item: Box::new(ExpressionTree::literal(b"\n")),
                 },
             ]),
+            ExpressionTree::Concat(vec![word_run(), ExpressionTree::literal(b"x")]),
+            ExpressionTree::Concat(vec![word_run(), ExpressionTree::literal(b"a")]),
         ];
         for tree in &trees {
             let program = compile_backtracking(tree).unwrap();

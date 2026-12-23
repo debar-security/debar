@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::backtracking_search::SubjectBytes;
+use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const PAGE_LENGTH: usize = 128 * 1024;
@@ -423,15 +424,35 @@ impl SubjectBytes for PagedSubject<'_, '_> {
         self.pages.byte(absolute)
     }
 
-    fn first_from(&mut self, from: usize, wanted: impl Fn(u8) -> bool) -> Option<usize> {
+    fn first_between(&mut self, from: usize, to: usize, wanted: WantedBytes) -> Option<usize> {
         let mut found = None;
         let mut at = from;
-        let visited = self.visit_forward(from, |bytes| {
-            if let Some(position) = bytes.iter().position(|byte| wanted(*byte)) {
+        let (start, end) = (self.absolute(from), self.absolute(to.min(self.length)));
+        let visited = self.pages.visit_forward(start, end, |bytes| {
+            if let Some(position) = wanted.first_in(bytes) {
                 found = Some(at.saturating_add(position));
                 return ControlFlow::Break(());
             }
             at = at.saturating_add(bytes.len());
+            ControlFlow::Continue(())
+        });
+        if let Err(failure) = visited {
+            self.pages.failure = Some(failure);
+            return None;
+        }
+        found
+    }
+
+    fn last_between(&mut self, from: usize, to: usize, wanted: WantedBytes) -> Option<usize> {
+        let mut found = None;
+        let mut end = to.min(self.length);
+        let visited = self.visit_backward(from, to, |bytes| {
+            let start = end.saturating_sub(bytes.len());
+            if let Some(position) = wanted.last_in(bytes) {
+                found = Some(start.saturating_add(position));
+                return ControlFlow::Break(());
+            }
+            end = start;
             ControlFlow::Continue(())
         });
         if let Err(failure) = visited {
@@ -723,6 +744,33 @@ mod tests {
                 charged_held_and_paged;
             assert_eq!(paged_before_a_search, held, "{length} bytes");
             assert_eq!(paged_after_two_passes, held, "{length} bytes");
+        }
+    }
+
+    #[test]
+    fn the_first_and_last_wanted_byte_are_where_they_are_whatever_the_pages() {
+        let object = b"x..x....x..........";
+        let held = object.as_slice();
+        let wanted = crate::wanted_bytes::WantedBytes::in_the_set(&debar_image::ByteSet::of(*b"x"));
+        for page_length in 1..=held.len() {
+            for from in 0..=held.len() {
+                for to in from..=held.len() {
+                    let mut pages = ObjectPages::new(&held, page_length, 2);
+                    let mut through_pages = pages.subject(0, u64::MAX);
+                    let mut whole = held;
+                    assert_eq!(
+                        (
+                            through_pages.first_between(from, to, wanted),
+                            through_pages.last_between(from, to, wanted)
+                        ),
+                        (
+                            whole.first_between(from, to, wanted),
+                            whole.last_between(from, to, wanted)
+                        ),
+                        "{from}..{to}, pages of {page_length}"
+                    );
+                }
+            }
         }
     }
 }

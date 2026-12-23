@@ -29,6 +29,9 @@ unnecessary_safety_comment = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
 
+[features]
+processor-work = []
+
 [dependencies]
 aes-gcm.workspace = true
 base64ct.workspace = true

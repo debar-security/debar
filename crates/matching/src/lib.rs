@@ -12,6 +12,9 @@ mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
 mod kept_in_order;
+mod link_addresses;
+mod link_check;
+mod link_digests;
 mod logical_state;
 mod matching_bounds;
 mod matching_state_bound;
@@ -28,6 +31,7 @@ mod text_present;
 mod types_found;
 
 mod verification;
+mod wanted_bytes;
 mod whole_object;
 mod work_meter;
 
@@ -51,6 +55,7 @@ pub use hash_lookup::{
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
+pub use link_check::{Link, LinkCheckError, LinkFinding, LinkFoundIn, LinkRules};
 pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
     SubsignatureFacts, UnwantedCategories,
@@ -72,6 +77,6 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, PictureCounts, SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
-    WorkMeter,
+    ByteWork, INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, PictureCounts, SetupWork, TOUCH_MODEL_BYTES,
+    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter,
 };

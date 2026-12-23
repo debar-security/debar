@@ -35,6 +35,7 @@ use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::top_level_domains::TopLevelDomains;
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -547,6 +548,20 @@ impl<'m> Image<'m> {
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
     }
 
+    pub fn top_level_domains(&self) -> Result<Option<TopLevelDomains<'m>>, ImageError> {
+        let kind = SectionKind::TopLevelDomains;
+        self.optional_section_bytes(kind, 0)
+            .map(TopLevelDomains::read)
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn monitors_addresses(&self) -> Result<bool, ImageError> {
+        Ok(self
+            .url_rules()?
+            .is_some_and(|rules| rules.monitor_an_address()))
+    }
+
     pub fn url_rules(&self) -> Result<Option<UrlRules<'m>>, ImageError> {
         let kind = SectionKind::UrlRules;
         self.optional_section_bytes(kind, 0)
@@ -625,7 +640,9 @@ impl<'m> Image<'m> {
                     None => ControlFlow::Continue(()),
                 },
                 SectionKind::ContainerSignatures if section.item_count > 0 => visit(None),
+                SectionKind::UrlRules if self.monitors_addresses()? => visit(None),
                 SectionKind::ContainerSignatures
+                | SectionKind::UrlRules
                 | SectionKind::Databases
                 | SectionKind::HashSizes
                 | SectionKind::HashFilter
@@ -639,10 +656,10 @@ impl<'m> Image<'m> {
                 | SectionKind::EngineFeatures
                 | SectionKind::CertificateRules
                 | SectionKind::IconSignatures
-                | SectionKind::UrlRules
                 | SectionKind::SignaturePrograms
                 | SectionKind::EngineAlerts
-                | SectionKind::SignaturesLeftOut => ControlFlow::Continue(()),
+                | SectionKind::SignaturesLeftOut
+                | SectionKind::TopLevelDomains => ControlFlow::Continue(()),
             };
             if found.is_break() {
                 return Ok(found);
@@ -881,7 +898,7 @@ fn most_automata(sections: &[SectionExtent]) -> usize {
         .iter()
         .filter_map(|section| {
             let automata_per_item = match section.kind {
-                SectionKind::PlugInSubsignatures => AUTOMATA_PER_EXPRESSION,
+                SectionKind::PlugInSubsignatures | SectionKind::UrlRules => AUTOMATA_PER_EXPRESSION,
                 SectionKind::ContainerSignatures => AUTOMATA_PER_ENTRY_NAME,
                 _ => return None,
             };
