@@ -90,6 +90,8 @@ const INSTRUCTIONS_FOR_A_PNG_BYTE_PARSED: u64 = 160;
 const INSTRUCTIONS_FOR_A_GIF_BYTE_PARSED: u64 = 1_100;
 const INSTRUCTIONS_FOR_A_JPEG_BYTE_PARSED: u64 = 100;
 const INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED: u64 = 300;
+const INSTRUCTIONS_FOR_A_JPEG_SEGMENT_READ: u64 = 450;
+const INSTRUCTIONS_FOR_A_JPEG_HUFFMAN_TABLE_DERIVED: u64 = 40_000;
 const INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED: u64 = 100;
 const INSTRUCTIONS_FOR_A_TIFF_BYTE_READ: u64 = 1;
 const INSTRUCTIONS_FOR_A_TIFF_READ_HANDED: u64 = 150;
@@ -267,6 +269,8 @@ pub struct PictureCounts {
     pub gif_bytes_parsed: u64,
     pub jpeg_bytes_parsed: u64,
     pub jpeg_blocks_scanned: u64,
+    pub jpeg_segments_read: u64,
+    pub jpeg_huffman_tables_derived: u64,
     pub bmp_bytes_parsed: u64,
     pub tiff_bytes_read: u64,
     pub tiff_reads_handed: u64,
@@ -289,6 +293,8 @@ impl PictureCounts {
         gif_bytes_parsed: 0,
         jpeg_bytes_parsed: 0,
         jpeg_blocks_scanned: 0,
+        jpeg_segments_read: 0,
+        jpeg_huffman_tables_derived: 0,
         bmp_bytes_parsed: 0,
         tiff_bytes_read: 0,
         tiff_reads_handed: 0,
@@ -319,6 +325,14 @@ impl PictureCounts {
             (
                 self.jpeg_blocks_scanned,
                 INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED,
+            ),
+            (
+                self.jpeg_segments_read,
+                INSTRUCTIONS_FOR_A_JPEG_SEGMENT_READ,
+            ),
+            (
+                self.jpeg_huffman_tables_derived,
+                INSTRUCTIONS_FOR_A_JPEG_HUFFMAN_TABLE_DERIVED,
             ),
             (self.bmp_bytes_parsed, INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED),
             (self.tiff_bytes_read, INSTRUCTIONS_FOR_A_TIFF_BYTE_READ),
