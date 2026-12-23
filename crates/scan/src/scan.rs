@@ -1,13 +1,13 @@
 use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
-    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    ExtentFound, Fact, FormatModule, HeaderCheck, ItsMember, Limit, LinksInMail, ModuleContext,
+    ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge,
+    ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
 };
@@ -1913,6 +1913,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .scanning(match self.content {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
+            })
+            .whose_member_is(if self.layers.current_is_a_fragment() {
+                ItsMember::ScannedInAPart
+            } else {
+                ItsMember::OnlyHere
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
