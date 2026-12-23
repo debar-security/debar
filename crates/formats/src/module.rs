@@ -15,6 +15,7 @@ use crate::object::{Object, Regenerable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     BeforeOwnBytes,
+    WhereItsMarkIsFound,
     AfterOwnBytes,
 }
 
