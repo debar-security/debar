@@ -1,0 +1,44 @@
+name: Trial of gates on a draft
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  long:
+    name: trial long
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 60
+  static-gate:
+    name: trial static gate
+    needs: long
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  named-gate:
+    name: ${{ github.event.pull_request.draft && 'not run on a draft' || 'trial named gate' }}
+    needs: long
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULT: ${{ needs.long.result }}
+        run: test "$RESULT" = success
+  failing-gate:
+    name: trial failing gate
+    needs: long
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULT: ${{ needs.long.result }}
+        run: test "$RESULT" = success
