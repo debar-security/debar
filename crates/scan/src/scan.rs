@@ -455,9 +455,8 @@ enum TableExamination {
 impl Child {
     const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
-            Self::Scanned => Some(PartOutcome::Scanned),
             Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
-            Self::Trusted => Some(PartOutcome::TrustedAlone),
+            Self::Scanned | Self::Trusted => Some(PartOutcome::Scanned),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),

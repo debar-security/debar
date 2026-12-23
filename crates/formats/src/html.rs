@@ -189,13 +189,6 @@ enum Scripts {
 }
 
 impl Scripts {
-    const fn length(&self) -> u64 {
-        match self {
-            Self::Whole(LaterView { length, .. })
-            | Self::UnpackedInPart(ScriptsUnpackedInPart { length, .. }) => *length,
-        }
-    }
-
     fn no_longer_held(self) -> Self {
         match self {
             Self::Whole(scripts) => Self::Whole(LaterView {
@@ -255,8 +248,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             }
             PageViews::WithoutTagsNext(page, later, matching) => {
                 let rate = Some(matching.rate(&page));
-                if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
-                    return Ok(ended.record());
+                if the_last_view_ended_the_page(context) {
+                    return Ok(None);
                 }
                 let LaterViews {
                     without_tags,
@@ -290,11 +283,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
-                let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
-                if let Some(ended) =
-                    ended_by_the_last_view(context, left_beside_the_same_bytes_as_text)
-                {
-                    return Ok(ended.record());
+                if the_last_view_ended_the_page(context) {
+                    return Ok(None);
                 }
                 *self = data_uris_next(page, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
@@ -354,9 +344,8 @@ impl<'o> PageViews<'o> {
         rate: Option<MatchingRate>,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let content_left = scripts.length() > 0 || data_uris == DataUrisFound::Some;
-        if let Some(ended) = ended_by_the_last_view(context, content_left) {
-            return Ok(ended.record());
+        if the_last_view_ended_the_page(context) {
+            return Ok(None);
         }
         let scripts = match scripts {
             Scripts::Whole(scripts) if scripts.length == 0 => {
@@ -389,47 +378,8 @@ impl<'o> PageViews<'o> {
     }
 }
 
-impl LaterViews {
-    fn hold_content(&self) -> bool {
-        self.without_tags
-            .as_ref()
-            .is_some_and(|without_tags| without_tags.length > 0)
-            || self.scripts.length() > 0
-            || self.data_uris == DataUrisFound::Some
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndedByAView {
-    LeavingViewsOut,
-    WithNothingToName,
-}
-
-impl EndedByAView {
-    const fn record<'o>(self) -> Option<ModuleOutput<'o>> {
-        match self {
-            Self::LeavingViewsOut => Some(ModuleOutput::Fact(Fact::Unsupported(
-                Unsupported::WebPageViewsAfterATrustedView,
-            ))),
-            Self::WithNothingToName => None,
-        }
-    }
-}
-
-fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option<EndedByAView> {
-    match context.last_part() {
-        Some(PartOutcome::Scanned) => None,
-        Some(PartOutcome::TrustedAlone) if content_left => Some(EndedByAView::LeavingViewsOut),
-        Some(
-            PartOutcome::TrustedAlone
-            | PartOutcome::TrustedWithItsObject
-            | PartOutcome::Refused(_)
-            | PartOutcome::Queued
-            | PartOutcome::FailedOnItsOwn
-            | PartOutcome::StoppedByWhatIsSetAside,
-        )
-        | None => Some(EndedByAView::WithNothingToName),
-    }
+fn the_last_view_ended_the_page(context: &ModuleContext) -> bool {
+    context.last_part() != Some(PartOutcome::Scanned)
 }
 
 fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {

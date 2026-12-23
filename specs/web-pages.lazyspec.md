@@ -45,6 +45,13 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.
 
+## A View Of A Web Page A Database Trusts Loses Only Its Own Detections
+
+- Where a database lists the hash of one view of a page as a false positive, and not the page's own, what signatures find in that view is not reported, and the page's other views and the files in its `data:` URIs are matched and reported.
+- Its scripts are the same bytes as a page and as text, so a hash that trusts them trusts both.
+- With nothing else detected, the page is `clean`.
+- A page whose own hash is listed, or that lies in a file whose hash is, has no detection in any view.
+
 ## A Page Of Any Size limits.file-size Admits Is Matched Through Every View
 
 - `debar scan` at its default settings detects what only the page without comments, only the page without tags or only the scripts show in a page as large as `limits.file-size`, and such a page with nothing to detect is `clean`.

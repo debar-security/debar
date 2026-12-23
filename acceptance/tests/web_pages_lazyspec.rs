@@ -269,6 +269,80 @@ fn a_hash_of_a_pages_view_detects_the_page() {
     );
 }
 
+#[test]
+fn a_view_of_a_web_page_a_database_trusts_loses_only_its_own_detections() {
+    const REQUIREMENT: &str =
+        "A View Of A Web Page A Database Trusts Loses Only Its Own Detections";
+    const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
+    const DATA_FILE: &[u8] = b"what the data file holds";
+    const NO_DETECTION: &[&str] = &[];
+    let page_with_scripts = format!(
+        "<html><i>shown</i><script>var Payload = unescape('%41%42');</script><img src=\"data:image/png;base64,{}\"></html>",
+        Base64::encode_string(DATA_FILE)
+    );
+    let page_with_scripts = page_with_scripts.as_bytes();
+    let signatures = [
+        signature("Test.WithoutComments", 3, "*", b"alpha <b>beta"),
+        signature("Test.WithoutTags", 3, "*", b"alpha beta"),
+        signature("Test.Shown", 3, "*", b"<i>shown"),
+        signature("Test.ScriptsAsAPage", 3, "*", b"n000=\"ab\";"),
+        signature("Test.ScriptsAsText", 7, "*", b"n000=\"ab\";"),
+        signature("Test.DataFile", 0, "*", DATA_FILE),
+    ]
+    .concat();
+
+    for (trusted, page, reported) in [
+        (PAGE_WITHOUT_COMMENTS, PAGE, &["Test.WithoutTags"][..]),
+        (PAGE_WITHOUT_TAGS, PAGE, &["Test.WithoutComments"]),
+        (PAGE, PAGE, NO_DETECTION),
+        (
+            SCRIPT_AS_NORMALISED,
+            page_with_scripts,
+            &["Test.DataFile", "Test.Shown"],
+        ),
+        (page_with_scripts, page_with_scripts, NO_DETECTION),
+        (
+            b"nothing of either",
+            page_with_scripts,
+            &[
+                "Test.DataFile",
+                "Test.ScriptsAsAPage",
+                "Test.ScriptsAsText",
+                "Test.Shown",
+            ],
+        ),
+    ] {
+        let listed = format!(
+            "{}:{}:Test.Listed:73\n",
+            lowercase_hex(&Sha256::digest(trusted)),
+            trusted.len()
+        );
+        let (directory, compiled) = databases(
+            "web-pages-trusted-view",
+            &format!("{TYPED_WITH_MAIL}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+            &[("local.ndb", signatures.clone()), ("local.sfp", listed)],
+        );
+        for contents in [page.to_vec(), zip_archive(&[Member::stored("page", page)])] {
+            let every_match = &["--matching.every-match=true"];
+            let result = native_result(&directory, &compiled.image, every_match, &contents);
+            let named = String::from_utf8_lossy(trusted);
+            assert_eq!(
+                result.detections,
+                unofficial(reported),
+                "{REQUIREMENT}: {named}"
+            );
+            let verdict = if reported.is_empty() {
+                "clean"
+            } else {
+                "detected"
+            };
+            assert_eq!(result.verdict, verdict, "{REQUIREMENT}: {named}");
+            let first = native_result(&directory, &compiled.image, &[], &contents);
+            assert_eq!(first.verdict, verdict, "{REQUIREMENT}: {named}");
+        }
+    }
+}
+
 struct WidePage {
     encoding: &'static str,
     written: fn(&str) -> Vec<u8>,
@@ -399,7 +473,7 @@ fn a_file_in_a_little_endian_page_is_reported_two_levels_below_the_page() {
     let (directory, compiled) = pattern_databases(
         "web-pages-wide-holding-a-file",
         FOUND_WHILE_MATCHED,
-        &[signature("Test.InTheFile", 0, "*", b"FILEMARK")],
+        &[signature("Test.InTheFile", 0, "0", b"From html-normalise")],
     );
     let page = "<html><img src=\"data:text/plain,FILEMARK of a file\">";
     let wide: Vec<u8> = page.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -410,7 +484,11 @@ fn a_file_in_a_little_endian_page_is_reported_two_levels_below_the_page() {
             comparison_report_objects(&compiled.image, EVERY_MATCH, &input, &directory).unwrap();
         assert_eq!(found[1]["parent"], found[0]["id"], "{found:?}");
         assert_eq!(found[1]["depth"], depth, "{found:?}");
-        assert!(detections(&found[1]).contains(&"Test.InTheFile.UNOFFICIAL".to_owned()));
+        assert_eq!(
+            detections(&found[0]),
+            ["Test.InTheFile.UNOFFICIAL"],
+            "{found:?}"
+        );
     }
 }
 

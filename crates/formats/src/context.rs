@@ -231,7 +231,6 @@ pub enum ViewSizeBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartOutcome {
     Scanned,
-    TrustedAlone,
     TrustedWithItsObject,
     Refused(Limit),
     Queued,
