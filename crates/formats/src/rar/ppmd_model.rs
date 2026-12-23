@@ -53,7 +53,7 @@ impl UnmaskedStates<'_> {
     pub fn each(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
         self.states
             .iter()
-            .map(|state| (state[0], unmasked_frequency(state, self.mask)))
+            .map(|state| (state[0], unmasked_frequency(*state, self.mask)))
     }
 }
 
@@ -137,6 +137,7 @@ struct Raised {
     above: u32,
 }
 
+#[derive(Clone, Copy)]
 struct Chain {
     lowest: u32,
     highest: u32,
@@ -739,19 +740,16 @@ impl PpmdModel {
         while next != 0 {
             steps.take(STEPS_FOR_A_CONTEXT_VISITED)?;
             context = next;
-            let state = match known.take() {
-                Some(raised) => {
-                    next = raised.above;
-                    raised.state
-                }
-                None => {
-                    let above = Context::read(heap, context)?;
-                    next = above.suffix;
-                    if above.count == 1 {
-                        one_state(context)
-                    } else {
-                        state_of(heap, above, found.symbol, steps)?
-                    }
+            let state = if let Some(raised) = known.take() {
+                next = raised.above;
+                raised.state
+            } else {
+                let above = Context::read(heap, context)?;
+                next = above.suffix;
+                if above.count == 1 {
+                    one_state(context)
+                } else {
+                    state_of(heap, above, found.symbol, steps)?
                 }
             };
             let its_successor = State::read(heap, state)?.successor;
@@ -906,14 +904,14 @@ fn high_bits_flag_4(symbol: u8) -> u32 {
 }
 
 #[inline]
-fn unmasked_frequency(state: &StateRecord, mask: &Mask) -> u32 {
+fn unmasked_frequency(state: StateRecord, mask: &Mask) -> u32 {
     u32::from(state[1] & mask.get(usize::from(state[0])).copied().unwrap_or(0))
 }
 
 #[inline]
 fn unmasked_frequencies(states: &[StateRecord], mask: &Mask) -> u32 {
     let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
-    let sum = |sum: u32, state| sum.wrapping_add(unmasked_frequency(state, mask));
+    let sum = |sum: u32, state: &StateRecord| sum.wrapping_add(unmasked_frequency(*state, mask));
     let of_the_fours = fours
         .iter()
         .fold(0u32, |total, four| four.iter().fold(total, sum));
