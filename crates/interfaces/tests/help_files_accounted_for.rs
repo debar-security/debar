@@ -549,6 +549,9 @@ fn a_help_file_whose_added_scan_time_is_spent_is_named_and_keeps_its_pages() {
 #[test]
 fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
     let ordinary = an_ordinary_help_file();
+    let length = u64::try_from(ordinary.compressed.len())
+        .unwrap()
+        .to_le_bytes();
     let stored = ordinary
         .clone()
         .with_stored("/#STRINGS", &text("another stored file", 600));
@@ -568,7 +571,7 @@ fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
     for (case, file) in [
         (
             "one of the format's own files listed at two places",
-            bytes_of(&ordinary.clone().with_entry(CONTENT, 0, 1, 2)),
+            bytes_of(&ordinary.clone().with_stored(SECTION_LENGTH, &length)),
         ),
         (
             "two pages overlap in the compressed section",
