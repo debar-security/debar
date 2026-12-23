@@ -15,6 +15,7 @@ const MASTER_BOOT_RECORD_ENTRY_BYTES: usize = 16;
 const KINDS_THAT_HOLD_PARTITIONS: [u8; 3] = [0x05, 0x0f, 0x85];
 const KIND_THAT_POINTS_TO_A_GUID_TABLE: u8 = 0xee;
 const GUID_TABLE_MARK: &[u8] = b"EFI PART";
+const LARGER_SECTOR_BYTES: u64 = 4096;
 const GUID_TABLE_ENTRY_BYTES: usize = 48;
 const FEWEST_BYTES_OF_A_GUID_TABLE_ENTRY: u64 = 128;
 const APPLE_PARTITION_MARK: &[u8] = b"PM";
@@ -82,7 +83,7 @@ impl Partitioned<'_, '_> {
             .get(MASTER_BOOT_RECORD_MARK_AT..)
             .is_some_and(|mark| mark == MASTER_BOOT_RECORD_MARK);
         if !is_marked {
-            return Ok(true);
+            return self.guid_table(false);
         }
         let mut points_to_a_guid_table = false;
         let entries = first
@@ -110,7 +111,9 @@ impl Partitioned<'_, '_> {
         let mut header = [0u8; SECTOR];
         self.read(SECTOR_BYTES, &mut header)?;
         if !header.starts_with(GUID_TABLE_MARK) {
-            return Ok(!is_pointed_to);
+            let mut mark = [0u8; GUID_TABLE_MARK.len()];
+            self.read(LARGER_SECTOR_BYTES, &mut mark)?;
+            return Ok(!is_pointed_to && mark != GUID_TABLE_MARK);
         }
         let entries_at = wide_at(&header, 72).saturating_mul(SECTOR_BYTES);
         let entry_bytes = u64::from(Fields::of(&header).u32_at(84));

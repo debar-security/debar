@@ -467,6 +467,11 @@ fn a_partition_that_starts_inside_a_table_brings_the_whole_disk() {
         ("extended partition", master_boot_record(0x05, 4, 9)),
         ("apple", apple_partition_map(5, 8)),
         ("guid", guid_partition_table(5, 8)),
+        ("guid without a boot record", {
+            let mut disk = guid_partition_table(5, 8);
+            disk[..SECTOR].fill(0);
+            disk
+        }),
         ("guid of empty entries", {
             let mut disk = guid_partition_table(4, 9);
             disk[SECTOR + 80..SECTOR + 84].fill(0xff);
