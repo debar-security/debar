@@ -2,6 +2,7 @@ use crate::pdf::filters::Prediction;
 use crate::pdf::objects::{Filter, MOST_FILTERS, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, Word};
+use crate::pdf::syntax::object_stream::ObjectsHeld;
 
 const FILTER_NAMES: [(&[u8], &[u8], Filter); 10] = [
     (b"FlateDecode", b"Fl", Filter::Flate),
@@ -59,6 +60,7 @@ pub struct StreamDictionary {
     pub filters: Vec<FilterRead>,
     pub holds: Holds,
     pub names_its_own_cipher: bool,
+    pub objects_held: Option<ObjectsHeld>,
     pub unsettled: Option<Unsettled>,
 }
 
@@ -82,6 +84,8 @@ struct Entries {
     length: Option<StreamLength>,
     filters: Option<Vec<Named>>,
     parameters: Vec<Parameters>,
+    first_object_at: Option<u64>,
+    objects: Option<u64>,
     holds: Holds,
     disputed: bool,
 }
@@ -89,18 +93,52 @@ struct Entries {
 pub fn after_its_opening<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
     object_at: &dyn Fn(u32) -> Option<u64>,
+    page_content: &dyn Fn(u32),
     text: &T,
 ) -> Result<StreamDictionary, EndsInsideAToken> {
     let mut entries = Entries::default();
     loop {
         match lexer.next()?.ok_or(EndsInsideAToken)? {
             Token::DictionaryClose => break,
+            Token::Name(key) if key.is(b"Contents") => {
+                references_from(lexer, page_content)?;
+            }
             Token::Name(key) => entry(&key, lexer, &mut entries)?,
             Token::DictionaryOpen | Token::ArrayOpen => skip_to_the_close(lexer)?,
             Token::ArrayClose | Token::Count(_) | Token::Keyword(_) | Token::Text => {}
         }
     }
     Ok(entries.resolved(&Referred { object_at, text }))
+}
+
+pub fn references_from<T: Searchable + ?Sized>(
+    lexer: &mut Lexer<'_, T>,
+    each: &dyn Fn(u32),
+) -> Result<(), EndsInsideAToken> {
+    let before = lexer.at();
+    match lexer.next()? {
+        Some(Token::Count(number)) => {
+            if let Some(id) = rest_of_a_reference(number, lexer)? {
+                each(id);
+            }
+        }
+        Some(Token::ArrayOpen) => loop {
+            match lexer.next()?.ok_or(EndsInsideAToken)? {
+                Token::ArrayClose => break,
+                Token::Count(number) => {
+                    if let Some(id) = rest_of_a_reference(number, lexer)? {
+                        each(id);
+                    }
+                }
+                token => skip_the_rest_of(Some(token), lexer)?,
+            }
+        },
+        _ => {
+            lexer.go_back_to(before);
+            skip_a_value(lexer)?;
+        }
+    }
+    Ok(())
 }
 
 fn entry<T: Searchable + ?Sized>(
@@ -124,6 +162,19 @@ fn entry<T: Searchable + ?Sized>(
         entries.filters = Some(filters);
     } else if key.is(b"DecodeParms") || key.is(b"DP") {
         entries.parameters = every_parameters(lexer)?;
+    } else if key.is(b"First") || key.is(b"N") {
+        let before = lexer.at();
+        if let Some(Token::Count(count)) = lexer.next()? {
+            let held = if key.is(b"N") {
+                &mut entries.objects
+            } else {
+                &mut entries.first_object_at
+            };
+            *held = Some(count);
+        } else {
+            lexer.go_back_to(before);
+            skip_a_value(lexer)?;
+        }
     } else if key.is(b"Type") || key.is(b"Subtype") {
         let before = lexer.at();
         match lexer.next()? {
@@ -406,6 +457,11 @@ impl Entries {
             filters: read,
             holds: self.holds,
             names_its_own_cipher,
+            objects_held: self
+                .first_object_at
+                .zip(self.objects)
+                .filter(|_| self.holds == Holds::Objects)
+                .map(|(first, count)| ObjectsHeld { first, count }),
             unsettled,
         }
     }

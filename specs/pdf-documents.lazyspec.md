@@ -61,7 +61,10 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - The data ends where `/Length` says when `endstream` follows there, and otherwise at the first `endstream` or `endobj`, without the line end before it. One with no filter is scanned as exactly those bytes.
 - One in an encrypted PDF that opens with an empty password is deciphered first.
 - Data that is damaged as the format reads it names `damaged-structure`, and so do two `/Filter` keys that disagree and a dictionary that never ends. A filter Debar does not know, or cannot find, and a prediction it does not undo name `not-built`. Nothing is named for the reference's own misreading.
-- What else such a stream holds is not read yet: the text of a page's content and the objects in an object stream. The scan names `not-built` for one, unless only a line end differs.
+- The text of a page whose content is such a stream is scanned too, as extra content one level below the document, unless only a line end differs.
+- The objects in such an object stream are read as the format defines them. The scripts of one that names a script are scanned, one that names a launch or an open action is scanned whole, and the text of a page's content that only one of them names is scanned, all as extra content one level below the document.
+- An object stream whose dictionary does not give its first object's place and its number of objects, and one whose objects cover one another more than twice over, name `damaged-structure`. A page's content that such an object names and the document does not hold names `not-built`.
+- An object other than a stream whose scripts only the format's reading finds has them scanned, as extra content.
 - Images other than JPEG and cross-reference streams stay as the reference scanner reads them.
 - However the objects of a document overlap, its bytes are read a bounded number of times.
 - A limit that refuses such a stream is named, and the rest of the document is scanned.

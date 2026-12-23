@@ -1,6 +1,8 @@
 use crate::pdf::searchable::Searchable;
-use crate::pdf::syntax::lexer::{Lexer, Token};
-use crate::pdf::syntax::stream_dictionary::{StreamDictionary, StreamLength, after_its_opening};
+use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, NamesSeen, Token};
+use crate::pdf::syntax::stream_dictionary::{
+    StreamDictionary, StreamLength, after_its_opening, references_from,
+};
 use crate::pdf::tokens::is_structure_space;
 
 const STREAM: &[u8] = b"stream";
@@ -22,6 +24,13 @@ pub enum WhatFollows {
     Stream(StreamRead),
     NoStream,
     Unsettled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRead {
+    pub follows: WhatFollows,
+    pub names: NamesSeen,
+    pub end: u64,
 }
 
 pub struct Neighbours<'r> {
@@ -48,7 +57,7 @@ impl ObjectReader {
         text: &T,
         start: u64,
         neighbours: &Neighbours<'_>,
-    ) -> WhatFollows {
+    ) -> ObjectRead {
         let lies_in_another = start < self.covered_to;
         let end = if lies_in_another {
             neighbours.next_object.min(text.length())
@@ -59,18 +68,50 @@ impl ObjectReader {
         let first = lexer.next();
         self.covered_to = self.covered_to.max(lexer.at());
         if first != Ok(Some(Token::DictionaryOpen)) {
-            return WhatFollows::NoStream;
+            return ObjectRead {
+                follows: WhatFollows::NoStream,
+                names: lexer.names_seen(),
+                end: lexer.at(),
+            };
         }
-        let Ok(dictionary) = after_its_opening(&mut lexer, neighbours.object_at, text) else {
-            self.covered_to = self.covered_to.max(end);
-            return WhatFollows::Unsettled;
+        let dictionary = after_its_opening(&mut lexer, neighbours.object_at, &|_| {}, text);
+        let (names, dictionary_end) = (lexer.names_seen(), lexer.at());
+        let follows = match dictionary {
+            Err(EndsInsideAToken) => {
+                self.covered_to = self.covered_to.max(end);
+                WhatFollows::Unsettled
+            }
+            Ok(dictionary) => self.after_a_dictionary(
+                text,
+                &mut lexer,
+                dictionary,
+                end,
+                lies_in_another,
+                neighbours,
+            ),
         };
+        ObjectRead {
+            follows,
+            names,
+            end: dictionary_end,
+        }
+    }
+
+    fn after_a_dictionary<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        lexer: &mut Lexer<'_, T>,
+        dictionary: StreamDictionary,
+        end: u64,
+        lies_in_another: bool,
+        neighbours: &Neighbours<'_>,
+    ) -> WhatFollows {
         lexer.skip_white_space_and_comments();
         self.covered_to = self.covered_to.max(lexer.at());
         if !lexer.takes(STREAM) {
             return WhatFollows::NoStream;
         }
-        let first_byte = after_the_line_of_the_keyword(&mut lexer);
+        let first_byte = after_the_line_of_the_keyword(lexer);
         let bounds = self.bounds(text, first_byte, end, &dictionary, neighbours);
         self.covered_to = self
             .covered_to
@@ -149,6 +190,32 @@ impl ObjectReader {
     }
 }
 
+pub fn read_member<T: Searchable + ?Sized>(
+    text: &T,
+    start: u64,
+    end: u64,
+    page_content: &dyn Fn(u32),
+) -> NamesSeen {
+    let mut lexer = Lexer::within(text, start, end);
+    if lexer.next() == Ok(Some(Token::DictionaryOpen)) {
+        let _ends_inside_a_token =
+            after_its_opening(&mut lexer, &|_| None, page_content, text).is_err();
+    } else {
+        while let Ok(Some(_)) = lexer.next() {}
+    }
+    lexer.names_seen()
+}
+
+pub fn references_of_an_array<T: Searchable + ?Sized>(
+    text: &T,
+    start: u64,
+    end: u64,
+    each: &dyn Fn(u32),
+) {
+    let mut lexer = Lexer::within(text, start, end);
+    let _ends_inside_a_token = references_from(&mut lexer, each).is_err();
+}
+
 struct Bounds {
     start: u64,
     length: u64,
@@ -208,7 +275,7 @@ mod tests {
         start: u64,
         next_object: u64,
     ) -> WhatFollows {
-        reader.read(
+        let read = reader.read(
             text,
             start,
             &Neighbours {
@@ -216,7 +283,8 @@ mod tests {
                 object_at: &|_| None,
                 counts_held_by: &|_| [None, None],
             },
-        )
+        );
+        read.follows
     }
 
     fn data_of(text: &[u8]) -> Option<&[u8]> {
