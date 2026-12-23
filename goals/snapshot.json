@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-22T23:43:36Z",
+ "generatedAt": "2026-12-23T00:11:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -64,12 +64,12 @@
     "Every part of every message proven to be scanned or named"
    ],
    "label": "goal: Detection: mail",
-   "state": "not-started",
+   "state": "waiting",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 0,
     "active": 0,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -84,7 +84,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 827,
+     "title": "Stop counting the check of links in mail as done",
+     "url": "https://github.com/debar-security/debar/pull/827",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "none"
+     }
+    }
+   ]
   },
   {
    "id": "detect-office",
@@ -1291,7 +1304,7 @@
    "counts": {
     "open": 39,
     "closed14d": 3,
-    "active": 11,
+    "active": 13,
     "waiting": 2
    },
    "measurement": null,
@@ -1647,8 +1660,11 @@
      "url": "https://github.com/debar-security/debar/issues/812",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "feat/801-scripts-normalised-in-pieces",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1657,8 +1673,11 @@
      "url": "https://github.com/debar-security/debar/issues/815",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/815-page-views-charged",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -2084,11 +2103,11 @@
    ],
    "gaps": [],
    "label": "goal: debar scan and the library",
-   "state": "not-started",
+   "state": "active",
    "counts": {
-    "open": 4,
+    "open": 5,
     "closed14d": 1,
-    "active": 0,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -2129,8 +2148,11 @@
      "url": "https://github.com/debar-security/debar/issues/803",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "feat/803-settings-that-each-decide-something",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -2144,7 +2166,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 828,
+     "title": "Leave out settings that decide nothing, and take the rest from what they follow",
+     "url": "https://github.com/debar-security/debar/pull/828",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "start-memory",
@@ -2203,7 +2238,7 @@
    "counts": {
     "open": 10,
     "closed14d": 2,
-    "active": 3,
+    "active": 5,
     "waiting": 0
    },
    "measurement": null,
@@ -2309,8 +2344,11 @@
      "url": "https://github.com/debar-security/debar/issues/801",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "feat/801-scripts-normalised-in-pieces",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -2319,8 +2357,11 @@
      "url": "https://github.com/debar-security/debar/issues/805",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "feat/803-settings-that-each-decide-something",
+      "stale": false
+     },
      "pr": null
     },
     {
