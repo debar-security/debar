@@ -1114,13 +1114,48 @@ fn a_metadata_file_is_read_through_the_spared_packets_beneath_it() {
         }
     }
     disc.put(FREE_SECTOR, &sparing_table(&packets, FREE_SECTOR));
-    let described = disc.sector(LOGICAL_VOLUME).to_vec();
-    let maps = [&sparable_map(FREE_SECTOR)[..], &described[446..510]].concat();
-    let mut body = [&described[16..440], &maps].concat();
-    body[264 - 16..268 - 16].copy_from_slice(&low_32(maps.len()));
-    disc.put(LOGICAL_VOLUME, &tagged(6, &body, LOGICAL_VOLUME));
+    let metadata = disc.sector(LOGICAL_VOLUME)[446..510].to_vec();
+    let sparable = sparable_map(FREE_SECTOR);
+    let with_the_maps = |maps: &[&[u8]]| {
+        let mut disc = Disc(disc.0.clone());
+        with_maps(&mut disc, &maps.concat(), maps.len());
+        disc
+    };
 
-    is_wholly_scanned(&disc, &["one", "two"]);
+    let alone = with_the_maps(&[&sparable, &metadata]);
+    is_wholly_scanned(&alone, &["one", "two"]);
+}
+
+#[test]
+fn two_maps_of_one_partition_beneath_a_metadata_file_are_named() {
+    let nodes = [file("one"), file("two")];
+    let mut disc = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
+    let metadata = disc.sector(LOGICAL_VOLUME)[446..510].to_vec();
+    for table in [FREE_SECTOR, FREE_SECTOR + 1] {
+        disc.put(table, &sparing_table(&[], table));
+    }
+    let with_the_maps = |maps: &[&[u8]]| {
+        let mut disc = Disc(disc.0.clone());
+        with_maps(&mut disc, &maps.concat(), maps.len());
+        disc
+    };
+    let (sparable, another) = (sparable_map(FREE_SECTOR), sparable_map(FREE_SECTOR + 1));
+    let in_order = [1, 6, 1, 0, 0, 0];
+
+    let twice = with_the_maps(&[&sparable, &metadata, &sparable]);
+    is_wholly_scanned(&twice, &["one", "two"]);
+
+    for other in [&another[..], &in_order] {
+        let differently = with_the_maps(&[&sparable, &metadata, other]);
+        is_named_as_damaged(&differently, &["one", "two"]);
+    }
+
+    let mut of_another_partition = another;
+    of_another_partition[38] = 1;
+    let mut of_two_partitions = with_the_maps(&[&sparable, &metadata, &of_another_partition]);
+    of_two_partitions.copy(PARTITION_DESCRIPTOR, UNALLOCATED_SPACE, UNALLOCATED_SPACE);
+    of_two_partitions.change(UNALLOCATED_SPACE, |partition| partition[22] = 1);
+    is_wholly_scanned(&of_two_partitions, &["one", "two"]);
 }
 
 #[test]
@@ -1181,7 +1216,8 @@ fn an_extent_of_entries_written_again_is_read_to_its_end() {
         entry[20..22].copy_from_slice(&4096u16.to_le_bytes());
     });
     for entry in [entry_of_three, ENTRY_OF_TWO, ENTRY_OF_ONE] {
-        disc.name_leads(entry, ENTRY_OF_ONE, 3 * SECTOR);
+        let length = if entry == ENTRY_OF_ONE { 3 } else { 1 } * SECTOR;
+        disc.name_leads(entry, ENTRY_OF_ONE, length);
     }
 
     is_wholly_scanned(&disc, &["one", "two", "three"]);

@@ -259,7 +259,9 @@ impl MapsRead<'_, '_> {
                     .saturating_mul(UNITS_FOR_A_MAP_PASSED)
                     .saturating_add(UNITS_FOR_A_MAP_PASSED),
             )?;
-            let beneath = match sparable_map_of(every_map, number) {
+            let maps_beneath = MapsOfOnePartition::of(every_map, number);
+            self.left.something_was_damaged |= maps_beneath.some_differ;
+            let beneath = match maps_beneath.sparable {
                 Some(sparable) => Mapping::WithSparedPackets(self.spared_packets(sparable)?),
                 None => Mapping::InOrder,
             };
@@ -602,16 +604,39 @@ fn next_map_in(maps: &[u8]) -> NextMap<'_> {
         })
 }
 
-fn sparable_map_of(maps: &[u8], number: u16) -> Option<&[u8]> {
-    let mut left = maps;
-    while let NextMap::Map { map, rest, .. } = next_map_in(left) {
-        if map.first() == Some(&BY_NAME)
-            && map.get(NAME).is_some_and(|name| name.starts_with(SPARABLE))
-            && Fields::of(map).u16_at(NUMBER_IN_A_NAMED_MAP_AT) == number
-        {
-            return Some(map);
+struct MapsOfOnePartition<'m> {
+    sparable: Option<&'m [u8]>,
+    some_differ: bool,
+}
+
+impl<'m> MapsOfOnePartition<'m> {
+    fn of(maps: &'m [u8], number: u16) -> Self {
+        let mut found = Self {
+            sparable: None,
+            some_differ: false,
+        };
+        let mut is_mapped_in_order = false;
+        let mut left = maps;
+        while let NextMap::Map { map, rest, .. } = next_map_in(left) {
+            left = rest;
+            let is_named = map.first() == Some(&BY_NAME);
+            let is_sparable =
+                is_named && map.get(NAME).is_some_and(|name| name.starts_with(SPARABLE));
+            let number_at = if is_named {
+                NUMBER_IN_A_NAMED_MAP_AT
+            } else {
+                NUMBER_AT
+            };
+            if Fields::of(map).u16_at(number_at) != number {
+                continue;
+            }
+            is_mapped_in_order |= !is_named;
+            if is_sparable {
+                let first = *found.sparable.get_or_insert(map);
+                found.some_differ |= first != map;
+            }
         }
-        left = rest;
+        found.some_differ |= is_mapped_in_order && found.sparable.is_some();
+        found
     }
-    None
 }
