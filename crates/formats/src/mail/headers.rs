@@ -1,16 +1,12 @@
 use std::collections::BTreeSet;
 
-use debar_platform::input::InputError;
-
 use crate::limits::Limit;
 use crate::mail::header_text::{
     field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
     with_encoded_words_decoded, without_comments_or_as_is, without_trailing_unprintables,
 };
-use crate::mail::lines::charge_work_on;
 use crate::mail::similarity::{IDENTICAL, similarity};
 use crate::mail::stored::{is_c_blank, is_c_space};
-use crate::object::Object;
 
 const MOST_PARAMETERS_READ: usize = 255;
 const CLOSE_ENOUGH: i32 = 50;
@@ -135,59 +131,14 @@ const TRANSFER_ENCODINGS: [(&[u8], TransferEncoding); 12] = [
     (UUENCODE_NAME, TransferEncoding::Uuencode),
 ];
 
-enum KnownEncoding {
-    Named(TransferEncoding),
-    CloseTo(&'static [u8]),
-}
-
-fn known_encoding(token: &[u8]) -> (Option<KnownEncoding>, usize) {
-    let initial = token.first().copied().unwrap_or(0).to_ascii_lowercase();
-    let mut best = 0;
-    let mut closest = None;
-    let mut names_compared = 0usize;
-    for (name, encoding) in TRANSFER_ENCODINGS {
-        let name_initial = name.first().copied().unwrap_or(0).to_ascii_lowercase();
-        if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
-            continue;
-        }
-        names_compared = names_compared.saturating_add(1);
-        let score = similarity(token, name);
-        if score == IDENTICAL {
-            return (Some(KnownEncoding::Named(encoding)), names_compared);
-        }
-        if score > best {
-            best = score;
-            closest = Some(name);
-        }
-    }
-    let close = closest
-        .filter(|_| best >= CLOSE_ENOUGH)
-        .map(KnownEncoding::CloseTo);
-    (close, names_compared)
-}
-
-pub fn states_an_encoding(object: &Object<'_>, value: &[u8]) -> Result<bool, InputError> {
-    for token in value
-        .split(|byte| is_c_space(*byte) || matches!(byte, b'"' | b';'))
-        .filter(|token| !token.is_empty())
-    {
-        let (known, names_compared) = known_encoding(token);
-        charge_work_on(
-            object,
-            names_compared.saturating_mul(WORK_OF_COMPARING_TWO_NAMES_IN_BYTES),
-        )?;
-        let decodes = match known {
-            Some(KnownEncoding::Named(encoding)) => encoding.decodes(),
-            Some(KnownEncoding::CloseTo(name)) => TRANSFER_ENCODINGS
-                .iter()
-                .any(|(known, encoding)| *known == name && encoding.decodes()),
-            None => token.eq_ignore_ascii_case(UUENCODE_NAME),
-        };
-        if decodes {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+pub fn encoding_named_as_one(value: &[u8]) -> Option<TransferEncoding> {
+    let name = value.trim_ascii();
+    let name = name.strip_suffix(b";").unwrap_or(name);
+    let name = name.trim_prefix(b"\"").trim_suffix(b"\"").trim_ascii();
+    TRANSFER_ENCODINGS
+        .into_iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, encoding)| encoding)
 }
 
 impl TransferEncoding {
@@ -240,6 +191,7 @@ pub struct PartHeaders {
     parameters_read_before_the_media_type: BTreeSet<Vec<u8>>,
     pub limits_reached: Vec<Limit>,
     work_of_comparing_names_in_bytes: usize,
+    states_what_is_no_encoding: bool,
 }
 
 impl PartHeaders {
@@ -258,6 +210,19 @@ impl PartHeaders {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
         }
+    }
+
+    pub fn keep_only_an_encoding_named_as_one(&mut self) {
+        if self.states_what_is_no_encoding {
+            self.encodings.clear();
+        }
+    }
+
+    pub fn attaches_a_message(&self) -> bool {
+        self.media_type == MediaType::Message
+            && [b"rfc822".as_slice(), b"delivery-status"]
+                .into_iter()
+                .any(|attached| self.subtype.eq_ignore_ascii_case(attached))
     }
 
     pub fn take_work_of_comparing_names_in_bytes(&mut self) -> usize {
@@ -290,7 +255,11 @@ impl PartHeaders {
         let cleaned = without_comments_or_as_is(value);
         match header {
             ContentHeader::Type => self.read_content_type(value, &cleaned),
-            ContentHeader::TransferEncoding => self.add_transfer_encoding(&cleaned),
+            ContentHeader::TransferEncoding => {
+                let is_named = encoding_named_as_one(&cleaned).is_some();
+                self.states_what_is_no_encoding |= !is_named;
+                self.add_transfer_encoding(&cleaned);
+            }
             ContentHeader::Disposition => self.read_disposition(&cleaned),
         }
     }
@@ -409,19 +378,32 @@ impl PartHeaders {
     }
 
     fn add_one_transfer_encoding(&mut self, token: &[u8]) {
-        let (known, names_compared) = known_encoding(token);
-        self.a_name_is_compared(names_compared);
-        match known {
-            Some(KnownEncoding::Named(encoding)) => {
+        let initial = token.first().copied().unwrap_or(0).to_ascii_lowercase();
+        let mut best = 0;
+        let mut closest = None;
+        for (name, encoding) in TRANSFER_ENCODINGS {
+            let name_initial = name.first().copied().unwrap_or(0).to_ascii_lowercase();
+            if (initial != name_initial && initial != b'x') || name == UUENCODE_NAME {
+                continue;
+            }
+            self.a_name_is_compared(1);
+            let score = similarity(token, name);
+            if score == IDENTICAL {
                 if !self.encodings.contains(&encoding) {
                     self.encodings.push(encoding);
                 }
+                return;
             }
-            Some(KnownEncoding::CloseTo(name)) => self.add_transfer_encoding(name),
-            None => {
-                self.add_transfer_encoding(b"base64");
-                self.add_transfer_encoding(b"quoted-printable");
+            if score > best {
+                best = score;
+                closest = Some(name);
             }
+        }
+        if let Some(name) = closest.filter(|_| best >= CLOSE_ENOUGH) {
+            self.add_transfer_encoding(name);
+        } else {
+            self.add_transfer_encoding(b"base64");
+            self.add_transfer_encoding(b"quoted-printable");
         }
     }
 

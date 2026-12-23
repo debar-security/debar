@@ -55,12 +55,13 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - Its parts are the objects they would be in a mail message, but for text as it is written, one level below it, scanned as extra content (`specs/extra-content.lazyspec.md`).
 - Its type stays the one the databases give it, in every result and for every signature, and its own bytes are not matched as mail.
 
-## Text Is Handed On As It Is Written Only From Parts That Are Found
+## Outside Mail Only Encoded Content And Parts That Are Found Are Opened
 
-- What the header of an object not typed as mail says of its content is not enough for a part: its body is not an object of its own, since the object's own bytes already hold it as it stands.
-- Parts are found where a line of the body is the boundary the header states for its `multipart` type, or where the body of a `message` type begins with a message's header. Each is then an object of its own, encoded or not.
-- What is encoded is handed on without them: the body when the header states an encoding and decoding changes it, a uuencoded or yEnc block, what follows a line stating an encoding and is written in it, and a message in the text whose own header states an encoding or has parts that are found.
-- So a table, a list of requests or a note that begins with such names or states a content type has no parts and reaches no limit, however long it is and however often it repeats them.
+- In an object not typed as mail, a header is not enough to open anything: something is opened only where encoded content or a part is found.
+- Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in. An encoding is named by the whole value of the field, as a mail reader knows it; a sentence or an unknown name states none.
+- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not. A boundary that is empty or only dashes states none.
+- A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
+- So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part and reaches no limit, however long it is and however often it repeats them.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

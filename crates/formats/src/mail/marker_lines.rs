@@ -20,13 +20,6 @@ pub fn names_an_encoding(text: &[u8]) -> bool {
     starts_with_ignoring_case(text, ENCODING_HEADER)
 }
 
-pub fn encoding_named_by(text: &[u8]) -> &[u8] {
-    text.get(ENCODING_HEADER.len()..)
-        .unwrap_or_default()
-        .trim_ascii_start()
-        .trim_prefix(b":")
-}
-
 pub fn starts_yenc_data(text: &[u8]) -> bool {
     text.starts_with(YENC_BEGIN)
 }

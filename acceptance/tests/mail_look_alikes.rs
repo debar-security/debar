@@ -1,0 +1,189 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+use std::collections::BTreeMap;
+use std::process::Command;
+
+use acceptance::{compile, release_binaries, scratch_directory, write_file};
+use serde_json::Value;
+
+const MARK: &str = "MARKED words of a text\n";
+const AT_THE_START: &[u8] = b"At.TheStart:0:0:4d41524b4544\n";
+const RECORDS: usize = 100;
+const DEEPEST: usize = 3;
+
+struct Stated {
+    name: &'static str,
+    fields: &'static str,
+}
+
+const fn stated(name: &'static str, fields: &'static str) -> Stated {
+    Stated { name, fields }
+}
+
+const HEADERS: [Stated; 14] = [
+    stated("sender", "FROM: June\nTO: July\n"),
+    stated("form", "Content-Type: multipart/form-data\n"),
+    stated(
+        "form-delimited",
+        "Content-Type: multipart/form-data; boundary=x\n",
+    ),
+    stated(
+        "form-empty",
+        "Content-Type: multipart/form-data; boundary=\"\"\n",
+    ),
+    stated(
+        "form-dash",
+        "Content-Type: multipart/form-data; boundary=-\n",
+    ),
+    stated("type-of-words", "Content-Type: the type of the message\n"),
+    stated("attached", "Content-Type: message/rfc822\n"),
+    stated("status", "Content-Type: message/delivery-status\n"),
+    stated("request", "Content-Type: message/http\n"),
+    stated(
+        "encoding-of-words",
+        "Content-Transfer-Encoding: base64 or none\n",
+    ),
+    stated("encoding-unknown", "Content-Transfer-Encoding: chunked\n"),
+    stated(
+        "encoding-under-a-sender",
+        "FROM: a\nTO: b\nContent-Transfer-Encoding: truck\n",
+    ),
+    stated("base64", "Content-Transfer-Encoding: base64\n"),
+    stated("quoted", "Content-Transfer-Encoding: quoted-printable\n"),
+];
+
+fn texts_holding_nothing_encoded() -> Vec<(String, String)> {
+    let mut texts = Vec::new();
+    for Stated { name, fields } in HEADERS {
+        let bodies = [
+            ("words", MARK.to_owned()),
+            ("underlined", format!("A heading\n---------\n\n{MARK}")),
+            ("ruled", format!("--\n\n{MARK}----\n\n{MARK}")),
+            ("escaped", format!("{MARK}a=41 and b=42\n")),
+        ];
+        for (body, text) in bodies {
+            if name == "quoted" && body == "escaped" {
+                continue;
+            }
+            texts.push((
+                format!("{name}-{body}"),
+                format!("X-Id: 1\n{fields}\n{text}"),
+            ));
+        }
+        let record = |number| format!("Name: {number}\n{fields}Returns: words\n");
+        let records: Vec<String> = (0..RECORDS).map(record).collect();
+        texts.push((format!("{name}-records"), records.join("\n")));
+    }
+    texts
+}
+
+fn texts_holding_what_is_encoded() -> Vec<(String, String)> {
+    let part = "--b\nContent-Type: application/x-a\n\n";
+    [
+        (
+            "base64",
+            "Content-Transfer-Encoding: base64\n\nTUFSS0VEIHdvcmRzCg==\n".to_owned(),
+        ),
+        (
+            "quoted",
+            format!(
+                "Content-Transfer-Encoding: quoted-printable\n\n=4D{}",
+                &MARK[1..]
+            ),
+        ),
+        (
+            "uuencoded",
+            "FROM: a\nTO: b\n\nbegin 644 a\n-34%22T5$('=O<F1S\"@  \n`\nend\n".to_owned(),
+        ),
+        (
+            "parts",
+            format!("Content-Type: multipart/x; boundary=b\n\n{part}{MARK}--b--\n"),
+        ),
+    ]
+    .map(|(name, text)| (name.to_owned(), format!("X-Id: 1\n{text}")))
+    .into()
+}
+
+fn at_every_depth(innermost: Vec<(String, String)>) -> BTreeMap<String, String> {
+    let mut at_this_depth = innermost;
+    let mut texts = BTreeMap::new();
+    for depth in 0..=DEEPEST {
+        texts.extend(at_this_depth.iter().cloned());
+        if depth < DEEPEST {
+            at_this_depth = at_this_depth
+                .iter()
+                .flat_map(|(name, text)| {
+                    [
+                        (
+                            format!("{name}-attached"),
+                            format!("X-Id: 1\nContent-Type: message/rfc822\n\n{text}"),
+                        ),
+                        (
+                            format!("{name}-status"),
+                            format!("Content-Type: message/delivery-status\nX-Id: 1\n\n{text}"),
+                        ),
+                        (
+                            format!("{name}-inside-text"),
+                            format!("X-Id: 1\nFROM: a\nTO: b\n\nwords\n\n{text}"),
+                        ),
+                    ]
+                })
+                .collect();
+        }
+    }
+    texts
+}
+
+#[test]
+fn something_is_opened_in_a_text_only_where_it_is_found_at_every_depth() {
+    let directory = scratch_directory("mail-look-alikes").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("own.ndb"), AT_THE_START).unwrap();
+    let image = compile(&databases, &directory, "look-alikes")
+        .unwrap()
+        .image;
+    let holding_nothing = at_every_depth(texts_holding_nothing_encoded());
+    let mut holding = at_every_depth(texts_holding_what_is_encoded());
+    holding.retain(|name, _| !(name.starts_with("parts") && name.contains("inside-text")));
+    assert!(holding_nothing.len() > 2_000 && holding.len() > 120);
+
+    for (texts, expected) in [(holding_nothing, "clean"), (holding, "detected")] {
+        let folder = directory.join(expected);
+        std::fs::create_dir(&folder).unwrap();
+        for (name, text) in &texts {
+            write_file(&folder.join(name), text.as_bytes()).unwrap();
+        }
+        let output = Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .args(["scan", "--output.format=json-lines", "--image"])
+            .arg(&image)
+            .arg(&folder)
+            .output()
+            .unwrap();
+        let results: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(results.len(), texts.len());
+        let others: Vec<String> = results
+            .iter()
+            .filter(|result| result["verdict"] != expected)
+            .map(|result| {
+                format!(
+                    "{} {} {}",
+                    result["path"], result["verdict"], result["findings"]
+                )
+            })
+            .collect();
+        assert!(
+            others.is_empty(),
+            "{} of {} are not {expected}: {:#?}",
+            others.len(),
+            texts.len(),
+            others.iter().take(12).collect::<Vec<_>>()
+        );
+    }
+}

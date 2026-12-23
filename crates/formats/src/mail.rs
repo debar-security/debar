@@ -13,6 +13,7 @@ mod stored;
 mod text_lines;
 mod typed_bounces;
 mod walk;
+mod what_is_opened;
 
 use crate::charged_list::ChargedItems;
 
@@ -60,9 +61,9 @@ impl FormatModule for MailMessages {
         object: &Object<'_>,
     ) -> Result<Option<ReadAgainAs>, ModuleError> {
         Ok(
-            message_an_ordinary_reader_opens(object)?.map(|found| ReadAgainAs {
+            message_an_ordinary_reader_opens(object)?.map(|starts_at| ReadAgainAs {
                 kind: ObjectKind::Mail,
-                starts_at: found.starts_at,
+                starts_at,
             }),
         )
     }

@@ -605,6 +605,7 @@ fn texts_that_hold_no_part() -> Vec<String> {
         "Host: a.test\nContent-Type: multipart/form-data\n\nPARTBODY\n".to_owned(),
         "Host: a.test\nContent-Type: multipart/mixed; boundary=\"\"\n\n----\n\nPARTBODY\n".to_owned(),
         "Host: a.test\nContent-Type: message/rfc822\n\nPARTBODY of a text\n".to_owned(),
+        "Host: a.test\nContent-Type: message/rfc822\n\nFrom: a@b\nTo: c@d\n\nPARTBODY\n".to_owned(),
         "Host: a.test\nContent-Type: message/http\n\nPARTBODY of a text\n".to_owned(),
         calls,
         calls_in("quoted-printable"),
@@ -614,8 +615,9 @@ fn texts_that_hold_no_part() -> Vec<String> {
 }
 
 #[test]
-fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
-    const REQUIREMENT: &str = "Text Is Handed On As It Is Written Only From Parts That Are Found";
+fn outside_mail_only_encoded_content_and_parts_that_are_found_are_opened() {
+    const REQUIREMENT: &str =
+        "Outside Mail Only Encoded Content And Parts That Are Found Are Opened";
     let (directory, compiled) = databases("mail-text-as-written");
     let scanned = |contents: &str| {
         let found = objects(&directory, &compiled.image, contents.as_bytes());
@@ -638,7 +640,8 @@ fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
 
     let in_parts = "Content-Type: multipart/mixed; boundary=b\n\n\
         --b\nContent-Type: application/x-a\n\nPARTBODY\n--b--\n";
-    let in_a_message = "Content-Type: message/rfc822\n\nFrom: a@b\nTo: c@d\n\nPARTBODY\n";
+    let in_a_message = "Content-Type: message/rfc822\n\nFrom: a@b\nTo: c@d\n\
+        Content-Transfer-Encoding: base64\n\nUEFSVEJPRFkK\n";
     let uuencoded = text_naming_a_sender_over("words\nbegin 644 a\n(4$%25$)/1%D \n`\nend\n");
     let after_a_line = text_naming_a_sender_over(
         "words\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW5zaWRlCg==\n",
@@ -731,7 +734,7 @@ fn a_header_search_that_added_scan_time_ends_leaves_the_file_incomplete_naming_i
 
 #[test]
 fn an_executable_its_signature_trusts_is_not_read_again_as_a_message() {
-    const HEADER: &[u8] = b"MZ:\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW4=";
+    const HEADER: &[u8] = b"MZ:\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW4=\n";
     let directory = scratch_directory("mail-in-a-trusted-executable").unwrap();
     let mut unsigned = unsigned_executable();
     unsigned[..HEADER.len()].copy_from_slice(HEADER);
