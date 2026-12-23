@@ -14,7 +14,7 @@ use crate::engine_features::EngineFeatures;
 use debar_platform::checked_automata::CheckedAutomata;
 
 use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
-use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+use crate::hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 use crate::icon_signatures::{self, IconGroups};
 use crate::layout::{
     BYTE_ORDER_MARK, CHECKSUM_LENGTH, DatabaseEntry, DirectoryEntry, Header, LAYOUT_VERSION, MAGIC,
@@ -224,6 +224,7 @@ pub struct Image<'m> {
     sections: Vec<SectionExtent>,
     sections_by_kind: Vec<SectionFound>,
     automata: CheckedAutomata<'m>,
+    hash_partitions: Vec<HeldHashPartition<'m>>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
     type_anchor_reach: u64,
@@ -310,12 +311,14 @@ impl<'m> Image<'m> {
             sections_by_kind: sections_by_kind(&sections),
             sections,
             automata,
+            hash_partitions: Vec::new(),
             programs: None,
             type_reaches: Vec::new(),
             type_anchor_reach: 0,
             type_magic: None,
             kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
+        image.hash_partitions = image.each_hash_partition_read()?;
         image.programs = image.indexed_programs()?;
         (image.type_reaches, image.type_anchor_reach) = image.checked_type_recognition()?;
         image.type_magic = image.checked_type_magic()?;
@@ -463,7 +466,35 @@ impl<'m> Image<'m> {
             .max())
     }
 
-    pub fn hash_partition(
+    #[must_use]
+    pub fn hash_partition(&self, key: PartitionKey) -> Option<HashPartition<'m>> {
+        self.hash_partitions(key.purpose)
+            .find(|held| held.key == key)
+            .map(|held| held.table)
+    }
+
+    pub fn hash_partitions(
+        &self,
+        purpose: HashPurpose,
+    ) -> impl Iterator<Item = &HeldHashPartition<'m>> {
+        self.hash_partitions
+            .iter()
+            .filter(move |held| held.key.purpose == purpose)
+    }
+
+    fn each_hash_partition_read(&self) -> Result<Vec<HeldHashPartition<'m>>, ImageError> {
+        let mut held = Vec::new();
+        for purpose in HashPurpose::ALL {
+            for key in PartitionKey::all_with(purpose) {
+                if let Some(table) = self.hash_partition_read(key)? {
+                    held.push(HeldHashPartition { key, table });
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    fn hash_partition_read(
         &self,
         key: PartitionKey,
     ) -> Result<Option<HashPartition<'m>>, ImageError> {
@@ -689,7 +720,7 @@ impl<'m> Image<'m> {
 
     fn holds_a_hash_no_other_cancels(&self, key: PartitionKey) -> Result<bool, ImageError> {
         let malformed = |reason| ImageError::HashPartitionMalformed { key, reason };
-        let Some(partition) = self.hash_partition(key)? else {
+        let Some(partition) = self.hash_partition(key) else {
             return Ok(false);
         };
         let trusted = match key.purpose {
@@ -697,7 +728,7 @@ impl<'m> Image<'m> {
                 purpose: HashPurpose::WholeObjectTrust,
                 category: Category::Malware,
                 ..key
-            })?,
+            }),
             HashPurpose::ExecutableSectionDetection | HashPurpose::WholeObjectTrust => None,
         };
         for entry in partition.entries() {
