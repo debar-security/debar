@@ -297,6 +297,7 @@ mod tests {
             .concat()
             .into_bytes();
         let letters = drawn(b"ab", 50_000);
+        let and_a_z = [drawn(b"ab", 400_000), b"Z".to_vec()].concat();
         for (expression, object) in [
             (r"(?is)eval\(.{0,900}document.{0,901}window\s", &words),
             (
@@ -308,6 +309,8 @@ mod tests {
             (r"(?i)\w{0,500}\s*[ab]{0,1000}http://", &addresses),
             (r"(?i)\w{0,500}\s*[ab]{0,1000}http://", &letters),
             (r"[ab]{0,900}ab[ab]{900}?a", &letters),
+            (r"[ab]*a[ab]{12}Z", &and_a_z),
+            (r"[ab]*a[ab]{15}Z", &and_a_z),
         ] {
             let (found, units) = found_and_units(expression, object, true);
             let (found_without, units_without) = found_and_units(expression, object, false);
@@ -329,9 +332,9 @@ mod tests {
             };
             let bytes = u64::try_from(object.len()).unwrap();
             let allowed_at_first =
-                (compiling_it.parts() + 3 * bytes * PARTS_OF_A_LAZY_STEP) / PARTS_OF_A_UNIT;
+                (compiling_it.parts() + 2 * bytes * PARTS_OF_A_LAZY_STEP) / PARTS_OF_A_UNIT;
             assert!(
-                units <= allowed_at_first + 2 * units_without,
+                units <= allowed_at_first + 3 * units_without / 2,
                 "{expression}: {units} units, {units_without} without shortcuts"
             );
         }
@@ -388,5 +391,15 @@ mod tests {
         let (_, units_without) = found_and_units(EXPRESSION, &object, false);
         assert_eq!(found, []);
         assert!(units < 3 * units_without, "{units} against {units_without}");
+    }
+
+    #[test]
+    fn a_text_far_into_an_expression_spares_most_of_the_search() {
+        const EXPRESSION: &str = r"(?s)[a-z].{900}window[^x]{0,300}zz";
+        let object = [drawn(&WORDS, 12_000).join(" ").into_bytes(), b"zz".to_vec()].concat();
+        let (found, units) = found_and_units(EXPRESSION, &object, true);
+        let (found_without, units_without) = found_and_units(EXPRESSION, &object, false);
+        assert_eq!(found, found_without);
+        assert!(2 * units < units_without, "{units} against {units_without}");
     }
 }
