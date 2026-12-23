@@ -1,13 +1,19 @@
-use debar_matching::ByteWork;
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
-use crate::utf_16::{NOT_ASCII, ascii_of};
+use crate::utf_16::{NOT_ASCII, ascii_of_one};
+
+mod decodable_lines;
+
+use decodable_lines::DecodableLines;
 
 const BYTES_READ_TOGETHER: u64 = 16 * 1024;
 const BYTES_READ_BEFORE_WHAT_IS_WANTED: u64 = BYTES_READ_TOGETHER / 2;
 const BYTES_COMPARED_TOGETHER: usize = 1024;
 const CHARACTERS_CHARGED_TOGETHER: u64 = 256;
+const CHARACTERS_A_CHARACTER_CHECKED_COSTS: u64 = 1;
+const CHARACTERS_A_LINE_CHECKED_COSTS: u64 = 3;
 const BYTES_OF_A_UTF_16_UNIT: u64 = 2;
 const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
 const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex";
@@ -18,7 +24,12 @@ const SCRIPT_START: &[u8] = b"#@~^";
 const SCRIPT_LENGTH_CHARACTERS: usize = 6;
 const SCRIPT_LENGTH_ENDS: &[u8] = b"==";
 const DIGITS_OF_A_FILE_MODE: std::ops::RangeInclusive<u64> = 3..=7;
+const ENCODED_NAME: &[u8] = b"-encoded";
+const DATA_IN_BASE64: &[u8] = b"-base64";
 const FULL_LINE: u64 = 45;
+const VALUES_OF_A_CHARACTER: u8 = 64;
+const FEWEST_BASE64_CHARACTERS_OF_A_BYTE: u64 = 2;
+const BASE64_CHARACTERS_DECODED_TOGETHER: u64 = 4;
 const CHECKSUM_AND_PADDING_CHARACTERS: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,16 +92,24 @@ impl<'o> EncodedDataInAText<'o> {
         Ok(shown)
     }
 
+    #[inline]
     fn byte(&mut self, at: u64) -> Result<Option<u8>, InputError> {
+        match self.held_byte(at) {
+            Some(byte) => Ok(Some(byte)),
+            None => self.byte_read_from_the_text(at),
+        }
+    }
+
+    #[inline]
+    fn held_byte(&self, at: u64) -> Option<u8> {
+        let within = usize::try_from(at.checked_sub(self.held_from)?).ok()?;
+        self.held.get(within).copied()
+    }
+
+    #[cold]
+    fn byte_read_from_the_text(&mut self, at: u64) -> Result<Option<u8>, InputError> {
         if at >= self.text.length() {
             return Ok(None);
-        }
-        let held = |held: &[u8], from: u64| {
-            let within = usize::try_from(at.checked_sub(from)?).ok()?;
-            held.get(within).copied()
-        };
-        if let Some(byte) = held(&self.held, self.held_from) {
-            return Ok(Some(byte));
         }
         let from = at.saturating_sub(BYTES_READ_BEFORE_WHAT_IS_WANTED);
         let length = self
@@ -102,7 +121,7 @@ impl<'o> EncodedDataInAText<'o> {
         self.held.resize(usize::try_from(length).unwrap_or(0), 0);
         self.held_from = from;
         self.text.read_at(from, &mut self.held)?;
-        Ok(held(&self.held, self.held_from))
+        Ok(self.held_byte(at))
     }
 
     fn holds_the_same_bytes(
@@ -132,6 +151,13 @@ impl<'o> EncodedDataInAText<'o> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Uuencoding,
+    UuencodingWithAnEncodedName,
+    Base64,
+}
+
 struct LinePrefix {
     start: u64,
     starts_the_text: bool,
@@ -145,33 +171,45 @@ struct Reading<'r, 'o> {
 }
 
 impl Reading<'_, '_> {
+    #[inline]
     fn character_at(&mut self, at: u64) -> Result<Option<u8>, InputError> {
-        self.uncharged = self.uncharged.saturating_add(1);
+        self.also_worked_on(1)?;
+        match self.characters {
+            Characters::OneByte => self.text.byte(at),
+            Characters::Utf16LittleEndian => self.unit_at(at, u16::from_le_bytes),
+            Characters::Utf16BigEndian => self.unit_at(at, u16::from_be_bytes),
+        }
+    }
+
+    #[inline]
+    fn also_worked_on(&mut self, characters: u64) -> Result<(), InputError> {
+        self.uncharged = self.uncharged.saturating_add(characters);
         if self.uncharged >= CHARACTERS_CHARGED_TOGETHER {
             self.charge()?;
         }
+        Ok(())
+    }
+
+    fn unit_at(&mut self, at: u64, unit: fn([u8; 2]) -> u16) -> Result<Option<u8>, InputError> {
         let Some(first) = self.text.byte(at)? else {
             return Ok(None);
-        };
-        let unit = match self.characters {
-            Characters::OneByte => return Ok(Some(first)),
-            Characters::Utf16LittleEndian => u16::from_le_bytes,
-            Characters::Utf16BigEndian => u16::from_be_bytes,
         };
         Ok(self
             .text
             .byte(at.saturating_add(1))?
-            .and_then(|second| ascii_of(&[first, second], unit).first().copied()))
+            .map(|second| ascii_of_one(unit([first, second]))))
     }
 
+    #[cold]
     fn charge(&mut self) -> Result<(), InputError> {
         let characters = std::mem::take(&mut self.uncharged);
-        self.text.text.work().charge_bytes_within_the_budget(
-            ByteWork::Searched,
-            characters.saturating_mul(self.characters.bytes_each()),
-        )
+        self.text
+            .text
+            .work()
+            .charge_setup_within_the_budget(SetupWork::EncodedTextRead { characters })
     }
 
+    #[inline]
     fn peek(&mut self) -> Result<Option<u8>, InputError> {
         self.character_at(self.at)
     }
@@ -257,12 +295,15 @@ impl Reading<'_, '_> {
         if self.characters != Characters::OneByte {
             return Ok(at == BYTES_OF_A_UTF_16_UNIT && self.character_at(0)? == Some(NOT_ASCII));
         }
+        if at != ObjectBytes::length(UTF_8_MARK) {
+            return Ok(false);
+        }
         for (place, byte) in (0..).zip(UTF_8_MARK) {
-            if self.text.byte(place)? != Some(*byte) {
+            if self.character_at(place)? != Some(*byte) {
                 return Ok(false);
             }
         }
-        Ok(at == ObjectBytes::length(UTF_8_MARK))
+        Ok(true)
     }
 
     fn binhex_data_starts(&mut self) -> Result<bool, InputError> {
@@ -303,16 +344,12 @@ impl Reading<'_, '_> {
         let Some(prefix) = self.line_prefix()? else {
             return Ok(false);
         };
-        if !self.takes(UUENCODED_LINE_START)? {
+        let Some(encoding) = self.encoding_begun()? else {
             return Ok(false);
-        }
-        let in_base64 = if self.takes(b"-base64")? {
-            self.takes(b"-encoded")?;
-            true
-        } else {
-            self.takes(b"-encoded")?;
-            false
         };
+        if prefix.starts_the_text {
+            return self.a_decoder_finds_data(encoding);
+        }
         if !self.names_a_file()? || !self.next_line()? {
             return Ok(false);
         }
@@ -324,13 +361,101 @@ impl Reading<'_, '_> {
             return Ok(false);
         }
         self.at = self.at.saturating_add(prefixed);
-        let encoded = if in_base64 {
-            self.bytes_a_base64_line_holds()?
-        } else {
-            self.bytes_a_uuencoded_line_holds()?
+        let encoded = match encoding {
+            Encoding::Base64 => self.bytes_a_base64_line_holds()?,
+            Encoding::Uuencoding | Encoding::UuencodingWithAnEncodedName => {
+                self.bytes_a_uuencoded_line_holds()?
+            }
         };
-        let shortest_first_line = if prefix.starts_the_text { 1 } else { FULL_LINE };
-        Ok(encoded.is_some_and(|bytes| bytes >= shortest_first_line))
+        Ok(encoded.is_some_and(|bytes| bytes >= FULL_LINE))
+    }
+
+    fn encoding_begun(&mut self) -> Result<Option<Encoding>, InputError> {
+        if !self.takes(UUENCODED_LINE_START)? {
+            return Ok(None);
+        }
+        let name_is_encoded = self.takes(ENCODED_NAME)?;
+        let in_base64 = self.takes(DATA_IN_BASE64)?;
+        let name_is_encoded = name_is_encoded || self.takes(ENCODED_NAME)?;
+        if self.peek()? != Some(b' ') {
+            return Ok(None);
+        }
+        Ok(Some(match (in_base64, name_is_encoded) {
+            (true, _) => Encoding::Base64,
+            (false, true) => Encoding::UuencodingWithAnEncodedName,
+            (false, false) => Encoding::Uuencoding,
+        }))
+    }
+
+    fn a_decoder_finds_data(&mut self, encoding: Encoding) -> Result<bool, InputError> {
+        let has_a_mode_and_a_name = self.has_a_mode_and_a_name()?;
+        if !self.next_line()? {
+            return Ok(false);
+        }
+        let lines_at = self.at;
+        match encoding {
+            Encoding::Base64 => Ok(has_a_mode_and_a_name && self.a_base64_line_is_decoded()?),
+            Encoding::UuencodingWithAnEncodedName => {
+                Ok(has_a_mode_and_a_name && self.a_line_holds_bytes_by_its_first_character()?)
+            }
+            Encoding::Uuencoding => {
+                if has_a_mode_and_a_name && self.a_line_holds_bytes_by_its_first_character()? {
+                    return Ok(true);
+                }
+                self.at = lines_at;
+                self.decodable_lines_follow()
+            }
+        }
+    }
+
+    fn has_a_mode_and_a_name(&mut self) -> Result<bool, InputError> {
+        self.pass_while(is_blank)?;
+        if !self.takes(b"+")? {
+            self.takes(b"-")?;
+        }
+        let digits = self.pass_while(|digit| (b'0'..=b'7').contains(&digit))?;
+        self.pass_while(is_blank)?;
+        Ok(digits > 0 && !self.line_ends_here()?)
+    }
+
+    fn a_line_holds_bytes_by_its_first_character(&mut self) -> Result<bool, InputError> {
+        self.pass_while(ends_a_line)?;
+        Ok(self
+            .peek()?
+            .is_some_and(|first| first.wrapping_sub(b' ') % VALUES_OF_A_CHARACTER != 0))
+    }
+
+    fn a_base64_line_is_decoded(&mut self) -> Result<bool, InputError> {
+        self.pass_while(ends_a_line)?;
+        let encoded = self.pass_while(is_base64)?;
+        let characters = encoded.saturating_add(
+            self.pass_while(|character| is_base64(character) || character == b'=')?,
+        );
+        self.pass_while(is_blank)?;
+        Ok(encoded >= FEWEST_BASE64_CHARACTERS_OF_A_BYTE
+            && characters >= BASE64_CHARACTERS_DECODED_TOGETHER
+            && self.line_ends_here()?)
+    }
+
+    fn decodable_lines_follow(&mut self) -> Result<bool, InputError> {
+        let mut lines = DecodableLines::default();
+        let mut within_a_line = false;
+        while let Some(character) = self.peek()? {
+            if ends_a_line(character) {
+                self.next_line()?;
+                self.also_worked_on(CHARACTERS_A_LINE_CHECKED_COSTS)?;
+                within_a_line = false;
+                if lines.are_shown_once_the_line_ends() {
+                    return Ok(true);
+                }
+            } else {
+                lines.take(character);
+                self.also_worked_on(CHARACTERS_A_CHARACTER_CHECKED_COSTS)?;
+                within_a_line = true;
+                self.step();
+            }
+        }
+        Ok(within_a_line && lines.are_shown_once_the_line_ends())
     }
 
     fn names_a_file(&mut self) -> Result<bool, InputError> {
@@ -371,7 +496,7 @@ impl Reading<'_, '_> {
     fn bytes_a_base64_line_holds(&mut self) -> Result<Option<u64>, InputError> {
         let encoded = self.pass_while(is_base64)?;
         let padding = self.pass_while(|character| character == b'=')?;
-        self.pass_while(|character| character == b' ' || character == b'\t')?;
+        self.pass_while(is_blank)?;
         let whole = padding <= 2
             && encoded.saturating_add(padding).is_multiple_of(4)
             && self.line_ends_here()?;
@@ -381,6 +506,10 @@ impl Reading<'_, '_> {
 
 const fn ends_a_line(character: u8) -> bool {
     matches!(character, b'\n' | b'\r')
+}
+
+const fn is_blank(character: u8) -> bool {
+    matches!(character, b' ' | b'\t' | b'\x0b' | b'\x0c')
 }
 
 const fn quotes(character: u8) -> bool {
@@ -466,8 +595,9 @@ mod tests {
         for text in [
             &b"begin transaction;\ncreate table zones (id int);\n"[..],
             b"begin work; INSERT INTO zones VALUES (1);\n",
-            b"begin 644 words.txt\nthis is not encoded\n",
             b"begin 644 words.txt\n`\nend\n",
+            b"begin 644 words.txt\n",
+            b"begin 644 words.txt\n\n",
             b"begin 999 words.txt\n%=V]R9',`\n",
             b"begin 644\n%=V]R9',`\n",
             b"they begin 644 words.txt\n%=V]R9',`\n",
@@ -476,17 +606,175 @@ mod tests {
             b"a script starts with #@~^ and its length\n",
             b"a script starts with #@~^ABCDEF without its padding\n",
             b"(This file must be converted with BinHex 4.0)\n\n: what follows here is prose and holds no data in BinHex\n",
-            b"begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@\n",
             b"begin 644 \n%=V]R9',`\n",
-            b"begin 644 words.txt\n%=V]R\x01',`\n",
-            b"begin-base64 644 words.txt\nZW5jb2RlZCB3b3Jkcywg===\n",
-            b"begin-base64 644 words.txt\nZW5jb2RlZ\n",
+            b"begin-base64 644 words.txt\nZW5\n",
+            b"begin-base64 644 words.txt\n====\n",
+            b"begin-base64 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
+            b"begin-encoded words.txt\n%=V]R9',`\n`\nend\n",
+            b"begin-hex 644 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
+            b"begin with an easy program.\nyou should be able to write\na program\n",
+            b"begin foo!; bar! end\n",
+            b"begin\n  work\nend\n",
+            b"begin work\n\n\n\n\n\nend\n",
+            b"begin work\n%=V]R\x01',`\n`\nend\n",
+            b"begin work\nM96YC\n`\nend\n",
             b"#@~^D!AAAA==\\ko$K6,JCJPAAA==^#~@",
             b"(This file must be converted with BinHex 4.0)\n\n:#de39 and then words that are longer than data is\n",
             b"",
         ] {
             assert_eq!(encoded_part_in(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn within_a_text_only_whole_lines_after_a_whole_header_are_an_encoded_part() {
+        let line = "M96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@";
+        let base64 = "ZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg";
+        for (shown, lines) in [
+            (true, format!("begin 644 a\n{line}\n")),
+            (true, format!("begin 644 a\n{line}#\n")),
+            (true, format!("begin 644 a\n{line}##\n")),
+            (true, format!("begin 0100644 a\n{line}\n")),
+            (true, format!("begin-base64 644 a\n{base64}\n")),
+            (true, format!("begin-base64 644 a\n{base64} \t\n")),
+            (true, format!("begin-base64 644 a\n{base64}ZQ==\n")),
+            (true, format!("begin-encoded-base64 644 YQ==\n{base64}\n")),
+            (false, format!("begin 644 a\n{line}###\n")),
+            (false, format!("begin 644 a\n{}\n", line.replace('@', ""))),
+            (false, format!("begin 644 a\nthis is not encoded\n")),
+            (false, format!("begin 00100644 a\n{line}\n")),
+            (false, format!("begin 44 a\n{line}\n")),
+            (false, format!("begin-base64 644 a\n{base64}Z===\n")),
+            (false, format!("begin-base64 644 a\n{base64}Z\n")),
+            (false, format!("begin-base64 644 a\n{base64} a\n")),
+        ] {
+            let text = after(b"A letter:\n", lines.as_bytes());
+            let found = shown.then_some(EncodedText::Uuencoded);
+            assert_eq!(encoded_part_in(&text), found, "{lines}");
+        }
+    }
+
+    fn starts_uuencoded(text: &[u8]) -> bool {
+        let object = Object::held(text.to_vec(), WorkMeter::unlimited());
+        EncodedDataInAText::new(object)
+            .starts_at(EncodedText::Uuencoded, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_file_that_starts_like_uuencoding_is_named_whenever_uudecode_writes_data_from_it() {
+        for header in [
+            "begin 644 a",
+            "begin 0 a",
+            "begin 44 a",
+            "begin 00100644 a",
+            "begin  644\t a",
+            "begin 644a",
+            "begin +644 a",
+            "begin 644 a name with spaces",
+            "begin-encoded 644 YQ==",
+        ] {
+            for line in [
+                "M96YC;V1E9\"!W;W)D<RP@",
+                "%=V]R9',",
+                "%=V]R9',`     ",
+                "this is not encoded",
+                "\u{a9}96YC;V1E9",
+                "P96YC;V1E9\"!W;W)D<RP@",
+            ] {
+                for between in ["\n", "\r\n", "\r\r\n", "\n\n"] {
+                    let text = format!("{header}{between}{line}\n");
+                    assert!(starts_uuencoded(text.as_bytes()), "{text:?}");
+                }
+            }
+        }
+        for text in [
+            "begin-base64 644 a\nZW5j\n",
+            "begin-base64 644 a\nZW5jb2RlZ\n",
+            "begin-base64 644 a\nZQ==\n",
+            "begin-base64 644 a\n\nZW5j\n",
+            "begin-base64 644 a\nZW4=ZW4=\n",
+            "begin-base64-encoded 644 YQ==\nZW5jb2Rl \n",
+            "begin-encoded-base64 644 YQ==\nZW5jb2Rl\n",
+        ] {
+            assert!(starts_uuencoded(text.as_bytes()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_starts_like_uuencoding_is_named_whenever_uudeview_finds_lines_in_it() {
+        let full = "M96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n";
+        let xx = "hRqxmN5AURqxmN5AURqxmN5AURqxmN5AURqxmN5AURqxmN5AURqxmN5AURqxm\n";
+        for lines in [
+            "%=V]R9',`\n`\nend\n".to_owned(),
+            "%=V]R9',`\nend\n".to_owned(),
+            "%=V]R9',\n`\nend\n".to_owned(),
+            "%=V]R9',`x\n`\nend\n".to_owned(),
+            "%=V]R9',`tail\n`\nend\n".to_owned(),
+            "%=V]R9',`\0 and a tail of any length\n`\nend\n".to_owned(),
+            "$=V]R9'\n`\nend\n".to_owned(),
+            "~=V]R9\nend\n%=V]R9',`\nend\n".to_owned(),
+            "3RqxgNG+\n+\nend\n".to_owned(),
+            format!("{full}`\nend"),
+            format!("Content follows\n\n{full}`\nend\n"),
+            full.repeat(4),
+            xx.repeat(4),
+            format!("{}%=V]R9',`\n", full.repeat(3)),
+            format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}\nno line\n`\nend\n"),
+        ] {
+            for header in ["begin a.exe", "begin 644", "begin rw- a.exe", "begin 999 a"] {
+                let text = format!("{header}\n{lines}");
+                assert!(starts_uuencoded(text.as_bytes()), "{text:?}");
+            }
+        }
+        for lines in [
+            full.repeat(3),
+            format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}"),
+            "%=V]R9',`\nnot a line\nend\n".to_owned(),
+            "`\nend\n".to_owned(),
+            "%=V]R9',`a tail with spaces\n`\nend\n".to_owned(),
+            format!("%=V]R9',`{}\n`\nend\n", "t".repeat(53)),
+            format!("{}x\n`\nend\n", full.trim_end().repeat(2)),
+        ] {
+            let text = format!("begin work\n{lines}");
+            assert!(!starts_uuencoded(text.as_bytes()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_is_compared_whole_however_long_it_is() {
+        for quote in ["> ", "| ", " \t"] {
+            for (times, last) in [(1, quote), (600, quote), (600, "  > ")] {
+                let prefix = quote.repeat(times);
+                let changed = format!("{}{last}", quote.repeat(times - 1));
+                let lines =
+                    String::from_utf8_lossy(UUENCODED).replace('\n', &format!("\n{changed}"));
+                let text = format!("A letter:\n{prefix}{lines}");
+                assert_eq!(
+                    encoded_part_in(text.as_bytes()).is_some(),
+                    prefix == changed,
+                    "{quote:?} {times} times"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_after_a_byte_order_mark_only_at_the_mark() {
+        let text = after(UTF_8_MARK, b"so begin 644 words.txt\n");
+        let text = after(&text, UUENCODED.get(20..).unwrap());
+        assert_eq!(encoded_part_in(&text), None);
+        let text = after(b"\xef\xbb", UUENCODED);
+        assert_eq!(encoded_part_in(&text), None);
+    }
+
+    #[test]
+    fn a_notice_before_another_on_its_line_shows_nothing_itself() {
+        let text = after(BINHEX_NOTICE, BINHEX);
+        let mut data = EncodedDataInAText::new(Object::held(text, WorkMeter::unlimited()));
+        assert!(!data.starts_at(EncodedText::BinHex, 0).unwrap());
+        let last = u64::try_from(BINHEX_NOTICE.len()).unwrap();
+        assert!(data.starts_at(EncodedText::BinHex, last).unwrap());
     }
 
     #[test]
@@ -564,40 +852,26 @@ mod tests {
             }
             work.spent()
         };
-        for (repeated, last, encoded, mark) in [
-            (
-                BINHEX_NOTICE,
-                &b"\n"[..],
-                EncodedText::BinHex,
-                BINHEX_NOTICE,
-            ),
-            (b" ", BINHEX_NOTICE, EncodedText::BinHex, BINHEX_NOTICE),
-            (
-                b"begin 644 a",
-                b"\n",
-                EncodedText::Uuencoded,
-                UUENCODED_LINE_START,
-            ),
-            (
-                b">",
-                b"begin 644 a\n>",
-                EncodedText::Uuencoded,
-                UUENCODED_LINE_START,
-            ),
-            (
-                b"begin 644 a\n",
-                b"",
-                EncodedText::Uuencoded,
-                UUENCODED_LINE_START,
-            ),
+        let notice = String::from_utf8_lossy(BINHEX_NOTICE);
+        let uuencoded = (EncodedText::Uuencoded, UUENCODED_LINE_START);
+        let binhex = (EncodedText::BinHex, BINHEX_NOTICE);
+        for ((encoded, mark), first, repeated, last) in [
+            (binhex, "A text.\n", &*notice, "\n"),
+            (binhex, &format!("{notice}\n"), " ", "no data"),
+            (binhex, &format!("{}\n", notice.repeat(200)), " ", "no data"),
+            (binhex, &*notice, "(", "\n"),
+            (uuencoded, "A text.\n", "begin 644 a", "\n"),
+            (uuencoded, "A text.\n", ">", "begin 644 a\n>"),
+            (uuencoded, "A text.\n", "begin 644 a\n", ""),
+            (uuencoded, "begin work\n", "word\n", ""),
         ] {
             let of = |times: usize| {
-                let text = after(&repeated.repeat(times), last);
-                work_for(&text, encoded, mark)
+                let text = format!("{first}{}{last}", repeated.repeat(times));
+                work_for(text.as_bytes(), encoded, mark)
             };
             let (once, twice) = (of(10_000), of(20_000));
             assert!(
-                twice <= once * 9 / 4,
+                once >= 5_000 && twice <= once * 9 / 4,
                 "{once} units, {twice} for twice the text"
             );
         }

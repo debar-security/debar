@@ -2793,6 +2793,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_volume_is_named_by_its_header(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
+    a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
     only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
@@ -3127,6 +3128,51 @@ fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Chec
     Ok(())
 }
 
+fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
+    requirement: &str,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-uuencoded-files")?;
+    for (name, contents) in [
+        ("no-mode", UUENCODED_LINES.replace(" 644", "")),
+        ("no-name", UUENCODED_LINES.replace(" words.txt", "")),
+        ("mode-of-one-digit", UUENCODED_LINES.replace("644", "0")),
+        ("mode-of-letters", UUENCODED_LINES.replace("644", "rw-")),
+        (
+            "blank-line-first",
+            UUENCODED_LINES.replacen('\n', "\n\n", 1),
+        ),
+        (
+            "words-first",
+            UUENCODED_LINES.replacen('\n', "\nHere it is\n", 1),
+        ),
+        ("ends-of-lines-cut", UUENCODED_LINES.replace("P@\n", "P\n")),
+        (
+            "ends-of-lines-added",
+            UUENCODED_LINES.replace("P@\n", "P@    \n"),
+        ),
+        (
+            "longer-lines",
+            UUENCODED_LINES
+                .replace("\nM", "\nP")
+                .replace("P@\n", "P@96YC\n"),
+        ),
+        (
+            "xxencoded",
+            "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            contents.as_bytes(),
+            Some(("uuencoded-file", NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
 fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-like-a-kind")?;
@@ -3143,9 +3189,10 @@ fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()
             "sql",
             "begin transaction;\ncreate table zones (id int);\n".into(),
         ),
+        ("ruby", "begin work do |line|\n  line\nend\n".into()),
         (
             "many-lines-like-uuencoding",
-            LINES_LIKE_UUENCODING.repeat(4_000).into(),
+            after_a_line(&LINES_LIKE_UUENCODING.repeat(4_000)),
         ),
         (
             "example-of-uuencoding",

@@ -96,6 +96,7 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
 const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
@@ -227,6 +228,9 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    EncodedTextRead {
+        characters: u64,
     },
     LinksRead {
         bytes: u64,
@@ -391,6 +395,9 @@ impl SetupWork {
             Self::Ciphered { bytes } => {
                 parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
             }
+            Self::EncodedTextRead { characters } => parts_for_instructions(
+                characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ),
+            ),
             Self::LinksRead { bytes, tags } => parts_for_instructions(
                 bytes
                     .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)

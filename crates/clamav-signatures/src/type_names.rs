@@ -334,7 +334,7 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
                 octal_digits_after: DIGITS_OF_THE_SHORTEST_FILE_MODE,
             },
             Mark::of(b"begin-base64"),
-            Mark::of(b"begin-encoded "),
+            Mark::of(b"begin-encoded"),
         ],
         characters: Characters::OneByteOrUtf16,
         mark_at: Placement::Anywhere,

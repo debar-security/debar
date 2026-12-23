@@ -2625,10 +2625,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         };
         let object = self.current().bytes.clone();
-        if shows_its_structure(unopened.shown_by(), &object)? {
+        if self.shows_its_structure(unopened.shown_by(), object)? {
             self.record_left_unscanned(left);
         }
         Ok(())
+    }
+
+    fn shows_its_structure(
+        &mut self,
+        structure: Option<Structure>,
+        from: Object<'o>,
+    ) -> Result<bool, ScanFailure> {
+        let Some(structure) = structure else {
+            return Ok(true);
+        };
+        let parent = self.current().id;
+        let read_apart = from.read_again_and_metered_by(self.work_beyond_the_reference());
+        match structure_shown(structure, &read_apart) {
+            Ok(shown) => Ok(shown),
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                Ok(false)
+            }
+        }
     }
 
     fn found_kind_left_unopened(
@@ -2649,7 +2668,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
             return Ok(None);
         };
-        Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
+        Ok(self
+            .shows_its_structure(unopened.shown_by(), from)?
+            .then(|| unopened.left_unscanned()))
     }
 
     fn note_a_find_past_the_count(
@@ -4486,15 +4507,11 @@ fn reported_at(alert: &Alert, made: MadeOrder) -> Reported {
     }
 }
 
-fn shows_its_structure(
-    structure: Option<Structure>,
-    from: &Object<'_>,
-) -> Result<bool, ScanFailure> {
+fn structure_shown(structure: Structure, from: &Object<'_>) -> Result<bool, ScanFailure> {
     Ok(match structure {
-        None => true,
-        Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
-        Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
-        Some(Structure::UuencodedLines) => {
+        Structure::ArjMainHeader => starts_with_an_arj_main_header(from)?,
+        Structure::MbrPartitionTable => holds_an_mbr_partition_table(from)?,
+        Structure::UuencodedLines => {
             EncodedDataInAText::new(from.clone()).starts_at(EncodedText::Uuencoded, 0)?
         }
     })
