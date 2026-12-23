@@ -38,6 +38,7 @@ const HOLDS_A_DRIVER: u8 = 0x40;
 const FLOPPY_BYTES: usize = 1_228_800;
 const NAMED: &str = "DamagedStructure";
 const LEAST_UNITS_FOR_A_BLOCK_OF_ZISOFS: u64 = 32;
+const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 300;
 const LEAST_UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 const LEAST_UNITS_TO_BEGIN_A_PACKED_FILE: u64 = 4_000;
 const LEAST_UNITS_FOR_ZEROS_UP_TO_THE_LIMIT: u64 = 60_000;
@@ -912,6 +913,26 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
 
     let without_an_end = Disc::of(&[with_system_use(first(), &on_and_on)]).with(INNER, &on_and_on);
     is_named_as_damaged(&without_an_end, &["first"]);
+}
+
+#[test]
+fn every_area_of_a_records_fields_that_go_on_elsewhere_is_charged_for() {
+    let elsewhere = going_on_at(INNER, packing(1).len());
+    let on_and_on = going_on_at(INNER, elsewhere.len());
+    let spent = |record: &[u8], area: &[u8]| {
+        Disc::of(&[with_system_use(first(), record)])
+            .with(INNER, area)
+            .scanned()
+            .report
+            .work_spent
+    };
+
+    let for_an_area = (spent(&on_and_on, &on_and_on) - spent(&elsewhere, &[0; 16])) / 31;
+
+    assert!(
+        for_an_area >= LEAST_UNITS_FOR_AN_AREA_OF_FIELDS,
+        "{for_an_area}"
+    );
 }
 
 #[test]
