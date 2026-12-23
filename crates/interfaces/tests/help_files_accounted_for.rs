@@ -35,6 +35,8 @@ use lzx_compression::{FRAME_BYTES, LzxBlocks, LzxSettings};
 
 const DIRECTORY_PLACE_AT: usize = 72;
 const CHUNK_COUNT_AT: usize = 44;
+const DIRECTORY_AT: usize = 120;
+const LAST_LISTING_CHUNK_AT: usize = 36;
 const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 
 struct Forgetting {
@@ -542,4 +544,127 @@ fn a_help_file_whose_added_scan_time_is_spent_is_named_and_keeps_its_pages() {
     let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
     assert_eq!(report.verdict, Verdict::NotWhollyScanned);
     assert_eq!(parts.found_by(FoundBy::TheReference).len(), 5);
+}
+
+#[test]
+fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
+    let ordinary = an_ordinary_help_file();
+    let stored = ordinary
+        .clone()
+        .with_stored("/#STRINGS", &text("another stored file", 600));
+    let unlisted = ordinary
+        .clone()
+        .with_unlisted_compressed(&vec![b' '; INTERVAL_BYTES])
+        .with_unlisted_compressed(&text("an interval no entry lists", 900));
+    let written = unlisted.written().unwrap();
+    let intervals = written.frames_at.len() / 2;
+    let mut an_unlisted_interval_does_not_decode = written.bytes.clone();
+    an_unlisted_interval_does_not_decode
+        [written.frames_at[2 * intervals - 2]..written.frames_at[2 * intervals - 1]]
+        .fill(0xff);
+    let listed_frames = u32::try_from(2 * (intervals - 1)).unwrap();
+    let listed_bytes = (intervals - 1) * INTERVAL_BYTES;
+    let the_table_ends_before_the_data = with_a_table_of(&unlisted, listed_frames, listed_bytes, 0);
+    for (case, file) in [
+        (
+            "one of the format's own files listed at two places",
+            bytes_of(&ordinary.clone().with_entry(CONTENT, 0, 1, 2)),
+        ),
+        (
+            "two pages overlap in the compressed section",
+            bytes_of(&ordinary.clone().with_entry("/z.htm", 1, 10, 200)),
+        ),
+        (
+            "two pages overlap in the stored section",
+            bytes_of(&stored.clone().with_entry("/z.htm", 0, 10, 20)),
+        ),
+        (
+            "a page of a section that is not there",
+            bytes_of(&ordinary.clone().with_entry("/z.htm", 2, 0, 20)),
+        ),
+        (
+            "an interval no entry lists does not decode",
+            an_unlisted_interval_does_not_decode,
+        ),
+        (
+            "the table ends before the compressed data",
+            the_table_ends_before_the_data,
+        ),
+    ] {
+        let (report, parts) = scanned(Vec::new(), &file);
+        assert_eq!(named(&report), ["DamagedStructure"], "{case}");
+        assert!(parts.hold(&text("the second page", 150_000)), "{case}");
+    }
+}
+
+#[test]
+fn a_stretch_no_entry_lists_is_scanned_joined_to_the_pages_beside_it() {
+    let (before, hidden, after) = (
+        text("before", 900),
+        text("what no entry lists", 500),
+        text("after", 900),
+    );
+    let compressed = HelpFile::of(&[("/a.htm", &before)])
+        .with_unlisted_compressed(&hidden)
+        .with_compressed("/b.htm", &after);
+    let stored = HelpFile::of(&[("/page.htm", &text("a page", 90))])
+        .with_stored("/a.htm", &before)
+        .with_unlisted_stored(&hidden)
+        .with_stored("/b.htm", &after);
+    for (section, help) in [("compressed", compressed), ("stored", stored)] {
+        let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+        assert_eq!(named(&report), Vec::<String>::new(), "{section}");
+        assert!(
+            parts.hold(&[before.as_slice(), &hidden].concat()),
+            "{section}"
+        );
+        assert!(
+            parts.hold(&[hidden.as_slice(), &after].concat()),
+            "{section}"
+        );
+    }
+}
+
+#[test]
+fn a_page_whose_calls_the_reference_counts_from_an_earlier_interval_is_scanned_both_ways() {
+    let mut page = [0xe8, 0x00, 0x10, 0x00, 0x00, b'a', b'b'].repeat(INTERVAL_BYTES / 5);
+    page.extend(text("the end of the page", 100));
+    let help = HelpFile::of(&[("/page.htm", &page)]).compressed_by(LzxSettings {
+        window_bits: 16,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: Some(12_000_000),
+    });
+    let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+    assert_eq!(named(&report), Vec::<String>::new());
+    let by_the_reference = parts.found_by(FoundBy::TheReference);
+    assert_eq!(by_the_reference.len(), 1);
+    assert_eq!(by_the_reference[0].len(), page.len());
+    let from_where_each_interval_starts = parts
+        .found_by(FoundBy::DebarAlone)
+        .into_iter()
+        .find(|part| part.len() == page.len())
+        .unwrap();
+    assert_eq!(
+        by_the_reference[0][..INTERVAL_BYTES],
+        from_where_each_interval_starts[..INTERVAL_BYTES]
+    );
+    assert_ne!(by_the_reference[0], from_where_each_interval_starts);
+}
+
+#[test]
+fn the_formats_own_files_are_found_by_the_index_where_the_listing_ends_before_them() {
+    let mut help = an_ordinary_help_file();
+    help.chunk_bytes = 400;
+    let mut file = bytes_of(&help);
+    let last_listed = DIRECTORY_AT + LAST_LISTING_CHUNK_AT;
+    let mut last = [0; 4];
+    last.copy_from_slice(&file[last_listed..last_listed + 4]);
+    assert!(u32::from_le_bytes(last) > 0);
+    file[last_listed..last_listed + 4].fill(0);
+    let (_, parts) = scanned(Vec::new(), &file);
+    assert!(
+        parts
+            .found_by(FoundBy::TheReference)
+            .contains(&&text("the second page", 150_000)[..])
+    );
 }
