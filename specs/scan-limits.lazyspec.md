@@ -98,6 +98,13 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - This holds for zlib-compressed Flash files of 15-bit literal codes, of 1-bit literal codes, of ordinary text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
 - This holds for ZIPs of many empty Deflate members, of many empty stored members, and of many one-byte stored members.
 
+## Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged
+
+- With the official databases, the instructions spent scanning a file of many small objects, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for members of ZIP, tar, cpio, 7z, CAB and RAR archives, attachments and text parts of a mail message, streams of a PDF, streams of an OLE2 document, packages of an RTF document and files carried in the addresses of a web page.
+- It holds for objects of plain text, wide text, random bytes, web pages, mail messages, scripts, compressed files, archives, PDFs, RTF documents, pictures, Windows programs and Linux programs, and for members with the longest names.
+- It holds for a file repeating the mark of an archive, an installer, a PDF or a Windows program, whether or not a whole one follows it.
+
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.

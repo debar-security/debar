@@ -2,9 +2,16 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 
 pub(crate) trait Ordered {
-    type Order: Ord;
+    type Order: Ord + Copy;
+
+    const LEAST: Self::Order;
 
     fn order(&self) -> Self::Order;
+
+    #[inline]
+    fn compare(&self, other: &Self) -> Ordering {
+        self.order().cmp(&other.order())
+    }
 }
 
 pub(crate) struct KeptInOrder<T: Ordered> {
@@ -21,8 +28,7 @@ struct Inserted<T> {
 impl<T: Ordered> Ord for Inserted<T> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.item
-            .order()
-            .cmp(&other.item.order())
+            .compare(&other.item)
             .then(self.insertion.cmp(&other.insertion))
     }
 }
@@ -57,20 +63,21 @@ impl<T: Ordered> KeptInOrder<T> {
         self.appended.push_back(last);
     }
 
-    pub(crate) fn insert(&mut self, item: T) {
+    pub(crate) fn insert(&mut self, item: T) -> u32 {
         if self
             .appended
             .back()
-            .is_none_or(|last| last.order() <= item.order())
+            .is_none_or(|last| last.compare(&item).is_le())
         {
             self.appended.push_back(item);
-            return;
+            return 0;
         }
         self.insertions = self.insertions.saturating_add(1);
         self.inserted.push(Reverse(Inserted {
             item,
             insertion: self.insertions,
         }));
+        self.inserted.len().ilog2().saturating_add(1)
     }
 
     #[inline]
@@ -84,7 +91,7 @@ impl<T: Ordered> KeptInOrder<T> {
     fn first_of<'t>(&'t self, inserted: &'t T) -> &'t T {
         self.appended
             .front()
-            .filter(|appended| appended.order() <= inserted.order())
+            .filter(|appended| appended.compare(inserted).is_le())
             .unwrap_or(inserted)
     }
 
@@ -99,7 +106,7 @@ impl<T: Ordered> KeptInOrder<T> {
     #[inline(never)]
     fn pop_beside_inserted(&mut self) -> Option<T> {
         let appended_first = match (self.appended.front(), self.inserted.peek()) {
-            (Some(appended), Some(Reverse(inserted))) => appended.order() <= inserted.item.order(),
+            (Some(appended), Some(Reverse(inserted))) => appended.compare(&inserted.item).is_le(),
             (appended, _) => appended.is_some(),
         };
         if appended_first {
@@ -127,6 +134,8 @@ mod tests {
 
     impl Ordered for Placed {
         type Order = u32;
+
+        const LEAST: u32 = 0;
 
         fn order(&self) -> u32 {
             self.at
