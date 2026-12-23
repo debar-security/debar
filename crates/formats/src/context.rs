@@ -5,7 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
-use crate::accounts::{Accounts, ContentOwed};
+use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -301,12 +301,6 @@ impl<'s> ModuleContext<'s> {
         self.accounts.as_ref()
     }
 
-    pub fn content_owed(&self) -> ContentOwed {
-        self.accounts
-            .as_ref()
-            .map_or_else(ContentOwed::to_no_one, Accounts::content_owed)
-    }
-
     #[must_use]
     pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
         self.unpackers_switched_on = switched_on;
@@ -545,6 +539,15 @@ impl<'s> ModuleContext<'s> {
 
     pub fn trust_declined_for(&mut self, limit: Limit) {
         self.record(Reached::DecliningTrust(limit));
+    }
+
+    pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
+        self.refusals.iter().any(|reached| match reached {
+            Reached::Alerting(recorded)
+            | Reached::Silently(recorded)
+            | Reached::BeyondTheReference(recorded) => *recorded == limit,
+            Reached::DecliningTrust(_) => false,
+        })
     }
 
     fn record(&mut self, reached: Reached) {

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::InputError;
 
-use crate::accounts::{ContentOwed, Named};
+use crate::accounts::{ContentOwed, DecodedFrom};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::limits::{Extent, Limit};
@@ -13,7 +13,7 @@ use crate::object::{Object, ReadingCharged};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams::{
-    COMPRESSED_STREAM_MARK_AT, carries_the_compressed_stream_mark, child_found_by,
+    COMPRESSED_STREAM_MARK_AT, carries_the_compressed_stream_mark, part_found_by,
 };
 use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
 
@@ -92,10 +92,10 @@ impl<'o> StreamsBeyondTheReference<'o> {
         } else {
             None
         };
-        pending.push_back(child_found_by(
+        pending.push_back(ModuleOutput::Part(part_found_by(
             FoundBy::DebarAlone,
             PartBytes::Regenerable(Box::new(stream)),
-        ));
+        )));
         match compressed {
             Some(compressed) => self.inflated(compressed, context, pending),
             None => Ok(()),
@@ -138,19 +138,16 @@ impl<'o> StreamsBeyondTheReference<'o> {
                     context.reached_beyond_the_reference(Limit::LargestFile);
                 }
                 match inflation.left_something_or_named_its_damage(FoundBy::DebarAlone, context) {
-                    Ok(()) => {
-                        owed.handed_on();
-                        pending.push_back(child_found_by(
-                            FoundBy::DebarAlone,
-                            PartBytes::Decoded {
-                                kept: production.finished(),
-                                read: None,
-                                ended: inflation.end(),
-                            },
-                        ));
-                    }
+                    Ok(()) => pending.push_back(owed.handed_on_as(part_found_by(
+                        FoundBy::DebarAlone,
+                        PartBytes::Decoded {
+                            kept: production.finished(),
+                            from: DecodedFrom::BytesOtherPartsHold,
+                            ended: inflation.end(),
+                        },
+                    ))),
                     Err(named) => {
-                        owed.left_out(named);
+                        named.settles(owed);
                         released_unfinished(production);
                     }
                 }
@@ -175,11 +172,9 @@ fn left_out(
 ) -> Result<(), ModuleError> {
     match refused {
         StoreError::Refused(limit) => {
-            owed.left_out(Named::under_where_found(
-                FoundBy::DebarAlone,
-                limit,
-                context,
-            ));
+            context
+                .left_out_where_found(FoundBy::DebarAlone, limit)
+                .settles(owed);
             Ok(())
         }
         StoreError::Fault(fault) => Err(ModuleError::Store(StoreError::Fault(fault))),

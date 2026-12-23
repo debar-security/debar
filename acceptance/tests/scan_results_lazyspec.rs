@@ -24,7 +24,7 @@ use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
-use acceptance::vba_project::{Module, compressed, dir_stream};
+use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -38,6 +38,7 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
+const VBA_CODEPAGE_NOT_READ: u16 = 932;
 const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
@@ -1861,7 +1862,21 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
         }],
     );
     let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
+    let in_a_codepage_not_read = dir_stream_in_codepage(
+        "Project",
+        VBA_CODEPAGE_NOT_READ,
+        &[Module {
+            name: "ThisModule".to_owned(),
+            source: Vec::new(),
+        }],
+    );
     Ok(vec![
+        left(
+            "ole2-vba-project-in-a-codepage-not-read",
+            ole2_document_holding_a_project(&compressed(&in_a_codepage_not_read)),
+            "content-found-and-not-handed-on",
+            "not-accounted-for",
+        ),
         left(
             "zip-member-whose-sizes-are-zip64-fields",
             zip_member_with_zip64_sizes(&clean_contents())?,
@@ -1937,7 +1952,7 @@ fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>
         (
             "ole2-stream-shorter-than-it-declares",
             shorter_than_it_declares,
-            "part-shorter-than-declared",
+            "part-not-read-whole",
         ),
         (
             "ole2-stream-no-directory-entry-names",
@@ -3692,12 +3707,16 @@ fn ole2_document_holding_compressed(zlib: &[u8]) -> Checked<Vec<u8>> {
 }
 
 fn ole2_document_holding_a_project(dir: &[u8]) -> Vec<u8> {
+    ole2_document_holding_a_project_and_module(dir, &compressed(b"rem no macro\r\n"))
+}
+
+fn ole2_document_holding_a_project_and_module(dir: &[u8], module: &[u8]) -> Vec<u8> {
     ole2_document(&[Node::storage(
         "VBA",
         vec![
             Node::stream("_VBA_PROJECT", &clean_contents()),
             Node::stream("dir", dir),
-            Node::stream("ThisModule", &compressed(b"rem no macro\r\n")),
+            Node::stream("ThisModule", module),
         ],
     )])
 }
@@ -3741,7 +3760,26 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-stream-does-not-decompress",
             damaged: ole2_document_holding_a_project(b"\x01\x00\xb0\xff"),
-            whole: whole_project,
+            whole: whole_project.clone(),
+        },
+        DamagedAndWhole {
+            name: "ole2-vba-project-whose-module-has-no-stream",
+            damaged: ole2_document_holding_a_project(&compressed(&dir_stream(
+                "Project",
+                &[Module {
+                    name: "AnotherModule".to_owned(),
+                    source: Vec::new(),
+                }],
+            ))),
+            whole: whole_project.clone(),
+        },
+        DamagedAndWhole {
+            name: "ole2-vba-project-whose-module-does-not-decompress",
+            damaged: ole2_document_holding_a_project_and_module(
+                &compressed(&dir),
+                b"\x01\x01\xb0\x01S",
+            ),
+            whole: whole_project.clone(),
         },
         DamagedAndWhole {
             name: "ole2-stream-named-dir-that-holds-no-project",

@@ -5,6 +5,7 @@ use debar_image::FoundBy;
 use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::{DecodedFrom, DecodingEnd};
 use crate::byte_store::{Production, released_unfinished};
 use crate::context::ModuleContext;
 use crate::kept_window::KeptWindow;
@@ -34,7 +35,11 @@ pub fn drawing_group_pictures(
             continue;
         };
         pending.push_back(ModuleOutput::Part(Part {
-            bytes: PartBytes::Kept(Rc::new(picture)),
+            bytes: PartBytes::Decoded {
+                kept: Rc::new(picture),
+                from: DecodedFrom::BytesOtherPartsHold,
+                ended: DecodingEnd::WhereTheFormatEndsIt,
+            },
             role: PartRole::Child {
                 kind: None,
                 found_by: FoundBy::TheReference,

@@ -40,6 +40,8 @@ pub struct ConvertedModule {
 pub struct CheckedText {
     pub segments: Rc<[TextSegment]>,
     pub cut_by_the_module_size: bool,
+    pub a_source_is_damaged: bool,
+    pub a_source_is_in_an_unread_codepage: bool,
 }
 
 pub fn checked_text(
@@ -55,6 +57,8 @@ pub fn checked_text(
         texts: Vec::new(),
         largest_module: largest_module.unwrap_or(u64::MAX),
         cut_by_the_module_size: false,
+        a_source_is_damaged: false,
+        a_source_is_in_an_unread_codepage: false,
     };
     let mut written = Vec::new();
     for segment in located {
@@ -105,6 +109,8 @@ struct Modules<'o> {
     texts: Vec<ModuleText>,
     largest_module: u64,
     cut_by_the_module_size: bool,
+    a_source_is_damaged: bool,
+    a_source_is_in_an_unread_codepage: bool,
 }
 
 impl<'o> Modules<'o> {
@@ -132,6 +138,7 @@ impl<'o> Modules<'o> {
         chains: &[StreamChain],
         codepage: Codepage,
     ) -> Result<ModuleText, InputError> {
+        let mut damaged = chains.is_empty();
         for chain in chains {
             let Some(stream) = measured(&mut self.streams, sectors, *chain)? else {
                 return Ok(ModuleText::Nothing);
@@ -143,14 +150,20 @@ impl<'o> Modules<'o> {
                 codepage,
                 self.largest_module,
             )?;
+            self.a_source_is_damaged |= check.copies_from_before_its_start;
             let converter = match check.verdict {
                 Verdict::NotDecompressed if check.cut_by_the_module_size => {
                     self.cut_by_the_module_size = true;
                     continue;
                 }
+                Verdict::Damaged => {
+                    damaged = true;
+                    continue;
+                }
                 Verdict::NotDecompressed => continue,
                 Verdict::Undecodable => {
                     self.cut_by_the_module_size |= check.cut_by_the_module_size;
+                    self.a_source_is_in_an_unread_codepage |= !check.cut_by_the_module_size;
                     return Ok(ModuleText::Undecodable);
                 }
                 Verdict::Converts(converter) => {
@@ -165,6 +178,7 @@ impl<'o> Modules<'o> {
                 kept: check.kept,
             }));
         }
+        self.a_source_is_damaged |= damaged;
         Ok(ModuleText::Nothing)
     }
 
@@ -185,6 +199,8 @@ impl<'o> Modules<'o> {
         CheckedText {
             segments: segments.into(),
             cut_by_the_module_size: self.cut_by_the_module_size,
+            a_source_is_damaged: self.a_source_is_damaged,
+            a_source_is_in_an_unread_codepage: self.a_source_is_in_an_unread_codepage,
         }
     }
 }
@@ -205,9 +221,11 @@ struct Check {
     verdict: Verdict,
     kept: u64,
     cut_by_the_module_size: bool,
+    copies_from_before_its_start: bool,
 }
 
 enum Verdict {
+    Damaged,
     NotDecompressed,
     Undecodable,
     Converts(Converter),
@@ -223,11 +241,13 @@ fn checked<S: ObjectBytes>(
         verdict: Verdict::NotDecompressed,
         kept: 0,
         cut_by_the_module_size: false,
+        copies_from_before_its_start: false,
     };
     const CUT_TO_NOTHING: Check = Check {
         verdict: Verdict::NotDecompressed,
         kept: 0,
         cut_by_the_module_size: true,
+        copies_from_before_its_start: false,
     };
     let mut check = ConversionCheck::new(codepage);
     let mut kept = 0u64;
@@ -259,7 +279,12 @@ fn checked<S: ObjectBytes>(
                 }
                 break;
             }
-            Decompressed::Damaged => return Ok(NOT_DECOMPRESSED),
+            Decompressed::Damaged => {
+                return Ok(Check {
+                    verdict: Verdict::Damaged,
+                    ..NOT_DECOMPRESSED
+                });
+            }
         }
     }
     if kept == 0 {
@@ -281,6 +306,7 @@ fn checked<S: ObjectBytes>(
         verdict,
         kept,
         cut_by_the_module_size: past_the_largest || !converts_within,
+        copies_from_before_its_start: decompression.copied_from_before_its_start(),
     })
 }
 

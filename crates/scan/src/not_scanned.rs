@@ -70,8 +70,8 @@ pub(crate) const CONTENT_NOT_HANDED_ON: LeftUnscanned = LeftUnscanned {
     what: "content-found-and-not-handed-on",
     cause: NotScannedCause::NotAccountedFor,
 };
-pub(crate) const PART_SHORTER_THAN_DECLARED: LeftUnscanned = LeftUnscanned {
-    what: "part-shorter-than-declared",
+pub(crate) const PART_NOT_READ_WHOLE: LeftUnscanned = LeftUnscanned {
+    what: "part-not-read-whole",
     cause: NotScannedCause::NotAccountedFor,
 };
 pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {

@@ -10,9 +10,15 @@ use crate::ole2::header::{Geometry, Header, header_of};
 
 const HIGHEST_SECTOR: u32 = 0xffff_fffa;
 const END_OF_CHAIN: u32 = 0xffff_fffe;
+const FREE: u32 = 0xffff_ffff;
 const MINI_STREAM_CUTOFF: u32 = 4096;
 const DIRECTORY_ENTRY_BYTES: usize = 128;
+const ENTRY_TYPE_AT: usize = 66;
 const ENTRY_START_AT: usize = 116;
+const ENTRY_SIZE_AT: usize = 120;
+const NO_ENTRY: u8 = 0;
+const STORAGE: u8 = 1;
+const ROOT: u8 = 5;
 const TABLE_ENTRY_BYTES: u64 = 4;
 const SECTORS_IN_A_WORD: u32 = 64;
 const UNITS_FOR_A_TABLE_ENTRY_LOOKED_UP: u64 = 1;
@@ -95,6 +101,12 @@ struct TablesLeftBehind<'s> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entries {
+    AgreeWithTheTables,
+    StartWhereNoStreamCan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LedTo {
     ByNothing,
     ByAChainOrTheDirectory,
@@ -123,7 +135,12 @@ impl Tables<'_, '_> {
         for start in [directory, mini_fat, mini_stream] {
             self.each_in_a_chain(start, &mut |_, sector| Ok(structure.newly_holds(sector)))?;
         }
-        self.note_what_leads_to_each(directory, sectors, &mut led_to)?;
+        if self.note_what_leads_to_each(directory, &structure, &mut led_to)?
+            == Entries::StartWhereNoStreamCan
+        {
+            each(self.everything_after_the_header());
+            return Ok(Some(()));
+        }
         let mut joined = Joined::told_to(each);
         for sector in 0..sectors {
             if !is_used(self.next_after(sector)?) || structure.holds(sector) {
@@ -198,14 +215,16 @@ impl Tables<'_, '_> {
         Ok(())
     }
 
-    fn can_be_believed(&self) -> bool {
+    fn is_whole(&self, sector: u32) -> bool {
         let sector_bytes = self.geometry.sector_bytes();
+        self.window(sector, 0, sector_bytes)
+            .is_some_and(|window| window.length == sector_bytes)
+    }
+
+    fn can_be_believed(&self) -> bool {
         self.geometry.mini_stream_cutoff == MINI_STREAM_CUTOFF
-            && u32::try_from(self.fat_sectors.len()).ok() == Some(self.geometry.fat_sector_count)
-            && self.fat_sectors.as_slice().iter().all(|sector| {
-                self.window(*sector, 0, sector_bytes)
-                    .is_some_and(|window| window.length == sector_bytes)
-            })
+            && u32::try_from(self.fat_sectors.len())
+                .is_ok_and(|found| found >= self.geometry.fat_sector_count)
     }
 
     const fn everything_after_the_header(&self) -> ObjectWindow {
@@ -217,19 +236,22 @@ impl Tables<'_, '_> {
     }
 
     fn find_the_fat_sectors(&mut self) -> Result<Option<()>, InputError> {
-        let most = self.geometry.fat_sector_count.min(self.sectors_present());
         for sector in self.geometry.header_fat_sectors {
-            if self.found(most) && !self.fat_sectors.pushed(as_stored(sector.0)) {
-                return Ok(None);
+            match self.listed(as_stored(sector.0)) {
+                Listed::GoOn => {}
+                Listed::Ended => return Ok(Some(())),
+                Listed::WithoutRoom => return Ok(None),
             }
         }
         let last = self.entries_in_a_sector().saturating_sub(1);
         let mut table = as_stored(self.geometry.first_difat_sector.0);
-        while self.found(most) && table <= HIGHEST_SECTOR {
+        while table <= HIGHEST_SECTOR {
             for at in 0..last {
                 let sector = self.entry_in(table, at)?;
-                if self.found(most) && !self.fat_sectors.pushed(sector) {
-                    return Ok(None);
+                match self.listed(sector) {
+                    Listed::GoOn => {}
+                    Listed::Ended => return Ok(Some(())),
+                    Listed::WithoutRoom => return Ok(None),
                 }
             }
             table = self.entry_in(table, last)?;
@@ -237,8 +259,19 @@ impl Tables<'_, '_> {
         Ok(Some(()))
     }
 
-    fn found(&self, most: u32) -> bool {
-        u32::try_from(self.fat_sectors.len()).is_ok_and(|found| found < most)
+    fn listed(&mut self, table: u32) -> Listed {
+        let found = u32::try_from(self.fat_sectors.len()).unwrap_or(u32::MAX);
+        let counted = found < self.geometry.fat_sector_count.min(self.sectors_present());
+        let covers_more = self.sectors_with_an_entry() < self.sectors_present();
+        let believed = counted || (covers_more && self.is_whole(table));
+        if !believed {
+            return Listed::Ended;
+        }
+        if self.fat_sectors.pushed(table) {
+            Listed::GoOn
+        } else {
+            Listed::WithoutRoom
+        }
     }
 
     fn start_of_the_mini_stream(&mut self, directory: u32) -> Result<u32, InputError> {
@@ -246,29 +279,41 @@ impl Tables<'_, '_> {
         let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
         Ok(entries
             .first()
-            .map_or(END_OF_CHAIN, |root| Fields::of(root).u32_at(ENTRY_START_AT)))
+            .map(|root| Fields::of(root))
+            .filter(|root| root.u32_at(ENTRY_SIZE_AT) > 0)
+            .map_or(END_OF_CHAIN, |root| root.u32_at(ENTRY_START_AT)))
     }
 
     fn note_what_leads_to_each(
         &mut self,
         directory: u32,
-        sectors: u32,
+        structure: &SectorSet,
         led_to: &mut SectorSet,
-    ) -> Result<(), InputError> {
+    ) -> Result<Entries, InputError> {
+        let sectors = self.sectors_with_an_entry();
         for sector in 0..sectors {
             let next = self.next_after(sector)?;
             if next < HIGHEST_SECTOR {
                 led_to.newly_holds(next);
             }
         }
+        let mut entries_seen = Entries::AgreeWithTheTables;
         self.each_in_a_chain(directory, &mut |tables, sector| {
             let bytes = tables.sector_bytes(sector)?;
             let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
             for entry in entries {
-                led_to.newly_holds(Fields::of(entry).u32_at(ENTRY_START_AT));
+                let start = Fields::of(entry).u32_at(ENTRY_START_AT);
+                led_to.newly_holds(start);
+                if holds_whole_sectors(entry)
+                    && start < tables.sectors_present()
+                    && (structure.holds(start) || !is_used(tables.next_after(start)?))
+                {
+                    entries_seen = Entries::StartWhereNoStreamCan;
+                }
             }
             Ok(true)
-        })
+        })?;
+        Ok(entries_seen)
     }
 
     fn is_a_table_left_behind(
@@ -335,7 +380,7 @@ impl Tables<'_, '_> {
             .copied();
         match listed {
             Some(holding) => self.entry_in(holding, at),
-            None => Ok(END_OF_CHAIN),
+            None => Ok(FREE),
         }
     }
 
@@ -462,6 +507,19 @@ impl<'e> Joined<'e> {
 
 const fn as_stored(sector: i32) -> u32 {
     u32::from_ne_bytes(sector.to_ne_bytes())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    GoOn,
+    Ended,
+    WithoutRoom,
+}
+
+fn holds_whole_sectors(entry: &[u8; DIRECTORY_ENTRY_BYTES]) -> bool {
+    let entry_type = entry.get(ENTRY_TYPE_AT).copied().unwrap_or(NO_ENTRY);
+    !matches!(entry_type, NO_ENTRY | STORAGE | ROOT)
+        && Fields::of(entry).u32_at(ENTRY_SIZE_AT) >= MINI_STREAM_CUTOFF
 }
 
 const fn is_used(next: u32) -> bool {

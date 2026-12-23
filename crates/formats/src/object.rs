@@ -24,7 +24,7 @@ pub trait Regenerable: ObjectBytes {
         false
     }
 
-    fn where_it_lies(&self) -> Option<WhereItLies> {
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
         None
     }
 }

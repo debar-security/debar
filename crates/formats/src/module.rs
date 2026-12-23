@@ -5,7 +5,10 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{Accounts, AfterTheWindow, BytesInUse, DecodingEnd, WhereItLies};
+use crate::accounts::{
+    Accounts, AfterTheWindow, BytesInUse, ContentOwed, DecodedFrom, DecodingEnd, Settlement,
+    WhereAPartLies,
+};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
@@ -130,6 +133,10 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
+    Settling {
+        owed: ContentOwed,
+        settlement: Settlement<'o>,
+    },
     SwitchedOff(Unsupported),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
@@ -173,7 +180,7 @@ pub enum PartBytes<'o> {
     Kept(Rc<dyn ObjectBytes>),
     Decoded {
         kept: Rc<dyn ObjectBytes>,
-        read: Option<Box<WhereItLies>>,
+        from: DecodedFrom,
         ended: DecodingEnd,
     },
     KeptCopy {
@@ -209,15 +216,18 @@ impl PartBytes<'_> {
     }
 
     #[must_use]
-    pub fn where_they_lie(&mut self) -> Option<WhereItLies> {
+    pub fn where_they_lie(&mut self) -> WhereAPartLies {
         match self {
-            Self::Regenerable(producer) => producer.where_it_lies(),
-            Self::Decoded { read, .. } => read.take().map(|read| *read),
-            Self::Window { .. }
-            | Self::Produced(_)
-            | Self::HeldElsewhere { .. }
-            | Self::Kept(_)
-            | Self::KeptCopy { .. } => None,
+            Self::Window { .. } | Self::KeptCopy { .. } => WhereAPartLies::InItsOwnWindows,
+            Self::Regenerable(producer) => producer
+                .where_it_lies()
+                .map_or(WhereAPartLies::NotSaid, WhereAPartLies::InTheObject),
+            Self::Decoded { from, .. } => {
+                std::mem::replace(from, DecodedFrom::BytesOtherPartsHold).into()
+            }
+            Self::Produced(_) | Self::HeldElsewhere { .. } | Self::Kept(_) => {
+                WhereAPartLies::NotSaid
+            }
         }
     }
 }
@@ -226,6 +236,13 @@ impl PartBytes<'_> {
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,
+}
+
+impl ObjectWindow {
+    #[must_use]
+    pub const fn end(&self) -> u64 {
+        self.offset.saturating_add(self.length)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

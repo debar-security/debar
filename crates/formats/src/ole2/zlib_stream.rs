@@ -52,11 +52,7 @@ impl Inflation {
                 context.reached_silently_where_found(found_by, Limit::DamagedStructure);
                 Ok(())
             }
-            Self::Failed => Err(Named::under_where_found(
-                found_by,
-                Limit::DamagedStructure,
-                context,
-            )),
+            Self::Failed => Err(context.left_out_where_found(found_by, Limit::DamagedStructure)),
         }
     }
 }

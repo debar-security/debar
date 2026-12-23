@@ -4,10 +4,10 @@ use debar_formats::{
     ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
     Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
     program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
@@ -1344,22 +1344,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                let child = if matches!(
-                    part.role,
-                    PartRole::Child { .. } | PartRole::NormalisedChild
-                ) && self.nested_in_a_certificate_table()
-                {
-                    Child::Aborted
-                } else {
-                    self.part_scanned_or_contained(part)?
-                };
-                run.last_part = child.of_part_in(self.current());
-                if child == Child::Aborted {
-                    Flow::Abort
-                } else {
-                    Flow::Continue
-                }
+                flow_after_a_part(self.part_of_a_module_scanned(part, run)?)
             }
+            Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
+                Settlement::Part(part) => {
+                    let child = self.part_of_a_module_scanned(part, run)?;
+                    if child.is_scanned_or_waits_to_be() {
+                        owed.settled_by_the_scan();
+                    }
+                    flow_after_a_part(child)
+                }
+                Settlement::Fact(fact) => {
+                    if left_unscanned_by(fact).is_some() {
+                        owed.settled_by_the_scan();
+                    }
+                    self.module_fact(fact)?
+                }
+            },
             Ok(Some(ModuleOutput::Entry(entry))) => {
                 self.container_entry(self.current_kind(), &entry)?
             }
@@ -1396,9 +1397,34 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn part_of_a_module_scanned(
+        &mut self,
+        part: Part<'o>,
+        run: &mut ModuleRun,
+    ) -> Result<Child, ScanFailure> {
+        let child = if matches!(
+            part.role,
+            PartRole::Child { .. } | PartRole::NormalisedChild
+        ) && self.nested_in_a_certificate_table()
+        {
+            Child::Aborted
+        } else {
+            self.part_scanned_or_contained(part)?
+        };
+        run.last_part = child.of_part_in(self.current());
+        if !child.is_scanned_or_waits_to_be() {
+            self.the_module_named_what_it_left_out();
+        }
+        Ok(child)
+    }
+
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
-            ModuleOutput::Part(part) if self.waits_as_extra_content(part) => {
+            ModuleOutput::Part(part)
+            | ModuleOutput::Settling {
+                settlement: Settlement::Part(part),
+                ..
+            } if self.waits_as_extra_content(part) => {
                 self.extra_work
                     .meter()
                     .charge_setup(SetupWork::ContentOutput);
@@ -1407,6 +1433,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleOutput::Part(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
+            | ModuleOutput::Settling { .. }
             | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
                 .work()
@@ -1508,6 +1535,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
+                    | ModuleOutput::Settling { .. }
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
@@ -1757,10 +1785,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
-        if let ModuleOutput::Part(Part {
-            role: PartRole::Child { .. } | PartRole::NormalisedChild,
+        if let ModuleOutput::Part(part)
+        | ModuleOutput::Settling {
+            settlement: Settlement::Part(part),
             ..
-        }) = output
+        } = output
+            && matches!(
+                part.role,
+                PartRole::Child { .. } | PartRole::NormalisedChild
+            )
         {
             return Ok(());
         }
@@ -1959,6 +1992,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
+            if !matches!(reached, Reached::DecliningTrust(_)) {
+                self.the_module_named_what_it_left_out();
+            }
             flow = match (flow, reached) {
                 (_, Reached::DecliningTrust(limit)) => {
                     self.trust_declined_for(limit);
@@ -1988,7 +2024,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn the_module_named_what_it_left_out(&mut self) {
+        self.current_mut().naming = Naming::SomethingLeftOut;
+    }
+
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
+        self.the_module_named_what_it_left_out();
         match error {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
@@ -2009,14 +2050,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn scan_part(&mut self, mut part: Part<'o>) -> Result<Child, ScanFailure> {
-        let carried = windows_a_child_carries(&part);
+        let its_own_windows = windows_a_part_names(&part.bytes);
+        let carried = match part.role {
+            PartRole::Child { .. } => its_own_windows.as_slice(),
+            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+        };
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
         let child = self.part_scanned(part);
         let last_part = self.last_part_scanned.take();
         let child = child?;
-        if child.is_scanned_or_waits_to_be() {
-            self.account_for(in_the_account);
+        if child.is_scanned_or_waits_to_be()
+            && let Some(account) = &mut self.current_mut().account
+        {
+            account.add(in_the_account, &its_own_windows);
         }
         if matches!(child, Child::Scanned | Child::Trusted)
             && let Some(LastPart {
@@ -2027,7 +2074,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let noted = self
                 .note_the_fragments_of(scanned_in_it)
                 .and_then(|()| match child {
-                    Child::Scanned => self.carried_by_a_part(&carried, &searched),
+                    Child::Scanned => self.carried_by_a_part(carried, &searched),
                     Child::Trusted
                     | Child::Refused(_)
                     | Child::Queued
@@ -2063,18 +2110,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Some(account.accounts.clone())
     }
 
-    fn account_for(&mut self, part: PartInTheAccount) {
-        if let Some(account) = &mut self.current_mut().account {
-            account.add(part);
-        }
-    }
-
     fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
-        if self.current().naming == Naming::SomethingLeftOut || self.layers.current_is_a_fragment()
+        if self.current().naming == Naming::SomethingLeftOut
+            || self.current().trusted_by_its_signature
+            || self.layers.current_is_a_fragment()
         {
             return Ok(());
         }
-        let Some(mut account) = self.current_mut().account.take() else {
+        let Some(account) = self.current_mut().account.take() else {
             return Ok(());
         };
         let bytes = self.current().bytes.clone();
@@ -2540,6 +2583,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         if let Some(left) = left_unscanned_by(Fact::Unsupported(unopened)) {
+            self.the_module_named_what_it_left_out();
             self.record_left_unscanned(left);
         }
     }
@@ -2580,9 +2624,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.end_signature_trusts_work();
                 return Ok(Flow::Abort);
             }
+            self.the_module_named_what_it_left_out();
             return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
+            self.the_module_named_what_it_left_out();
             self.record_left_unscanned(left);
             if self.ledger.charges_signature_trust() {
                 return Ok(Flow::Abort);
@@ -2920,7 +2966,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return;
         }
-        self.current_mut().naming = Naming::SomethingLeftOut;
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         if self
             .not_scanned
@@ -4147,9 +4192,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
-        if !declined_trust_only {
-            self.current_mut().naming = Naming::SomethingLeftOut;
-        }
         if limit == Limit::DamagedStructure && self.layers.current_is_a_fragment() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
             return;
@@ -4817,22 +4859,29 @@ enum IconsSettled {
     Aborted,
 }
 
-fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
-    match (part.role, &part.bytes) {
-        (PartRole::Child { .. }, PartBytes::Window { offset, length }) => vec![ObjectWindow {
+const fn flow_after_a_part(child: Child) -> Flow {
+    match child {
+        Child::Aborted => Flow::Abort,
+        Child::Scanned
+        | Child::Trusted
+        | Child::Queued
+        | Child::Refused(_)
+        | Child::FailedOnItsOwn => Flow::Continue,
+    }
+}
+
+fn windows_a_part_names(bytes: &PartBytes<'_>) -> Vec<ObjectWindow> {
+    match bytes {
+        PartBytes::Window { offset, length } => vec![ObjectWindow {
             offset: *offset,
             length: *length,
         }],
-        (PartRole::Child { .. }, PartBytes::KeptCopy { of, .. }) => of.clone(),
-        (
-            PartRole::Child { .. },
-            PartBytes::Produced(_)
-            | PartBytes::HeldElsewhere { .. }
-            | PartBytes::Regenerable(_)
-            | PartBytes::Kept(_)
-            | PartBytes::Decoded { .. },
-        )
-        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+        PartBytes::KeptCopy { of, .. } => of.clone(),
+        PartBytes::Produced(_)
+        | PartBytes::HeldElsewhere { .. }
+        | PartBytes::Regenerable(_)
+        | PartBytes::Kept(_)
+        | PartBytes::Decoded { .. } => Vec::new(),
     }
 }
 

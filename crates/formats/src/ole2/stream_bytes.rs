@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{Accounts, Holds, WhereItLies, Windows};
+use crate::accounts::{Accounts, Holds, WhereItLies};
 use crate::held_bytes::ChargedRoom;
 use crate::module::ObjectWindow;
 use crate::object::{ReadApart, Regenerable};
@@ -24,7 +24,7 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
-    lies: RefCell<Option<WhereItLies>>,
+    lies: RefCell<Option<Box<WhereItLies>>>,
     _held: ChargedRoom,
 }
 
@@ -49,8 +49,7 @@ impl<'o> ChainedStream<'o> {
         chain: StreamChain,
         accounts: Option<&Accounts>,
     ) -> Result<Option<Self>, InputError> {
-        let mut windows = accounts.map(Windows::within);
-        let mut beside_its_end = None;
+        let mut lies = accounts.map(|accounts| Box::new(WhereItLies::noted_in(Some(accounts))));
         let Some(held) = sectors.room_for(held_beside_a_stream()) else {
             return Ok(None);
         };
@@ -61,28 +60,26 @@ impl<'o> ChainedStream<'o> {
         let mut length = 0u64;
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
-            if let Some(windows) = &mut windows {
+            if let Some(lies) = &mut lies {
                 let (taken, beside) = unit.in_the_document();
-                windows.add(taken);
-                beside_its_end = Some(beside);
+                lies.read_on_from(taken);
+                lies.ends_beside(beside);
             }
         }
         drop(measuring);
         drop(charge);
-        let holds = if length < u64::from(chain.declared_size) {
-            Holds::LessThanItDeclares
-        } else {
-            Holds::WhatItDeclares
-        };
+        if let Some(lies) = &mut lies
+            && length < u64::from(chain.declared_size)
+        {
+            lies.now_holds(Holds::LessThanItDeclares);
+        }
         let cursor = RefCell::new(Cursor::reading(&sectors, chain, length));
         Ok(Some(Self {
             sectors,
             chain,
             length,
             cursor,
-            lies: RefCell::new(
-                windows.map(|windows| WhereItLies::in_windows(windows, beside_its_end, holds)),
-            ),
+            lies: RefCell::new(lies),
             _held: held,
         }))
     }
@@ -174,7 +171,7 @@ impl Regenerable for ChainedStream<'_> {
         Ok(fragments)
     }
 
-    fn where_it_lies(&self) -> Option<WhereItLies> {
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
         self.lies.borrow_mut().take()
     }
 

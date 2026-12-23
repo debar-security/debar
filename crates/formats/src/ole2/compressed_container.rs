@@ -129,6 +129,7 @@ pub struct Decompression {
     parts_not_yet_charged: u64,
     work: WorkMeter,
     after_a_token: bool,
+    copied_from_before_its_start: bool,
     output: Output,
 }
 
@@ -153,12 +154,17 @@ impl Decompression {
             parts_not_yet_charged: PARTS_FOR_STARTING,
             work,
             after_a_token: true,
+            copied_from_before_its_start: false,
             output: Output::Bytes,
         }
     }
 
     pub const fn keep_positions_only(&mut self) {
         self.output = Output::PositionsOnly;
+    }
+
+    pub const fn copied_from_before_its_start(&self) -> bool {
+        self.copied_from_before_its_start
     }
 
     pub fn next(
@@ -256,6 +262,7 @@ impl Decompression {
         let length_mask = (1u16 << length_bits).wrapping_sub(1);
         let length = u64::from(token & length_mask).saturating_add(SHORTEST_COPY);
         let distance = u64::from(token.checked_shr(length_bits).unwrap_or(0)).saturating_add(1);
+        self.copied_from_before_its_start |= distance > self.produced;
         if self.output == Output::Bytes {
             self.copy_in_ring(length, distance);
         }

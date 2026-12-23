@@ -35,6 +35,11 @@ impl<T> ChargedList<T> {
         if self.items.len() < self.items.capacity() {
             return true;
         }
+        self.grown()
+    }
+
+    #[must_use]
+    pub fn grown(&mut self) -> bool {
         let more = self.items.capacity().max(FIRST_CAPACITY);
         let bytes = u64::try_from(more)
             .unwrap_or(u64::MAX)
@@ -42,7 +47,8 @@ impl<T> ChargedList<T> {
         if !self.room.grown_by(bytes) {
             return false;
         }
-        self.items.reserve_exact(more);
+        let free = self.items.capacity().saturating_sub(self.items.len());
+        self.items.reserve_exact(more.saturating_add(free));
         true
     }
 
@@ -64,6 +70,10 @@ impl<T> ChargedList<T> {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.items.capacity()
     }
 
     pub fn is_full(&self) -> bool {

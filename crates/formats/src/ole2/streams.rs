@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{Named, WhereItLies};
+use crate::accounts::{DecodedFrom, DecodingEnd, Named, WhereItLies};
 use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
@@ -436,13 +436,8 @@ impl<'o> FolderPass<'o> {
                     }
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    if let Some(bytes) = self.project_text(dir, folder, context, pending)? {
-                        pending.push_back(ModuleOutput::Part(Part {
-                            bytes,
-                            role: PartRole::View {
-                                matched_as: ObjectKind::Script,
-                            },
-                        }));
+                    if let Some(output) = self.project_text(dir, folder, context)? {
+                        pending.push_back(output);
                         return Ok(true);
                     }
                 }
@@ -456,37 +451,40 @@ impl<'o> FolderPass<'o> {
         dir: StreamChain,
         folder: FolderId,
         context: &mut ModuleContext,
-        pending: &mut VecDeque<ModuleOutput<'o>>,
-    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let work = context.work();
         let owed = context.content_owed();
         let located = match self.located_project(dir, folder, context)? {
             ProjectLocation::Located(located) => located,
             ProjectLocation::LeftOutAndNamed(named) => {
-                owed.left_out(named);
+                named.settles(owed);
                 return Ok(None);
             }
             ProjectLocation::NotAProject => {
-                owed.was_never_of_this_format();
+                owed.was_never_of_this_format("a dir stream that is no compressed container");
                 return Ok(None);
             }
             ProjectLocation::WithoutUnicodeModuleNames => {
-                owed.left_out(Named::by_a_fact_handed_on());
-                if context.records_wanted() || context.facts_wanted() {
-                    pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                let wanted = context.records_wanted() || context.facts_wanted();
+                return Ok(wanted.then(|| {
+                    owed.named_by(Fact::Unsupported(
                         Unsupported::VbaProjectWithoutUnicodeModuleNames,
-                    )));
-                }
-                return Ok(None);
+                    ))
+                }));
             }
             ProjectLocation::Damaged => {
-                owed.left_out(Named::under(Limit::DamagedStructure, context));
+                context
+                    .left_out_under(Limit::DamagedStructure)
+                    .settles(owed);
                 return Ok(None);
             }
         };
         let checked = checked_text(&self.sectors, located, context.largest_vba_module(), &work)?;
         if checked.cut_by_the_module_size {
             context.reached_silently(Limit::LargestVbaModule);
+        }
+        if checked.a_source_is_damaged && context.records_wanted() {
+            context.reached_silently(Limit::DamagedStructure);
         }
         let mut reading = ProjectTextReading::new(Rc::clone(&self.sectors), checked.segments, work);
         let mut production = context.produce()?;
@@ -496,11 +494,15 @@ impl<'o> FolderPass<'o> {
             context.most_written_before_admission(),
         )?;
         if let Err(limit) = context.admit_a_view(pulled.length) {
-            owed.left_out(Named::by_the_context_that_refused(limit));
+            context.left_out_under(limit).settles(owed);
             return Ok(None);
         }
-        owed.handed_on();
-        Ok(Some(PartBytes::Kept(production.finished())))
+        let text = view(production.finished());
+        Ok(Some(if checked.a_source_is_in_an_unread_codepage {
+            ModuleOutput::Part(text)
+        } else {
+            owed.handed_on_as(text)
+        }))
     }
 
     fn workbook(
@@ -518,12 +520,7 @@ impl<'o> FolderPass<'o> {
                 return Ok(false);
             }
             Listing::PastALimit => {}
-            Listing::Whole(bytes) => pending.push_back(ModuleOutput::Part(Part {
-                bytes,
-                role: PartRole::View {
-                    matched_as: ObjectKind::Script,
-                },
-            })),
+            Listing::Whole(listing) => pending.push_back(ModuleOutput::Part(view(listing))),
         }
         drawing_group_pictures(&workbook, context, pending)?;
         Ok(!pending.is_empty())
@@ -536,10 +533,9 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
     ) -> Result<ProjectLocation, InputError> {
         let Some(dir_stream) = ChainedStream::measured(Rc::clone(&self.sectors), dir)? else {
-            return Ok(ProjectLocation::LeftOutAndNamed(Named::under(
-                Limit::RegeneratedReadingMemory,
-                context,
-            )));
+            return Ok(ProjectLocation::LeftOutAndNamed(
+                context.left_out_under(Limit::RegeneratedReadingMemory),
+            ));
         };
         let work = context.work();
         let mut compressed = StreamedContainer::new(dir_stream, Reading::First);
@@ -558,7 +554,7 @@ impl<'o> FolderPass<'o> {
             Records::Unreadable => return Ok(unread),
             Records::LeftOutUnder(limit) => {
                 return Ok(ProjectLocation::LeftOutAndNamed(
-                    Named::by_the_context_that_refused(limit),
+                    context.left_out_under(limit),
                 ));
             }
         };
@@ -596,16 +592,16 @@ impl<'o> FolderPass<'o> {
     }
 }
 
-enum Listing<'o> {
-    Whole(PartBytes<'o>),
+enum Listing {
+    Whole(Rc<dyn ObjectBytes>),
     PastALimit,
     Damaged,
 }
 
-fn listing<'o>(
+fn listing(
     workbook: &ChainedStream<'_>,
     context: &mut ModuleContext,
-) -> Result<Listing<'o>, ModuleError> {
+) -> Result<Listing, ModuleError> {
     let mut lines = MacroSheetListing::new(workbook, context.work());
     let mut production = context.produce()?;
     let pulled = pull_into(
@@ -616,7 +612,7 @@ fn listing<'o>(
     let listing = match pulled.ending {
         ListingEnd::Damaged => Listing::Damaged,
         ListingEnd::Whole if context.admit_a_view(pulled.length).is_err() => Listing::PastALimit,
-        ListingEnd::Whole => return Ok(Listing::Whole(PartBytes::Kept(production.finished()))),
+        ListingEnd::Whole => return Ok(Listing::Whole(production.finished())),
     };
     released_unfinished(production);
     Ok(listing)
@@ -656,7 +652,7 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
 
 fn inflated_stream<'o>(
     compressed: &Object<'o>,
-    lies: Option<WhereItLies>,
+    lies: Option<Box<WhereItLies>>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
@@ -688,31 +684,45 @@ fn inflated_stream<'o>(
         });
     }
     match inflation.left_something_or_named_its_damage(FoundBy::TheReference, context) {
-        Ok(()) => {
-            owed.handed_on();
-            pending.push_back(child(PartBytes::Decoded {
+        Ok(()) => pending.push_back(owed.handed_on_as(part_found_by(
+            FoundBy::TheReference,
+            PartBytes::Decoded {
                 kept: production.finished(),
-                read: lies.map(|lies| {
-                    Box::new(lies.up_to(COMPRESSED_STREAM_MARK_AT.saturating_add(read)))
+                from: lies.map_or(DecodedFrom::BytesOtherPartsHold, |lies| {
+                    let read = COMPRESSED_STREAM_MARK_AT.saturating_add(read);
+                    DecodedFrom::TheObject(Box::new(lies.up_to(read)))
                 }),
                 ended: inflation.end(),
-            }));
-        }
-        Err(named) => owed.left_out(named),
+            },
+        ))),
+        Err(named) => named.settles(owed),
     }
     Ok(())
 }
 
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
-    child_found_by(FoundBy::TheReference, bytes)
+    ModuleOutput::Part(part_found_by(FoundBy::TheReference, bytes))
 }
 
-pub const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
-    ModuleOutput::Part(Part {
+pub const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
+    Part {
         bytes,
         role: PartRole::Child {
             kind: None,
             found_by,
         },
-    })
+    }
+}
+
+fn view<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept: text,
+            from: DecodedFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
+        role: PartRole::View {
+            matched_as: ObjectKind::Script,
+        },
+    }
 }
