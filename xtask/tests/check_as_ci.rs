@@ -19,9 +19,8 @@ const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
 echo "$(basename "$0") $* [${GH_TOKEN-no token}] [${NEXTEST_PROFILE-every test}]" >> "$COMMANDS_RUN"
 case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
 "#;
-const EDITS_WHILE_CHECKING: &str = "#!/bin/sh\necho edited >> in-toolchain\n";
-const COMMITS_WHILE_CHECKING: &str =
-    "#!/bin/sh\ngit commit --quiet --allow-empty --message later\n";
+const FAILS_UNLESS_ONLY_THE_COMMIT_IS_THERE: &str =
+    "#!/bin/sh\n[ \"$(cat needed)\" = committed ] && [ ! -e forgotten.rs ]\n";
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -151,6 +150,15 @@ impl Checkout {
         assert!(output.status.success(), "git {arguments:?}: {output:?}");
     }
 
+    fn head(&self) -> String {
+        let output = Command::new("git")
+            .current_dir(&self.directory)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     fn commit(&self, message: &str) {
         self.git(&["add", "--all"]);
         self.git(&["commit", "--quiet", "--allow-empty", "--message", message]);
@@ -168,6 +176,7 @@ impl Checkout {
             .env("COMMANDS_RUN", &self.commands_run)
             .env("FAILING", failing)
             .env("GH_TOKEN", "a-token")
+            .env("NEXTEST_PROFILE", "without-ipv6")
             .env_remove("DEBAR_TOOLCHAIN_IMAGE")
             .env("GIT_AUTHOR_NAME", "A")
             .env("GIT_AUTHOR_EMAIL", "a@example.org")
@@ -205,6 +214,10 @@ fn it_passes_when_every_command_passes() {
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(result_line(&output).starts_with("PASSED after "));
+    assert!(result_line(&output).ends_with(&format!(
+        " min on {}; left to CI: the other architecture, the same image on both, ClusterFuzzLite, CodeQL",
+        checkout.head()
+    )));
     for command in commands_the_script_runs() {
         let arguments = command.split_once(' ').map_or("", |(_, rest)| rest);
         assert!(
@@ -279,15 +292,55 @@ fn it_refuses_a_branch_that_lacks_a_commit_of_main() {
 }
 
 #[test]
-fn it_refuses_untracked_files_git_is_told_not_to_show() {
-    let checkout = Checkout::new("untracked-hidden");
+fn it_checks_the_commit_alone_whatever_git_hides_in_the_working_folder() {
+    let checkout = Checkout::new("hidden-from-git");
+    checkout.stand_in("needed", "committed\n");
+    checkout.stand_in(
+        "../stand-ins/python3",
+        FAILS_UNLESS_ONLY_THE_COMMIT_IS_THERE,
+    );
+    checkout.commit("a file with one content");
     checkout.git(&["config", "status.showUntrackedFiles", "no"]);
+    checkout.git(&["update-index", "--assume-unchanged", "needed"]);
+    fs::write(checkout.directory.join("needed"), "edited\n").unwrap();
     fs::write(checkout.directory.join("forgotten.rs"), "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn nothing_an_earlier_run_left_but_its_build_output_reaches_the_next() {
+    let checkout = Checkout::new("earlier-run");
+    assert_eq!(checkout.check("nothing fails").status.code(), Some(0));
+    let used = checkout.directory.join(".git/check-as-ci/checkout");
+    fs::write(used.join("in-toolchain"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::write(used.join("forgotten.rs"), "").unwrap();
+    for built in ["target", "fuzz/target"] {
+        fs::create_dir_all(used.join(built)).unwrap();
+        fs::write(used.join(built).join("built"), "").unwrap();
+    }
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!used.join("forgotten.rs").exists());
+    assert!(used.join("target/built").exists());
+    assert!(used.join("fuzz/target/built").exists());
+}
+
+#[test]
+fn it_refuses_to_start_beside_another_run() {
+    let checkout = Checkout::new("two-at-once");
+    let running = checkout.directory.join(".git/check-as-ci/running");
+    fs::create_dir_all(&running).unwrap();
 
     let output = checkout.check("nothing fails");
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(checkout.commands_run(), "");
+    assert!(running.exists());
 }
 
 #[test]
@@ -336,23 +389,6 @@ fn it_refuses_another_toolchain_than_the_one_ci_runs() {
 }
 
 #[test]
-fn it_does_not_pass_a_checkout_that_changed_while_it_was_checked() {
-    for (name, change) in [
-        ("committed", COMMITS_WHILE_CHECKING),
-        ("edited", EDITS_WHILE_CHECKING),
-    ] {
-        let checkout = Checkout::new(name);
-        checkout.stand_in("crates/clamav-signatures/fetch-pinned-databases", change);
-        checkout.commit("a command that changes the checkout");
-
-        let output = checkout.check("nothing fails");
-
-        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
-        assert!(result_line(&output).contains(" checkout;"), "{name}");
-    }
-}
-
-#[test]
 fn it_leaves_the_tests_that_need_ipv6_to_ci_only_where_there_is_none() {
     let with = Checkout::new("ipv6");
     let without = Checkout::new("no-ipv6");
@@ -366,7 +402,7 @@ fn it_leaves_the_tests_that_need_ipv6_to_ci_only_where_there_is_none() {
             .contains("--shard 1/2 [a-token] [every test]")
     );
     assert_eq!(partial.status.code(), Some(0), "{partial:?}");
-    assert!(result_line(&partial).contains("the tests that need IPv6"));
+    assert!(result_line(&partial).contains("the test that needs IPv6"));
     assert!(
         without
             .commands_run()
@@ -387,4 +423,49 @@ fn it_says_so_when_github_refuses_the_token_the_workflow_audit_asks_with() {
             .commands_run()
             .contains("check --without-tests [no token]")
     );
+}
+
+#[test]
+fn a_machine_without_ipv6_leaves_out_one_test_that_exists_and_ci_leaves_out_none() {
+    let settings: toml::Table = read(".config/nextest.toml").parse().unwrap();
+    let profiles = settings.get("profile").unwrap();
+    let test = "a_tcp_listener_listens_only_on_the_address_it_names";
+    let all_but_the_test =
+        format!("default-filter = \"not (binary(daemon_listeners_lazyspec) & test(={test}))\"");
+
+    assert!(
+        profiles
+            .get("default")
+            .unwrap()
+            .get("default-filter")
+            .is_none()
+    );
+    assert_eq!(
+        profiles.get("without-ipv6").unwrap().as_table().unwrap(),
+        &all_but_the_test.parse::<toml::Table>().unwrap()
+    );
+    assert!(
+        read("crates/platform/tests/daemon_listeners_lazyspec.rs")
+            .contains(&format!("fn {test}()"))
+    );
+    assert!(!read(WORKFLOW).contains("NEXTEST_PROFILE"));
+}
+
+#[test]
+fn every_job_ci_shares_out_runs_every_share() {
+    let workflow = read(WORKFLOW);
+    let (_, jobs) = workflow.split_once("\njobs:\n").unwrap();
+    let shared: Vec<&str> = jobs
+        .split("\n\n")
+        .filter(|job| job.contains("matrix.part"))
+        .collect();
+
+    assert_eq!(shared.len(), 3);
+    for sharing in shared {
+        let shares = shares_of(sharing);
+        let expected: Vec<String> = (1..=shares.len())
+            .map(|number| format!("{number}/{}", shares.len()))
+            .collect();
+        assert_eq!(shares, expected);
+    }
 }

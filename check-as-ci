@@ -9,15 +9,6 @@ refuse() {
     exit 2
 }
 
-uncommitted_changes() {
-    git status --porcelain --untracked-files=normal
-}
-
-checkout_state() {
-    git rev-parse HEAD
-    uncommitted_changes
-}
-
 step() {
     name="$1"
     shift
@@ -33,21 +24,33 @@ step() {
 [ "$#" -eq 0 ] || refuse "it takes no arguments"
 [ -z "${DEBAR_TOOLCHAIN_IMAGE:-}" ] ||
     refuse "CI runs the image toolchain-image names, not DEBAR_TOOLCHAIN_IMAGE: unset it"
-uncommitted="$(uncommitted_changes)"
+uncommitted="$(git status --porcelain)"
 [ -z "$uncommitted" ] || refuse "CI sees only commits; commit or remove these first:
 $uncommitted"
 git fetch --quiet origin main || refuse "cannot fetch origin's main, which CI merges the branch into"
 git merge-base --is-ancestor FETCH_HEAD HEAD ||
-    refuse "CI checks the branch merged into main, and main has commits the branch lacks: git merge origin/main"
+    refuse "CI checks the branch merged into main, and origin's main has commits the branch lacks: git merge origin/main"
 
 commit="$(git rev-parse HEAD)"
-state="$(checkout_state)"
-logs="$(git rev-parse --path-format=absolute --git-dir)/check-as-ci"
-rm -rf "$logs"
+shared="$(git rev-parse --path-format=absolute --git-common-dir)"
+checkout="$shared/check-as-ci/checkout"
+logs="$shared/check-as-ci/logs"
+running="$shared/check-as-ci/running"
 mkdir -p "$logs"
-echo "check-as-ci: $commit, logs in $logs"
+mkdir "$running" 2>/dev/null ||
+    refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
+trap 'rmdir "$running"' EXIT
+
+[ -d "$checkout/.git" ] || git clone --quiet --no-checkout "$repository" "$checkout"
+git -C "$checkout" fetch --quiet --force --tags "$repository" HEAD
+git -C "$checkout" checkout --quiet --force --detach "$commit"
+git -C "$checkout" clean -ffdxq --exclude=/target --exclude=/fuzz/target
+cd "$checkout"
+echo "check-as-ci: $commit in $checkout, logs in $logs"
 began_all="$(date +%s)"
 
+export DEBAR_PINNED_DATABASES="${DEBAR_PINNED_DATABASES:-$shared/pinned-databases}"
+export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
 left_to_ci="the other architecture, the same image on both, ClusterFuzzLite, CodeQL"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
     unset GH_TOKEN
@@ -56,7 +59,7 @@ fi
 unset NEXTEST_PROFILE
 if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1; then
     export NEXTEST_PROFILE=without-ipv6
-    left_to_ci="$left_to_ci, the tests that need IPv6 (this machine has none)"
+    left_to_ci="$left_to_ci, the test that needs IPv6 (none found here)"
 fi
 
 failed=
@@ -80,11 +83,6 @@ for name in $failed; do
     echo "==> the end of $logs/$name.log"
     tail -n 40 "$logs/$name.log" || true
 done
-
-if [ "$(checkout_state)" != "$state" ]; then
-    echo "the checkout changed while it was checked"
-    failed="$failed checkout"
-fi
 
 minutes=$((($(date +%s) - began_all + 59) / 60))
 if [ -n "$failed" ]; then

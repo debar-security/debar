@@ -15,6 +15,13 @@ const NAMES_A_MERGE_NEEDS: [&str; 6] = [
     "clusterfuzzlite (code change)",
 ];
 
+const NAMES_OF_JUDGES: [&str; 4] = [
+    "cargo xtask check (ubuntu-24.04)",
+    "cargo xtask check (ubuntu-24.04-arm)",
+    "cargo xtask fuzz",
+    "the same image on amd64 and arm64",
+];
+
 struct Job {
     workflow: String,
     key: String,
@@ -180,7 +187,10 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
         .filter(|job| !job.waits_for.is_empty())
         .collect();
 
-    assert!(!judges.is_empty());
+    for judge in NAMES_OF_JUDGES {
+        let name = name_left_out_of_drafts(judge);
+        assert!(judges.iter().any(|job| job.name == name), "{judge}");
+    }
     for job in judges {
         let place = format!("{} in {}", job.key, job.workflow);
         assert!(job.condition.starts_with("always() && "), "{place}");
