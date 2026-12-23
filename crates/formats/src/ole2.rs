@@ -22,6 +22,7 @@ mod projects_left_out;
 mod sectors;
 mod stream_bytes;
 mod stream_decoding;
+mod stream_texts;
 mod streams;
 mod streams_left_out;
 mod utf16_text;

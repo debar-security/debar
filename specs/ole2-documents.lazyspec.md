@@ -56,6 +56,11 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Where a source or name is not converted, or an ASCII byte in one is given another character, native mode also matches the project's text with every ASCII byte as it is written, as extra content (`extra-content`).
 - A project in a code page Debar does not decode, a number that names no code page included, is named `vba-project-code-page`, and a file in which nothing is detected is `incomplete`.
 
+## A VBA Project That Is Not Read Whole Names What Is Missing
+
+- A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, when it holds fewer modules than it declares; when a module's source begins at or past the end of its stream; when a module's stream does not decompress, whatever other stream of its name does; and when a source copies text from before its own beginning.
+- What the rest of the project holds is matched as it is, and a comparison report does not change.
+
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
 - `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.
@@ -70,6 +75,8 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 
 - Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
+- A project's names and its modules' sources count against it too as they are converted from their code page and normalised, by the byte, before each is done.
+- A stream many modules name is checked once, wherever in it each module's source begins, but for the bytes read before the sources run together.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
 - A project whose decompression passes the scan time limit stops the scan as that limit does.
 - A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.

@@ -2,9 +2,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::{StoreError, released_unfinished};
+use crate::byte_store::{StoreError, released_unfinished, write_within};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::ChargedRoom;
@@ -25,7 +26,7 @@ use crate::ole2::project_text_reading::{
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
-use crate::pulled::{Reading, pull_into};
+use crate::pulled::{Pull, Reading, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -141,7 +142,13 @@ pub fn project_text_of<'o>(
             context.work(),
             context.regenerated_reading(),
         );
-        match every_source_noted(&records.bytes, decoding, &mut sources, beside_them) {
+        match every_source_noted(
+            &records.bytes,
+            decoding,
+            &mut sources,
+            beside_them,
+            &context.work(),
+        ) {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 context.reached_silently(limit);
                 continue;
@@ -155,8 +162,13 @@ pub fn project_text_of<'o>(
         };
         let mut reading = ProjectTextReading::new(&records.bytes, &sources);
         let most_written = context.most_written_before_admission();
-        let pulled = pull_into(&mut reading, production.as_mut(), most_written)?;
-        length = length.saturating_add(pulled.length);
+        let refused_alike_past = context.length_past_which_every_length_is_refused_alike();
+        let mut fresh = Vec::new();
+        while length <= refused_alike_past && reading.pull(&mut fresh)? {
+            length = length.saturating_add(fresh.as_slice().length());
+            write_within(production.as_mut(), &fresh, most_written)?;
+            fresh.clear();
+        }
     }
     let ascii = if losses.ascii_reads_otherwise {
         AsciiInTheText::ReadOtherwise
@@ -190,8 +202,15 @@ fn every_source_noted(
     decoding: Decoding,
     sources: &mut ProjectSources<'_>,
     beside_it: &mut dyn ModuleStreams,
+    work: &WorkMeter,
 ) -> Result<Losses, ModuleError> {
-    let mut text = ProjectText::of(records, decoding);
+    let mut expected = ProjectText::of(records, decoding, work.clone());
+    while let Ok(Some(segment)) = expected.next_segment() {
+        if let ProjectSegment::Source(source) = segment {
+            sources.expect(&source)?;
+        }
+    }
+    let mut text = ProjectText::of(records, decoding, work.clone());
     let mut record = 0usize;
     while let Ok(Some(segment)) = text.next_segment() {
         if let ProjectSegment::Source(source) = segment {
@@ -199,7 +218,18 @@ fn every_source_noted(
             record = record.saturating_add(1);
         }
     }
+    unless_the_work_ran_out(work)?;
+    if text.holds_fewer_modules_than_it_declares() {
+        sources.note_a_module_not_found();
+    }
     Ok(text.losses())
+}
+
+fn unless_the_work_ran_out(work: &WorkMeter) -> Result<(), InputError> {
+    if work.ran_out() {
+        return Err(InputError::WorkSpent);
+    }
+    Ok(())
 }
 
 fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
@@ -254,7 +284,7 @@ fn records_of_a_project(
         ProjectRecords::NotAProject
     };
     let mut charged = Vec::new();
-    let bytes = match decompressed(&mut compressed, work, &mut |bytes| {
+    let bytes = match decompressed(&mut compressed, work.clone(), &mut |bytes| {
         context
             .charge_or_name_the_limit(bytes)
             .map(|room| charged.push(room))
@@ -263,9 +293,11 @@ fn records_of_a_project(
         Records::Unreadable => return Ok(damaged),
         Records::LeftOutUnder(_) => return Ok(ProjectRecords::NotAProject),
     };
-    let mut text = ProjectText::of(&bytes, Decoding::AsTheReference);
+    let mut text = ProjectText::of(&bytes, Decoding::AsTheReference, work.clone());
     loop {
-        match text.next_segment() {
+        let segment = text.next_segment();
+        unless_the_work_ran_out(&work)?;
+        match segment {
             Ok(Some(_)) => {}
             Ok(None) => break,
             Err(ProjectUnread::Damaged) => return Ok(damaged),

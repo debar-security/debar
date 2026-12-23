@@ -11,6 +11,7 @@ const RING_MASK: u64 = 4095;
 const POSITION_COUNTER_MASK: u64 = 0xffff_ffff;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
 const CHUNK_HEADER_BYTES: u64 = 2;
+pub const TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN: u64 = POSITION_COUNTER_MASK;
 const COPY_TOKEN_BYTES: u64 = 2;
 const SHORTEST_COPY: u64 = 3;
 const SHORT_COPY: u64 = 32;
@@ -129,6 +130,7 @@ pub struct Decompression {
     parts_not_yet_charged: u64,
     work: WorkMeter,
     after_a_token: bool,
+    copied_from_before_its_start: bool,
     output: Output,
 }
 
@@ -153,12 +155,40 @@ impl Decompression {
             parts_not_yet_charged: PARTS_FOR_STARTING,
             work,
             after_a_token: true,
+            copied_from_before_its_start: false,
             output: Output::Bytes,
         }
     }
 
+    pub const BYTES_COMPARED: u64 = WINDOW_BYTES;
+
+    pub const fn position(&self) -> u64 {
+        self.at
+    }
+
     pub const fn keep_positions_only(&mut self) {
         self.output = Output::PositionsOnly;
+    }
+
+    pub const fn copied_from_before_its_start(&self) -> bool {
+        self.copied_from_before_its_start
+    }
+
+    pub fn goes_on_as(&self, other: &Self) -> bool {
+        self.at == other.at
+            && self.closes_no_window_again()
+            && other.closes_no_window_again()
+            && (self.output == Output::PositionsOnly
+                || other.output == Output::PositionsOnly
+                || self.ring == other.ring)
+    }
+
+    pub const fn began_after(&self, other: &Self) -> bool {
+        self.produced < other.produced
+    }
+
+    const fn closes_no_window_again(&self) -> bool {
+        self.produced & RING_MASK == 0 && !self.after_a_token
     }
 
     pub fn next(
@@ -256,6 +286,7 @@ impl Decompression {
         let length_mask = (1u16 << length_bits).wrapping_sub(1);
         let length = u64::from(token & length_mask).saturating_add(SHORTEST_COPY);
         let distance = u64::from(token.checked_shr(length_bits).unwrap_or(0)).saturating_add(1);
+        self.copied_from_before_its_start |= distance > self.produced;
         if self.output == Output::Bytes {
             self.copy_in_ring(length, distance);
         }

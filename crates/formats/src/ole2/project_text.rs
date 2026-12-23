@@ -1,4 +1,8 @@
-use crate::ole2::codepages::{Codepage, Decoding, LATIN_1, Losses, UTF_16_LITTLE_ENDIAN, to_utf8};
+use debar_matching::WorkMeter;
+
+use crate::ole2::codepages::{
+    Codepage, Decoding, LATIN_1, Losses, UTF_16_LITTLE_ENDIAN, to_utf8, work_of_converting,
+};
 use crate::ole2::directory::decoded_name;
 
 const BANNER: &[u8] = b"REM VBA project extracted from Microsoft Office document\n\n";
@@ -72,7 +76,7 @@ pub struct ProjectText<'d> {
 }
 
 impl<'d> ProjectText<'d> {
-    pub fn of(dir: &'d [u8], decoding: Decoding) -> Self {
+    pub fn of(dir: &'d [u8], decoding: Decoding, work: WorkMeter) -> Self {
         Self {
             writer: Writer {
                 records: Records { bytes: dir, at: 0 },
@@ -82,6 +86,9 @@ impl<'d> ProjectText<'d> {
                 decoding,
                 losses: Losses::default(),
                 unread: ProjectUnread::Damaged,
+                work,
+                modules_declared: 0,
+                modules_read: 0,
             },
             ended: false,
         }
@@ -89,6 +96,10 @@ impl<'d> ProjectText<'d> {
 
     pub const fn losses(&self) -> Losses {
         self.writer.losses
+    }
+
+    pub const fn holds_fewer_modules_than_it_declares(&self) -> bool {
+        self.writer.modules_read < self.writer.modules_declared
     }
 
     pub fn next_segment(&mut self) -> Result<Option<ProjectSegment>, ProjectUnread> {
@@ -180,6 +191,9 @@ struct Writer<'d> {
     decoding: Decoding,
     losses: Losses,
     unread: ProjectUnread,
+    work: WorkMeter,
+    modules_declared: u64,
+    modules_read: u64,
 }
 
 impl<'d> Writer<'d> {
@@ -187,6 +201,9 @@ impl<'d> Writer<'d> {
         while self.records.remaining() > 0 {
             if self.source.is_some() || self.text.len() >= TEXT_GIVEN_AT_ONCE {
                 return Written::PartWay;
+            }
+            if self.work.ran_out() {
+                return Written::NoFurther;
             }
             let Some(record) = self.records.next() else {
                 return Written::NoFurther;
@@ -207,7 +224,7 @@ impl<'d> Writer<'d> {
                 HELP_CONTEXT => self.hex_line(b"REM PROJECTHELPCONTEXT: ", record.data, 4, 4),
                 LIBFLAGS => self.hex_line(b"REM PROJECTLIBFLAGS: ", record.data, 4, 4),
                 VERSION => self.version(record.data),
-                MODULES => self.decimal_line(b"REM PROJECTMODULES: ", record.data),
+                MODULES => self.modules_declared(record.data),
                 COOKIE => self.hex_line(b"REM PROJECTCOOKIE: ", record.data, 2, 4),
                 MODULE_NAME => self.module(record.data),
                 TERMINATOR => return Written::ToTheEnd,
@@ -256,6 +273,13 @@ impl<'d> Writer<'d> {
         self.text.extend_from_slice(prefix);
         self.text.extend_from_slice(format!("{value}\n").as_bytes());
         true
+    }
+
+    fn modules_declared(&mut self, data: &[u8]) -> bool {
+        if let Some(count) = exact_number(data, 2) {
+            self.modules_declared = self.modules_declared.max(count);
+        }
+        self.decimal_line(b"REM PROJECTMODULES: ", data)
     }
 
     fn codepage(&mut self, data: &[u8]) -> bool {
@@ -421,6 +445,7 @@ impl<'d> Writer<'d> {
         if !self.module_type() || !self.module_flags_and_end() {
             return false;
         }
+        self.modules_read = self.modules_read.saturating_add(1);
         self.source = Some(ModuleSource {
             stream_name: lookup,
             offset,
@@ -491,12 +516,22 @@ impl<'d> Writer<'d> {
     }
 
     fn converted(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        self.work
+            .charge_setup(work_of_converting(data, self.codepage));
+        if self.work.ran_out() {
+            return None;
+        }
         let (converted, losses) = to_utf8(data, self.codepage, self.decoding);
         self.losses = self.losses.and(losses);
         self.write_converted(data, converted)
     }
 
     fn unicode_converted(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        self.work
+            .charge_setup(work_of_converting(data, UTF_16_LITTLE_ENDIAN));
+        if self.work.ran_out() {
+            return None;
+        }
         let (converted, _) = to_utf8(data, UTF_16_LITTLE_ENDIAN, Decoding::AsTheReference);
         self.write_converted(data, converted)
     }

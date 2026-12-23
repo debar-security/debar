@@ -80,6 +80,9 @@ const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
+const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
+const INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED: u64 = 30;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -201,6 +204,13 @@ pub enum SetupWork {
         bytes: u64,
         tags: u64,
     },
+    TextConverted {
+        ascii: usize,
+        others: usize,
+    },
+    SourceNormalised {
+        bytes: usize,
+    },
     LinkRulesRead {
         rules: u64,
     },
@@ -316,6 +326,16 @@ impl SetupWork {
             ),
             Self::CanonicalCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
+            ),
+            Self::TextConverted { ascii, others } => parts_for_instructions(
+                as_count(ascii)
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED)
+                    .saturating_add(
+                        as_count(others).saturating_mul(INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED),
+                    ),
+            ),
+            Self::SourceNormalised { bytes } => parts_for_instructions(
+                as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED),
             ),
             Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),

@@ -54,7 +54,7 @@ pub struct CharacterSets {
     single_shift: Option<SingleShiftSet>,
     held: [u8; BYTES_OF_THE_LONGEST_ESCAPE],
     held_count: usize,
-    has_switched: bool,
+    switches: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,12 +68,37 @@ impl CharacterSets {
             single_shift: None,
             held: [0; BYTES_OF_THE_LONGEST_ESCAPE],
             held_count: 0,
-            has_switched: false,
+            switches: 0,
         }
     }
 
-    pub const fn has_switched(&self) -> bool {
-        self.has_switched
+    pub const fn switches(&self) -> u64 {
+        self.switches
+    }
+
+    pub fn reads_on_as(&self, other: &Self) -> bool {
+        self.scheme == other.scheme
+            && self.set == other.set
+            && self.single_shift == other.single_shift
+            && self.held_bytes() == other.held_bytes()
+    }
+
+    pub fn gives_ascii_next(&self) -> bool {
+        self.set == CharacterSet::Ascii && self.held_count == 0
+    }
+
+    pub fn is_read_as_itself(scheme: Scheme, byte: u8) -> bool {
+        byte.is_ascii()
+            && byte != ESCAPE
+            && !(scheme == Scheme::Korean && matches!(byte, SHIFT_OUT | SHIFT_IN))
+    }
+
+    fn held_bytes(&self) -> &[u8] {
+        self.held.get(..self.held_count).unwrap_or(&[])
+    }
+
+    const fn has_switched(&mut self) {
+        self.switches = self.switches.saturating_add(1);
     }
 
     pub const fn ends_whole(&self) -> bool {
@@ -122,7 +147,7 @@ impl CharacterSets {
 
     fn switch_to(&mut self, set: CharacterSet) {
         self.set = set;
-        self.has_switched = true;
+        self.has_switched();
     }
 
     fn escape_taken(
@@ -142,7 +167,7 @@ impl CharacterSets {
             Escape::Designates(set) => self.switch_to(set),
             Escape::DesignatesForASingleShift(set) => {
                 self.single_shift = Some(set);
-                self.has_switched = true;
+                self.has_switched();
             }
             Escape::SingleShift(byte) => {
                 let character = match self.single_shift {
@@ -154,7 +179,7 @@ impl CharacterSets {
                 };
                 emit(character);
             }
-            Escape::HoldsNothing => self.has_switched = true,
+            Escape::HoldsNothing => self.has_switched(),
         }
         Ok(Some(held.len()))
     }

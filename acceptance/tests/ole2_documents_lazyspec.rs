@@ -21,7 +21,7 @@ use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
     Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
     dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
-    dir_stream_naming_streams_at, minimal_vba_project_stream,
+    dir_stream_naming_streams_at, dir_stream_naming_streams_in, minimal_vba_project_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -900,6 +900,212 @@ fn stream_named_at_many_offsets() -> Vec<u8> {
     )])
 }
 
+const RECORD_OF_THE_SECOND_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module2";
+const RECORD_OF_THE_FIRST_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module1";
+const TERMINATOR_RECORD: &[u8] = b"\x10\0\0\0\0\0";
+
+fn project_of_two_modules(directory: &[u8], streams: Vec<Node>) -> Vec<u8> {
+    let mut children = vec![
+        Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+        Node::stream("dir", &compressed(directory)),
+    ];
+    children.extend(streams);
+    ole2_document(&[Node::storage("VBA", children)])
+}
+
+const HARMLESS_SOURCE: &[u8] = b"Sub Other()\r\nEnd Sub\r\n";
+
+struct NotWhole {
+    case: &'static str,
+    document: Vec<u8>,
+    holds_the_first_module: bool,
+}
+
+fn not_whole(case: &'static str, document: Vec<u8>) -> NotWhole {
+    NotWhole {
+        case,
+        document,
+        holds_the_first_module: true,
+    }
+}
+
+fn place_of(record: &[u8], directory: &[u8]) -> usize {
+    directory
+        .windows(record.len())
+        .position(|window| window == record)
+        .unwrap()
+}
+
+fn ended_before(record: &[u8], directory: &[u8]) -> Vec<u8> {
+    [&directory[..place_of(record, directory)], TERMINATOR_RECORD].concat()
+}
+
+fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 3] {
+    let whole = dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]);
+    let mut second_unrecognised = whole.clone();
+    second_unrecognised[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)] = 0x18;
+    let with = |directory: &[u8]| {
+        project_of_two_modules(
+            directory,
+            vec![
+                Node::stream("Module1", &compressed(first_source)),
+                Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+            ],
+        )
+    };
+    [
+        not_whole(
+            "a module record of another kind",
+            with(&second_unrecognised),
+        ),
+        not_whole(
+            "a list of modules that ends early",
+            with(&ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)),
+        ),
+        NotWhole {
+            holds_the_first_module: false,
+            ..not_whole(
+                "a list of modules that ends before the first",
+                with(&ended_before(RECORD_OF_THE_FIRST_MODULES_NAME, &whole)),
+            )
+        },
+    ]
+}
+
+fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 5] {
+    let mut not_decompressing = packed(
+        &(0..8)
+            .map(|_| Item::CopyOfThePrevious(3))
+            .collect::<Vec<_>>(),
+    );
+    not_decompressing.push(0x01);
+    let copying_from_before_its_beginning = packed(&[
+        Item::Literal(b'a'),
+        Item::CopyFromBack {
+            length: 3,
+            distance: 9,
+        },
+    ]);
+    let with = |second_offset: u32, second_streams: &[&[u8]]| {
+        let mut streams = vec![Node::stream("Module1", &compressed(first_source))];
+        streams.extend(
+            second_streams
+                .iter()
+                .map(|stream| Node::stream("Module2", stream)),
+        );
+        project_of_two_modules(
+            &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", second_offset)]),
+            streams,
+        )
+    };
+    let harmless = compressed(HARMLESS_SOURCE);
+    let its_end = u32::try_from(harmless.len()).unwrap();
+    [
+        not_whole("a source at its stream's end", with(its_end, &[&harmless])),
+        not_whole("a source past its stream's end", with(9_999, &[&harmless])),
+        not_whole(
+            "a source copying from before its beginning",
+            with(0, &[&copying_from_before_its_beginning]),
+        ),
+        not_whole(
+            "a stream that does not decompress before one that does",
+            with(0, &[&not_decompressing, &harmless]),
+        ),
+        not_whole(
+            "a stream that does not decompress after one that does",
+            with(0, &[&harmless, &not_decompressing]),
+        ),
+    ]
+}
+
+#[test]
+fn a_vba_project_that_is_not_read_whole_names_what_is_missing() {
+    const REQUIREMENT: &str = "A VBA Project That Is Not Read Whole Names What Is Missing";
+    let (directory, compiled) =
+        databases_with("ole2-vba-not-whole", &[("module.ndb", MODULE_PATTERNS)]);
+    let verdict_and_limits = |document: &[u8]| {
+        let input = directory.join("project");
+        write_file(&input, document).unwrap();
+        let record = native_scan(&compiled.image, &input, &[]);
+        let mut limits: Vec<String> = limits_named(&record["findings"])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        limits.dedup();
+        (record["verdict"].as_str().unwrap().to_owned(), limits)
+    };
+    let detected_in_a_report =
+        |document: &[u8]| detections(&objects(&directory, &compiled.image, document, &[])[0]);
+    let not_whole = |first_source: &[u8]| {
+        projects_whose_directory_loses_a_module(first_source)
+            .into_iter()
+            .chain(projects_whose_second_source_is_not_read(first_source))
+    };
+
+    let whole = project_of_two_modules(
+        &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&whole),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project"
+    );
+    for NotWhole { case, document, .. } in not_whole(HARMLESS_SOURCE) {
+        assert_eq!(
+            verdict_and_limits(&document),
+            (
+                "incomplete".to_owned(),
+                vec!["damaged-structure".to_owned()]
+            ),
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            detected_in_a_report(&document).is_empty(),
+            "{REQUIREMENT}: {case} in a comparison report"
+        );
+    }
+    for project in not_whole(HELLO_SOURCE) {
+        assert_eq!(
+            detected_in_a_report(&project.document).contains(&HELLO.to_owned()),
+            project.holds_the_first_module,
+            "{REQUIREMENT}: the first module's source beside {}",
+            project.case
+        );
+    }
+}
+
+const EBCDIC: u16 = 37;
+const WINDOWS_CONVERTED: usize = 2_048;
+const MODULES_OF_ONE_STREAM: usize = 1_000;
+
+fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    for window in 0..windows {
+        if window > 0 {
+            items.push(Item::NextWindow);
+        }
+        letters_window(&mut items);
+    }
+    let stream = packed(&items);
+    let bytes_of_a_window = (stream.len() - 1) / windows;
+    let named: Vec<(&str, u32)> = (0..modules)
+        .map(|module| {
+            (
+                "Module1",
+                u32::try_from(module * bytes_of_a_window).unwrap(),
+            )
+        })
+        .collect();
+    project_of_two_modules(
+        &dir_stream_naming_streams_in(codepage, &named),
+        vec![Node::stream("Module1", &stream)],
+    )
+}
+
 #[test]
 fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
     const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
@@ -934,6 +1140,39 @@ fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
         ),
         [MAX_SCAN_TIME],
         "{REQUIREMENT}: {DAMAGED_STREAMS} streams of {DAMAGED_STREAM_COPIES} copies ending in a copy with no token, each named at every group"
+    );
+    let within_a_second = |document: &[u8]| {
+        !matched(
+            document,
+            &[
+                "--max-scan-time",
+                "1000",
+                "--max-scan-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        )
+        .contains(&MAX_SCAN_TIME.to_owned())
+    };
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            1
+        )),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows of ASCII"
+    );
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            MODULES_OF_ONE_STREAM
+        )),
+        "{REQUIREMENT}: a stream {MODULES_OF_ONE_STREAM} modules name, checked once"
+    );
+    assert!(
+        !within_a_second(&a_stream_of_windows_named_at(EBCDIC, WINDOWS_CONVERTED, 1)),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows converted a character at a time"
     );
     let records = dir_stream(
         "VBAProject",

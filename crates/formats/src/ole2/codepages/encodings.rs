@@ -161,13 +161,46 @@ impl Encoding {
         self.character(b"A") == Read::Character('A')
     }
 
+    pub fn keeps_ascii_apart(self) -> bool {
+        self.extends_ascii() && !matches!(self, Self::Utf7 | Self::Switching(_))
+    }
+
+    #[inline]
+    pub fn whole_character(self, bytes: &[u8]) -> Option<(char, &[u8])> {
+        if let Self::OneByte { row } = self {
+            let (byte, rest) = bytes.split_first()?;
+            return Some((one_byte_character(row, *byte)?, rest));
+        }
+        if bytes.first()?.is_ascii() {
+            let (_, rest) = bytes.split_first()?;
+            return match self.character(bytes.get(..1)?) {
+                Read::Character(character) if self.keeps_ascii_apart() => Some((character, rest)),
+                _ => None,
+            };
+        }
+        let ([lead, trail], rest) = bytes.split_first_chunk()?;
+        let character = match self {
+            Self::ShiftJis if matches!(lead, 0x81..=0x9f | 0xe0..=0xef) => {
+                shift_jis_cell(*lead, *trail)
+            }
+            Self::EucJapanese if *lead >= EUC_TRAILS.0 => JIS_X_0208.at(*lead, *trail),
+            Self::Gb2312 => GB_2312.at(*lead, *trail),
+            Self::Gb18030 if *trail >= GB_18030.trails.0 => GB_18030.at(*lead, *trail),
+            Self::Big5 if *lead >= BIG_5.leads.0 => BIG_5.at(*lead, *trail),
+            Self::UnifiedHangul => UNIFIED_HANGUL.at(*lead, *trail),
+            Self::Johab => JOHAB.at(*lead, *trail),
+            Self::EucKorean if *lead >= EUC_TRAILS.0 && *trail >= EUC_TRAILS.0 => {
+                korean_character(*lead, *trail)
+            }
+            _ => None,
+        };
+        Some((character?, rest))
+    }
+
     pub fn character(self, bytes: &[u8]) -> Read {
         match (self, bytes) {
             (_, []) => Read::NeedsAnotherByte,
-            (Self::OneByte { row }, [byte, ..]) => row
-                .checked_mul(CHARACTERS_IN_A_ROW)
-                .and_then(|start| cell(ONE_BYTE, start.checked_add(usize::from(*byte))?))
-                .into(),
+            (Self::OneByte { row }, [byte, ..]) => one_byte_character(row, *byte).into(),
             (Self::ShiftJis, _) => shift_jis(bytes),
             (Self::EucJapanese, _) => euc_japanese(bytes),
             (Self::Gb2312, _) => ascii_or_two_bytes(bytes, &GB_2312),
@@ -185,6 +218,11 @@ impl Encoding {
             }
         }
     }
+}
+
+fn one_byte_character(row: usize, byte: u8) -> Option<char> {
+    let start = row.checked_mul(CHARACTERS_IN_A_ROW)?;
+    cell(ONE_BYTE, start.checked_add(usize::from(byte))?)
 }
 
 fn ascii_or_two_bytes(bytes: &[u8], cells: &Cells) -> Read {
@@ -251,8 +289,7 @@ pub fn korean_character(lead: u8, trail: u8) -> Option<char> {
 
 pub fn greek_character(byte: u8) -> Option<char> {
     let row = ONE_BYTE_CODEPAGES.binary_search(&GREEK_CODEPAGE).ok()?;
-    let start = row.checked_mul(CHARACTERS_IN_A_ROW)?;
-    cell(ONE_BYTE, start.checked_add(usize::from(byte))?)
+    one_byte_character(row, byte)
 }
 
 pub fn halfwidth_katakana(byte: u8) -> Option<char> {

@@ -1,6 +1,78 @@
-pub type Composition = (char, char, char);
+use std::sync::LazyLock;
 
-pub const HEBREW: [Composition; 36] = [
+type Composition = (char, char, char);
+
+const HEBREW_LETTERS: (char, char) = ('\u{5d0}', '\u{5f2}');
+const HEBREW_MARKS: (char, char) = ('\u{5b4}', '\u{5c2}');
+const VIETNAMESE_LETTERS: (char, char) = ('\u{41}', '\u{1b0}');
+const VIETNAMESE_MARKS: (char, char) = ('\u{300}', '\u{323}');
+
+static HEBREW_JOINED: LazyLock<Joined> =
+    LazyLock::new(|| Joined::of(&HEBREW, HEBREW_LETTERS, HEBREW_MARKS));
+static VIETNAMESE_JOINED: LazyLock<Joined> =
+    LazyLock::new(|| Joined::of(&VIETNAMESE, VIETNAMESE_LETTERS, VIETNAMESE_MARKS));
+
+struct Joined {
+    letters: (char, char),
+    marks: (char, char),
+    characters: Vec<Option<char>>,
+}
+
+impl Joined {
+    fn of(compositions: &[Composition], letters: (char, char), marks: (char, char)) -> Self {
+        let mut joined = Self {
+            letters,
+            marks,
+            characters: vec![None; places_in(letters).saturating_mul(places_in(marks))],
+        };
+        for (letter, mark, composed) in compositions {
+            if let Some(place) = joined.place_of(*letter, *mark)
+                && let Some(character) = joined.characters.get_mut(place)
+            {
+                *character = Some(*composed);
+            }
+        }
+        joined
+    }
+
+    fn at(&self, letter: char, mark: char) -> Option<char> {
+        self.characters
+            .get(self.place_of(letter, mark)?)
+            .copied()
+            .flatten()
+    }
+
+    fn place_of(&self, letter: char, mark: char) -> Option<usize> {
+        let row = place_in(self.letters, letter)?;
+        let column = place_in(self.marks, mark)?;
+        row.checked_mul(places_in(self.marks))?.checked_add(column)
+    }
+}
+
+fn place_in((first, last): (char, char), character: char) -> Option<usize> {
+    let place = u32::from(character).checked_sub(u32::from(first))?;
+    (character <= last)
+        .then(|| usize::try_from(place).ok())
+        .flatten()
+}
+
+fn places_in(range: (char, char)) -> usize {
+    place_in(range, range.1).map_or(0, |last| last.saturating_add(1))
+}
+
+pub fn hebrew_joined(letter: char, mark: char) -> Option<char> {
+    HEBREW_JOINED.at(letter, mark).or(match (letter, mark) {
+        ('\u{fb2a}', '\u{5bc}') | ('\u{fb49}', '\u{5c1}') => Some('\u{fb2c}'),
+        ('\u{fb2b}', '\u{5bc}') | ('\u{fb49}', '\u{5c2}') => Some('\u{fb2d}'),
+        _ => None,
+    })
+}
+
+pub fn vietnamese_joined(letter: char, mark: char) -> Option<char> {
+    VIETNAMESE_JOINED.at(letter, mark)
+}
+
+const HEBREW: [Composition; 32] = [
     ('\u{5d0}', '\u{5b7}', '\u{fb2e}'),
     ('\u{5d0}', '\u{5b8}', '\u{fb2f}'),
     ('\u{5d0}', '\u{5bc}', '\u{fb30}'),
@@ -33,13 +105,9 @@ pub const HEBREW: [Composition; 36] = [
     ('\u{5e9}', '\u{5c2}', '\u{fb2b}'),
     ('\u{5ea}', '\u{5bc}', '\u{fb4a}'),
     ('\u{5f2}', '\u{5b7}', '\u{fb1f}'),
-    ('\u{fb2a}', '\u{5bc}', '\u{fb2c}'),
-    ('\u{fb2b}', '\u{5bc}', '\u{fb2d}'),
-    ('\u{fb49}', '\u{5c1}', '\u{fb2c}'),
-    ('\u{fb49}', '\u{5c2}', '\u{fb2d}'),
 ];
 
-pub const VIETNAMESE: [Composition; 198] = [
+const VIETNAMESE: [Composition; 198] = [
     ('\u{41}', '\u{300}', '\u{c0}'),
     ('\u{41}', '\u{301}', '\u{c1}'),
     ('\u{41}', '\u{303}', '\u{c3}'),
