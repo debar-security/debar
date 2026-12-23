@@ -789,6 +789,22 @@ fn a_stretch_no_entry_lists_is_scanned_joined_to_the_pages_beside_it() {
 }
 
 #[test]
+fn a_stretch_beside_the_compressed_data_is_not_joined_to_it() {
+    let hidden = text("what follows the compressed data", 500);
+    let mut help = an_ordinary_help_file();
+    help.after_the_compressed_data = hidden.clone();
+    let file = bytes_of(&help);
+    let at = file
+        .windows(hidden.len())
+        .position(|window| window == hidden)
+        .unwrap();
+    let (report, parts) = scanned(Vec::new(), &file);
+    assert_eq!(named(&report), Vec::<String>::new());
+    assert!(parts.hold(&hidden));
+    assert!(!parts.hold(&file[at - 16..at + 16]));
+}
+
+#[test]
 fn a_page_whose_calls_the_reference_counts_from_an_earlier_interval_is_scanned_both_ways() {
     let mut page = [0xe8, 0x00, 0x10, 0x00, 0x00, b'a', b'b'].repeat(INTERVAL_BYTES / 5);
     page.extend(text("the end of the page", 100));
