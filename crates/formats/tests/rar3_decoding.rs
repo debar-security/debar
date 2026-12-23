@@ -779,6 +779,60 @@ fn a_filter_record_read_from_ppmd_filters_its_block() {
 }
 
 #[test]
+fn ppmd_content_longer_than_its_window_is_decoded_with_filters_waiting_across_the_windows_end() {
+    const WINDOW: usize = 256 * 1024;
+    const FILTERED: usize = 40_000;
+    let mut encoder = PpmdEncoder::new();
+    let record = FilterRecord::new_program(
+        StandardFilter::Delta.program(),
+        0,
+        u32::try_from(FILTERED).unwrap(),
+    )
+    .with_registers(&[(0, 1)]);
+    let mut symbols = Vec::new();
+    let mut expected = Vec::new();
+    for (seed, plain) in (1u64..).zip([300, WINDOW - FILTERED - 257, 255, 40_003, 261]) {
+        let before = [text(4, "a plain run"), noise(plain, seed)].concat();
+        symbols.extend(encoder.text(&before));
+        expected.extend_from_slice(&before);
+        symbols.extend(encoder.filter(&record.bytes()));
+        let stored = vec![255u8; FILTERED];
+        symbols.extend(encoder.text(&stored));
+        expected.extend((1..=FILTERED).map(|count| u8::try_from(count % 256).unwrap()));
+    }
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(6, 1), &symbols);
+    let walked = walked(archive(&[packed("w.bin", &expected, stream)]));
+    assert!(walked.parts == [expected], "the content differs");
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_ppmd_file_past_its_declared_size_stops_where_its_window_is_due_and_the_next_file_continues_the_model_from_there()
+ {
+    const DECODED_BEFORE_THE_WINDOW_IS_DUE: usize = 256 * 1024 - 260;
+    let mut encoder = PpmdEncoder::new();
+    let mut longer = text(8_000, "a file longer than it declares");
+    longer.truncate(DECODED_BEFORE_THE_WINDOW_IS_DUE);
+    let symbols = encoder.text(&longer);
+    let mut first = encoder.block(PpmdHeader::reset(6, 0), &symbols);
+    first.extend(noise(200, 5));
+    let next = text(40, "the file after it");
+    let mut symbols = encoder.text(&next);
+    symbols.extend(encoder.end_of_file());
+    let second = encoder.block(PpmdHeader::continuing(), &symbols);
+    let walked = walked(archive(&[
+        packed("a.txt", &longer[..10], first),
+        packed("b.txt", &next, second),
+    ]));
+    assert_eq!(walked.parts.len(), 2);
+    assert!(
+        walked.parts[1] == next,
+        "the file after it is not what was packed"
+    );
+}
+
+#[test]
 fn ppmd_decoding_is_charged_until_the_scan_runs_out() {
     let mut encoder = PpmdEncoder::new();
     let contents = noise(200_000, 3);

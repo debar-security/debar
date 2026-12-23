@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderHistory, DecoderMemory};
@@ -23,7 +24,7 @@ const ORDER_THAT_FAILS: u32 = 1;
 const MEGABYTE_SHIFT: u32 = 20;
 const ORDER_AFTER_AN_ERROR: u32 = 2;
 const MEMORY_AFTER_AN_ERROR: u32 = 1 << MEGABYTE_SHIFT;
-const STEPS_CHARGED_TOGETHER: u32 = 1024;
+const STEPS_CHARGED_TOGETHER: u32 = 4096;
 pub const ESCAPE_AT_THE_START: u8 = 2;
 
 pub enum PpmdModelHeld {
@@ -287,9 +288,9 @@ impl<'c, 'o> Charging<'c, 'o> {
     #[cold]
     #[inline(never)]
     fn charged(&mut self) -> Result<(), Stop> {
-        let steps = usize::try_from(std::mem::take(&mut self.uncharged)).unwrap_or(usize::MAX);
+        let steps = u64::from(std::mem::take(&mut self.uncharged));
         self.packed
-            .charge_decoded(steps)
+            .charge_decoding(DecodingWork::RarPpmd { symbols: 0, steps })
             .map_err(|error| self.refused_with(error))
     }
 
@@ -302,8 +303,10 @@ impl<'c, 'o> Charging<'c, 'o> {
         if let Some(error) = self.refused {
             return Err(error);
         }
-        let steps = usize::try_from(self.uncharged).unwrap_or(usize::MAX);
-        self.packed.charge_decoded(steps.saturating_add(symbols))
+        self.packed.charge_decoding(DecodingWork::RarPpmd {
+            symbols: u64::try_from(symbols).unwrap_or(u64::MAX),
+            steps: u64::from(self.uncharged),
+        })
     }
 }
 

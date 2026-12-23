@@ -41,6 +41,8 @@ const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP: u64 = 70;
 const INSTRUCTIONS_FOR_AN_LZX_SYMBOL: u64 = 80;
 const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX: u64 = 25;
 const INSTRUCTIONS_FOR_A_RAR_SYMBOL: u64 = 100;
+const INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL: u64 = 140;
+const INSTRUCTIONS_FOR_A_RAR_PPMD_STEP: u64 = 3;
 const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
 const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 20;
@@ -242,6 +244,7 @@ pub enum DecodingWork {
     BytesTakenByMszip { bytes: u64 },
     BytesTakenByLzx { bytes: u64 },
     Rar(Decoded),
+    RarPpmd { symbols: u64, steps: u64 },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
     RarFiltered { by: RarFilter, bytes: u64 },
@@ -262,6 +265,9 @@ impl DecodingWork {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX)
             }
             Self::Rar(decoded) => decoded.instructions(INSTRUCTIONS_FOR_A_RAR_SYMBOL),
+            Self::RarPpmd { symbols, steps } => symbols
+                .saturating_mul(INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL)
+                .saturating_add(steps.saturating_mul(INSTRUCTIONS_FOR_A_RAR_PPMD_STEP)),
             Self::RarFilterRead { bytes } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ)
                 .saturating_add(INSTRUCTIONS_FOR_A_RAR_FILTER_READ),

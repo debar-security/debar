@@ -4,8 +4,9 @@ use acceptance::cabinet::{
 use acceptance::lzx_compression::LzxBlocks;
 
 use super::rar_archive::{Entry, Format, rar_archive};
-use super::{rar3_compression, rar5_compression, rar20_compression};
+use super::{rar3_compression, rar3_ppmd_encoding, rar5_compression, rar20_compression};
 use rar3_compression::{FilterRecord, StandardFilter};
+use rar3_ppmd_encoding::{PpmdEncoder, PpmdHeader, PpmdSymbol};
 
 const LZX_WINDOW_BITS: u32 = 15;
 const DECODED_BLOCKS: usize = 16;
@@ -22,6 +23,13 @@ const FILTER_PAST_THE_WINDOW: u32 = 0x7fff_ffff;
 const BYTES_PAST_THE_WINDOW: usize = 600 * 1024;
 const FAR_AHEAD: u32 = 200_000;
 const LONGEST_RAR3_MATCH: usize = 257;
+const HIGHEST_PPMD_ORDER: u32 = 64;
+const PPMD_MEGABYTES_PAST_THE_FIRST: u8 = 7;
+const PPMD_CONTENT: usize = 64 * 1024;
+const PPMD_RUNS: usize = 16 * 1024;
+const SHORTEST_PPMD_RUN: usize = 4;
+const PPMD_RESTARTS: usize = 1000;
+const PPMD_MODELS: usize = 16;
 const RAR3_VERSION: u8 = 29;
 const RAR20_VERSION: u8 = 20;
 const RAR20_AUDIO_CHANNELS: usize = 4;
@@ -243,6 +251,73 @@ pub fn rar3_of_literals_of_the_longest_codes() -> Vec<u8> {
         .tokens
         .push(rar3_compression::Token::EndOfFile { new_tables: false });
     rar3(&contents, &block)
+}
+
+fn rar3_ppmd(contents: &[u8], symbols: impl FnOnce(&PpmdEncoder) -> Vec<PpmdSymbol>) -> Vec<u8> {
+    let mut encoder = PpmdEncoder::new();
+    let mut symbols = symbols(&encoder);
+    symbols.extend(encoder.end_of_file());
+    let header = PpmdHeader::reset(HIGHEST_PPMD_ORDER, PPMD_MEGABYTES_PAST_THE_FIRST);
+    let packed = encoder.block(header, &symbols);
+    let entry = Entry::file("ppmd", contents).packed_as(packed);
+    rar_archive(Format::Rar4, &[entry])
+}
+
+fn irregular(length: usize) -> impl Iterator<Item = u32> {
+    let mut state = 1u32;
+    (0..length).map(move |_| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        state
+    })
+}
+
+pub fn rar3_ppmd_of_noise() -> Vec<u8> {
+    let contents: Vec<u8> = irregular(PPMD_CONTENT)
+        .map(|state| u8::try_from(state >> 24).unwrap())
+        .collect();
+    rar3_ppmd(&contents, |encoder| encoder.text(&contents))
+}
+
+pub fn rar3_ppmd_of_contexts_at_every_order() -> Vec<u8> {
+    let contents: Vec<u8> = irregular(PPMD_CONTENT)
+        .map(|state| b'a' + u8::try_from(state >> 30).unwrap())
+        .collect();
+    rar3_ppmd(&contents, |encoder| encoder.text(&contents))
+}
+
+pub fn rar3_ppmd_of_the_shortest_runs() -> Vec<u8> {
+    let contents = vec![b'a'; 1 + PPMD_RUNS * SHORTEST_PPMD_RUN];
+    rar3_ppmd(&contents, |encoder| {
+        let mut symbols = encoder.text(b"a");
+        for _ in 0..PPMD_RUNS {
+            symbols.extend(encoder.run(SHORTEST_PPMD_RUN));
+        }
+        symbols
+    })
+}
+
+fn rar3_ppmd_of_empty_blocks(blocks: usize, megabytes: impl Fn(usize) -> u8) -> Vec<u8> {
+    let mut encoder = PpmdEncoder::new();
+    let empty = encoder.back_to_lz();
+    let mut packed = Vec::new();
+    for block in 0..blocks {
+        let header = PpmdHeader::reset(HIGHEST_PPMD_ORDER, megabytes(block));
+        packed.extend(encoder.block(header, &empty));
+    }
+    let mut last = encoder.text(b"A");
+    last.extend(encoder.end_of_file());
+    packed.extend(encoder.block(PpmdHeader::reset(HIGHEST_PPMD_ORDER, 0), &last));
+    rar_archive(Format::Rar4, &[Entry::file("ppmd", b"A").packed_as(packed)])
+}
+
+pub fn rar3_ppmd_of_models_restarted() -> Vec<u8> {
+    rar3_ppmd_of_empty_blocks(PPMD_RESTARTS, |_| 0)
+}
+
+pub fn rar3_ppmd_of_models_of_two_sizes_in_turn() -> Vec<u8> {
+    rar3_ppmd_of_empty_blocks(PPMD_MODELS, |block| {
+        PPMD_MEGABYTES_PAST_THE_FIRST + u8::from(block % 2 == 0)
+    })
 }
 
 fn rar20(contents: &[u8], block: &rar20_compression::Block) -> Vec<u8> {

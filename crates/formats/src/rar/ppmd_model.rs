@@ -18,7 +18,10 @@ const EXPONENTIAL_ESCAPES: [u8; 16] = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 
 const INITIAL_BINARY_ESCAPES: [u16; 8] = [
     0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051,
 ];
-const RESTART_STEPS: u32 = 9_000;
+const STEPS_FOR_A_STATE_CODED: u32 = 4;
+const STEPS_FOR_A_CONTEXT_VISITED: u32 = 10;
+const STEPS_FOR_A_CONTEXT_CREATED: u32 = 24;
+const RESTART_STEPS: u32 = 40_000;
 const INITIAL_BINARY_ESCAPE_COLUMNS: usize = 7;
 const SUMMED_FREQUENCY_FIELD: u32 = 2;
 const STATS_FIELD: u32 = 4;
@@ -267,7 +270,7 @@ impl PpmdModel {
         context: Context,
         coding: &mut C,
     ) -> Result<Option<State>, Stop> {
-        coding.take(context.count)?;
+        coding.take(context.count.wrapping_mul(STEPS_FOR_A_STATE_CODED))?;
         let states = states_mut(heap, context.first_state, context.count)?;
         let Choice::Found(index) = coding.among_all(states, context.summed)? else {
             self.previous_success = 0;
@@ -363,7 +366,7 @@ impl PpmdModel {
                 if suffix == 0 {
                     return Ok(None);
                 }
-                coding.take(1)?;
+                coding.take(STEPS_FOR_A_CONTEXT_VISITED)?;
                 self.min_context = suffix;
                 let context = Context::read(heap, suffix)?;
                 suffix = context.suffix;
@@ -388,7 +391,7 @@ impl PpmdModel {
         mask: &mut Mask,
         masked: u32,
     ) -> Result<Option<u8>, Stop> {
-        coding.take(context.count)?;
+        coding.take(context.count.wrapping_mul(STEPS_FOR_A_STATE_CODED))?;
         let (escape, see) = self.escape_frequency(heap, context, masked)?;
         let states = states_mut(heap, context.first_state, context.count)?;
         let frequencies = unmasked_frequencies(states, mask);
@@ -611,7 +614,7 @@ impl PpmdModel {
         let mut at = highest;
         let mut visited = 0usize;
         while at != lowest {
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_CONTEXT_VISITED)?;
             visited = visited.wrapping_add(1);
             if visited > LONGEST_SUFFIX_CHAIN.wrapping_add(1) {
                 return Err(Stop::Broken);
@@ -734,7 +737,7 @@ impl PpmdModel {
         let mut context = self.min_context;
         let (mut next, mut known) = above;
         while next != 0 {
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_CONTEXT_VISITED)?;
             context = next;
             let state = match known.take() {
                 Some(raised) => {
@@ -768,7 +771,8 @@ impl PpmdModel {
             frequency: frequency_in_a_new_context(heap, context, new_symbol, steps)?,
             successor: up_branch.wrapping_add(1),
         };
-        steps.take(u32::try_from(count).map_err(|_| Stop::Broken)?)?;
+        let created = u32::try_from(count).map_err(|_| Stop::Broken)?;
+        steps.take(created.wrapping_mul(STEPS_FOR_A_CONTEXT_CREATED))?;
         for state in self.waiting.get(..count).ok_or(Stop::Broken)?.iter().rev() {
             let Some(created) = self.units.context_unit(heap, steps)? else {
                 return Ok(None);
