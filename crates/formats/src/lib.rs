@@ -21,6 +21,7 @@ mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod deflate_decoder;
+mod encoded_text;
 mod executable_layout;
 mod facts;
 mod file_system_volume;
@@ -65,12 +66,14 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod tar;
+mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
+mod xml_document;
 mod xz;
 mod yc_packed_executables;
 mod zip;
@@ -87,6 +90,7 @@ pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
+pub use encoded_text::{EncodedText, encoded_part_of_a_text};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
@@ -143,11 +147,13 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 

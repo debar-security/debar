@@ -1,15 +1,15 @@
 use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
+    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, EncodedText, ExecutableFacts,
+    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
+    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
     ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
     SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
-    program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, encoded_part_of_a_text,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    office_document_in_xml, program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -54,7 +54,8 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    kind_left_unopened, left_unscanned_by, volume_left_unopened,
+    encoded_text_left_undecoded, format_left_unopened, kind_left_unopened, left_unscanned_by,
+    volume_left_unopened, xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -2524,10 +2525,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
-            && let Some(volume) = file_system_volume(&self.current().bytes)?
-        {
-            self.record_left_unscanned(volume_left_unopened(volume));
+        if let Some(left) = left_unopened_by_its_own_marks(kind, &self.current().bytes)? {
+            self.record_left_unscanned(left);
             return Ok(());
         }
         let Some(unopened) = kind_left_unopened(kind) else {
@@ -4401,7 +4400,31 @@ fn shows_its_structure(
         None => true,
         Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
         Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
+        Some(Structure::UuencodedLines) => {
+            encoded_part_of_a_text(from)? == Some(EncodedText::Uuencoded)
+        }
     })
+}
+
+fn left_unopened_by_its_own_marks(
+    kind: ObjectKind,
+    object: &Object<'_>,
+) -> Result<Option<LeftUnscanned>, ScanFailure> {
+    if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
+        && let Some(volume) = file_system_volume(object)?
+    {
+        return Ok(Some(volume_left_unopened(volume)));
+    }
+    if kind == ObjectKind::BinaryData {
+        return Ok(unopened_format(object)?.map(format_left_unopened));
+    }
+    if !KINDS_OF_PLAIN_TEXT.contains(&kind) {
+        return Ok(None);
+    }
+    if let Some(document) = office_document_in_xml(object)? {
+        return Ok(Some(xml_document_left_unopened(document)));
+    }
+    Ok(encoded_part_of_a_text(object)?.map(encoded_text_left_undecoded))
 }
 
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {
@@ -4438,6 +4461,12 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
 
 const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
     [ObjectKind::BinaryData, ObjectKind::MasterBootRecord];
+const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
+    ObjectKind::Text,
+    ObjectKind::TextUtf8,
+    ObjectKind::TextUtf16LittleEndian,
+    ObjectKind::TextUtf16BigEndian,
+];
 const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
 
 #[derive(Clone, Copy)]

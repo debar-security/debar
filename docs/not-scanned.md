@@ -211,8 +211,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, DMG images, sparse and encrypted ones among them, and partition tables (MBR, GPT and APM). Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies; an encrypted DMG image has the cause `encrypted`. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -280,7 +280,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Uuencoded files, encoded scripts and CryptFF files
 
-- **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What**: A uuencoded file, in base64 too, a script encoded by the Windows Script Encoder, and a CryptFF file. Encoded data after other text counts when it starts in the first 16 KiB.
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.

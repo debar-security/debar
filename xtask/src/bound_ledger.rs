@@ -663,6 +663,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/file_system_volume.rs",
+        name: "LARGEST_EXT_BLOCK_SIZE_EXPONENT",
+        basis: Basis::Format {
+            fact: "an ext2, ext3 or ext4 volume's block size is 1,024 bytes shifted left by its superblock's field, at most 6, so 64 KiB",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/file_system_volume.rs",
+        name: "LONGEST_HFS_NAME",
+        basis: Basis::Format {
+            fact: "an HFS volume's name is a counted string of 1 to 27 characters in its master directory block",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/filtered_history.rs",
         name: "LARGEST_DELTA_DISTANCE",
         basis: Basis::Format {
