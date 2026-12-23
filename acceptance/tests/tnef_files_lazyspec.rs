@@ -2,7 +2,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::too_many_lines
 )]
 
 use std::path::Path;
@@ -73,7 +74,7 @@ struct Scanned {
     verdict: String,
     detections: Vec<String>,
     limits_named: Vec<String>,
-    not_scanned: Vec<String>,
+    left_out: Vec<String>,
     findings: usize,
 }
 
@@ -95,7 +96,7 @@ fn scanned(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -
         verdict: record["verdict"].as_str().unwrap().to_owned(),
         detections: texts("detections", "name"),
         limits_named: texts("findings", "limit"),
-        not_scanned: texts("findings", "what"),
+        left_out: texts("findings", "what"),
         findings: record["findings"].as_array().map_or(0, Vec::len),
     }
 }
@@ -535,7 +536,7 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
         ),
         (cut_by(&harmless, 1), "incomplete"),
         (
-            harmless[..HEADER_BYTES + ATTRIBUTE_HEADER_BYTES + 1].to_vec(),
+            harmless[..=HEADER_BYTES + ATTRIBUTE_HEADER_BYTES].to_vec(),
             "incomplete",
         ),
     ] {
@@ -597,5 +598,5 @@ fn a_tnef_file_is_named_as_not_scanned_where_the_databases_switch_its_opening_of
     let found = objects(&directory, &compiled.image, &file, &[]);
     assert_eq!(found.len(), 1, "{REQUIREMENT}");
     let seen = scanned(&directory, &compiled.image, &file, &[]);
-    assert_eq!(seen.not_scanned, ["tnef-file"], "{REQUIREMENT}");
+    assert_eq!(seen.left_out, ["tnef-file"], "{REQUIREMENT}");
 }
