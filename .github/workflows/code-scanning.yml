@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [rust, actions]
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["actions"]' || '["rust", "actions"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

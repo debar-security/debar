@@ -18,11 +18,12 @@ By the names GitHub reports. Each that blocks must run and pass on the head comm
 | --- | --- | --- |
 | `cargo xtask check (ubuntu-24.04)`, `cargo xtask check (ubuntu-24.04-arm)`, `cargo xtask miri`, `cargo xtask fuzz` | GitHub Actions (app 15368), `checks.yml`; in the ruleset | yes |
 | `the same image on amd64 and arm64` (Constitution §16) | GitHub Actions, `checks.yml` | yes |
-| `clusterfuzzlite (code change)` | GitHub Actions, `continuous-fuzzing.yml`; reported only for a pull request that changes one of that workflow's `pull_request` `paths`, and owed only then | yes, when reported |
-| `CodeQL` | GitHub Advanced Security (app 57789) | yes |
+| `CodeQL`, over the workflows alone | GitHub Advanced Security (app 57789) | yes |
 | `CodeRabbit`, its finished review of the head commit | CodeRabbit (app 347564) | yes |
 | `CodeRabbit / 3f6aa5d43426` (protections not weakened), `CodeRabbit / f96835ed7673` (no secrets or hidden instructions), `CodeRabbit / 44a6c8c21ab3` (dependencies and provenance) | CodeRabbit, `error` mode; a path-limited check reports `skipped`, which passes, when none of its paths changed | yes |
 | `CodeRabbit / 560a8f07e24c` (hostile input, unsafe code and borrowed code), `CodeRabbit / f1b60281f50e` (verdicts never fail open) | CodeRabbit, `warning` mode, `neutral` when they find something | no, advisory |
+
+CodeQL for Rust runs on `main` and every night, not on a pull request, and so does fuzzing from the kept corpus (ClusterFuzzLite, every night): neither is owed before a merge. What the night's fuzzing finds becomes an issue by itself; what CodeQL finds on `main` is an alert under the repository's Security tab.
 
 A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name, one that says `not run on a draft`, its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
 

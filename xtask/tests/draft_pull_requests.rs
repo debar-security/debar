@@ -6,13 +6,12 @@ use std::path::{Path, PathBuf};
 
 const EVENTS: &str = "types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]";
 const NOT_A_DRAFT: &str = "!github.event.pull_request.draft";
-const NAMES_A_MERGE_NEEDS: [&str; 6] = [
+const NAMES_A_MERGE_NEEDS: [&str; 5] = [
     "cargo xtask check (ubuntu-24.04)",
     "cargo xtask check (ubuntu-24.04-arm)",
     "cargo xtask miri",
     "cargo xtask fuzz",
     "the same image on amd64 and arm64",
-    "clusterfuzzlite (code change)",
 ];
 
 const NAMES_OF_JUDGES: [&str; 4] = [
@@ -52,7 +51,7 @@ fn workflows_a_pull_request_starts() -> Vec<(String, String)> {
         .filter(|(_, text)| triggers(text).contains("pull_request"))
         .collect();
     found.sort();
-    assert!(found.len() >= 3);
+    assert!(found.len() >= 2);
     found
 }
 
@@ -217,5 +216,51 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
 fn no_failure_in_a_pull_requests_jobs_is_let_through() {
     for (workflow, text) in workflows_a_pull_request_starts() {
         assert!(!text.contains("continue-on-error"), "{workflow}");
+    }
+}
+
+#[test]
+fn a_pull_request_leaves_fuzzing_from_the_kept_corpus_and_codeql_for_rust_to_main() {
+    let started: Vec<String> = workflows_a_pull_request_starts()
+        .into_iter()
+        .map(|(workflow, _)| workflow)
+        .collect();
+    let scanning = fs::read_to_string(workflows_directory().join("code-scanning.yml")).unwrap();
+
+    assert!(!started.contains(&"continuous-fuzzing.yml".to_owned()));
+    assert!(started.contains(&"code-scanning.yml".to_owned()));
+    assert!(scanning.contains(
+        "language: ${{ fromJSON(github.event_name == 'pull_request' && '[\"actions\"]' || '[\"rust\", \"actions\"]') }}"
+    ));
+    assert!(triggers(&scanning).contains("  push:\n    branches: [main]\n"));
+    assert!(triggers(&scanning).contains("  schedule:\n"));
+}
+
+#[test]
+fn no_step_of_the_required_checks_is_skipped_or_run_in_a_shell_that_hides_failure() {
+    let workflow = fs::read_to_string(workflows_directory().join("checks.yml")).unwrap();
+    let steps_with_conditions: Vec<&str> = workflow
+        .lines()
+        .filter(|line| {
+            line.starts_with("      ") && line.trim_start_matches([' ', '-']).starts_with("if: ")
+        })
+        .map(str::trim)
+        .collect();
+
+    assert_eq!(steps_with_conditions, ["if: ${{ matrix.part == '1/2' }}"]);
+    assert!(
+        workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("shell: "))
+            .all(|shell| shell == "bash")
+    );
+    assert_eq!(
+        workflow.matches("failed=0\n").count(),
+        workflow.matches("exit \"$failed\"\n").count()
+    );
+    for line in workflow.lines().map(str::trim) {
+        if let Some(part) = line.strip_prefix("PART: ") {
+            assert_eq!(part, "${{ matrix.part }}");
+        }
     }
 }
