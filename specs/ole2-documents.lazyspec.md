@@ -130,8 +130,9 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 
 - A VBA project, a macro sheet's listing, a drawing group's pictures, a PowerPoint document's storages, a packaged file and a compressed stream are read from the streams only native mode reaches as from any other, and each is scanned as extra content (`extra-content`), as an object one level below the document.
-- Native mode reads a VBA project whatever streams the document holds beside it, and whatever else links to its entries: the entries joined to one another as siblings are one storage's, a module not among them is looked for by its name in the whole document, and each stream of that name gives its text.
-- A project with a module whose stream is nowhere in the document names `damaged-structure`.
+- Native mode reads a VBA project whatever streams the document holds beside it, and whatever else links to its entries: the entries joined to one another as siblings are one storage's, a module not among them is looked for by its name in the whole document, and each stream of that name gives its text, also beside a stream the reference scanner reads for the module.
+- The projects one storage holds are matched as one text, holding each module stream once however many modules or projects name it. A stream already in another storage's text is not written again, and `damaged-structure` is named.
+- A project with a module whose stream is nowhere in the document, or whose streams do not decompress, names `damaged-structure`.
 - A password-protected document is named as `encrypted-document` whichever entry says that it is.
 - A comparison report holds none of it; `debar comparison-report --unproved-extra-content` adds it.
 
