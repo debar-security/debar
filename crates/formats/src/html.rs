@@ -1383,6 +1383,50 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
+    fn text_unpacked_through_many_layers_is_set_aside_for_as_it_is_written_once() {
+        const TO_MATCH_A_BYTE: u64 = 74;
+        const LAYERS: usize = 9;
+        const TEXT_BYTES: usize = 40_000;
+        const TO_WRITE_A_BYTE: u64 = 4;
+        let text = format!("x='{}';", "a".repeat(TEXT_BYTES));
+        let packed = (0..LAYERS).fold(text, |text, _| {
+            let quoted = text.replace('\\', "\\\\").replace('\'', "\\x27");
+            format!("eval(function(p,a,c,k){{}}('{quoted}',10,1,'',0,0));")
+        });
+        let page = format!("<html><script>{packed}</script>").into_bytes();
+        let made_within = |instructions_allowed: u64| {
+            let work = WorkMeter::unlimited();
+            let produced = produce_a_view(
+                &Object::held(page.clone(), work.clone()),
+                View::Scripts,
+                Normalising::Again,
+                ScriptsOfThePage::Normalised {
+                    bounds: ScriptBounds::default(),
+                    unpacking: UnpackingBound {
+                        instructions: instructions_allowed,
+                        to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
+                    },
+                },
+                &mut ProducedInMemory::default(),
+                u64::MAX,
+                &no_room,
+            )
+            .unwrap();
+            let to_match_it = produced.length * TO_MATCH_A_BYTE;
+            (instructions(work.spent()) + to_match_it, produced)
+        };
+
+        let (as_it_stands, packed) = made_within(0);
+        let (needed, whole) = made_within(u64::MAX);
+        let two_layers = 2 * packed.length * (TO_MATCH_A_BYTE + TO_WRITE_A_BYTE);
+        let (_, produced) = made_within(needed - as_it_stands + two_layers);
+
+        assert!(!produced.unpacking_was_stopped);
+        assert_eq!(produced.length, whole.length);
+        assert!(whole.length < 60_000, "{} bytes", whole.length);
+    }
+
+    #[test]
     fn unpacking_is_stopped_inside_one_long_call() {
         const WORDS: usize = 200_000;
         let (page, as_it_stands) = page_of_scripts_to_unpack(1, WORDS);

@@ -29,6 +29,7 @@ enum Placement {
 struct Replacement {
     tokens: Range<usize>,
     decoded: Vec<u8>,
+    text_read: usize,
     placement: Placement,
 }
 
@@ -123,6 +124,7 @@ impl Script {
         let Replacement {
             tokens: range,
             decoded,
+            text_read,
             placement,
         } = replacement;
         let held = self.most_held_with(tokens);
@@ -150,6 +152,7 @@ impl Script {
             self.scopes.forget_what_was_declared_since(declared);
             return;
         }
+        self.work.give_back_for_text_no_longer_written(text_read);
         let start = range.start.min(end);
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
@@ -218,6 +221,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.to_vec(),
+            text_read: evaluated.len(),
             placement: Placement::Replacing,
         })
     }
@@ -242,6 +246,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.collect(),
+            text_read: encoded.len(),
             placement: Placement::Appending,
         })
     }
@@ -273,6 +278,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: first_argument..after_the_arguments.saturating_add(trailing),
             decoded: unpacked.decoded,
+            text_read: unpacked.text_read,
             placement: Placement::Replacing,
         })
     }
@@ -309,6 +315,11 @@ impl<'s> Reading<'s> {
             .map_or(call.first_argument, |(first_argument, _)| first_argument);
         unpacked.arguments = Some((first_argument, call.last_argument));
         self.unpack_into(call, &mut unpacked.decoded);
+        let [packed, _, _, words, _, _] = call.arguments;
+        for argument in [packed, words] {
+            let read = self.string_at(argument).map_or(0, <[u8]>::len);
+            unpacked.text_read = unpacked.text_read.saturating_add(read);
+        }
     }
 
     fn packed_arguments_from(&self, mut at: usize) -> Option<PackedCall> {
@@ -437,6 +448,7 @@ impl<'s> Reading<'s> {
 struct Unpacked {
     arguments: Option<(usize, usize)>,
     decoded: Vec<u8>,
+    text_read: usize,
 }
 
 struct PackedWords<'t> {
