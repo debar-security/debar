@@ -340,3 +340,26 @@ impl Place {
         self.at = self.at.saturating_add(blocks_for(size));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn reading_an_archive_in_another_way_is_charged_for_each_block_it_reads_as_a_header() {
+        const BLOCKS: usize = 1_000;
+        const LEAST_UNITS_FOR_A_BLOCK: u64 = 48;
+        let work = WorkMeter::unlimited();
+        let archive = Object::held(vec![b'x'; BLOCKS.saturating_mul(BLOCK_BYTES)], work.clone());
+        let mut readings = OtherReadings::from_the_header_at(0);
+        while readings.next_header(&archive).unwrap().is_some() {}
+        let blocks = u64::try_from(BLOCKS).unwrap();
+        assert!(
+            work.spent() >= blocks.saturating_mul(LEAST_UNITS_FOR_A_BLOCK),
+            "{}",
+            work.spent()
+        );
+    }
+}

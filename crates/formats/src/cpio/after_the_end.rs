@@ -134,3 +134,21 @@ fn first_header_from(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn the_search_for_a_later_header_is_charged_for_the_bytes_it_reads() {
+        const BYTES: usize = 512 * 1024;
+        let digested = WorkMeter::unlimited();
+        digested.charge_bytes(ByteWork::Digested, BYTES.try_into().unwrap());
+        let work = WorkMeter::unlimited();
+        let archive = Object::held(vec![b'x'; BYTES], work.clone());
+        assert_eq!(first_header_from(&archive, Layout::Newc, 0).unwrap(), None);
+        assert!(work.spent() >= digested.spent(), "{}", work.spent());
+    }
+}
