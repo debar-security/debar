@@ -375,10 +375,79 @@ fn a_web_page_in_utf_16_or_utf_32_is_matched_through_the_same_views() {
                 wide.encoding
             );
         }
+        let mut cut_inside_its_last_character = (wide.written)(&format!("\u{feff}{PAGE_TO_WIDEN}"));
+        cut_inside_its_last_character.pop();
+        let cut = native_result(
+            &directory,
+            &compiled.image,
+            &["--matching.every-match=true"],
+            &cut_inside_its_last_character,
+        );
+        assert_eq!(
+            cut.detections, expected,
+            "{REQUIREMENT}: {} cut inside a character",
+            wide.encoding
+        );
         let clean = (wide.written)("\u{feff}<html>Nothing to detect</html>");
         let result = native_result(&directory, &compiled.image, &[], &clean);
         assert_eq!(result.verdict, "clean", "{REQUIREMENT}: {}", wide.encoding);
     }
+}
+
+#[test]
+fn a_file_in_a_little_endian_page_is_reported_two_levels_below_the_page() {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-wide-holding-a-file",
+        FOUND_WHILE_MATCHED,
+        &[signature("Test.InTheFile", 0, "*", b"FILEMARK")],
+    );
+    let page = "<html><img src=\"data:text/plain,FILEMARK of a file\">";
+    let wide: Vec<u8> = page.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (contents, depth) in [(page.as_bytes(), 1), (&wide, 2)] {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        let found =
+            comparison_report_objects(&compiled.image, EVERY_MATCH, &input, &directory).unwrap();
+        assert_eq!(found[1]["parent"], found[0]["id"], "{found:?}");
+        assert_eq!(found[1]["depth"], depth, "{found:?}");
+        assert!(detections(&found[1]).contains(&"Test.InTheFile.UNOFFICIAL".to_owned()));
+    }
+}
+
+#[test]
+fn a_little_endian_page_is_trusted_and_never_detected_by_the_hash_of_its_one_byte_form() {
+    const PAGE: &str = "<html><body>Alpha in a page</body></html>";
+    let listing = format!(
+        "{}:{}:Test.OneByteForm:73\n",
+        lowercase_hex(&Sha256::digest(PAGE)),
+        PAGE.len()
+    );
+    let wide: Vec<u8> = PAGE.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let archive = zip_archive(&[Member::deflated("page.html", &wide)]);
+    let detected = |test: &str, listed_in: &str| {
+        let (directory, compiled) = databases(
+            test,
+            FOUND_WHILE_MATCHED,
+            &[
+                (
+                    "local.ndb",
+                    signature("Test.View", 3, "*", b"alpha in a page"),
+                ),
+                (listed_in, listing.clone()),
+            ],
+        );
+        [&wide, &archive]
+            .map(|file| native_result(&directory, &compiled.image, &[], file))
+            .map(|result| result.detections)
+    };
+
+    let trusted = detected("web-pages-wide-trusted", "local.sfp");
+    assert_eq!(trusted, [Vec::<String>::new(), Vec::new()]);
+    let listed = detected("web-pages-wide-listed", "local.hsb");
+    assert_eq!(
+        listed,
+        [unofficial(&["Test.View"]), unofficial(&["Test.View"])]
+    );
 }
 
 fn padded_page(length: usize) -> Vec<u8> {

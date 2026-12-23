@@ -38,6 +38,7 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - So is one without a mark in little-endian UTF-16, in big-endian UTF-16 when it starts with `<?`, and in UTF-32 when it starts with `<`.
 - A character above `U+007F` reaches the views as those of its bytes that are not zero, but in little-endian UTF-16 as one byte, its high byte times 16 plus its low byte, kept to 8 bits.
 - The own bytes of a page in little-endian UTF-16 are then matched by signatures for any kind of file; those of a page in the other encodings are not.
+- A page in little-endian UTF-16 whose one-byte form a database lists as trusted has no detection in its views, and a hash of that form detects nothing.
 - It holds for a page in an archive, and a page with nothing to detect is `clean`.
 
 ## A Hash Of A Page's View Detects The Page

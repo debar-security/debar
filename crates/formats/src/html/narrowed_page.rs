@@ -1,10 +1,14 @@
-use std::rc::Rc;
-
+use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::Object;
+use crate::context::ModuleContext;
+use crate::module::{
+    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+};
+use crate::object::{Object, Regenerable};
 
 const HIGH_BYTE_SHIFT: u32 = 4;
+const WIDE_PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::HtmlUtf16];
 
 #[must_use]
 pub const fn narrowed_unit(unit: u16) -> u8 {
@@ -12,16 +16,53 @@ pub const fn narrowed_unit(unit: u16) -> u8 {
     high.wrapping_shl(HIGH_BYTE_SHIFT).wrapping_add(low)
 }
 
-pub struct NarrowedPage<'o> {
+pub struct WidePages;
+
+pub static WIDE_HTML_PAGES: WidePages = WidePages;
+
+impl FormatModule for WidePages {
+    fn kinds(&self) -> &[ObjectKind] {
+        &WIDE_PAGE_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(TheNarrowedPage(Some(NarrowedPage {
+            wide: object,
+        }))))
+    }
+}
+
+struct TheNarrowedPage<'o>(Option<NarrowedPage<'o>>);
+
+impl<'o> PartSource<'o> for TheNarrowedPage<'o> {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.0.take().map(|page| {
+            ModuleOutput::Part(Part {
+                bytes: PartBytes::Regenerable(Box::new(page)),
+                role: PartRole::AnotherForm {
+                    read_as: ObjectKind::Html,
+                },
+            })
+        }))
+    }
+}
+
+struct NarrowedPage<'o> {
     wide: Object<'o>,
 }
 
 impl<'o> NarrowedPage<'o> {
-    pub fn of(wide: Object<'o>) -> Object<'o> {
-        let work = wide.work();
-        Object::read_through(Rc::new(Self { wide }), work)
-    }
-
     fn read_narrowed(
         &self,
         offset: u64,
@@ -68,5 +109,15 @@ impl ObjectBytes for NarrowedPage<'_> {
 
     fn start_over(&self) {
         self.wide.start_over();
+    }
+}
+
+impl Regenerable for NarrowedPage<'_> {
+    fn release_reading_state(&self) {
+        self.wide.release_reading_state();
+    }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        self.wide.most_reading_state_bytes()
     }
 }

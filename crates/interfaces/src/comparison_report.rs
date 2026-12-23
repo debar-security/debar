@@ -194,7 +194,7 @@ impl ObjectObserver for ObjectRecords<'_> {
         };
         self.objects.push(ObjectRecord {
             layer: object.layer,
-            parent: object.parent,
+            parent: object.parent.map(|parent| self.object_holding(parent)),
             depth: object.depth,
             kind: object.kind,
             size: object.bytes.length(),

@@ -132,10 +132,6 @@ impl<'o> Object<'o> {
         }
     }
 
-    pub(crate) fn read_through(derived: Rc<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
-        Self::whole(derived, Source::Regenerated, work)
-    }
-
     fn whole(whole: Rc<dyn ObjectBytes + 'o>, source: Source, work: WorkMeter) -> Self {
         let length = whole.length();
         Self {

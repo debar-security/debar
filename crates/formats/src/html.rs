@@ -33,8 +33,7 @@ use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
-use crate::html::narrowed_page::NarrowedPage;
-pub use crate::html::narrowed_page::narrowed_unit;
+pub use crate::html::narrowed_page::{WIDE_HTML_PAGES, WidePages, narrowed_unit};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
@@ -47,30 +46,15 @@ use crate::module::{
 };
 use crate::object::Object;
 
-pub struct HtmlPages {
-    kinds: [ObjectKind; 1],
-    written_in: UnitsOfThePage,
-}
+pub struct HtmlPages;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnitsOfThePage {
-    Bytes,
-    LittleEndianPairs,
-}
+pub static HTML_PAGES: HtmlPages = HtmlPages;
 
-pub static HTML_PAGES: HtmlPages = HtmlPages {
-    kinds: [ObjectKind::Html],
-    written_in: UnitsOfThePage::Bytes,
-};
-
-pub static WIDE_HTML_PAGES: HtmlPages = HtmlPages {
-    kinds: [ObjectKind::HtmlUtf16],
-    written_in: UnitsOfThePage::LittleEndianPairs,
-};
+const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
 
 impl FormatModule for HtmlPages {
     fn kinds(&self) -> &[ObjectKind] {
-        &self.kinds
+        &PAGE_KINDS
     }
 
     fn stage(&self) -> Stage {
@@ -82,10 +66,6 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let object = match self.written_in {
-            UnitsOfThePage::Bytes => object,
-            UnitsOfThePage::LittleEndianPairs => NarrowedPage::of(object),
-        };
         if context
             .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
             .is_err()

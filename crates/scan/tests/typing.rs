@@ -305,6 +305,34 @@ fn wide_text_after_bytes_that_are_no_character_is_not_read_for_html() {
 }
 
 #[test]
+fn a_four_byte_unit_that_is_no_character_ends_what_is_read_for_html() {
+    for bytes_of in [u32::to_be_bytes, u32::to_le_bytes] {
+        for no_character in [0x0011_0000, 0xd800, 0x7fff_ffff] {
+            let page = [
+                utf32("\u{feff}a", bytes_of),
+                bytes_of(no_character).to_vec(),
+                utf32("<html>", bytes_of),
+            ]
+            .concat();
+            assert_ne!(kind_of(&page), ObjectKind::Html, "{no_character:x}");
+        }
+    }
+}
+
+#[test]
+fn characters_narrowed_to_a_zero_byte_are_left_out_of_what_is_read_for_html() {
+    for page in ["\u{feff}<ht\0ml>", "\u{feff}<\u{1000}html>"] {
+        for wide in [
+            utf16_big_endian(page),
+            utf32(page, u32::to_be_bytes),
+            utf32(page, u32::to_le_bytes),
+        ] {
+            assert_eq!(kind_of(&wide), ObjectKind::Html, "{page:?} {wide:x?}");
+        }
+    }
+}
+
+#[test]
 fn wide_text_that_shows_no_encoding_is_not_read_for_html() {
     let swapped = |code: u32| {
         let [first, second, third, fourth] = code.to_be_bytes();
