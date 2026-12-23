@@ -18,12 +18,39 @@ pub mod coded_streams;
 pub mod database_container;
 mod held_bytes_losses;
 pub mod image_swap_cost;
+#[path = "../tests/builders/jpegs.rs"]
+mod jpeg_pictures;
 pub mod largest_file;
 pub mod lzx_compression;
 pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
+#[path = "../tests/builders/rar3_compression.rs"]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod rar3_compression;
+#[path = "../tests/builders/rar5_compression.rs"]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod rar5_compression;
+#[path = "../tests/builders/rar_archive.rs"]
+#[allow(
+    dead_code,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod rar_archives;
 pub mod read_ahead_memory;
 mod repeated_strings;
 pub mod root_trusted_executable;
@@ -32,6 +59,7 @@ pub mod scan_speed;
 mod scan_time_stop;
 pub mod seven_zip_archive;
 pub mod signed_executable;
+mod slices_of_composed_files;
 pub mod small_object_cost;
 pub mod speed_records;
 pub mod swap_cost_corpus;

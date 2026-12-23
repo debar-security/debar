@@ -6,8 +6,8 @@ use acceptance::program_cost::{
     measured_program_cost,
 };
 use acceptance::scan_speed::{
-    BEST_MEASURED_RECORD, Calibration, TIMES_THE_REFERENCE_REQUIRED, as_float, best_measured,
-    measured_scan_speed, this_architecture,
+    BEST_MEASURED_RECORD, Calibration, KINDS_NOT_YET_FAST_ENOUGH, TIMES_THE_REFERENCE_REQUIRED,
+    as_float, best_measured, measured_scan_speed, this_architecture,
 };
 use acceptance::small_object_cost::{
     BEST_SMALL_OBJECT_RECORD, best_small_object_cost, measured_small_object_cost,
@@ -32,8 +32,14 @@ fn debar_scans_at_least_twice_as_fast_as_the_reference_scanner() {
             this_architecture(),
             100.0 * per_mebibyte / budget
         );
-        if per_mebibyte > budget {
-            failures.push(format!("{kind}: {per_mebibyte:.0} > {budget:.0}"));
+        let fast_enough = per_mebibyte <= budget;
+        let excepted = KINDS_NOT_YET_FAST_ENOUGH.contains(&kind.as_str());
+        match (fast_enough, excepted) {
+            (false, false) => failures.push(format!("{kind}: {per_mebibyte:.0} > {budget:.0}")),
+            (true, true) => failures.push(format!(
+                "{kind} is fast enough: take it out of KINDS_NOT_YET_FAST_ENOUGH"
+            )),
+            (true, false) | (false, true) => {}
         }
     }
     assert!(

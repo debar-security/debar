@@ -10,7 +10,8 @@ How fast Debar scans, with every pinned database in its image and default settin
 
 ## Debar Scans At Least Twice As Fast As The Reference Scanner
 
-- For each kind of content in the standard benchmark corpus (system files, text, web pages, random binary data, PDF, OLE2, tar and Windows programs), on each supported architecture, Debar scans at most the instructions per MiB that would run at twice the reference scanner's single-threaded rate on that kind.
+- For each kind of content in the standard benchmark corpus (system files, text, web pages, random binary data, PDF, OLE2 headers, OLE2 and OOXML Office documents, PNG and JPEG pictures, tar, ZIP, RAR, 7z, bzip2, xz and Windows programs), on each supported architecture, Debar scans at most the instructions per MiB that would run at twice the reference scanner's single-threaded rate on that kind.
+- JPEG pictures are the one exception: they are held only to their best measured speed, by the requirement below. A JPEG slice that scans twice as fast as the reference fails this requirement's test until the exception is removed.
 - The instructions are counted on fixed slices of each kind, generated the same way on every run, and system files from the toolchain image.
 - The reference's rate, and the instructions Debar runs per nanosecond, are measured on each architecture by the comparison harness's speed race over those same slices, both scanners on one thread; the race's wall-clock figures are recorded and do not gate a change.
 - The reference is measured like for like: with only the parsers, normalisers and programs Debar has switched on, and again in the change that switches one on.
