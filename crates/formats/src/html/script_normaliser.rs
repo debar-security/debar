@@ -10,7 +10,7 @@ use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::ScriptWriter;
-use crate::html::view_work::ViewWork;
+use crate::html::view_work::{ShareOfUnpackedText, ViewWork};
 
 pub const UNESCAPE: &[u8] = b"unescape";
 const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
@@ -72,7 +72,7 @@ impl Script {
             return;
         }
         let mut tokens = self.taken_tokens();
-        self.tokenise(piece, 0..piece.len(), &mut tokens, 0);
+        self.tokenise(piece, 0..piece.len(), &mut tokens, 0, None);
         if self.left_out_for_its_memory {
             return;
         }
@@ -123,14 +123,19 @@ impl Script {
         }))
     }
 
-    pub fn tokenise_unpacked(&mut self, decoded: &[u8], held_beside: u64) -> TokenList {
+    pub fn tokenise_unpacked(
+        &mut self,
+        decoded: &[u8],
+        held_beside: u64,
+        share: &mut ShareOfUnpackedText,
+    ) -> TokenList {
         let mut fresh = TokenList::new(self.work.clone());
         let mut at = 0usize;
         while at < decoded.len() && !self.work.ran_out() && !self.left_out_for_its_memory {
             let end = at
                 .saturating_add(self.unpacked_bytes_read_at_once)
                 .min(decoded.len());
-            at = self.tokenise(decoded, at..end, &mut fresh, held_beside);
+            at = self.tokenise(decoded, at..end, &mut fresh, held_beside, Some(share));
         }
         fresh
     }
@@ -141,6 +146,7 @@ impl Script {
         slice: Range<usize>,
         into: &mut TokenList,
         held_beside: u64,
+        share: Option<&mut ShareOfUnpackedText>,
     ) -> usize {
         self.work.take(PageStep::ScriptByteTokenised, slice.len());
         let room = self
@@ -165,6 +171,7 @@ impl Script {
             lexemes_to_the_next_look: LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY,
             past_its_room: false,
             work,
+            share,
         };
         let read_to = tokeniser.read(text, slice, &mut |lexeme| {
             recording.record_within_its_room(lexeme);
@@ -228,6 +235,7 @@ struct Recording<'s> {
     lexemes_to_the_next_look: usize,
     past_its_room: bool,
     work: &'s ViewWork,
+    share: Option<&'s mut ShareOfUnpackedText>,
 }
 
 impl Recording<'_> {
@@ -337,8 +345,8 @@ impl Recording<'_> {
         }
         let folded = self.text.extend(before, content);
         self.into.replace_the_last_two(Token::String(folded));
-        if self.work.is_unpacking() {
-            self.work.set_aside_to_write_more_text(content.len());
+        if let Some(share) = &mut self.share {
+            share.cover_more_text(content.len());
         }
         true
     }
@@ -414,14 +422,15 @@ impl Recording<'_> {
         } else if token.is_punctuation(b')') {
             *self.open_parentheses = self.open_parentheses.saturating_sub(1);
         }
-        if self.work.is_unpacking() {
-            self.set_aside_to_write(token);
-        }
+        self.cover_writing(token);
         self.into.push(token);
     }
 
-    fn set_aside_to_write(&self, token: Token) {
+    fn cover_writing(&mut self, token: Token) {
         const EDGE: usize = 1;
+        let Some(share) = &mut self.share else {
+            return;
+        };
         let (converting, bytes) = match token {
             Token::Name(name) => (
                 None,
@@ -444,8 +453,7 @@ impl Recording<'_> {
             Token::FunctionEnd => return,
             Token::Punctuation(_) => (None, 0),
         };
-        self.work
-            .set_aside_to_write_a_token(converting, bytes.saturating_add(EDGE));
+        share.cover_a_token(converting, bytes.saturating_add(EDGE));
     }
 }
 

@@ -144,7 +144,8 @@ impl Script {
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
-        let fresh = self.tokenise_unpacked(&decoded, held_beside);
+        let mut share = self.work.share_moving_from_text_of(text_read);
+        let fresh = self.tokenise_unpacked(&decoded, held_beside, &mut share);
         if self.left_out_for_its_memory {
             return;
         }
@@ -152,7 +153,7 @@ impl Script {
             self.scopes.forget_what_was_declared_since(declared);
             return;
         }
-        self.work.give_back_for_text_no_longer_written(text_read);
+        share.give_back_what_the_replaced_text_still_has();
         let start = range.start.min(end);
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),

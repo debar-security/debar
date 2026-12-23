@@ -1383,47 +1383,104 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
-    fn text_unpacked_through_many_layers_is_set_aside_for_as_it_is_written_once() {
+    fn unpacking_needs_room_for_its_steps_and_for_the_text_written_in_the_end() {
         const TO_MATCH_A_BYTE: u64 = 74;
-        const LAYERS: usize = 9;
+        const LAYERS: usize = 6;
         const TEXT_BYTES: usize = 40_000;
-        const TO_WRITE_A_BYTE: u64 = 4;
-        let text = format!("x='{}';", "a".repeat(TEXT_BYTES));
-        let packed = (0..LAYERS).fold(text, |text, _| {
-            let quoted = text.replace('\\', "\\\\").replace('\'', "\\x27");
-            format!("eval(function(p,a,c,k){{}}('{quoted}',10,1,'',0,0));")
-        });
-        let page = format!("<html><script>{packed}</script>").into_bytes();
-        let made_within = |instructions_allowed: u64| {
-            let work = WorkMeter::unlimited();
-            let produced = produce_a_view(
-                &Object::held(page.clone(), work.clone()),
-                View::Scripts,
-                Normalising::Again,
-                ScriptsOfThePage::Normalised {
-                    bounds: ScriptBounds::default(),
-                    unpacking: UnpackingBound {
-                        instructions: instructions_allowed,
-                        to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
-                    },
-                },
-                &mut ProducedInMemory::default(),
-                u64::MAX,
-                &no_room,
-            )
-            .unwrap();
-            let to_match_it = produced.length * TO_MATCH_A_BYTE;
-            (instructions(work.spent()) + to_match_it, produced)
+        const PARTS_OF_A_TEXT: u64 = 4;
+        let long = "a".repeat(TEXT_BYTES);
+        let half = "a".repeat(TEXT_BYTES / 2);
+        let quoted = |text: &str| text.replace('\\', "\\\\").replace('\'', "\\x27");
+        let evaluated = |text: &str| format!(";eval('{}');", quoted(text));
+        let shifted = |text: &str| {
+            let text = text.replace('%', "%2525").replace('\'', "%2527");
+            format!(";dF('{text}0');")
         };
+        let packed = |text: &str, words: &str| {
+            format!(
+                "eval(function(p,a,c,k){{}}('{}',10,1,'{}',0,0));",
+                quoted(text),
+                quoted(words)
+            )
+        };
+        let packed_for_a_name =
+            |text: &str| format!("function f(p,a,c,k){{}}f('{}',10,1,'',0,0);", quoted(text));
+        let packed_in_two_calls = |text: &str| {
+            let (first, second) = text.split_at(text.len() / 2);
+            format!(
+                "function f(p,a,c,k){{}}f('{}',10,1,'',0,0);f('{}',10,1,'',0,0);",
+                quoted(first),
+                quoted(second)
+            )
+        };
+        let in_layers = |layer: &dyn Fn(&str) -> String| {
+            (0..LAYERS).fold(format!("x='{long}';"), |text, _| layer(&text))
+        };
+        let scripts = [
+            ("strings evaluated", in_layers(&evaluated)),
+            ("strings shifted", in_layers(&shifted)),
+            ("text packed", in_layers(&|text| packed(text, ""))),
+            ("words packed", in_layers(&|text| packed("0", text))),
+            ("text packed for a name", in_layers(&packed_for_a_name)),
+            ("text packed in two calls", in_layers(&packed_in_two_calls)),
+            (
+                "strings joined as they are unpacked",
+                evaluated(&format!("x='{half}'+'{half}';")).repeat(LAYERS),
+            ),
+            (
+                "text that grows after a comment was dropped",
+                evaluated(&format!(
+                    "/*{long}*/{}",
+                    packed(&"0 ".repeat(LAYERS), &long)
+                )),
+            ),
+        ];
+        for (name, script) in scripts {
+            let page = format!("<html><script>{script}</script>").into_bytes();
+            let made_within = |instructions_allowed: u64| {
+                let work = WorkMeter::unlimited();
+                let produced = produce_a_view(
+                    &Object::held(page.clone(), work.clone()),
+                    View::Scripts,
+                    Normalising::Again,
+                    ScriptsOfThePage::Normalised {
+                        bounds: ScriptBounds::default(),
+                        unpacking: UnpackingBound {
+                            instructions: instructions_allowed,
+                            to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
+                        },
+                    },
+                    &mut ProducedInMemory::default(),
+                    u64::MAX,
+                    &no_room,
+                )
+                .unwrap();
+                let to_match_it = produced.length * TO_MATCH_A_BYTE;
+                (instructions(work.spent()) + to_match_it, produced)
+            };
 
-        let (as_it_stands, packed) = made_within(0);
-        let (needed, whole) = made_within(u64::MAX);
-        let two_layers = 2 * packed.length * (TO_MATCH_A_BYTE + TO_WRITE_A_BYTE);
-        let (_, produced) = made_within(needed - as_it_stands + two_layers);
+            let (as_it_stands, _) = made_within(0);
+            let (needed, whole) = made_within(u64::MAX);
+            let unpacking = needed - as_it_stands;
+            let part_of_a_text =
+                u64::try_from(TEXT_BYTES).unwrap() * TO_MATCH_A_BYTE / PARTS_OF_A_TEXT;
+            let (_, with_room) = made_within(unpacking + part_of_a_text);
+            let (_, without_room) = made_within(unpacking - part_of_a_text);
 
-        assert!(!produced.unpacking_was_stopped);
-        assert_eq!(produced.length, whole.length);
-        assert!(whole.length < 60_000, "{} bytes", whole.length);
+            assert!(
+                whole.length > u64::try_from(TEXT_BYTES).unwrap(),
+                "{name}: {} bytes",
+                whole.length
+            );
+            assert!(
+                whole.spent_on_unpacking > PARTS_OF_A_TEXT * part_of_a_text,
+                "{name}: {} instructions",
+                whole.spent_on_unpacking
+            );
+            assert!(!with_room.unpacking_was_stopped, "{name}");
+            assert_eq!(with_room.length, whole.length, "{name}");
+            assert!(without_room.unpacking_was_stopped, "{name}");
+        }
     }
 
     #[test]

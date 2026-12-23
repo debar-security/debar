@@ -28,6 +28,12 @@ impl UnpackingBound {
     };
 }
 
+#[must_use]
+pub struct ShareOfUnpackedText {
+    still_with_the_text_it_replaces: u64,
+    unpacking: Rc<Unpacking>,
+}
+
 struct Unpacking {
     left: Cell<u64>,
     spent: Cell<u64>,
@@ -70,32 +76,15 @@ impl ViewWork {
         self.unpacking.under_way.set(false);
     }
 
-    pub fn is_unpacking(&self) -> bool {
+    fn is_unpacking(&self) -> bool {
         self.unpacking.under_way.get()
     }
 
-    pub fn set_aside_to_write_a_token(&self, converting: Option<PageStep>, bytes: usize) {
-        self.unpacking.take(
-            PageStep::ScriptTokenVisited
-                .instructions(VISITS_TO_WRITE_A_TOKEN)
-                .saturating_add(converting.map_or(0, |step| step.instructions(1)))
-                .saturating_add(self.to_write_and_match(bytes)),
-        );
-    }
-
-    pub fn set_aside_to_write_more_text(&self, bytes: usize) {
-        self.unpacking.take(self.to_write_and_match(bytes));
-    }
-
-    pub fn give_back_for_text_no_longer_written(&self, bytes: usize) {
-        self.unpacking.give_back(self.to_write_and_match(bytes));
-    }
-
-    fn to_write_and_match(&self, bytes: usize) -> u64 {
-        u64::try_from(bytes)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(self.unpacking.to_match_a_byte_it_adds)
-            .saturating_add(PageStep::ViewByteWritten.instructions(bytes))
+    pub fn share_moving_from_text_of(&self, bytes: usize) -> ShareOfUnpackedText {
+        ShareOfUnpackedText {
+            still_with_the_text_it_replaces: self.unpacking.to_write_and_match(bytes),
+            unpacking: Rc::clone(&self.unpacking),
+        }
     }
 
     #[inline]
@@ -139,7 +128,41 @@ impl ViewWork {
     }
 }
 
+impl ShareOfUnpackedText {
+    pub fn cover_a_token(&mut self, converting: Option<PageStep>, bytes: usize) {
+        self.cover(
+            PageStep::ScriptTokenVisited
+                .instructions(VISITS_TO_WRITE_A_TOKEN)
+                .saturating_add(converting.map_or(0, |step| step.instructions(1)))
+                .saturating_add(self.unpacking.to_write_and_match(bytes)),
+        );
+    }
+
+    pub fn cover_more_text(&mut self, bytes: usize) {
+        self.cover(self.unpacking.to_write_and_match(bytes));
+    }
+
+    pub fn give_back_what_the_replaced_text_still_has(self) {
+        self.unpacking
+            .give_back(self.still_with_the_text_it_replaces);
+    }
+
+    fn cover(&mut self, instructions: u64) {
+        let moved = instructions.min(self.still_with_the_text_it_replaces);
+        self.still_with_the_text_it_replaces =
+            self.still_with_the_text_it_replaces.saturating_sub(moved);
+        self.unpacking.take(instructions.saturating_sub(moved));
+    }
+}
+
 impl Unpacking {
+    fn to_write_and_match(&self, bytes: usize) -> u64 {
+        u64::try_from(bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(self.to_match_a_byte_it_adds)
+            .saturating_add(PageStep::ViewByteWritten.instructions(bytes))
+    }
+
     fn give_back(&self, instructions: u64) {
         self.left.set(self.left.get().saturating_add(instructions));
     }
