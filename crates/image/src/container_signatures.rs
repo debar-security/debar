@@ -1,7 +1,9 @@
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use crate::expression_automata::{AUTOMATON_ALIGNMENT, ExpressionNotCompiled, build_search};
+use crate::expression_automata::{
+    AUTOMATON_ALIGNMENT, BuiltNameAutomaton, ExpressionNotCompiled, build_name_search,
+};
 use crate::model::{KindCondition, SizeCondition};
 use crate::names::NameId;
 use crate::object_kind::ObjectKind;
@@ -17,6 +19,7 @@ const ENCRYPTED_NO: u8 = 1;
 const ENCRYPTED_YES: u8 = 2;
 const HAS_ENTRY_NAME: u8 = 1;
 const ENTRY_NAME_IN_IMAGE: u8 = 2;
+const ENTRY_NAME_WIDER_IN_IMAGE: u8 = 4;
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy)]
 #[repr(C)]
@@ -39,6 +42,7 @@ struct ContainerEntry {
     position: SizeEntry,
     text_start: U32,
     text_length: U32,
+    states: U32,
     automaton_start: U32,
     automaton_length: U32,
 }
@@ -116,16 +120,27 @@ pub fn build(
     let mut automata: Vec<u8> = Vec::new();
     for signature in signatures_in_test_order {
         let mut flags = 0;
-        let (mut text_start, mut text_length, mut automaton_start, mut automaton_length) =
-            (0, 0, 0, 0);
+        let (mut text_start, mut text_length, mut states) = (0, 0, 0);
+        let (mut automaton_start, mut automaton_length) = (0, 0);
         if let Some(entry_name) = &signature.entry_name {
             flags |= HAS_ENTRY_NAME;
-            let built = build_search(entry_name).map_err(ContainerSignaturesNotBuilt::EntryName)?;
+            let built =
+                build_name_search(entry_name).map_err(ContainerSignaturesNotBuilt::EntryName)?;
             text_start = text.len();
             text_length = built.text.len();
             text.extend_from_slice(built.text.as_bytes());
-            if let Some(automaton) = built.automaton {
-                flags |= ENTRY_NAME_IN_IMAGE;
+            states = built.states;
+            let in_image = match built.automaton {
+                BuiltNameAutomaton::MatchesTheSame(automaton) => {
+                    Some((ENTRY_NAME_IN_IMAGE, automaton))
+                }
+                BuiltNameAutomaton::MatchesMore(automaton) => {
+                    Some((ENTRY_NAME_WIDER_IN_IMAGE, automaton))
+                }
+                BuiltNameAutomaton::TooLarge => None,
+            };
+            if let Some((held_as, automaton)) = in_image {
+                flags |= held_as;
                 while !automata.len().is_multiple_of(AUTOMATON_ALIGNMENT) {
                     automata.push(0);
                 }
@@ -152,6 +167,7 @@ pub fn build(
             position: size_entry(signature.position),
             text_start: u32_of(text_start)?,
             text_length: u32_of(text_length)?,
+            states: u32_of(states)?,
             automaton_start: u32_of(automaton_start)?,
             automaton_length: u32_of(automaton_length)?,
         });
@@ -183,8 +199,22 @@ pub struct ContainerSignaturesMalformed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryNameExpression<'m> {
-    pub text: &'m str,
-    pub automaton: Option<&'m [u8]>,
+    pub states: u32,
+    pub automaton: EntryNameAutomaton<'m>,
+    text: &'m [u8],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryNameAutomaton<'m> {
+    MatchesTheSame(&'m [u8]),
+    MatchesMore(&'m [u8]),
+    TooLarge,
+}
+
+impl<'m> EntryNameExpression<'m> {
+    pub fn text(&self) -> Result<&'m str, ContainerSignaturesMalformed> {
+        std::str::from_utf8(self.text).map_err(|_| ContainerSignaturesMalformed)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,19 +280,19 @@ fn record_of<'m>(
     text: &'m [u8],
     automata: &'m [u8],
 ) -> Option<ContainerSignatureRecord<'m>> {
+    let held_automaton = || region(automata, entry.automaton_start, entry.automaton_length);
     let entry_name = if entry.flags & HAS_ENTRY_NAME == 0 {
         None
     } else {
         Some(EntryNameExpression {
-            text: std::str::from_utf8(region(text, entry.text_start, entry.text_length)?).ok()?,
-            automaton: if entry.flags & ENTRY_NAME_IN_IMAGE == 0 {
-                None
+            text: region(text, entry.text_start, entry.text_length)?,
+            states: entry.states.get(),
+            automaton: if entry.flags & ENTRY_NAME_IN_IMAGE != 0 {
+                EntryNameAutomaton::MatchesTheSame(held_automaton()?)
+            } else if entry.flags & ENTRY_NAME_WIDER_IN_IMAGE != 0 {
+                EntryNameAutomaton::MatchesMore(held_automaton()?)
             } else {
-                Some(region(
-                    automata,
-                    entry.automaton_start,
-                    entry.automaton_length,
-                )?)
+                EntryNameAutomaton::TooLarge
             },
         })
     };
