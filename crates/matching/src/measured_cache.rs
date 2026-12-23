@@ -125,7 +125,7 @@ impl MeasuredCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn go_on_however_many_states_it_makes(&mut self) {
+    pub(crate) const fn go_on_however_many_states_it_makes(&mut self) {
         self.never_gives_up = true;
     }
 

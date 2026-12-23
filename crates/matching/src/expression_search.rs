@@ -464,25 +464,31 @@ pub(crate) fn end_of_the_match_starting_at(
     searched: &SearchedWork<'_>,
 ) -> Result<MatchEnd, ExpressionSearchFailure> {
     searched.expression_worked(ExpressionWork::LazySearchStarted)?;
-    let cache = cache
+    let lazily = cache
         .from_one_start
         .get_or_insert_with(|| MeasuredCache::of(expression.forward()));
-    cache.search_begun();
-    if cache.gave_up() {
+    lazily.search_begun();
+    if !lazily.gave_up() {
+        let end = match_end(
+            &mut LazyStepping::charging(expression.forward(), lazily, searched),
+            subject,
+            from,
+            Anchored::Yes,
+            SearchedFor::WhereTheMatchEnds,
+            searched,
+        );
+        if !lazily.gave_up() {
+            return Ok(end?.map_or(MatchEnd::Nowhere, MatchEnd::At));
+        }
+    }
+    if searched.costs_more_than_it_may() {
         return Ok(MatchEnd::NotKnown);
     }
-    let end = match_end(
-        &mut LazyStepping::charging(expression.forward(), cache, searched),
-        subject,
-        from,
-        Anchored::Yes,
-        SearchedFor::WhereTheMatchEnds,
-        searched,
-    );
-    if cache.gave_up() {
+    let found = search_by_threads(expression, cache, subject, from, Anchored::Yes, searched)?;
+    if searched.costs_more_than_it_may() {
         return Ok(MatchEnd::NotKnown);
     }
-    Ok(end?.map_or(MatchEnd::Nowhere, MatchEnd::At))
+    Ok(found.map_or(MatchEnd::Nowhere, |(_, end)| MatchEnd::At(end)))
 }
 
 pub(crate) fn start_furthest_back_from(

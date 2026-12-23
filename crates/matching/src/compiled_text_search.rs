@@ -262,7 +262,8 @@ mod tests {
     }
 
     #[test]
-    fn a_start_whose_automaton_makes_too_many_states_is_searched_from_again_without_shortcuts() {
+    fn a_start_whose_automaton_makes_too_many_states_is_followed_by_threads_as_far_as_it_may_cost()
+    {
         let letters = drawn(b"ab", 60_000);
         let object = [
             b"..a".as_slice(),
@@ -274,19 +275,32 @@ mod tests {
         .concat();
         for expression in ["a[ab]*b[ab]{250}c", "[ab]*b[ab]{250}c"] {
             let lazy = compile_text_lazily(expression).unwrap();
-            let work = WorkMeter::unlimited();
-            let ended = end_of_the_match_starting_at(
-                &lazy,
-                &mut LazyExpressionCache::of(&lazy),
-                &mut HeldSubject(&object),
-                2,
-                &SearchedWork::charging(&work),
-            )
-            .unwrap();
-            assert!(matches!(ended, MatchEnd::NotKnown), "{expression}");
+            let end_from_the_start = |most_parts| {
+                let work = WorkMeter::unlimited();
+                let searched = SearchedWork::charging(&work);
+                searched.may_cost(most_parts);
+                let ended = end_of_the_match_starting_at(
+                    &lazy,
+                    &mut LazyExpressionCache::of(&lazy),
+                    &mut HeldSubject(&object),
+                    2,
+                    &searched,
+                )
+                .unwrap();
+                (ended, work.spent())
+            };
+            let end = object.len() - 4;
+            let (ended, whole) = end_from_the_start(u64::MAX);
+            assert!(matches!(ended, MatchEnd::At(at) if at == end));
+            for sixteenths in 0..16 {
+                let most_units = whole * sixteenths / 16;
+                let (ended, units) = end_from_the_start(most_units * PARTS_OF_A_UNIT);
+                assert!(matches!(ended, MatchEnd::NotKnown), "{expression}");
+                assert!(units < most_units + 10_000, "{units} of {most_units}");
+            }
 
             let (found, _) = found_and_units(expression, &object, true);
-            assert_eq!(found, [(2, object.len() - 4)], "{expression}");
+            assert_eq!(found, [(2, end)], "{expression}");
         }
     }
 

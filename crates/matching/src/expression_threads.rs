@@ -374,6 +374,10 @@ impl ThreadSearch {
             ahead = rest;
             if walk.visits >= VISITS_BETWEEN_CHARGES {
                 searched.expression_worked(walk.done_since_last_asked())?;
+                if searched.costs_more_than_it_may() {
+                    walk.is_over = true;
+                    break;
+                }
             }
         }
         searched.expression_worked(walk.done_since_last_asked())
