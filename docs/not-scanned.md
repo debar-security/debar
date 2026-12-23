@@ -232,10 +232,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What**: NSIS, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
 - **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## What a compiled AutoIt script holds that Debar cannot read
+
+- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; whatever follows an `EA05` or `EA06` mark when no member can be read right after it; the marker member's own checksum.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). An older script, and a mark no member follows, are matched as the bytes of the file that holds them, and nothing says a script was not opened. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, and the marker member's checksum has not been checked against files AutoIt itself wrote.
+- **Status**: Not yet for older scripts. The rest waits for real files.
 
 ## Password-protected ZIP, 7z, RAR and OLE2 content
 

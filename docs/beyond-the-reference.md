@@ -100,6 +100,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode", "A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named", "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches" and "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says".
 - **Never a false positive because**: each stream holds the bytes the file's own directory and sector tables give it, read as the format's specification states. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Members and words of a compiled AutoIt script the reference scanner misses are scanned
+
+- **Debar reports**: in native mode, the detections in a compiled AutoIt script's members after a packed one of fewer than four bytes, in those from an `EA06` member with no kind on, in those of an archive whose mark lies past the file's first byte but within its first 1,024, and in an `EA06` script written with all the characters of its strings where the reference scanner drops some. A member damaged, cut short, packed in a way Debar does not know, or missing where one is due makes the file `incomplete`, naming `damaged-structure` or `undecoded-compression`.
+- **The reference scanner reports**: only what the members it reaches match, with half of a string in Cyrillic or Chinese missing, and `OK` when nothing does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report does not change.
+- **Proved by**: `specs/autoit-scripts.lazyspec.md`, "Members The Reference Scanner Misses Are Scanned In Native Mode", "An EA06 Script Is Scanned As The Text Its Tokens Stand For" and "A Compiled AutoIt Script Not Read Whole Is Incomplete, Naming What Was Left".
+- **Never a false positive because**: each member holds the bytes the archive gives it, unpacked as the reference scanner unpacks the members it reaches. The comparison harness's proof of these detections is still outstanding (Constitution §1).
+
 ## Compressed streams of every OLE2 document are scanned as stored and inflated
 
 - **Debar reports**: in native mode, the detections in what a compressed stream inflates to, also in a document whose streams the reference scanner scans only as stored, and the detections in its stored bytes, those after its compressed data included, also where the reference scanner scans only what it inflates to.
