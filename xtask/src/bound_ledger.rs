@@ -1151,10 +1151,6 @@ pub const UNSETTLED: &[UnsettledBound] = &[
     },
     UnsettledBound {
         path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_PROPERTY_ID",
-    },
-    UnsettledBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
         name: "LARGEST_HEADER_TABLE",
     },
     UnsettledBound {
