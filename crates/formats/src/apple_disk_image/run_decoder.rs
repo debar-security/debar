@@ -44,7 +44,7 @@ impl Coded<'_> {
         match self {
             Self::Zeros { .. } | Self::Stored { .. } => 0,
             Self::Adc(_) | Self::Zlib(_) | Self::Lzfse(_) => 1,
-            Self::Bzip2(_) => 7,
+            Self::Bzip2(_) => 9,
             Self::Lzma(_) => 14,
         }
     }
