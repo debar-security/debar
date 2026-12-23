@@ -83,6 +83,18 @@ impl Bench {
         (verdict, record.to_string())
     }
 
+    fn limits_of_the_report(&self, contents: &[u8]) -> Vec<String> {
+        let input = self.directory.join("input");
+        write_file(&input, contents).unwrap();
+        let directory: &Path = &self.directory;
+        comparison_report_objects(&self.compiled.image, &["--every-match"], &input, directory)
+            .unwrap()
+            .iter()
+            .map(|object| object["limits"].to_string())
+            .take(1)
+            .collect()
+    }
+
     fn assert_named(&self, contents: &[u8], settings: &[&str], what: &str, case: &str) {
         let (verdict, record) = self.native(contents, settings);
         assert_eq!(verdict, "incomplete", "{case}: {record}");
@@ -363,6 +375,14 @@ fn a_member_the_walk_cannot_reach_is_named() {
                 [&whole[..30], &whole[31..]].concat(),
             ),
             (
+                "a byte less in the digest of a script alone",
+                [&whole[..30], &whole[31..written.members[0].end]].concat(),
+            ),
+            (
+                "no digest",
+                [&whole[..24], &whole[40..written.members[0].end]].concat(),
+            ),
+            (
                 "a mark of no known version before it",
                 [
                     &whole[..last_starts_at],
@@ -410,6 +430,23 @@ fn a_last_member_the_walk_cannot_reach_is_named() {
             &[],
             DAMAGED,
             &format!("{version:?} the last member's stored size of nothing"),
+        );
+        let empty = Member::stored("FILE", b"");
+        let empty_last = autoit_archive(version, &[plain_script(version), empty]).bytes;
+        assert_eq!(
+            bench.native(&empty_last, &[]).0,
+            "clean",
+            "{version:?} empty"
+        );
+        for bytes in 1..=16 {
+            let cut = &empty_last[..empty_last.len() - bytes];
+            bench.assert_named(cut, &[], DAMAGED, &format!("{version:?} {bytes} short"));
+        }
+        let with_a_gap = [&whole[..last_starts_at], &[0; 30], &whole[last_starts_at..]].concat();
+        assert_eq!(
+            bench.limits_of_the_report(&with_a_gap),
+            bench.limits_of_the_report(&whole),
+            "{version:?}"
         );
         for gap in 90..140 {
             let file = [
@@ -499,6 +536,15 @@ fn every_archive_a_file_holds_is_opened_once() {
             }
         }
 
+        let one_more_at_most = ["--limits.extra-files=1"];
+        let several = [small(b"one file"), small(b"another file")].concat();
+        bench.assert_named(
+            &several,
+            &one_more_at_most,
+            "extra-files",
+            &format!("{version:?}"),
+        );
+
         let broken = Member::stored("FILE", b"one file");
         let mut broken = autoit_archive(version, &[plain_script(version), broken]);
         let kind_length_at = broken.members[1].start + 4;
@@ -545,6 +591,19 @@ fn what_a_member_leaves_over_or_misstates_is_named() {
             (
                 "a copy of nothing it wrote",
                 Member::holding("FILE", 1, from_nowhere, content.len() + 9),
+            ),
+            (
+                "nothing declared and its zeros",
+                Member::holding(
+                    "FILE",
+                    1,
+                    [packed_as(version, 0, &[]), vec![0; 9]].concat(),
+                    0,
+                ),
+            ),
+            (
+                "nothing declared in its data alone",
+                Member::holding("FILE", 1, packed_as(version, 0, &[]), 9),
             ),
             (
                 "no declared size",

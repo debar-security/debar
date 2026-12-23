@@ -70,7 +70,6 @@ impl<'o> Entries<'o> {
     ) -> Result<Option<ArchiveWalk>, ModuleError> {
         let from = match self.next_archive {
             NextArchive::AtTheStart => {
-                self.next_archive = NextArchive::SoughtFrom(0);
                 if let Some(archive) = Archive::at(&self.object, 0)? {
                     self.next_archive = NextArchive::None;
                     return Ok(Some(ArchiveWalk::new(archive, FoundBy::TheReference)));
@@ -153,7 +152,7 @@ impl<'o> Entries<'o> {
         context: &mut ModuleContext,
     ) -> Result<Taken<'o>, ModuleError> {
         if member.data.length == 0 {
-            if !member.says_it_is_empty {
+            if !member.says_it_is_empty || member.data.offset > self.object.length() {
                 context.reached_silently_where_found(found_by, Limit::DamagedStructure);
             }
             return Ok(Taken::LeftOut);
