@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../../acceptance/src/hangul_document.rs"]
+#[allow(dead_code)]
+mod hangul_document;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
@@ -18,8 +21,12 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
+use hangul_document::{COMPRESSED, document_information, header, raw_deflate};
 use ole2_document::{Node, ole2_document};
 use ole2_scans::scanned_by;
+
+const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 8;
+const THE_HISTORY_AS_STORED: usize = 4;
 
 struct Forgetting {
     the_part: Option<usize>,
@@ -95,23 +102,56 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
         .zip(lengths)
         .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
         .collect();
-    let document = ole2_document(&streams);
+    assert_eq!(
+        silent_when_forgotten(&ole2_document(&streams), lengths.len()),
+        []
+    );
+}
 
-    let whole = scanned(&document, None);
+#[test]
+fn a_stream_of_a_hangul_document_a_module_forgets_is_named_whichever_it_is() {
+    let compressed = |name: u32, length: usize| raw_deflate(&text(name, length));
+    let document = ole2_document(&[
+        Node::stream("FileHeader", &header(COMPRESSED)),
+        Node::stream("DocInfo", &raw_deflate(&document_information(&[0x1a]))),
+        Node::storage(
+            "BodyText",
+            vec![
+                Node::stream("Section0", &compressed(1, 90_000)),
+                Node::stream("Section1", &[compressed(2, 3_000), text(3, 70)].concat()),
+            ],
+        ),
+        Node::storage(
+            "DocHistory",
+            vec![Node::stream("VersionLog0", &compressed(4, 9_000))],
+        ),
+        Node::storage(
+            "BinData",
+            vec![Node::stream("BIN001A.txt", &text(5, 5_000))],
+        ),
+    ]);
+
+    assert_eq!(
+        silent_when_forgotten(&document, PARTS_OF_THE_HANGUL_DOCUMENT),
+        [THE_HISTORY_AS_STORED]
+    );
+}
+
+fn silent_when_forgotten(document: &[u8], parts: usize) -> Vec<usize> {
+    let whole = scanned(document, None);
     assert_eq!(whole.verdict, Verdict::NothingFound);
     assert_eq!(whole.not_scanned, []);
-
-    for the_part in 0..lengths.len() {
-        let report = scanned(&document, Some(the_part));
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
-        assert_eq!(
-            report
-                .not_scanned
-                .iter()
-                .map(|left| left.cause)
-                .collect::<Vec<_>>(),
-            [NotScannedCause::NotAccountedFor],
-            "{the_part}"
-        );
-    }
+    (0..parts)
+        .filter(|the_part| {
+            let report = scanned(document, Some(*the_part));
+            let causes: Vec<_> = report.not_scanned.iter().map(|left| left.cause).collect();
+            let named = report.verdict == Verdict::NotWhollyScanned
+                && causes == [NotScannedCause::NotAccountedFor];
+            assert!(
+                named || report.verdict == Verdict::NothingFound,
+                "{the_part}: {causes:?}"
+            );
+            !named
+        })
+        .collect()
 }

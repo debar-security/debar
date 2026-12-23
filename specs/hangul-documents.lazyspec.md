@@ -1,0 +1,43 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Hangul documents
+
+What a scan finds inside a document of the Hangul word processor, as a user of the supported signature format observes it. An HWP 5 document is an OLE2 compound file whose `FileHeader` stream starts with `HWP Document File`; what `specs/ole2-documents.lazyspec.md` says of OLE2 documents holds for it too, except where a requirement here says otherwise.
+
+## A Compressed HWP 5 Document's Streams Are Scanned As Their Inflated Bytes
+
+- Where the header says the document is compressed and has no password, a stream whose name starts with `Bin`, `JScriptVersion`, `DefaultJScript`, `Section`, `ViewText` or `DocInfo`, in any case, holds raw deflate data: what it inflates to is the object, not the stream.
+- Any other stream, and every stream of a document that is not compressed or has a password, is scanned as it is stored.
+- A stream that is damaged or cut short is scanned as what inflates before the damage, and native mode names `damaged-structure`. One that inflates to nothing yields no object.
+
+## An OLE2 Document Behind Its Size Is Scanned As An Object Of Its Own
+
+- An HWP 5 document stores an embedded object as an OLE2 document behind four bytes that state its size. The bytes after those four are an object one level below, whatever size the four state, typed and opened as any OLE2 document.
+
+## No Stream Of An HWP 5 Document Goes Unscanned In Native Mode
+
+- What the reference scanner leaves compressed is scanned inflated as well, as extra content (`extra-content`): a stream of another name, such as an entry of the document history, and every stream where the header is damaged or missing, does not say that the document is compressed, or lies beside a stream that makes the reference scanner read the document as one of Word, PowerPoint or Excel.
+- Bytes after a stream's compressed data are scanned as extra content.
+- A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
+
+## What An HWP 5 Document Keeps Uncompressed Is No Damage
+
+- A stream of an embedded item that the document's own list says is never compressed, or that starts as a picture or an OLE2 document, is scanned as it is stored and names nothing.
+- A stream of an embedded item that does neither, in a compressed document, and does not inflate names `damaged-structure`.
+
+## The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode
+
+- A distribution copy enciphers its body text and scripts with a key that lies in front of each. Native mode scans what each deciphers to, inflated where it is compressed, as extra content.
+- A deciphered stream that does not inflate, in a compressed document, names `damaged-structure`.
+
+## An HWP 5 Document That Needs A Password Or A Licence Is Named As Encrypted
+
+- A document whose header says it has a password, or is protected by rights management or a certificate, and with nothing detected, is `incomplete`, naming `encrypted-document`.
+
+## Work On An HWP 5 Document Grows With The File, Whatever It Holds
+
+- Scanning a document of twice the streams, or of streams that inflate to twice the bytes, takes about twice the work.

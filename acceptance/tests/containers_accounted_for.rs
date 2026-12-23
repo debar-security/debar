@@ -9,9 +9,15 @@ use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod distribution;
+
+use acceptance::hangul_document::{
+    BYTES_BEFORE_THE_CIPHERED, COMPRESSED, document_information, header, raw_deflate,
+};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
+use distribution::distributed;
 
 const MARKERS: [&[u8]; 5] = [
     b"FIRSTMARK",
@@ -25,6 +31,7 @@ const FILE_TYPES: &str = "\
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
+const KEY_SEED: u32 = 0x1234_567d;
 
 struct Planted {
     name: &'static str,
@@ -41,6 +48,16 @@ fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
     }
     text.truncate(length);
     text
+}
+
+fn numbers_after(marker: &[u8], length: usize) -> Vec<u8> {
+    let mut number = 1u32;
+    let mut numbers = marker.to_vec();
+    while numbers.len() < length {
+        number = number.wrapping_mul(0x9e37_79b1).rotate_left(7);
+        numbers.extend_from_slice(format!("{number} ").as_bytes());
+    }
+    numbers
 }
 
 fn compressed_stream(text: &[u8]) -> Vec<u8> {
@@ -77,6 +94,54 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn position_of(wanted: &[u8], file: &[u8]) -> usize {
+    file.windows(wanted.len())
+        .position(|window| window == wanted)
+        .unwrap()
+}
+
+fn planted_hangul_document() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let small = |marker: &[u8]| raw_deflate(&text_starting_with(marker, 400));
+    let large = |marker: &[u8]| raw_deflate(&numbers_after(marker, 3 * LARGE_STREAM_BYTES));
+    let information = raw_deflate(&document_information(&[0x1a]));
+    let view = distributed(&large(fourth), KEY_SEED);
+    let file = ole2_document(&[
+        Node::stream("FileHeader", &header(COMPRESSED)),
+        Node::stream("DocInfo", &information),
+        Node::storage(
+            "BodyText",
+            vec![
+                Node::stream("Section0", &large(first)),
+                Node::stream("Section1", &small(second)),
+            ],
+        ),
+        Node::storage(
+            "DocHistory",
+            vec![Node::stream("VersionLog0", &small(third))],
+        ),
+        Node::storage("ViewText", vec![Node::stream("Section0", &view)]),
+        Node::storage(
+            "BinData",
+            vec![Node::stream("BIN001A.txt", &text_starting_with(fifth, 300))],
+        ),
+    ]);
+    let section_at = position_of(&large(first), &file);
+    let view_at = position_of(&view, &file);
+    let small_streams_at = position_of(&header(COMPRESSED), &file);
+    let small_streams_end = position_of(&small(second), &file);
+    assert!(small_streams_at < small_streams_end);
+    Planted {
+        name: "hangul",
+        structure: vec![
+            OLE2_MAGIC_BYTES..section_at.min(small_streams_at),
+            small_streams_at..small_streams_end,
+            view_at..view_at + BYTES_BEFORE_THE_CIPHERED,
+        ],
+        file,
     }
 }
 
@@ -153,12 +218,20 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     silent
 }
 
-#[test]
-fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    let directory = scratch_directory("containers-accounted-for").unwrap();
+fn no_part_is_lost_silently(test: &str, planted: &Planted) {
+    let directory = scratch_directory(test).unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
+    let silent = silent_losses(&scanner, planted);
     write_file(&directory.join(planted.name), &planted.file).unwrap();
     assert_eq!(silent, [], "{}", planted.name);
+}
+
+#[test]
+fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
+    no_part_is_lost_silently("containers-accounted-for", &planted_ole2_document());
+}
+
+#[test]
+fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    no_part_is_lost_silently("hangul-accounted-for", &planted_hangul_document());
 }

@@ -1,0 +1,504 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::process::Command;
+
+mod distribution;
+
+use acceptance::hangul_document::{
+    BYTES_BEFORE_THE_CIPHERED, COMPRESSED, DISTRIBUTED, PASSWORD, RIGHTS_MANAGED,
+    document_information, header, raw_deflate,
+};
+use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::{
+    CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
+    native_scan, release_binaries, run, scratch_directory, write_file,
+};
+use distribution::distributed;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+const FILE_TYPES: &str = "\
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:4:d0cf11e0a1b11ae1:OLE2 container behind its size:CL_TYPE_ANY:CL_TYPE_HWPOLE2
+";
+const SIGNATURES: &str = "Test.Body:0:*:424f4459544f46494e44\n";
+const DAMAGED: &str = "damaged-structure";
+const MOST_TIMES_THE_WORK_FOR_TWICE_THE_FILE: f64 = 2.5;
+
+struct Scanned {
+    directory: ScratchDirectory,
+    compiled: CompiledImage,
+}
+
+impl Scanned {
+    fn by(test: &str) -> Self {
+        let directory = scratch_directory(test).unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+        write_file(&databases.join("local.ndb"), SIGNATURES.as_bytes()).unwrap();
+        let compiled = compile(&databases, &directory, "hangul").unwrap();
+        Self {
+            directory,
+            compiled,
+        }
+    }
+
+    fn objects(&self, document: &[u8], options: &[&str]) -> Vec<Value> {
+        let input = self.directory.join("input");
+        write_file(&input, document).unwrap();
+        let all = [&["--every-match"], options].concat();
+        comparison_report_objects(&self.compiled.image, &all, &input, &self.directory).unwrap()
+    }
+
+    fn children(&self, document: &[u8], options: &[&str]) -> Vec<String> {
+        let found = self.objects(document, options);
+        let top = found[0]["id"].clone();
+        sorted(
+            found
+                .iter()
+                .filter(|object| object["parent"] == top)
+                .map(|object| object["sha256"].as_str().unwrap().to_owned()),
+        )
+    }
+
+    fn as_the_reference(&self, document: &[u8]) -> Vec<String> {
+        self.children(document, &[])
+    }
+
+    fn natively(&self, document: &[u8]) -> Vec<String> {
+        self.children(document, &["--unproved-extra-content"])
+    }
+
+    fn findings(&self, document: &[u8]) -> Vec<String> {
+        let input = self.directory.join("input");
+        write_file(&input, document).unwrap();
+        let result = native_scan(&self.compiled.image, &[], &input).unwrap();
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                ["limit", "what"]
+                    .iter()
+                    .find_map(|named| finding[*named].as_str())
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn work(&self, document: &[u8]) -> f64 {
+        let input = self.directory.join("input");
+        write_file(&input, document).unwrap();
+        let output = run(Command::new(&release_binaries().unwrap().debar)
+            .arg("measure-scan")
+            .arg("--image")
+            .arg(&self.compiled.image)
+            .arg(&input))
+        .unwrap();
+        let measured: Value = serde_json::from_slice(&output).unwrap();
+        measured["work_units"].as_f64().unwrap()
+    }
+}
+
+fn sorted(hashes: impl Iterator<Item = String>) -> Vec<String> {
+    let mut hashes: Vec<String> = hashes.collect();
+    hashes.sort();
+    hashes
+}
+
+fn hashes(objects: &[&[u8]]) -> Vec<String> {
+    sorted(
+        objects
+            .iter()
+            .map(|object| lowercase_hex(&Sha256::digest(object))),
+    )
+}
+
+fn text(name: &str, length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("line {line} of {name}\n").into_bytes())
+        .take(length)
+        .collect()
+}
+
+fn noise(name: &str, length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|part| Sha256::digest(format!("{part} of {name}")))
+        .take(length)
+        .collect()
+}
+
+fn header_stream(flags: u32) -> Node {
+    Node::stream("FileHeader", &header(flags))
+}
+
+#[test]
+fn a_compressed_hwp_5_documents_streams_are_scanned_as_their_inflated_bytes() {
+    const REQUIREMENT: &str =
+        "A Compressed HWP 5 Document's Streams Are Scanned As Their Inflated Bytes";
+    let scanned = Scanned::by("hangul-inflated");
+    let names = [
+        "DocInfo",
+        "Section0",
+        "ViewText",
+        "BIN0001.jpg",
+        "DefaultJScript",
+        "JScriptVersion",
+        "SECTION12",
+    ];
+    let contents: Vec<Vec<u8>> = names.iter().map(|name| text(name, 9_000)).collect();
+    let summary = raw_deflate(&text("summary", 5_000));
+    let streams = |flags: u32| -> Vec<Node> {
+        let named = names
+            .iter()
+            .zip(&contents)
+            .map(|(name, contents)| Node::stream(name, &raw_deflate(contents)));
+        std::iter::once(header_stream(flags))
+            .chain(named)
+            .chain([Node::stream("PrvText", &summary)])
+            .collect()
+    };
+
+    let compressed = header(COMPRESSED);
+    let mut expected: Vec<&[u8]> = vec![&compressed, &summary];
+    expected.extend(contents.iter().map(Vec::as_slice));
+    assert_eq!(
+        scanned.as_the_reference(&ole2_document(&streams(COMPRESSED))),
+        hashes(&expected),
+        "{REQUIREMENT}"
+    );
+
+    for flags in [0, COMPRESSED | PASSWORD] {
+        let stored: Vec<Vec<u8>> = contents.iter().map(|one| raw_deflate(one)).collect();
+        let header = header(flags);
+        let mut expected: Vec<&[u8]> = vec![&header, &summary];
+        expected.extend(stored.iter().map(Vec::as_slice));
+        assert_eq!(
+            scanned.as_the_reference(&ole2_document(&streams(flags))),
+            hashes(&expected),
+            "{REQUIREMENT}: flags {flags:#x}"
+        );
+    }
+
+    let whole = noise("a cut stream", 30_000);
+    let mut cut = raw_deflate(&whole);
+    cut.truncate(20_000);
+    let document = ole2_document(&[
+        header_stream(COMPRESSED),
+        Node::stream("Section0", &cut),
+        Node::stream("Section1", &[0xff; 300]),
+    ]);
+    let found = scanned.objects(&document, &[]);
+    let sizes: Vec<u64> = found[1..]
+        .iter()
+        .map(|object| object["size"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sizes.len(), 2, "{REQUIREMENT}: {sizes:?}");
+    assert!(
+        sizes.iter().any(|size| (15_000..20_000).contains(size)),
+        "{REQUIREMENT}: {sizes:?}"
+    );
+    assert_eq!(
+        scanned.findings(&document),
+        [DAMAGED],
+        "{REQUIREMENT}: damage is named"
+    );
+}
+
+#[test]
+fn an_ole2_document_behind_its_size_is_scanned_as_an_object_of_its_own() {
+    const REQUIREMENT: &str = "An OLE2 Document Behind Its Size Is Scanned As An Object Of Its Own";
+    let scanned = Scanned::by("hangul-behind-its-size");
+    let inner = ole2_document(&[Node::stream(
+        "Contents",
+        b"BODYTOFIND in an embedded object",
+    )]);
+    for size in [u32::try_from(inner.len()).unwrap(), 0, u32::MAX] {
+        let behind = [&size.to_le_bytes()[..], &inner].concat();
+        assert_eq!(
+            scanned.as_the_reference(&behind),
+            hashes(&[&inner]),
+            "{REQUIREMENT}: alone, declaring {size}"
+        );
+        let document = ole2_document(&[
+            header_stream(COMPRESSED),
+            Node::storage(
+                "BinData",
+                vec![Node::stream("BIN0001.OLE", &raw_deflate(&behind))],
+            ),
+        ]);
+        let found = scanned.objects(&document, &[]);
+        assert_eq!(
+            found.last().unwrap()["depth"],
+            3,
+            "{REQUIREMENT}: in a document"
+        );
+        assert_eq!(
+            found.last().unwrap()["detections"][0],
+            "Test.Body.UNOFFICIAL",
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+#[test]
+fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
+    const REQUIREMENT: &str = "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode";
+    let scanned = Scanned::by("hangul-native");
+    let section = text("section", 9_000);
+    let history = text("history", 9_000);
+    let after = b"what follows the compressed data".to_vec();
+    let stream = |contents: &[u8]| raw_deflate(contents);
+    let nodes = |header: Vec<u8>| {
+        vec![
+            Node::stream("FileHeader", &header),
+            Node::stream("DocInfo", &stream(&document_information(&[]))),
+            Node::storage(
+                "BodyText",
+                vec![Node::stream(
+                    "Section0",
+                    &[stream(&section), after.clone()].concat(),
+                )],
+            ),
+            Node::storage(
+                "DocHistory",
+                vec![Node::stream("VersionLog0", &stream(&history))],
+            ),
+        ]
+    };
+    let holds = |document: &[u8], what: &[u8], why: &str| {
+        let found = scanned.natively(document);
+        assert!(found.contains(&hashes(&[what])[0]), "{REQUIREMENT}: {why}");
+        assert_eq!(
+            scanned.findings(document),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {why}"
+        );
+    };
+
+    let sound = ole2_document(&nodes(header(COMPRESSED)));
+    for (what, why) in [
+        (&section, "a section"),
+        (&after, "what follows a section"),
+        (&history, "a compressed stream of another name"),
+    ] {
+        holds(&sound, what, why);
+    }
+    assert_eq!(
+        scanned.as_the_reference(&sound).len(),
+        4,
+        "{REQUIREMENT}: a comparison report"
+    );
+
+    let mut unsigned = header(COMPRESSED);
+    unsigned[3] ^= 1;
+    for (header, why) in [
+        (header(0), "a header that says it is not compressed"),
+        (unsigned, "a header whose signature is damaged"),
+    ] {
+        let document = ole2_document(&nodes(header));
+        holds(&document, &section, why);
+        holds(&document, &history, why);
+    }
+
+    let mut with_a_macro_streams_name = nodes(header(COMPRESSED));
+    with_a_macro_streams_name.push(Node::stream("WordDocument", b"none of Word"));
+    holds(
+        &ole2_document(&with_a_macro_streams_name),
+        &section,
+        "beside a stream of a Word document",
+    );
+}
+
+#[test]
+fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
+    const REQUIREMENT: &str = "What An HWP 5 Document Keeps Uncompressed Is No Damage";
+    let scanned = Scanned::by("hangul-kept-as-it-is");
+    let bitmap = |length: usize| {
+        let mut bitmap = b"BM".to_vec();
+        bitmap.extend(u32::try_from(length).unwrap().to_le_bytes());
+        bitmap.extend(noise("a bitmap", length - bitmap.len()));
+        bitmap
+    };
+    let document = |items: &[u16], name: &str, contents: &[u8]| {
+        ole2_document(&[
+            header_stream(COMPRESSED),
+            Node::stream("DocInfo", &raw_deflate(&document_information(items))),
+            Node::storage("BinData", vec![Node::stream(name, contents)]),
+        ])
+    };
+    let picture = bitmap(7_000);
+    let of_no_known_kind = [&[0x01u8][..], &noise("a picture", 7_000)].concat();
+    for (items, name, contents) in [
+        (&[0x1a][..], "BIN001A.xyz", &of_no_known_kind),
+        (&[0x1a], "bin001a.xyz", &picture),
+        (&[], "BIN0001.bmp", &picture),
+    ] {
+        let document = document(items, name, contents);
+        assert!(
+            scanned
+                .natively(&document)
+                .contains(&hashes(&[contents])[0]),
+            "{REQUIREMENT}: {name} is scanned as it is"
+        );
+        assert_eq!(
+            scanned.findings(&document),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {name}"
+        );
+    }
+    for (items, name) in [(&[0x1b][..], "BIN001A.xyz"), (&[], "BIN001A.xyz")] {
+        assert_eq!(
+            scanned.findings(&document(items, name, &of_no_known_kind)),
+            [DAMAGED],
+            "{REQUIREMENT}: {name} is compressed by what the document says"
+        );
+    }
+}
+
+#[test]
+fn the_streams_of_a_distribution_copy_are_scanned_deciphered_in_native_mode() {
+    const REQUIREMENT: &str =
+        "The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode";
+    let scanned = Scanned::by("hangul-distributed");
+    let contents = text("a section only readers see", 20_000);
+    for seed in [0u32, 1, 0xf, 0x1234_567d, u32::MAX] {
+        for flags in [COMPRESSED | DISTRIBUTED, DISTRIBUTED] {
+            let plain = if flags & COMPRESSED == 0 {
+                contents.clone()
+            } else {
+                raw_deflate(&contents)
+            };
+            let stream = distributed(&plain, seed);
+            let document = |stream: &[u8]| {
+                ole2_document(&[
+                    header_stream(flags),
+                    Node::storage("ViewText", vec![Node::stream("Section0", stream)]),
+                    Node::storage("Scripts", vec![Node::stream("DefaultJScript", stream)]),
+                ])
+            };
+            let whole = document(&stream);
+            let found = scanned.natively(&whole);
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|hash| **hash == hashes(&[&contents])[0])
+                    .count(),
+                2,
+                "{REQUIREMENT}: seed {seed:#x}, flags {flags:#x}"
+            );
+            assert_eq!(
+                scanned.findings(&whole),
+                Vec::<String>::new(),
+                "{REQUIREMENT}: seed {seed:#x}, flags {flags:#x}"
+            );
+            assert!(
+                !scanned
+                    .as_the_reference(&whole)
+                    .contains(&hashes(&[&contents])[0]),
+                "{REQUIREMENT}: a comparison report"
+            );
+        }
+    }
+    let mut damaged = distributed(&raw_deflate(&contents), 7);
+    damaged[BYTES_BEFORE_THE_CIPHERED + 3] ^= 1;
+    let document = ole2_document(&[
+        header_stream(COMPRESSED | DISTRIBUTED),
+        Node::storage("ViewText", vec![Node::stream("Section0", &damaged)]),
+    ]);
+    assert_eq!(
+        scanned.findings(&document),
+        [DAMAGED],
+        "{REQUIREMENT}: damage"
+    );
+}
+
+#[test]
+fn an_hwp_5_document_that_needs_a_password_or_a_licence_is_named_as_encrypted() {
+    const REQUIREMENT: &str =
+        "An HWP 5 Document That Needs A Password Or A Licence Is Named As Encrypted";
+    let scanned = Scanned::by("hangul-encrypted");
+    for flags in [PASSWORD, RIGHTS_MANAGED, 0x100, 0x400] {
+        let document = ole2_document(&[
+            header_stream(COMPRESSED | flags),
+            Node::stream("DocInfo", &noise("ciphered", 3_000)),
+            Node::storage(
+                "BodyText",
+                vec![Node::stream(
+                    "Section0",
+                    &noise("a ciphered section", 9_000),
+                )],
+            ),
+        ]);
+        assert!(
+            scanned
+                .findings(&document)
+                .contains(&"encrypted-document".to_owned()),
+            "{REQUIREMENT}: {flags:#x}"
+        );
+    }
+}
+
+type DocumentOf = fn(usize) -> Vec<u8>;
+
+fn documents_that_multiply_work() -> [(&'static str, DocumentOf); 6] {
+    fn of(name: &str, contents: Vec<u8>, streams: usize) -> Vec<u8> {
+        let named = |number: usize| Node::stream(&format!("{name}{number:04X}"), &contents);
+        ole2_document(
+            &[
+                header_stream(COMPRESSED),
+                Node::stream("DocInfo", &raw_deflate(&document_information(&[1, 2, 3]))),
+            ]
+            .into_iter()
+            .chain((0..streams).map(named))
+            .collect::<Vec<_>>(),
+        )
+    }
+    [
+        ("streams that inflate to nothing", |scale| {
+            of("BIN", vec![0xff; 8], 64 * scale)
+        }),
+        ("streams of a few bytes", |scale| {
+            of("Section", raw_deflate(b"some text"), 64 * scale)
+        }),
+        ("streams of other names", |scale| {
+            of("Other", raw_deflate(&text("other", 2_000)), 32 * scale)
+        }),
+        ("a bomb", |scale| {
+            of("Section", raw_deflate(&vec![0; 2_000_000 * scale]), 1)
+        }),
+        ("many blocks of nothing", |scale| {
+            of("Section", [0, 0, 0, 0xff, 0xff].repeat(40_000 * scale), 1)
+        }),
+        ("items without end", |scale| {
+            let items: Vec<u16> = (0..=u16::MAX).cycle().take(20_000 * scale).collect();
+            ole2_document(&[
+                header_stream(COMPRESSED),
+                Node::stream("DocInfo", &raw_deflate(&document_information(&items))),
+                Node::stream("BIN0001.x", &[0xff; 100]),
+            ])
+        }),
+    ]
+}
+
+#[test]
+fn work_on_an_hwp_5_document_grows_with_the_file_whatever_it_holds() {
+    const REQUIREMENT: &str = "Work On An HWP 5 Document Grows With The File, Whatever It Holds";
+    let scanned = Scanned::by("hangul-work");
+    for (what, document_of) in documents_that_multiply_work() {
+        let [one, two, four] = [1, 2, 4].map(|scale| scanned.work(&document_of(scale)));
+        for (less, more) in [(one, two), (two, four)] {
+            assert!(
+                more <= less * MOST_TIMES_THE_WORK_FOR_TWICE_THE_FILE,
+                "{REQUIREMENT}: {what}: {one}, {two}, {four} units"
+            );
+        }
+    }
+}

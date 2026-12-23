@@ -56,7 +56,7 @@ impl ItemsNeverCompressed {
         else {
             return Ok(items);
         };
-        let mut stream = RawDeflateStream::of(&document);
+        let mut stream = RawDeflateStream::of(&document)?;
         let mut records = Records::default();
         loop {
             let (inflated, after) = stream.next_step()?;

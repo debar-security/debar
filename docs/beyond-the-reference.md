@@ -108,6 +108,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "No Compressed OLE2 Stream Goes Unscanned In Native Mode".
 - **Never a false positive because**: the stored bytes are the file's own, and the inflated ones are what the reference scanner's own reading of a compressed stream gives, in a document where it makes one. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## What an HWP 5 document keeps compressed or enciphered is scanned
+
+- **Debar reports**: in native mode, the detections in what every compressed stream of an HWP 5 document inflates to, whatever its name and whatever the document's header says; in the bytes after a stream's compressed data; and in the body text and scripts of a distribution copy, deciphered with the key each carries and inflated. A stream the document compressed that does not inflate is an `extra-not-scanned` finding naming `damaged-structure`, and a document that needs a password or a licence names `encrypted-document`.
+- **The reference scanner reports**: what the streams of a few names inflate to where the header says the document is compressed; every other stream only as it is stored, the enciphered streams of a distribution copy among them.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The history of a long document inflates to more than `limits.extra-size` may leave room for, which the result then names. The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode" and "The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode".
+- **Never a false positive because**: the bytes are those the word processor itself reads from the streams, by the format's own published rules. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## The storages of every PowerPoint document are scanned
 
 - **Debar reports**: in native mode, the detections in the storages embedded in a PowerPoint 97 to 2003 document, also where the reference scanner reads none of them or loses its place among them.

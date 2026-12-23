@@ -1,3 +1,4 @@
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
@@ -28,15 +29,18 @@ pub enum AfterTheStep {
 }
 
 impl<'c, 'o> RawDeflateStream<'c, 'o> {
-    pub fn of(compressed: &'c Object<'o>) -> Self {
-        Self {
+    pub fn of(compressed: &'c Object<'o>) -> Result<Self, InputError> {
+        compressed
+            .work()
+            .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
+        Ok(Self {
             compressed,
             decoder: DeflateDecoder::raw(compressed.work()),
             input: Vec::new(),
             used: 0,
             read: 0,
             inflated: Vec::with_capacity(BYTES_INFLATED_AT_ONCE),
-        }
+        })
     }
 
     pub fn next_step(&mut self) -> Result<(&[u8], AfterTheStep), ModuleError> {
@@ -81,7 +85,7 @@ pub fn inflate(
     largest_file: Option<u64>,
     production: &mut dyn Production,
 ) -> Result<InflatedStream, ModuleError> {
-    let mut stream = RawDeflateStream::of(compressed);
+    let mut stream = RawDeflateStream::of(compressed)?;
     let mut produced = 0u64;
     let (inflation, extent) = loop {
         let (inflated, after) = stream.next_step()?;

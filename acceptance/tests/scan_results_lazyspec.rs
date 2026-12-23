@@ -1526,7 +1526,6 @@ const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_XDP", "xdp-package"),
     ("CL_TYPE_HWP3", "hwp-document"),
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
-    ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
     ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
@@ -1775,15 +1774,6 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 11),
             "object-found-past-the-recorded-count",
             "limit",
-        ),
-        left(
-            "hwp-document-in-an-ole2-file",
-            ole2_document(&[Node::stream(
-                "FileHeader",
-                b"HWP Document File V5.00 \x1a\x01\x02\x03\x04\x05 and the rest of its header",
-            )]),
-            "hwp-ole2-document",
-            "not-built",
         ),
         left(
             "rtf-document-with-a-picture",
