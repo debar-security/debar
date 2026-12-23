@@ -1,0 +1,508 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use acceptance::native_scan::{NativeScan, native_scan};
+use acceptance::partition_tables::{
+    AppleRange, GUID_ENTRIES, GuidDisk, PROTECTIVE, SECTOR, STATUS_AT, Slot, apple_disk,
+    boot_record, disk_holding, slot, write_at,
+};
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::{
+    CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections,
+    scratch_directory, write_file,
+};
+
+const SIGNATURES: &str = "\
+Test.First:0:0:4649525354424f4459
+Test.Second:0:0:5345434f4e44424f4459
+Test.Third:0:0:5448495244424f4459
+";
+const ANYWHERE: &str = "Test.Anywhere:0:*:5345434f4e44424f4459\n";
+const FIRST: &[u8] = b"FIRSTBODY of a partition\n";
+const SECOND: &[u8] = b"SECONDBODY of a partition\n";
+const THIRD: &[u8] = b"THIRDBODY of a partition\n";
+const FOUND_FIRST: &str = "Test.First.UNOFFICIAL";
+const FOUND_SECOND: &str = "Test.Second.UNOFFICIAL";
+const FOUND_THIRD: &str = "Test.Third.UNOFFICIAL";
+const DAMAGED: &str = "damaged-structure";
+const ANY: &str = "CL_TYPE_PART_ANY";
+const HFS_PLUS: &str = "CL_TYPE_PART_HFSPLUS";
+const BOOT_CODE: &[u8] = b"boot code";
+
+struct Bench {
+    directory: ScratchDirectory,
+    compiled: CompiledImage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Part {
+    kind: String,
+    size: usize,
+    detections: Vec<String>,
+}
+
+impl Bench {
+    fn named(test: &str) -> Self {
+        Self::with(test, SIGNATURES)
+    }
+
+    fn with(test: &str, signatures: &str) -> Self {
+        let directory = scratch_directory(test).unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+        let compiled = compile(&databases, &directory, "loose").unwrap();
+        Self {
+            directory,
+            compiled,
+        }
+    }
+
+    fn objects(&self, disk: &[u8], options: &[&str]) -> Vec<serde_json::Value> {
+        let input = self.directory.join("input");
+        write_file(&input, disk).unwrap();
+        comparison_report_objects(&self.compiled.image, options, &input, &self.directory).unwrap()
+    }
+
+    fn compared(&self, disk: &[u8]) -> Vec<Part> {
+        self.objects(disk, &["--every-match"])
+            .iter()
+            .filter(|object| object["depth"] == 1)
+            .map(|object| Part {
+                kind: object["type"].as_str().unwrap().to_owned(),
+                size: usize::try_from(object["size"].as_u64().unwrap()).unwrap(),
+                detections: detections(object),
+            })
+            .collect()
+    }
+
+    fn compared_partitions(&self, disk: &[u8]) -> Vec<Part> {
+        let mut parts = self.compared(disk);
+        parts.retain(|part| [ANY, HFS_PLUS].contains(&part.kind.as_str()));
+        parts
+    }
+
+    fn scanned(&self, disk: &[u8]) -> NativeScan {
+        native_scan(&self.directory, &self.compiled.image, disk, &[]).unwrap()
+    }
+}
+
+fn partition(sectors: usize, found: &[&str]) -> Part {
+    Part {
+        kind: ANY.to_owned(),
+        size: sectors * SECTOR,
+        detections: found.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+fn disk_listing(slots: &[Slot], pieces: &[(usize, &[u8])]) -> Vec<u8> {
+    let record = boot_record(BOOT_CODE, slots);
+    let mut all: Vec<(usize, &[u8])> = vec![(0, &record)];
+    all.extend_from_slice(pieces);
+    disk_holding(40, &all)
+}
+
+fn ordinary_boot_record_disk() -> Vec<u8> {
+    disk_listing(
+        &[slot(0x83, 8, 4), slot(0x07, 2, 3)],
+        &[(8, FIRST), (2, SECOND)],
+    )
+}
+
+fn disk_with_logical_partitions(extended_as: u8) -> Vec<u8> {
+    let first = boot_record(b"", &[slot(0x83, 1, 3), slot(0x05, 6, 5)]);
+    let second = boot_record(b"", &[slot(0x83, 1, 2)]);
+    disk_listing(
+        &[slot(extended_as, 10, 20), slot(0x83, 32, 2)],
+        &[
+            (10, &first),
+            (11, FIRST),
+            (16, &second),
+            (17, SECOND),
+            (32, THIRD),
+        ],
+    )
+}
+
+fn guid_disk(sector_size: usize) -> (GuidDisk, usize) {
+    let sectors_of_a_table = 128 * GUID_ENTRIES / sector_size;
+    let start = sectors_of_a_table + 2;
+    let at = u64::try_from(start).unwrap();
+    (
+        GuidDisk::of(
+            sector_size,
+            start + 12 + sectors_of_a_table + 1,
+            &[(at, at + 1), (at + 4, at + 6)],
+        ),
+        start,
+    )
+}
+
+fn ordinary_guid_disk(sector_size: usize) -> Vec<u8> {
+    let (disk, start) = guid_disk(sector_size);
+    disk.written(&[(start, FIRST), (start + 4, SECOND)])
+}
+
+const fn listed(name: &'static [u8], first: u32, blocks: u32) -> AppleRange {
+    AppleRange {
+        name,
+        holds: b"Apple_HFS",
+        first,
+        blocks,
+    }
+}
+
+fn ordinary_apple_disk() -> Vec<u8> {
+    apple_disk(
+        512,
+        24,
+        &[listed(b"one", 8, 2), listed(b"two", 12, 3)],
+        &[(8, FIRST), (12, SECOND)],
+    )
+}
+
+#[test]
+fn the_partitions_of_a_disk_image_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str = "The Partitions Of A Disk Image Are Scanned As Objects Of Their Own";
+    let bench = Bench::named("partition-tables-objects");
+    let boot_sector = Part {
+        kind: "CL_TYPE_MBR".to_owned(),
+        size: SECTOR,
+        detections: Vec::new(),
+    };
+    assert_eq!(
+        bench.compared(&ordinary_boot_record_disk()),
+        [
+            boot_sector.clone(),
+            partition(4, &[FOUND_FIRST]),
+            partition(3, &[FOUND_SECOND])
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        bench.compared(&disk_with_logical_partitions(0x05)),
+        [
+            boot_sector,
+            partition(3, &[FOUND_FIRST]),
+            partition(2, &[FOUND_SECOND]),
+            partition(2, &[FOUND_THIRD])
+        ],
+        "{REQUIREMENT}"
+    );
+    for sector_size in [512, 1024, 2048, 4096] {
+        let of_sectors = |sectors: usize| sectors * sector_size / SECTOR;
+        assert_eq!(
+            bench.compared(&ordinary_guid_disk(sector_size)),
+            [
+                partition(of_sectors(2), &[FOUND_FIRST]),
+                partition(of_sectors(3), &[FOUND_SECOND])
+            ],
+            "{REQUIREMENT}: {sector_size}"
+        );
+    }
+    let first_only = GuidDisk::of(512, 78, &[(34, 35)]);
+    let other = GuidDisk::of(512, 78, &[(40, 42)]);
+    let mut differing = first_only.written(&[(34, FIRST), (40, SECOND)]);
+    let second_table_at = (78 - 33) * SECTOR;
+    differing[second_table_at..].copy_from_slice(&other.written(&[])[second_table_at..]);
+    assert_eq!(
+        bench.compared(&differing),
+        [partition(2, &[FOUND_FIRST]), partition(3, &[FOUND_SECOND])],
+        "{REQUIREMENT}"
+    );
+    let apple = [partition(2, &[FOUND_FIRST]), partition(3, &[FOUND_SECOND])];
+    assert_eq!(
+        bench.compared(&ordinary_apple_disk()),
+        apple,
+        "{REQUIREMENT}"
+    );
+
+    let mut hfs_plus = vec![0; 4 * SECTOR];
+    write_at(&mut hfs_plus, 1024, b"H+\0\x04");
+    let holding_a_volume = disk_listing(&[slot(0x83, 2, 4)], &[(2, &hfs_plus)]);
+    assert_eq!(
+        bench.compared(&holding_a_volume)[1].kind,
+        HFS_PLUS,
+        "{REQUIREMENT}"
+    );
+
+    let disk = ordinary_boot_record_disk();
+    let zip = zip_archive(&[Member::stored("disk.img", &disk)]);
+    let inside: Vec<_> = bench
+        .objects(&zip, &["--every-match"])
+        .iter()
+        .filter(|object| object["depth"] == 2 && object["type"] == ANY)
+        .flat_map(detections)
+        .collect();
+    assert_eq!(inside, [FOUND_FIRST, FOUND_SECOND], "{REQUIREMENT}");
+}
+
+#[test]
+fn an_images_own_bytes_are_matched_before_the_partitions_its_boot_record_lists() {
+    const REQUIREMENT: &str =
+        "An Image's Own Bytes Are Matched Before The Partitions Its Boot Record Lists";
+    let bench = Bench::with("partition-tables-order", &format!("{SIGNATURES}{ANYWHERE}"));
+    for disk in [ordinary_boot_record_disk(), ordinary_guid_disk(4096)] {
+        let objects = bench.objects(&disk, &[]);
+        assert_eq!(objects.len(), 1, "{REQUIREMENT}");
+        assert_eq!(
+            detections(&objects[0]),
+            ["Test.Anywhere.UNOFFICIAL"],
+            "{REQUIREMENT}"
+        );
+    }
+    for disk in [ordinary_guid_disk(512), ordinary_apple_disk()] {
+        let objects = bench.objects(&disk, &[]);
+        assert_eq!(objects.len(), 2, "{REQUIREMENT}");
+        assert_eq!(detections(&objects[1]), [FOUND_FIRST], "{REQUIREMENT}");
+    }
+}
+
+fn disk_with_a_damaged_link() -> Vec<u8> {
+    let first = boot_record(b"", &[slot(0x83, 1, 3), slot(0x05, 6, 5)]);
+    disk_listing(
+        &[slot(0x05, 10, 20), slot(0x83, 32, 2)],
+        &[(10, &first), (11, FIRST), (16, b"no record"), (32, SECOND)],
+    )
+}
+
+fn guid_disk_of_sixty() -> Vec<u8> {
+    let mut ranges: Vec<_> = (0..60).map(|number| (34 + number, 34 + number)).collect();
+    ranges[0] = (34, 34);
+    GuidDisk::of(512, 140, &ranges).written(&[(34, FIRST), (90, SECOND)])
+}
+
+fn with_both_headers_damaged(mut disk: Vec<u8>) -> Vec<u8> {
+    let last = disk.len() - SECTOR;
+    for header in [SECTOR, last] {
+        disk[header + 56] ^= 1;
+    }
+    disk
+}
+
+#[test]
+fn a_partition_table_the_reference_scanner_refuses_shows_no_partition_in_a_comparison_report() {
+    const REQUIREMENT: &str =
+        "A Partition Table The Reference Scanner Refuses Shows No Partition In A Comparison Report";
+    let bench = Bench::named("partition-tables-refused");
+    let outside = disk_listing(
+        &[slot(0x83, 2, 2), slot(0x83, 38, 3)],
+        &[(2, FIRST), (38, SECOND)],
+    );
+    let mut padded = ordinary_apple_disk();
+    padded.resize(padded.len() + SECTOR, 0);
+    for refused in [
+        outside,
+        with_both_headers_damaged(ordinary_guid_disk(512)),
+        padded,
+    ] {
+        assert_eq!(bench.compared(&refused), [], "{REQUIREMENT}");
+        let native = bench.scanned(&refused);
+        assert!(
+            [FOUND_FIRST, FOUND_SECOND]
+                .iter()
+                .all(|name| native.detections.contains(&(*name).to_owned())),
+            "{REQUIREMENT}: {native:?}"
+        );
+    }
+    assert_eq!(
+        bench.compared_partitions(&disk_with_a_damaged_link()),
+        [partition(3, &[FOUND_FIRST])],
+        "{REQUIREMENT}"
+    );
+    let first_fifty = bench.compared_partitions(&guid_disk_of_sixty());
+    assert_eq!(first_fifty.len(), 50, "{REQUIREMENT}");
+    assert_eq!(first_fifty[0].detections, [FOUND_FIRST], "{REQUIREMENT}");
+}
+
+fn guid_disk_of_long_entries() -> Vec<u8> {
+    let mut disk = GuidDisk::of(512, 160, &[(70, 71), (74, 76)]);
+    disk.entry_size = 256;
+    disk.written(&[(70, PLAIN), (74, FIRST)])
+}
+
+const PLAIN: &[u8] = b"nothing to find";
+
+fn partition_listed_fourth_in_a_chained_record() -> Vec<u8> {
+    let nothing = slot(0, 0, 0);
+    let record = boot_record(b"", &[slot(0x83, 1, 3), nothing, nothing, slot(0x83, 6, 2)]);
+    disk_listing(
+        &[slot(0x05, 10, 20)],
+        &[(10, &record), (11, PLAIN), (16, FIRST)],
+    )
+}
+
+#[test]
+fn what_the_reference_scanner_passes_over_on_a_disk_image_is_scanned_too() {
+    const REQUIREMENT: &str =
+        "What The Reference Scanner Passes Over On A Disk Image Is Scanned Too";
+    let bench = Bench::named("partition-tables-passed-over");
+    let mut past_the_fiftieth: Vec<_> = (0..60).map(|number| (34 + number, 34 + number)).collect();
+    past_the_fiftieth[55] = (100, 101);
+    let zip = zip_archive(&[Member::stored("body", FIRST)]);
+    let inner = disk_holding(
+        10,
+        &[(0, &boot_record(b"", &[slot(0x83, 3, 2)])), (3, FIRST)],
+    );
+    let plain_partition = &[slot(0x83, 2, 4)];
+    let after_a_damaged_link = {
+        let mut disk = disk_with_a_damaged_link();
+        write_at(&mut disk, 11 * SECTOR, PLAIN);
+        write_at(&mut disk, 32 * SECTOR, FIRST);
+        disk
+    };
+    let only_the_logical = |extended_as: u8| {
+        let mut disk = disk_with_logical_partitions(extended_as);
+        write_at(&mut disk, 17 * SECTOR, PLAIN);
+        write_at(&mut disk, 32 * SECTOR, PLAIN);
+        disk
+    };
+    for (case, disk) in [
+        GuidDisk::of(512, 140, &past_the_fiftieth).written(&[(100, FIRST)]),
+        after_a_damaged_link,
+        only_the_logical(0x0f),
+        only_the_logical(0x85),
+        partition_listed_fourth_in_a_chained_record(),
+        guid_disk_of_long_entries(),
+        ordinary_guid_disk(8192),
+        disk_listing(plain_partition, &[(2, PLAIN), (1, FIRST)]),
+        disk_listing(plain_partition, &[(2, PLAIN), (6, FIRST)]),
+        disk_listing(plain_partition, &[(2, &zip)]),
+        disk_listing(&[slot(0x83, 2, 10)], &[(2, &inner)]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            bench
+                .compared(disk)
+                .iter()
+                .all(|part| part.detections.is_empty()),
+            "{REQUIREMENT}: {case}"
+        );
+        let native = bench.scanned(disk);
+        assert!(
+            native.detections.contains(&FOUND_FIRST.to_owned()),
+            "{REQUIREMENT}: {case}: {native:?}"
+        );
+    }
+}
+
+fn without_bodies(mut disk: Vec<u8>) -> Vec<u8> {
+    for body in [FIRST, SECOND, THIRD] {
+        while let Some(at) = disk.windows(body.len()).position(|window| window == body) {
+            write_at(&mut disk, at, b"PLAIN");
+        }
+    }
+    disk
+}
+
+#[test]
+fn what_a_partition_table_lists_and_the_image_does_not_hold_is_named() {
+    const REQUIREMENT: &str = "What A Partition Table Lists And The Image Does Not Hold Is Named";
+    let bench = Bench::named("partition-tables-named");
+    let back_to_the_first = boot_record(b"", &[slot(0x83, 1, 2), slot(0x05, 6, 5)]);
+    let again = boot_record(b"", &[slot(0x83, 1, 2), slot(0x05, 0, 5)]);
+    let mut cut = ordinary_guid_disk(512);
+    cut.truncate(39 * SECTOR);
+    let mut cut_apple = ordinary_apple_disk();
+    cut_apple.truncate(13 * SECTOR);
+    for (case, disk) in [
+        disk_listing(&[slot(0x83, 38, 3)], &[(38, FIRST)]),
+        disk_listing(&[slot(0x83, 50, 3)], &[]),
+        disk_with_a_damaged_link(),
+        disk_listing(
+            &[slot(0x05, 10, 20)],
+            &[(10, &back_to_the_first), (16, &again)],
+        ),
+        disk_listing(&[slot(PROTECTIVE, 1, 39)], &[(8, PLAIN)]),
+        with_both_headers_damaged(ordinary_guid_disk(512)),
+        cut,
+        cut_apple,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let native = bench.scanned(&without_bodies(disk));
+        assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
+        assert_eq!(native.named, [DAMAGED], "{REQUIREMENT}: {case}");
+    }
+    let mut one_header_damaged = ordinary_guid_disk(512);
+    one_header_damaged[SECTOR + 56] ^= 1;
+    for (case, disk) in [
+        ordinary_boot_record_disk(),
+        disk_with_logical_partitions(0x05),
+        disk_with_logical_partitions(0x0f),
+        ordinary_guid_disk(512),
+        ordinary_guid_disk(4096),
+        guid_disk_of_long_entries(),
+        guid_disk_of_sixty(),
+        one_header_damaged,
+        ordinary_apple_disk(),
+        disk_listing(&[], &[(2, PLAIN)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let native = bench.scanned(&without_bodies(disk));
+        assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {case}");
+        assert_eq!(native.verdict, "clean", "{REQUIREMENT}: {case}");
+    }
+}
+
+#[test]
+fn a_disk_image_that_starts_as_another_kind_of_file_is_opened_too() {
+    const REQUIREMENT: &str = "A Disk Image That Starts As Another Kind Of File Is Opened Too";
+    let bench = Bench::named("partition-tables-other-kinds");
+    let both = [partition(4, &[FOUND_FIRST]), partition(3, &[FOUND_SECOND])];
+    let starting_with = |start: &[u8], at: usize| {
+        let mut disk = ordinary_boot_record_disk();
+        write_at(&mut disk, at, start);
+        disk
+    };
+    for (start, at) in [
+        (b"MZ".as_slice(), 0),
+        (b"\x7fELF", 0),
+        (b"GIF89a", 0),
+        (b"\x89PNG", 0),
+        (b"%PDF-1.4", 0),
+        (b"PK\x03\x04", 700),
+    ] {
+        let disk = starting_with(start, at);
+        assert_eq!(
+            bench.compared_partitions(&disk),
+            both,
+            "{REQUIREMENT}: {start:?}"
+        );
+        let native = bench.scanned(&disk);
+        assert_eq!(
+            native.detections,
+            [FOUND_FIRST, FOUND_SECOND],
+            "{REQUIREMENT}: {start:?}"
+        );
+    }
+
+    let mut holding_a_zip = ordinary_boot_record_disk();
+    let zip = zip_archive(&[Member::stored("body", THIRD)]);
+    write_at(&mut holding_a_zip, 20 * SECTOR, &zip);
+    let in_order: Vec<_> = bench
+        .objects(&holding_a_zip, &["--every-match"])
+        .iter()
+        .flat_map(detections)
+        .collect();
+    assert_eq!(
+        in_order,
+        [FOUND_FIRST, FOUND_SECOND, FOUND_THIRD],
+        "{REQUIREMENT}"
+    );
+
+    let mut refused = starting_with(b"GIF89a", 0);
+    refused[STATUS_AT] = 0x13;
+    let objects = bench.objects(&refused, &["--every-match"]);
+    assert_eq!(objects.len(), 1, "{REQUIREMENT}");
+    assert_eq!(objects[0]["type"], "CL_TYPE_GIF", "{REQUIREMENT}");
+}

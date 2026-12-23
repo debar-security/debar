@@ -278,6 +278,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/partition_tables/walk.rs",
+        name: "MOST_PARTITIONS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-partition-tables.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/prefix_codes.rs",
         name: "LONGEST_CODE",
         basis: Basis::Format {

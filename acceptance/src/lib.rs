@@ -25,6 +25,7 @@ pub mod lzfse_stream;
 pub mod lzx_compression;
 pub mod native_scan;
 pub mod ole2_document;
+pub mod partition_tables;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;

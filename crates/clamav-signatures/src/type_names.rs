@@ -289,7 +289,7 @@ impl Gate {
 const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
     [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 18] = [
     (
         ObjectKind::WindowsExecutable,
         Gate::AnyExecutableFeature,
@@ -323,6 +323,11 @@ const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
     (
         ObjectKind::AppleDiskImage,
         Gate::Feature(EngineFeature::ArchiveDmg),
+        ActionAtAnOffset::RetypesAnyObject,
+    ),
+    (
+        ObjectKind::MasterBootRecord,
+        Gate::Feature(EngineFeature::ArchiveMbr),
         ActionAtAnOffset::RetypesAnyObject,
     ),
     (

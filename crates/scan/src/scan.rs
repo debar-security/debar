@@ -7,9 +7,9 @@ use debar_formats::{
     ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
     Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
     Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, links_in,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -4619,7 +4619,6 @@ fn shows_its_structure(
     Ok(match structure {
         None => true,
         Some(Structure::ArjMainHeader) => starts_with_an_arj_main_header(from)?,
-        Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
     })
 }
 

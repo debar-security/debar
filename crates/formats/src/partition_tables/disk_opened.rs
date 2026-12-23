@@ -1,0 +1,267 @@
+use debar_image::{FoundBy, ObjectKind};
+use debar_platform::input::ObjectBytes as _;
+
+use crate::byte_store::StoreError;
+use crate::charged_list::{ChargedItems, ChargedList};
+use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
+use crate::limits::Limit;
+use crate::module::{
+    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+};
+use crate::object::Object;
+use crate::partition_kind::partition_kind;
+use crate::partition_tables::bytes_left_over::BytesLeftOver;
+use crate::partition_tables::everything_listed::EverythingListed;
+use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
+use crate::want_of_work::left_out_for_want_of_work;
+
+const UNITS_FOR_A_WINDOW: u64 = 8;
+
+pub struct DiskOpened<'o> {
+    disk: Object<'o>,
+    walk: Option<WalkAsTheReferenceReads>,
+    last_handed_on: Option<ObjectWindow>,
+    handed_on: ChargedList<ObjectWindow>,
+    then: Then,
+}
+
+enum Then {
+    ReadEverything,
+    HandOnPartitions {
+        partitions: ChargedItems<ObjectWindow>,
+        left_over: BytesLeftOver,
+    },
+    HandOnWhatIsLeftOver(BytesLeftOver),
+    Finish,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    OnlyAsTheReferenceDoes,
+    Everything,
+}
+
+impl<'o> DiskOpened<'o> {
+    pub fn read(
+        disk: Object<'o>,
+        walk: Option<WalkAsTheReferenceReads>,
+        reads: Reads,
+        context: &ModuleContext,
+    ) -> Self {
+        Self {
+            disk,
+            walk,
+            last_handed_on: None,
+            handed_on: ChargedList::within(context.regenerated_reading()),
+            then: match reads {
+                Reads::OnlyAsTheReferenceDoes => Then::Finish,
+                Reads::Everything => Then::ReadEverything,
+            },
+        }
+    }
+
+    fn next_as_the_reference_reads(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let before = self.last_handed_on.take();
+        if matches!(context.last_part(), Some(PartOutcome::Refused(_))) && before.is_some() {
+            self.walk = None;
+        } else if let Some(before) = before
+            && !self.handed_on.pushed(before)
+        {
+            context
+                .reached_beyond_the_reference(Limit::RegeneratedReadingMemory.of_extra_content());
+        }
+        while let Some(walk) = &mut self.walk {
+            let Some(listed) = walk.next(&self.disk)? else {
+                self.walk = None;
+                break;
+            };
+            let (window, kind) = match listed {
+                Listed::BootSector(window) => (window, None),
+                Listed::Partition(window) => (window, Some(self.kind_of(window, context)?)),
+            };
+            if window.length == self.disk.length()
+                && context.content_being_scanned() == ContentBeingScanned::Extra
+            {
+                continue;
+            }
+            self.last_handed_on = Some(window);
+            return Ok(Some(handed_on(
+                window,
+                kind,
+                FoundBy::TheReference,
+                context,
+            )));
+        }
+        Ok(None)
+    }
+
+    fn kind_of(
+        &self,
+        window: ObjectWindow,
+        context: &ModuleContext,
+    ) -> Result<ObjectKind, ModuleError> {
+        self.disk
+            .window(window.offset, window.length)
+            .map_or(Ok(ObjectKind::AnyPartition), |partition| {
+                partition_kind(&partition, context)
+            })
+    }
+
+    fn next_beyond_the_reference(
+        &mut self,
+        context: &mut ModuleContext,
+        beyond: &ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            match std::mem::replace(&mut self.then, Then::Finish) {
+                Then::ReadEverything => {
+                    self.disk = self.disk.clone().read_again_and_metered_by(beyond.work());
+                    self.then = self.everything_read(context, beyond)?;
+                }
+                Then::HandOnPartitions {
+                    mut partitions,
+                    left_over,
+                } => {
+                    let Some(window) = partitions.next() else {
+                        self.then = Then::HandOnWhatIsLeftOver(left_over);
+                        continue;
+                    };
+                    self.then = Then::HandOnPartitions {
+                        partitions,
+                        left_over,
+                    };
+                    if self.was_handed_on(window)? {
+                        continue;
+                    }
+                    let kind = Some(self.kind_of(window, context)?);
+                    return Ok(Some(handed_on(window, kind, FoundBy::DebarAlone, context)));
+                }
+                Then::HandOnWhatIsLeftOver(mut left_over) => {
+                    let Some(window) = left_over.next(&self.disk)? else {
+                        return Ok(None);
+                    };
+                    self.then = Then::HandOnWhatIsLeftOver(left_over);
+                    return Ok(Some(handed_on(window, None, FoundBy::DebarAlone, context)));
+                }
+                Then::Finish => return Ok(None),
+            }
+        }
+    }
+
+    fn everything_read(
+        &mut self,
+        context: &mut ModuleContext,
+        beyond: &ModuleContext,
+    ) -> Result<Then, ModuleError> {
+        let memory = beyond.regenerated_reading();
+        let mut listed = EverythingListed::on(&self.disk, memory)?;
+        if listed.is_damaged {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        self.handed_on
+            .sort_by_key(|window| (window.offset, window.length));
+        self.handed_on
+            .join_neighbours(|before, next| before == next);
+        let windows = listed.partitions.len().saturating_add(self.handed_on.len());
+        let halvings = u64::from(windows.checked_ilog2().unwrap_or(0)).saturating_add(1);
+        self.disk.work().charge_within_the_budget(
+            u64::try_from(windows)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(halvings)
+                .saturating_mul(UNITS_FOR_A_WINDOW),
+        )?;
+        listed
+            .partitions
+            .sort_by_key(|window| (window.offset, window.length));
+        listed
+            .partitions
+            .join_neighbours(|before, next| before == next);
+        let mut scanned = ChargedList::within(memory);
+        for window in listed
+            .partitions
+            .as_slice()
+            .iter()
+            .chain(self.handed_on.as_slice())
+        {
+            if !scanned.pushed(*window) {
+                return Err(ModuleError::Store(StoreError::Refused(
+                    Limit::RegeneratedReadingMemory,
+                )));
+            }
+        }
+        Ok(Then::HandOnPartitions {
+            partitions: listed.partitions.into_items(),
+            left_over: BytesLeftOver::outside(scanned, listed.tables),
+        })
+    }
+
+    fn was_handed_on(&self, window: ObjectWindow) -> Result<bool, ModuleError> {
+        self.disk
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_WINDOW)?;
+        Ok(self
+            .handed_on
+            .as_slice()
+            .binary_search_by_key(&(window.offset, window.length), |handed| {
+                (handed.offset, handed.length)
+            })
+            .is_ok())
+    }
+}
+
+impl<'o> PartSource<'o> for DiskOpened<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(output) = self.next_as_the_reference_reads(context)? {
+            return Ok(Some(output));
+        }
+        if matches!(self.then, Then::Finish) {
+            return Ok(None);
+        }
+        let Some(beyond) = context.beyond_the_reference() else {
+            self.then = Then::Finish;
+            if context.content_the_reference_passes_over_is_scanned() {
+                let owed = context.content_owed();
+                context
+                    .left_out_where_found(FoundBy::DebarAlone, Limit::AddedScanTime)
+                    .settles(owed);
+            }
+            return Ok(None);
+        };
+        let next = self.next_beyond_the_reference(context, &beyond);
+        context.name_what_was_left_out_of(beyond);
+        match next {
+            Ok(next) => Ok(next),
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                self.then = Then::Finish;
+                context.reached_beyond_the_reference(limit.of_extra_content());
+                Ok(None)
+            }
+            Err(error) => {
+                self.then = Then::Finish;
+                left_out_for_want_of_work(error, context)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn handed_on<'o>(
+    window: ObjectWindow,
+    kind: Option<ObjectKind>,
+    found_by: FoundBy,
+    context: &ModuleContext,
+) -> ModuleOutput<'o> {
+    context.content_owed().handed_on_as(Part {
+        bytes: PartBytes::Window {
+            offset: window.offset,
+            length: window.length,
+        },
+        role: PartRole::Child { kind, found_by },
+    })
+}

@@ -51,7 +51,6 @@ mod lzma_history;
 mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
-mod mbr_partition_table;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
@@ -59,6 +58,8 @@ mod object;
 mod ole1_package;
 mod ole2;
 mod packed_executables;
+mod partition_kind;
+mod partition_tables;
 mod pdf;
 mod pespin_packed_executables;
 mod petite_packed_executables;
@@ -68,6 +69,7 @@ mod prefix_codes;
 mod program_buffers;
 mod pulled;
 mod rar;
+mod repeated_byte;
 mod resource_fork;
 mod rtf;
 mod scan_room;
@@ -122,7 +124,6 @@ pub use lzma_decoder::{
 };
 pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
-pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
@@ -149,6 +150,11 @@ pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instructi
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
+pub use partition_tables::{
+    APPLE_PARTITION_MAPS, DISKS_OF_ANOTHER_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
+    GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS,
+    MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
+};
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
 };
@@ -186,6 +192,11 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &CPIO_ARCHIVES,
     &APPLE_DISK_IMAGES,
     &HFS_PLUS_VOLUMES,
+    &MASTER_BOOT_RECORDS,
+    &MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
+    &GUID_PARTITION_TABLES,
+    &GUID_PARTITION_TABLES_OF_LARGER_SECTORS,
+    &APPLE_PARTITION_MAPS,
     &PARTITIONS_OF_ANY_KIND,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
@@ -200,4 +211,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
+    &DISKS_OF_ANOTHER_KIND,
 ];

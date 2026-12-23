@@ -1,10 +1,11 @@
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    PARTITIONS_OF_ANY_KIND, PartSource, Stage,
+    AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
+    ModuleError, ModuleOutput, Object, PARTITIONS_OF_ANY_KIND, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
-    RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription, MagicTable,
+    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
@@ -38,6 +39,7 @@ impl Scanned {
     }
 }
 
+#[allow(dead_code)]
 pub const MARK: [u8; 16] = [0xda; 16];
 
 struct FirstLevel {
@@ -55,7 +57,8 @@ impl ObjectObserver for FirstLevel {
 }
 
 pub struct OneFormat {
-    pub module: &'static dyn FormatModule,
+    pub modules: &'static [&'static dyn FormatModule],
+    pub typed_by: (u32, &'static [u8]),
 }
 
 struct Forgetting {
@@ -91,6 +94,23 @@ impl FormatModule for Forgetting {
             to_the_part: self.the_part,
         }))
     }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        self.module.header_check(from, entries)
+    }
+
+    fn refined_kind(
+        &self,
+        object: &Object<'_>,
+        typed_as: ObjectKind,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<Option<ObjectKind>, ModuleError> {
+        self.module.refined_kind(object, typed_as, entries)
+    }
 }
 
 impl<'o> PartSource<'o> for Forgotten<'o> {
@@ -115,18 +135,58 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
     }
 }
 
-fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
+const GENERIC: SignatureGroup = SignatureGroup(0);
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+
+fn retype_where_it_is_found(builder: &mut ImageBuilder, marked: ObjectKind, mark: &[u8], at: u32) {
+    let pattern = Pattern {
+        before: None,
+        elements: mark
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    };
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::FromStart {
+                distance: at,
+                shift: 0,
+            },
+            report_rank: 0,
+            pattern: &pattern,
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: marked,
+                required: None,
+            }),
+        })
+        .unwrap();
+}
+
+fn image_typing_marked_files(
+    modules: &[&dyn FormatModule],
+    (at, mark): (u32, &'static [u8]),
+) -> Vec<u8> {
+    let marked = modules[0].kinds()[0];
+    let is_opened_where_its_mark_is_found = modules
+        .iter()
+        .any(|module| module.stage() == Stage::WhereItsMarkIsFound);
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
-        recognition_group: None,
+        recognition_group: Some(RECOGNITION),
         entries_beyond_the_reference: 0,
         recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    builder.add_type_magic(MagicTable::Files, 0, &MARK, marked);
+    builder.add_type_magic(MagicTable::Files, at, mark, marked);
+    if is_opened_where_its_mark_is_found {
+        retype_where_it_is_found(&mut builder, marked, mark, at);
+    }
     for kind in [
         marked,
         ObjectKind::AnyPartition,
@@ -140,15 +200,16 @@ fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
             kind,
             KindDescription {
                 format_name: "kind".to_owned(),
-                groups: vec![SignatureGroup(0)],
+                groups: vec![GENERIC],
                 recognition: RecognitionRank::default(),
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
-                    recognising_types: false,
+                    recognising_types: is_opened_where_its_mark_is_found,
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),
-                found_at_an_offset: None,
+                found_at_an_offset: (is_opened_where_its_mark_is_found && kind == marked)
+                    .then_some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
                 executable: false,
             },
         );
@@ -166,12 +227,20 @@ impl OneFormat {
     }
 
     fn scanned_with(&self, file: &[u8], the_part: Option<usize>) -> Scanned {
-        let image = image_typing_marked_files(self.module.kinds()[0]);
+        let image = image_typing_marked_files(self.modules, self.typed_by);
         let image = Image::open(&image).unwrap();
-        let module = Forgetting {
-            module: self.module,
-            the_part,
-        };
+        let forgetting: Vec<_> = self
+            .modules
+            .iter()
+            .map(|module| Forgetting {
+                module: *module,
+                the_part,
+            })
+            .collect();
+        let mut modules: Vec<&dyn FormatModule> = vec![&PARTITIONS_OF_ANY_KIND];
+        for module in &forgetting {
+            modules.push(module);
+        }
         let mut seen = FirstLevel {
             objects: Vec::new(),
         };
@@ -179,7 +248,7 @@ impl OneFormat {
             &image,
             &file,
             &ScanSettings::default(),
-            FormatModules::new(&[&module, &PARTITIONS_OF_ANY_KIND]),
+            FormatModules::new(&modules),
             &mut seen,
         );
         Scanned {

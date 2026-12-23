@@ -59,7 +59,6 @@ pub(crate) enum FoundInside {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
     ArjMainHeader,
-    MbrPartitionTable,
 }
 
 pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
@@ -174,10 +173,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
         ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
         ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
-        ObjectKind::MasterBootRecord => Some(KindLeftUnopened {
-            shown_by: Some(Structure::MbrPartitionTable),
-            ..content("mbr-partition-table")
-        }),
+        ObjectKind::MasterBootRecord => Some(content("mbr-partition-table")),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
         ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),

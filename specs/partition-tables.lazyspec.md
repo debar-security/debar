@@ -1,0 +1,50 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Partition tables
+
+What a scan finds on a disk image that holds a partition table, as a user of the supported signature format observes it. A disk image can be the scanned file, or a file inside another, such as a ZIP member.
+
+## The Partitions Of A Disk Image Are Scanned As Objects Of Their Own
+
+- An image with a master boot record (MBR), a GUID partition table (GPT) or an Apple partition map is opened. Each partition is an object one level below the image, in the order of the table.
+- Of an MBR, the first sector is an object too, before the partitions. The logical partitions of an extended partition come at its place in the table.
+- A GPT is read with sectors of 512, 1024, 2048 or 4096 bytes. Where its two tables differ, the partitions of the first are followed by those of the second.
+- A partition is an HFS+ partition when it starts as one, and a partition of any kind otherwise.
+- A detection in a partition is reported on the partition.
+
+## An Image's Own Bytes Are Matched Before The Partitions Its Boot Record Lists
+
+- A scan that stops at its first detection reports the one in the image's own bytes, and opens no partition of an MBR or of a GPT with sectors larger than 512 bytes.
+- The partitions of a GPT with sectors of 512 bytes and of an Apple partition map are scanned before the image's own bytes.
+
+## A Partition Table The Reference Scanner Refuses Shows No Partition In A Comparison Report
+
+- `debar comparison-report` shows no partition of an MBR that lists one lying outside the image, of a GPT whose two headers or tables fail their checksums, and of an Apple partition map that states another size than the image's.
+- It shows the partitions up to a damaged link in a chain of logical partitions, and none after it.
+- It shows those among the first 50 entries of a table, and no others.
+
+## What The Reference Scanner Passes Over On A Disk Image Is Scanned Too
+
+- A scan also scans, and `debar comparison-report` leaves out, each of these:
+- The partitions of a table the reference scanner refuses, as far as they lie in the image.
+- The partitions past the 50th entry, and those after a damaged link.
+- The logical partitions of an extended partition of type `0F` or `85`, and those in the third and fourth entry of a chained record.
+- The partitions of a GPT whose entries are not 128 bytes long, or whose sectors are 8192 bytes long.
+- The bytes in no partition: the tables themselves, and the space before, between and behind the partitions, unless they are one byte repeated.
+- A partition's content as a file of its own, so that an archive or a further partition table it starts with is opened.
+
+## What A Partition Table Lists And The Image Does Not Hold Is Named
+
+- `damaged-structure` is named when a partition does not lie wholly in the image, when a chain of logical partitions leads to no record or back to one it has passed, and when neither header of a GPT is whole.
+- An image that is whole, with nothing detected, is `clean`.
+- A file with the mark of an MBR and no partition listed in it is `clean`.
+
+## A Disk Image That Starts As Another Kind Of File Is Opened Too
+
+- An image with an MBR is opened where the MBR's mark is found in its own bytes, whatever kind of file its first bytes are those of, such as an executable, a picture or a PDF document.
+- What is found in its bytes behind the mark, such as an archive between two partitions, is scanned after the partitions.
+- A file with the mark of an MBR whose partitions do not check out keeps its own kind, and is scanned as that.

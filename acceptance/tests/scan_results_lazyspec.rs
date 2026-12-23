@@ -1500,7 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 29] = [
+const UNOPENED_TYPES: [(&str, &str); 26] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1513,9 +1513,6 @@ const UNOPENED_TYPES: [(&str, &str); 29] = [
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
-    ("CL_TYPE_GPT", "gpt-partition-table"),
-    ("CL_TYPE_APM", "apple-partition-map"),
-    ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_AUTOIT", "autoit-script"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
@@ -1956,13 +1953,8 @@ fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>
 
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let mut files = ole2_documents_with_bytes_in_use_no_part_holds()?;
-    for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
-        let contents = if *type_name == "CL_TYPE_MBR" {
-            disk_image_with_a_partition_table(&tagged(index))
-        } else {
-            tagged(index)
-        };
-        files.push(left(what, contents, what, "not-built"));
+    for (index, (_, what)) in UNOPENED_TYPES.iter().enumerate() {
+        files.push(left(what, tagged(index), what, "not-built"));
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
@@ -2460,19 +2452,6 @@ const MBR_MARK: &[u8] = b"\x55\xaa";
 
 const DISK_SECTOR_BYTES: usize = 512;
 const PARTITION_STATUS_AT: usize = 446;
-
-fn disk_image_with_a_partition_table(boot_code: &[u8]) -> Vec<u8> {
-    let mut disk = vec![0u8; DISK_SECTOR_BYTES.saturating_mul(2)];
-    if let Some(start) = disk.get_mut(..boot_code.len()) {
-        start.copy_from_slice(boot_code);
-    }
-    if let Some(signature) =
-        disk.get_mut(MBR_MARK_OFFSET..MBR_MARK_OFFSET.saturating_add(MBR_MARK.len()))
-    {
-        signature.copy_from_slice(MBR_MARK);
-    }
-    disk
-}
 
 fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
     let mut sectors = seeded_bytes(0x2545_f491_4f6c_dd1d, DISK_SECTOR_BYTES.saturating_mul(8));

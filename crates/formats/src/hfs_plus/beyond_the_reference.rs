@@ -13,12 +13,13 @@ use crate::hfs_plus::catalog_record::{
 use crate::hfs_plus::compressed_content::{ContentRead, compressed_content};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::forks::{Forks, KindOfFork};
-use crate::hfs_plus::set_aside::{BytesSetAside, holds_more_than_one_byte_value};
+use crate::hfs_plus::set_aside::BytesSetAside;
 use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
+use crate::repeated_byte::holds_more_than_one_byte_value;
 
 const THE_CATALOG_FILE: u32 = 4;
 const LARGEST_COMPRESSION_ATTRIBUTE: u64 = 65536;
