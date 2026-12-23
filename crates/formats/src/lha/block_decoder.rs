@@ -16,8 +16,8 @@ const FIRST_COPY_COMMAND: u16 = 256;
 const COMMAND_LOOKUP_BITS: u32 = 9;
 const SMALL_LOOKUP_BITS: u32 = 7;
 const UNITS_FOR_A_BLOCK: u64 = 128;
-const UNITS_FOR_A_LENGTH: u64 = 3;
-pub const UNITS_FOR_A_COMMAND: u64 = 2;
+const UNITS_FOR_A_LENGTH: u64 = 5;
+pub const UNITS_FOR_A_COMMAND: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockForm {

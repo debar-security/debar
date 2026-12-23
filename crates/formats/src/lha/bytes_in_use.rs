@@ -1,8 +1,8 @@
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AfterTheWindow, BytesInUse};
-use crate::lha::after_the_walk::after_the_walk;
-use crate::lha::headers::{Header, Read, ReadAs, header_at};
+use crate::lha::after_the_walk::{SearchedArchive, after_the_walk};
+use crate::lha::headers::{Header, Read, header_the_reference_reads_at};
 use crate::lha::texts_beside_a_member::{beside_the_base_name, unread_in};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -11,14 +11,15 @@ type Each<'e> = &'e mut dyn FnMut(ObjectWindow) -> AfterTheWindow;
 
 pub fn bytes_in_use(archive: &Object<'_>, each: Each<'_>) -> Result<BytesInUse, InputError> {
     let mut at = 0u64;
-    while let Read::Header(header) = header_at(archive, at, ReadAs::TheReferenceReadsIt)? {
+    while let Read::Header(header) = header_the_reference_reads_at(archive, at)? {
         if in_use_by(archive, &header, each)? == AfterTheWindow::Stop {
             return Ok(BytesInUse::Stated);
         }
         at = header.ends_at();
     }
+    let mut searched = SearchedArchive::of(archive.length());
     loop {
-        let after = after_the_walk(archive, at)?;
+        let after = after_the_walk(archive, at, &mut searched)?;
         if let Some(unread) = after.unread
             && each(unread) == AfterTheWindow::Stop
         {

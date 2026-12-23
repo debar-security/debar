@@ -1,15 +1,16 @@
 use std::collections::VecDeque;
 
 use debar_image::FoundBy;
+use debar_platform::input::ObjectBytes;
 
 use crate::accounts::{ContentOwed, DecodingEnd};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
-use crate::lha::after_the_walk::after_the_walk;
+use crate::lha::after_the_walk::{SearchedArchive, after_the_walk};
 use crate::lha::bit_input::PastTheEnd;
 use crate::lha::extraction::{Ended, Extraction, Unpacked, crc_of, unpacked};
-use crate::lha::headers::{DIRECTORY, Header, Read, ReadAs, header_at};
+use crate::lha::headers::{DIRECTORY, Header, Read, header_the_reference_reads_at};
 use crate::lha::methods::{Method, Packed};
 use crate::lha::texts_beside_a_member::{beside_the_base_name, unread_in};
 use crate::limits::Limit;
@@ -26,6 +27,7 @@ pub struct Members<'o> {
     beside_a_member: Option<Header>,
     pending: VecDeque<ModuleOutput<'o>>,
     awaiting_the_references_part: bool,
+    searched: SearchedArchive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +44,9 @@ struct Tested {
 }
 
 impl<'o> Members<'o> {
-    pub const fn of(archive: Object<'o>) -> Self {
+    pub fn of(archive: Object<'o>) -> Self {
         Self {
+            searched: SearchedArchive::of(archive.length()),
             archive,
             next: Next::OfTheReference { at: 0 },
             position: 0,
@@ -110,7 +113,7 @@ impl<'o> Members<'o> {
             self.stop();
             return Ok(());
         }
-        let member = match header_at(&self.archive, at, ReadAs::TheReferenceReadsIt)? {
+        let member = match header_the_reference_reads_at(&self.archive, at)? {
             Read::Header(member) => member,
             Read::EndOfTheArchive | Read::Broken => {
                 self.next = Next::AfterTheReference { at };
@@ -149,7 +152,7 @@ impl<'o> Members<'o> {
     ) -> Result<(), ModuleError> {
         self.next = Next::Nothing;
         let archive = read_beyond_the_reference(&self.archive, context);
-        let read = after_the_walk(&archive, at).map_err(ModuleError::Input);
+        let read = after_the_walk(&archive, at, &mut self.searched).map_err(ModuleError::Input);
         let Some(after) = contained_beyond_the_reference(read, context)? else {
             return Ok(());
         };

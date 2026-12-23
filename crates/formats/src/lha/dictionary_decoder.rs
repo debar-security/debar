@@ -6,7 +6,7 @@ use crate::lha::stopped::Stopped;
 
 pub const LZS_WINDOW_BITS: u32 = 11;
 pub const LZ5_WINDOW_BITS: u32 = 12;
-pub const UNITS_FOR_A_COMMAND: u64 = 2;
+pub const UNITS_FOR_A_COMMAND: u64 = 4;
 const LZS_STARTS_AT: usize = 2031;
 const LZS_LENGTH_BITS: u32 = 4;
 const LZS_SHORTEST_COPY: usize = 2;

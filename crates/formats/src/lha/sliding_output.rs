@@ -7,6 +7,7 @@ pub type Take<'t> = dyn FnMut(&[u8]) -> Result<(), ModuleError> + 't;
 
 const BYTES_PAID_FOR_AT_ONCE: u64 = 1024;
 const BYTES_FOR_A_UNIT: u64 = 2;
+const BYTES_THAT_COST_AS_MUCH_AS_A_COPY: u64 = 6;
 const COMMANDS_PAID_FOR_AT_ONCE: u64 = 256;
 const BLANK: u8 = b' ';
 
@@ -81,6 +82,12 @@ impl<'w> SlidingOutput<'w> {
     }
 
     fn pay_for(&mut self, bytes: u64) -> Result<(), Stopped> {
+        self.pay_for_the_work_of(bytes)?;
+        self.left = self.left.saturating_sub(bytes);
+        Ok(())
+    }
+
+    fn pay_for_the_work_of(&mut self, bytes: u64) -> Result<(), Stopped> {
         if self.bytes_paid_for < bytes {
             let more = self.left.min(BYTES_PAID_FOR_AT_ONCE.max(bytes));
             self.work
@@ -88,7 +95,6 @@ impl<'w> SlidingOutput<'w> {
             self.bytes_paid_for = self.bytes_paid_for.saturating_add(more);
         }
         self.bytes_paid_for = self.bytes_paid_for.saturating_sub(bytes);
-        self.left = self.left.saturating_sub(bytes);
         Ok(())
     }
 
@@ -103,6 +109,7 @@ impl<'w> SlidingOutput<'w> {
     }
 
     pub fn copy_from(&mut self, place: usize, length: usize) -> Result<(), Stopped> {
+        self.pay_for_the_work_of(BYTES_THAT_COST_AS_MUCH_AS_A_COPY)?;
         let mut from = self.within(place);
         let mut length = length.min(usize::try_from(self.left).unwrap_or(usize::MAX));
         while length > 0 {

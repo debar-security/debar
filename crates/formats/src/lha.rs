@@ -8,6 +8,7 @@ mod code_table;
 mod crc16;
 mod dictionary_decoder;
 mod extraction;
+mod followed_before;
 mod headers;
 mod members;
 mod methods;

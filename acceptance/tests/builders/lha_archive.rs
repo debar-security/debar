@@ -23,6 +23,7 @@ pub struct Entry {
 }
 
 impl Entry {
+    #[must_use]
     pub fn packed_as(name: &str, method: &str, contents: &[u8], packed: Vec<u8>) -> Self {
         Self {
             method: method.to_owned(),
@@ -39,14 +40,17 @@ impl Entry {
         }
     }
 
+    #[must_use]
     pub fn stored(name: &str, contents: &[u8]) -> Self {
         Self::packed_as(name, STORED, contents, contents.to_vec())
     }
 
+    #[must_use]
     pub fn compressed(name: &str, method: &str, contents: &[u8]) -> Self {
         Self::packed_as(name, method, contents, compressed(method, contents))
     }
 
+    #[must_use]
     pub fn by_lhark(name: &str, contents: &[u8]) -> Self {
         let packed = blocks(&BlockForm::OF_LHARK, contents);
         let mut entry = Self::packed_as(name, "-lh7-", contents, packed).at_level(1);
@@ -54,63 +58,76 @@ impl Entry {
         entry
     }
 
+    #[must_use]
     pub fn directory(name: &str) -> Self {
         Self::packed_as(name, "-lhd-", b"", Vec::new())
     }
 
+    #[must_use]
     pub fn at_level(mut self, level: u8) -> Self {
         self.level = level;
         self
     }
 
+    #[must_use]
     pub fn made_on(mut self, system: u8) -> Self {
         self.made_on = system;
         self
     }
 
+    #[must_use]
     pub fn extended_by(mut self, kind: u8, contents: &[u8]) -> Self {
         self.extensions.push((kind, contents.to_vec()));
         self
     }
 
+    #[must_use]
     pub fn with_a_checked_header(mut self) -> Self {
         self.header_checked = true;
         self
     }
 
+    #[must_use]
     pub fn with_bytes_beside_the_name(mut self, bytes: &[u8]) -> Self {
         self.beside_the_name = bytes.to_vec();
         self
     }
 
+    #[must_use]
     pub fn declaring(mut self, size: u64) -> Self {
         self.size = size;
         self
     }
 
+    #[must_use]
     pub fn declaring_packed(mut self, size: u64) -> Self {
         self.packed_size = Some(size);
         self
     }
 
+    #[must_use]
     pub fn with_a_wrong_check(mut self) -> Self {
         self.crc ^= 1;
         self
     }
 
+    #[must_use]
     pub fn without_its_last_packed_byte(mut self) -> Self {
         self.packed.pop();
         self
     }
 
+    #[must_use]
     pub fn packed_size(&self) -> usize {
         self.packed.len()
     }
 
+    #[must_use]
     pub fn header_length(&self) -> usize {
         self.header().len()
     }
 
+    #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         [self.header(), self.packed.clone()].concat()
     }
@@ -205,6 +222,7 @@ impl Entry {
     }
 }
 
+#[must_use]
 pub fn lha_archive(entries: &[Entry]) -> Vec<u8> {
     let mut archive: Vec<u8> = entries.iter().flat_map(Entry::bytes).collect();
     archive.push(0);
