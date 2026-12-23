@@ -264,11 +264,13 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             self.start_afresh();
         }
         if !self.header_read {
-            if self.bits(1)? == 1 {
+            self.translation_size = if self.bits(1)? == 1 {
                 let high = self.bits(TRANSLATION_SIZE_HALF_BITS)?;
                 let low = self.bits(TRANSLATION_SIZE_HALF_BITS)?;
-                self.translation_size = (high << TRANSLATION_SIZE_HALF_BITS) | low;
-            }
+                (high << TRANSLATION_SIZE_HALF_BITS) | low
+            } else {
+                0
+            };
             self.header_read = true;
         }
         let frame_size = self.frame_size()?;

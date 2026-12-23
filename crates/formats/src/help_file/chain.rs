@@ -166,21 +166,14 @@ impl<'o> SectionReading<'o> {
         file: &Object<'o>,
         offset: u64,
     ) -> Result<(Option<Decoder<'o>>, bool), InputError> {
-        let interval_bytes = self.section.interval_bytes();
         let (started, length, position, member_lost) = match self.section.starts_at(file, offset)? {
             StartsAt::Nowhere => return Ok((None, true)),
             StartsAt::Entry {
+                position,
                 length,
                 compressed_at,
             } => {
-                let interval = interval_of(offset, interval_bytes);
-                let position = interval.saturating_mul(interval_bytes);
-                let length = u64::try_from(length)
-                    .ok()
-                    .filter(|length| *length >= position);
-                let Some(length) = length else {
-                    return Ok((None, true));
-                };
+                let interval = interval_of(position, self.section.interval_bytes());
                 let started = compressed_at.map_or(Started::WhereNothingIsRead, |compressed_at| {
                     Started::AtAnInterval {
                         interval,

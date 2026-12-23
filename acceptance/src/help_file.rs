@@ -54,6 +54,7 @@ pub struct HelpFile {
     pub compressed_with: LzxSettings,
     pub interval_frames: usize,
     pub each_interval_begins_anew: bool,
+    pub intervals_that_translate_calls: Option<usize>,
     pub chunk_bytes: usize,
     pub declared_length: Option<u64>,
     pub table: Option<Vec<u8>>,
@@ -82,6 +83,7 @@ impl Default for HelpFile {
             },
             interval_frames: 2,
             each_interval_begins_anew: true,
+            intervals_that_translate_calls: None,
             chunk_bytes: 4096,
             declared_length: None,
             table: None,
@@ -146,8 +148,18 @@ impl HelpFile {
             return lzx_frames(&whole, self.compressed_with);
         }
         let mut frames = Vec::new();
-        for interval in whole.chunks(self.interval_frames.checked_mul(FRAME_BYTES)?) {
-            frames.extend(lzx_frames(interval, self.compressed_with)?);
+        for (at, interval) in whole
+            .chunks(self.interval_frames.checked_mul(FRAME_BYTES)?)
+            .enumerate()
+        {
+            let mut settings = self.compressed_with;
+            if self
+                .intervals_that_translate_calls
+                .is_some_and(|translating| at >= translating)
+            {
+                settings.translation_size = None;
+            }
+            frames.extend(lzx_frames(interval, settings)?);
         }
         Some(frames)
     }

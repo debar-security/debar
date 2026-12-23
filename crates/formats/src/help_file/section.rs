@@ -5,6 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::help_file::header::{Header, signed_at};
 use crate::help_file::index::{Search, searched};
 use crate::help_file::listing::Place;
+use crate::help_file::numbers::low_half;
 use crate::little_endian::{Fields, read_within};
 use crate::lzx::{LZX_FRAME_BYTES, LzxWindow};
 use crate::object::Object;
@@ -31,6 +32,7 @@ const TABLE_STARTS_AT: usize = 12;
 const TABLE_DECODED_LENGTH_AT: usize = 16;
 const TABLE_FRAME_BYTES_AT: usize = 32;
 const FIRST_FRAME_THE_REFERENCE_MISPLACES: u64 = 65_536;
+const NOTHING_IS_WITHIN_IT: u64 = 0;
 pub const FRAME: u64 = 32_768;
 
 #[derive(Default)]
@@ -95,7 +97,8 @@ enum TableFound {
 
 pub enum StartsAt {
     Entry {
-        length: i64,
+        position: u64,
+        length: u64,
         compressed_at: Option<u64>,
     },
     TheBeginning {
@@ -187,19 +190,37 @@ impl Section {
 
     pub fn starts_at(&mut self, file: &Object<'_>, offset: u64) -> Result<StartsAt, InputError> {
         let interval = offset.checked_div(self.interval_bytes()).unwrap_or(0);
-        let entry = interval.saturating_mul(self.interval_frames.get());
+        let entry = u64::from(low_half(
+            u64::from(low_half(interval)).saturating_mul(self.interval_frames.get()),
+        ));
         if let Some(onward) = self.entry(file, entry)?
             && let Some(table) = &self.table
         {
-            if entry >= FIRST_FRAME_THE_REFERENCE_MISPLACES {
+            if entry >= FIRST_FRAME_THE_REFERENCE_MISPLACES
+                || !entry.is_multiple_of(self.interval_frames.get())
+            {
                 return Ok(StartsAt::Nowhere);
             }
+            let position = entry.saturating_mul(FRAME);
             let interval_bytes = i64::try_from(self.interval_bytes()).unwrap_or(i64::MAX);
             let length = table
                 .decoded_length
                 .wrapping_add(interval_bytes.saturating_sub(1))
                 & interval_bytes.wrapping_neg();
+            let wraps_past_the_least_number = i64::try_from(position)
+                .ok()
+                .and_then(|position| length.checked_sub(position))
+                .is_none();
+            let length = if wraps_past_the_least_number {
+                NOTHING_IS_WITHIN_IT
+            } else {
+                match u64::try_from(length) {
+                    Ok(length) if length >= position => length,
+                    _ => return Ok(StartsAt::Nowhere),
+                }
+            };
             return Ok(StartsAt::Entry {
+                position,
                 length,
                 compressed_at: self.seekable(file, onward),
             });

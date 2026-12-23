@@ -27,10 +27,10 @@ impl<'b> Cursor<'b> {
             self.at = self.at.saturating_add(1);
             number = number.checked_shl(BITS_IN_A_BYTE)? | u64::from(byte & !MORE_FOLLOWS);
             if byte & MORE_FOLLOWS == 0 {
-                return Some(number);
+                break;
             }
         }
-        None
+        Some(number)
     }
 
     pub fn number_passed_over(&mut self) {
@@ -60,11 +60,12 @@ mod tests {
     use super::Cursor;
 
     #[test]
-    fn a_number_is_seven_bits_a_byte_most_significant_first_and_at_most_nine_bytes() {
+    fn a_number_is_seven_bits_a_byte_most_significant_first_and_ends_with_its_ninth_byte() {
         for (bytes, number, at) in [
             (&[0x05][..], Some(5), 1),
             (&[0x81, 0x00, 0xff], Some(128), 2),
-            (&[0xff; 9], None, 9),
+            (&[0xff; 9], Some(i64::MAX.unsigned_abs()), 9),
+            (&[0xff; 8], None, 8),
             (&[0x80, 0x80], None, 2),
             (&[], None, 0),
             (

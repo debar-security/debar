@@ -380,6 +380,47 @@ fn a_page_the_reference_reads_otherwise_is_scanned_both_ways() {
 }
 
 #[test]
+fn calls_are_translated_only_in_the_intervals_whose_header_says_so() {
+    let mut page = text("a page of an interval and a half", INTERVAL_BYTES);
+    page.extend([0xe8, 0x00, 0x10, 0x00, 0x00].repeat(300));
+    page.extend(text("the end of the page", 20_000));
+    let mut help = HelpFile::of(&[("/page.htm", &page)]).compressed_by(LzxSettings {
+        window_bits: 16,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: Some(12_000_000),
+    });
+    help.intervals_that_translate_calls = Some(1);
+    let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+    assert_eq!(named(&report), Vec::<String>::new());
+    assert_eq!(parts.found_by(FoundBy::TheReference), [&page[..]]);
+}
+
+#[test]
+fn a_table_of_an_impossible_length_leaves_every_page_to_debar_alone_and_names_what_it_does_not_place()
+ {
+    let help = HelpFile::of(&[
+        ("/a.htm", &text("two intervals", 2 * INTERVAL_BYTES)),
+        ("/b.htm", &text("the third interval", INTERVAL_BYTES)),
+        ("/c.htm", &text("the last page", 900)),
+    ]);
+    let written = help.written().unwrap();
+    let frames_the_table_lists = 6u32;
+    let mut file = changed(
+        &written,
+        RESET_TABLE,
+        4,
+        &frames_the_table_lists.to_le_bytes(),
+    );
+    let length_at = written.system_files[RESET_TABLE].start + 16;
+    file[length_at..length_at + 8].copy_from_slice(&(i64::MIN + 1).to_le_bytes());
+    let (report, parts) = scanned(Vec::new(), &file);
+    assert_eq!(parts.found_by(FoundBy::TheReference), Vec::<&[u8]>::new());
+    assert!(parts.hold(&text("two intervals", 2 * INTERVAL_BYTES)));
+    assert!(parts.hold(&text("the third interval", INTERVAL_BYTES)));
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+}
+
+#[test]
 fn a_section_that_does_not_decode_is_named() {
     let written = an_ordinary_help_file().written().unwrap();
     let mut file = written.bytes.clone();
