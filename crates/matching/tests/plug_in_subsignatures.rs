@@ -277,6 +277,22 @@ fn every_match_counts_matches_that_do_not_overlap() {
 }
 
 #[test]
+fn alternatives_that_begin_with_the_same_repetition_are_tried_in_the_order_written() {
+    let matches_counted = |pattern: &str, count| {
+        let every_match = RegularExpressionSubsignature {
+            matches: ExpressionMatches::EveryOneNotOverlapping,
+            ..regular(pattern)
+        };
+        detected(
+            with_expression(counted(1, CountComparison::Exactly(count)), every_match),
+            b"MARKxxy",
+        )
+    };
+    assert!(matches_counted("x*?y|x*?x", 1));
+    assert!(matches_counted("x*?x|x*?y", 3));
+}
+
+#[test]
 fn a_later_regular_expression_sees_an_earlier_ones_matches_in_its_trigger() {
     let signature = Signature {
         name: "Test.Chained",
