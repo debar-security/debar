@@ -1474,12 +1474,21 @@ fn varied_object(random: &mut Random, patterns: &[Vec<PatternElement>]) -> Vec<u
     object
 }
 
-fn but_for_types_found_past_the_stop(described: &str) -> String {
-    described
-        .lines()
-        .filter(|line| !line.starts_with("types "))
-        .collect::<Vec<_>>()
-        .join("\n")
+fn assert_alike_up_to_the_stop(one: &str, other: &str, case: &str) {
+    let split = |described: &str| -> (Vec<String>, Vec<String>) {
+        described
+            .lines()
+            .map(str::to_owned)
+            .partition(|line| line.starts_with("types "))
+    };
+    let ((types, rest), (other_types, other_rest)) = (split(one), split(other));
+    assert_eq!(rest, other_rest, "{case}");
+    let finds = |types: &[String]| types.concat().trim_end_matches(']').to_owned();
+    let (finds, other_finds) = (finds(&types), finds(&other_types));
+    assert!(
+        finds.starts_with(&other_finds) || other_finds.starts_with(&finds),
+        "{case}: {finds} and {other_finds}"
+    );
 }
 
 fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random, marks: TypeMarks) {
@@ -1514,18 +1523,14 @@ fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random, mar
                 every_match,
                 &nothing_waits,
             );
-            let compared = |described: &str| {
-                if every_match {
-                    described.to_owned()
-                } else {
-                    but_for_types_found_past_the_stop(described)
-                }
-            };
-            assert_eq!(
-                compared(&with_nothing_waiting),
-                compared(&whole),
+            let case = format!(
                 "state {state:#x}, every_match {every_match}, {bounds:?} against no waiting"
             );
+            if every_match {
+                assert_eq!(with_nothing_waiting, whole, "{case}");
+            } else {
+                assert_alike_up_to_the_stop(&with_nothing_waiting, &whole, &case);
+            }
         }
         for chunks in [&[1][..], &[5], &[250], &random_chunks, &[4096], &[4099]] {
             assert_eq!(
@@ -2441,5 +2446,59 @@ fn a_part_found_through_a_list_of_awake_programs_wakes_its_successor() {
             object.extend(first_then_later.repeat(3));
         }
         assert_resting_gives_the_outcome_of_a_scan_too_short_to_rest(&image, &object, 129, 0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Letters {
+    AsWritten,
+    InEitherCase,
+}
+
+fn run_of(bytes: &[u8], letters: Letters) -> Vec<PatternElement> {
+    const EVERY_BIT_BUT_THE_CASE: u8 = 0xdf;
+    bytes
+        .iter()
+        .map(|byte| match letters {
+            Letters::InEitherCase if byte.is_ascii_alphabetic() => {
+                PatternElement::Byte(MaskedByte {
+                    value: byte & EVERY_BIT_BUT_THE_CASE,
+                    mask: EVERY_BIT_BUT_THE_CASE,
+                })
+            }
+            Letters::InEitherCase | Letters::AsWritten => exactly(*byte),
+        })
+        .collect()
+}
+
+const WAKING_PART: &[u8] = b"Wake";
+
+#[test]
+fn a_part_found_in_the_tables_wakes_its_successor_left_out_of_a_list() {
+    for letters in [Letters::AsWritten, Letters::InEitherCase] {
+        let mut builder = ImageBuilder::new();
+        for index in 0..RESTING_ON_EACH_SHARED_PART {
+            let waits = followed_far_away_by(exact_run(&numbered(index)), &LATER_SHARED);
+            add_detection(&mut builder, &format!("Test.Waits-{index}"), waits);
+        }
+        let wakes = followed_far_away_by(run_of(WAKING_PART, letters), &LATER_SHARED);
+        add_detection(&mut builder, "Test.Woken", wakes);
+        recognising(&mut builder);
+        let bytes = builder.finish().unwrap();
+        let image = Image::open(&bytes).unwrap();
+
+        let mut object = LATER_SHARED.repeat(2_000);
+        object.extend(WAKING_PART);
+        object.extend(LATER_SHARED);
+        object.resize(ROOM_FOR_PROGRAMS_TO_REST * 2, BYTE_NO_PATTERN_HOLDS);
+
+        let found = outcomes_described(
+            &image,
+            &object,
+            &[object.len()],
+            true,
+            &MatchingBounds::DEFAULT,
+        );
+        assert!(found.contains("Test.Woken"), "{found}");
     }
 }
