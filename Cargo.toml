@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "acceptance",
+    "cost-search",
     "crates/clamav-signatures",
     "crates/clamav-update-rules",
     "crates/command-line",
