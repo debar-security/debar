@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_text;
 mod expression_tree;
 mod fuse_filter;
 mod hash_partition;
@@ -47,19 +48,19 @@ pub use certificate_rules::{
 };
 pub use container_signatures::{
     ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed,
-    EntryNameExpression,
+    EntryNameAutomaton, EntryNameExpression,
 };
 pub use engine_alerts::{EngineAlert, EngineAlerts, EngineAlertsMalformed};
 pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed};
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
-    automaton_in_place, compile_text, compile_text_lazily,
+    automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
-pub use hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
 pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
@@ -93,7 +94,7 @@ pub use object_kinds::{
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
     PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorFilter, ShortAnchorSearch,
+    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,
