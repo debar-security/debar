@@ -16,6 +16,7 @@ const MAGIC_AND_KIND_LENGTH: usize = 8;
 const LENGTH_FIELD: usize = 4;
 const FLAG_AND_SIZES: usize = 13;
 const TIMES: u64 = 16;
+const STORED_FLAG: u8 = 0;
 const PACKED_FLAG: u8 = 1;
 const LONGEST_KIND_READ: u32 = 299;
 const UNITS_FOR_A_MEMBER: u64 = 16;
@@ -133,6 +134,7 @@ pub struct Member {
     pub storage: Storage,
     pub data: ObjectWindow,
     pub checksum: u32,
+    pub says_how_it_is_stored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +258,8 @@ impl Archive {
                 length: u64::from(length),
             },
             checksum: sizes.u32_at(8) ^ keys.checksum,
+            says_how_it_is_stored: flag == PACKED_FLAG
+                || (flag == STORED_FLAG && sizes.u32_at(0) == sizes.u32_at(4)),
         }))
     }
 

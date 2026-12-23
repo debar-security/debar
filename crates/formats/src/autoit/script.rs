@@ -95,11 +95,11 @@ impl Narrowing {
     }
 
     pub fn narrowed(self, bytes: &[u8]) -> Vec<u8> {
-        let mut narrowed = Vec::new();
+        let mut made = Vec::new();
         let mut narrower = Narrower::new(self, bytes.length());
-        narrower.take(bytes, &mut narrowed);
-        narrower.end(&mut narrowed);
-        narrowed
+        narrower.take(bytes, &mut made);
+        narrower.end(&mut made);
+        made
     }
 }
 
@@ -353,7 +353,7 @@ fn rendered_token(
     strings: Strings,
     text: &mut Text<'_>,
 ) -> Result<Option<Characters>, ModuleError> {
-    let word = match token {
+    let named = match token {
         KEYWORD => tokens.numbered_word(&KEYWORDS)?,
         FUNCTION => tokens.numbered_word(&FUNCTIONS)?,
         FIRST_STRING..=LAST_STRING => return string(token, tokens, work, strings, text),
@@ -368,8 +368,8 @@ fn rendered_token(
             .checked_sub(FIRST_OPERATOR)
             .and_then(|operator| OPERATORS.get(usize::from(operator)).copied()),
     };
-    Ok(word.map(|word| {
-        text.word(word);
+    Ok(named.map(|name| {
+        text.word(name);
         Characters::AllKept
     }))
 }
@@ -438,13 +438,13 @@ fn string(
     let mut whole = WholeCharacters::default();
     let mut left = bytes;
     while left > 0 {
-        let taken = left.min(STRING_BYTES_TAKEN_TOGETHER);
+        let piece_bytes = left.min(STRING_BYTES_TAKEN_TOGETHER);
         charge_instructions(
             work,
-            (taken >> 1).saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER),
+            (piece_bytes >> 1).saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER),
         )?;
         let mut piece = tokens
-            .next_bytes(usize::try_from(taken).unwrap_or(0))?
+            .next_bytes(usize::try_from(piece_bytes).unwrap_or(0))?
             .to_vec();
         tokens.step_over(piece.len());
         unmasked(&mut piece, key);
@@ -452,7 +452,7 @@ fn string(
             Strings::ByteForACharacter => narrower.take(&piece, &mut text.waiting),
             Strings::Whole => whole.take(&piece, &mut text.waiting),
         }
-        left = left.saturating_sub(taken);
+        left = left.saturating_sub(piece_bytes);
         if !text.written_when(WRITTEN_TOGETHER)? {
             break;
         }

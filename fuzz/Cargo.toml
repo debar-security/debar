@@ -428,6 +428,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "autoit_scripts"
+path = "../crates/formats/fuzz_targets/autoit_scripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
 test = false

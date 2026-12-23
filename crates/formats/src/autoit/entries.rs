@@ -335,17 +335,28 @@ fn decoded(
             (production, ended)
         }
     };
-    let as_it_was_packed = data.checksum_of_what_was_read() == member.checksum
-        || member.kind == MemberKind::BeforeAnother;
-    let ended = if as_it_was_packed && unpacked == UnpackingEnd::WhereItDeclares {
+    let checksum = data.checksum_of_what_was_read();
+    let bytes = production.finished();
+    let as_it_says = checksum == member.checksum
+        && member.says_how_it_is_stored
+        && (member.storage == Storage::Packed || !looks_packed(&bytes, archive.version)?);
+    let ended = if (as_it_says || member.kind == MemberKind::BeforeAnother)
+        && unpacked == UnpackingEnd::WhereItDeclares
+    {
         DecodingEnd::WhereTheFormatEndsIt
     } else {
         DecodingEnd::BeforeIt
     };
-    Ok(DecodedOrNot::Decoded(Decoded {
-        bytes: production.finished(),
-        ended,
-    }))
+    Ok(DecodedOrNot::Decoded(Decoded { bytes, ended }))
+}
+
+fn looks_packed(stored: &Rc<dyn ObjectBytes>, version: Version) -> Result<bool, InputError> {
+    let mut magic = [0; 4];
+    if stored.length() < magic.length() {
+        return Ok(false);
+    }
+    stored.read_at(0, &mut magic)?;
+    Ok(magic == version.packed_magic())
 }
 
 fn rendered_script(

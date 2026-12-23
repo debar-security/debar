@@ -141,21 +141,21 @@ pub enum UnpackingEnd {
 struct Bits<'d, 'o> {
     data: &'d mut StoredData<'o>,
     held: u32,
-    held_bits: u32,
+    waiting: u32,
 }
 
 impl Bits<'_, '_> {
     fn next(&mut self, wanted: u32) -> Result<Option<u32>, InputError> {
-        if self.held_bits < wanted {
+        if self.waiting < wanted {
             let Some(word) = self.data.word()? else {
-                self.held_bits = 0;
+                self.waiting = 0;
                 return Ok(None);
             };
             self.held = (self.held << 16) | u32::from(word);
-            self.held_bits = self.held_bits.saturating_add(16);
+            self.waiting = self.waiting.saturating_add(16);
         }
-        self.held_bits = self.held_bits.saturating_sub(wanted);
-        let above = self.held.wrapping_shr(self.held_bits);
+        self.waiting = self.waiting.saturating_sub(wanted);
+        let above = self.held.wrapping_shr(self.waiting);
         Ok(Some(above & 1u32.wrapping_shl(wanted).wrapping_sub(1)))
     }
 
@@ -249,7 +249,7 @@ pub fn unpacked(
     let mut bits = Bits {
         data,
         held: 0,
-        held_bits: 0,
+        waiting: 0,
     };
     let mut unpacked = Unpacked {
         production,
