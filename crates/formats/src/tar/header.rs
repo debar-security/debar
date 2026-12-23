@@ -1,4 +1,5 @@
 pub const BLOCK_BYTES: usize = 512;
+pub const BLOCK_LENGTH: u64 = 512;
 const NAME_BYTES: usize = 100;
 const SIZE_AT: usize = 124;
 const SIZE_BYTES: usize = 12;
@@ -13,6 +14,7 @@ const STANDARD_MAGIC: &[u8] = b"ustar  \0";
 const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
+const IN_BASE_256: u8 = 0x80;
 
 pub type Block = [u8; BLOCK_BYTES];
 
@@ -106,6 +108,42 @@ pub fn entry_type(block: &Block) -> EntryType {
         b'K' | b'L' | b'N' | b'A' | b'E' | b'I' | b'g' | b'x' | b'X' => EntryType::DataSkipped,
         _ => EntryType::Member,
     }
+}
+
+pub fn holds_a_long_name(block: &Block) -> bool {
+    matches!(block.get(TYPE_AT), Some(b'K' | b'L'))
+}
+
+pub fn holds_extended_records(block: &Block) -> bool {
+    matches!(block.get(TYPE_AT), Some(b'g' | b'x' | b'X'))
+}
+
+pub fn size_the_format_declares(block: &Block) -> Option<u64> {
+    let field = block.get(SIZE_AT..SIZE_AT.checked_add(SIZE_BYTES)?)?;
+    let (first, rest) = field.split_first()?;
+    if *first == IN_BASE_256 {
+        return rest.iter().try_fold(0u64, |value, byte| {
+            value.checked_mul(256)?.checked_add(u64::from(*byte))
+        });
+    }
+    let blanks = field.iter().take_while(|byte| is_c_space(**byte)).count();
+    let digits = field
+        .get(blanks..)?
+        .iter()
+        .take_while(|byte| (b'0'..=b'7').contains(*byte))
+        .count();
+    let (digits, after) = field.get(blanks..)?.split_at_checked(digits)?;
+    let is_ended = after
+        .first()
+        .is_none_or(|byte| *byte == 0 || is_c_space(*byte));
+    if digits.is_empty() || !is_ended {
+        return None;
+    }
+    digits.iter().try_fold(0u64, |value, digit| {
+        value
+            .checked_mul(8)?
+            .checked_add(u64::from(digit.wrapping_sub(b'0')))
+    })
 }
 
 pub fn declared_size(block: &Block) -> Option<u64> {

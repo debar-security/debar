@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod after_an_archives_end;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -69,6 +70,7 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod tar;
+mod unix_path;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod walk_state;

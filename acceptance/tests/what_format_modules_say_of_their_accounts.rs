@@ -15,10 +15,9 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
     ("rar/entries.rs", "a file of no bytes"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 18] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 16] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
-    ("cpio.rs", "cpio"),
     ("flash.rs", "Flash"),
     ("gzip.rs", "gzip"),
     ("html.rs", "web page"),
@@ -29,7 +28,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 18] = [
     ("plain_text.rs", "plain text"),
     ("plain_text.rs", "script"),
     ("rtf.rs", "RTF"),
-    ("tar.rs", "tar"),
     (
         "windows_executable_sections.rs",
         "Windows executable sections",

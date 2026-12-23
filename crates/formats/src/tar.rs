@@ -1,12 +1,14 @@
+mod bytes_in_use;
 mod cut_short;
 mod entries;
 mod header;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
-use crate::accounts::AccountsForItself;
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
-use crate::module::{FormatModule, ModuleError, PartSource, Stage};
+use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::tar::entries::Entries;
 use crate::tar::header::{BLOCK_BYTES, Recognised, recognised_header};
@@ -27,7 +29,7 @@ impl FormatModule for TarArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet { listed_as: "tar" }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -45,5 +47,16 @@ impl FormatModule for TarArchives {
             Recognised::Standard => ObjectKind::PosixTar,
             Recognised::OldFashioned => ObjectKind::OldTar,
         })
+    }
+}
+
+impl StatesBytesInUse for TarArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, each)
     }
 }

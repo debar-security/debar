@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
 #[path = "builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -36,7 +39,9 @@ use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
+use acceptance::tar_archive;
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
+use cpio_archive::{Variant, cpio_archive};
 use rar_archive::Format;
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Entry14};
@@ -54,6 +59,12 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+0:0:c771:CPIO-OLD-LE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
+0:0:71c7:CPIO-OLD-BE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
+0:0:303730373037:CPIO-ODC:CL_TYPE_ANY:CL_TYPE_CPIO_ODC
+0:0:303730373031:CPIO-NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
+0:0:303730373032:CPIO-CRC:CL_TYPE_ANY:CL_TYPE_CPIO_CRC
 ";
 const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
@@ -235,6 +246,56 @@ fn planted_rar14_archive() -> Planted {
     }
 }
 
+fn planted_tar_archive() -> Planted {
+    const MAGIC: Range<usize> = 257..262;
+    const HEADER: usize = 512;
+    let mut structure = Vec::new();
+    let mut at = 0;
+    let entries: Vec<tar_archive::Entry> = texts_starting_with_each_marker()
+        .iter()
+        .map(|contents| tar_archive::Entry::file("one", contents))
+        .collect();
+    for entry in &entries {
+        structure.push(at..at + HEADER);
+        at += entry.record().len();
+    }
+    structure[0] = 0..MAGIC.start;
+    structure.push(MAGIC.end..HEADER);
+    Planted {
+        name: "tar".to_owned(),
+        file: tar_archive::tar_archive(&entries),
+        structure,
+        resealed: |_| {},
+    }
+}
+
+fn planted_cpio_archive(variant: Variant) -> Planted {
+    let magic = match variant {
+        Variant::OldBinaryLittleEndian | Variant::OldBinaryBigEndian => 2,
+        Variant::Odc | Variant::Newc | Variant::Crc => 6,
+    };
+    let entries: Vec<cpio_archive::Entry> = texts_starting_with_each_marker()
+        .iter()
+        .map(|contents| cpio_archive::Entry::file("one", contents))
+        .collect();
+    let mut structure = Vec::new();
+    let mut at = 0;
+    for entry in &entries {
+        let record = entry.record(variant).len();
+        structure.push(at..at + variant.header_bytes() + "one".len());
+        at += record;
+    }
+    structure[0].start = magic;
+    let file = cpio_archive(variant, &entries);
+    structure.push(at..file.len());
+    Planted {
+        name: format!("cpio-{variant:?}"),
+        file,
+        structure,
+        resealed: |_| {},
+    }
+}
+
 fn rar4_block(file: &[u8], at: usize) -> Option<(Range<usize>, usize)> {
     const DATA_FOLLOWS: u16 = 0x8000;
     let base = file.get(at..at + 7)?;
@@ -390,7 +451,9 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_ole2_document(),
         planted_7z_archive(),
         planted_rar14_archive(),
+        planted_tar_archive(),
     ];
+    every.extend(Variant::ALL.map(planted_cpio_archive));
     every.extend(PackedBy::ALL.map(planted_rar_archive));
     for planted in every {
         let silent = silent_losses(&scanner, &planted);

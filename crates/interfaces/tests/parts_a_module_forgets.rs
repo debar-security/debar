@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
@@ -36,10 +39,14 @@ mod scans_by_one_module;
 #[path = "../../../acceptance/src/seven_zip_archive.rs"]
 #[allow(dead_code)]
 mod seven_zip_archive;
+#[path = "../../../acceptance/src/tar_archive.rs"]
+#[allow(dead_code)]
+mod tar_archive;
 
+use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage,
+    AccountsForItself, CPIO_ARCHIVES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    OLE2_DOCUMENTS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage, TAR_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -70,6 +77,10 @@ impl FormatModule for Forgetting {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         self.by.accounts_for_itself()
+    }
+
+    fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        self.by.kind_in_binary_data(first_bytes)
     }
 
     fn open<'o>(
@@ -220,5 +231,51 @@ fn a_file_or_comment_of_a_rar_archive_a_module_forgets_is_named_whichever_it_is(
             archive
         };
         each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+}
+
+#[test]
+fn a_file_of_a_tar_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 9_001];
+    for standard in [true, false] {
+        let entries: Vec<tar_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = tar_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if standard {
+                    entry
+                } else {
+                    entry.without_magic()
+                }
+            })
+            .collect();
+        let mut archive = tar_archive::tar_archive(&entries);
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len());
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn an_entry_of_a_cpio_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    const FIFO: u32 = 0o010_644;
+    let lengths = [70, 6_000, 513, 9_001];
+    for variant in Variant::ALL {
+        let entries: Vec<cpio_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = cpio_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if name == 2 {
+                    entry.with_mode(FIFO)
+                } else {
+                    entry
+                }
+            })
+            .collect();
+        let mut archive = cpio_archive(variant, &entries);
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len());
+        archive.resize(archive.len() + 512, 0);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len() + 1);
     }
 }

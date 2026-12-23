@@ -1,15 +1,21 @@
-use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use std::collections::VecDeque;
 
+use debar_image::FoundBy;
+use debar_matching::ByteWork;
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::after_an_archives_end::what_follows_the_end;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
 use crate::cpio::name::{LONGEST_NAME_READ, cleaned, is_the_trailer};
 use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+
+const SEARCHED_AT_ONCE: u64 = 64 * 1024;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -20,17 +26,21 @@ pub struct Entries<'o> {
     trailer_seen: bool,
     damage_at: Option<u64>,
     entry_after_the_damage: Option<ContainerEntry>,
-    member: Option<PartBytes<'o>>,
+    member: Option<(FoundBy, PartBytes<'o>)>,
+    after_the_end: VecDeque<ObjectWindow>,
     awaiting_the_member: bool,
     finished: bool,
 }
 
 enum Step<'o> {
     Ended,
+    EndedByZeros {
+        at: u64,
+    },
     Skipped,
     Entry {
         entry: ContainerEntry,
-        member: Option<PartBytes<'o>>,
+        member: Option<(FoundBy, PartBytes<'o>)>,
     },
 }
 
@@ -46,6 +56,7 @@ impl<'o> Entries<'o> {
             damage_at: None,
             entry_after_the_damage: None,
             member: None,
+            after_the_end: VecDeque::new(),
             awaiting_the_member: false,
             finished: false,
         }
@@ -60,15 +71,9 @@ impl<'o> PartSource<'o> for Entries<'o> {
         if let Some(entry) = self.entry_after_the_damage.take() {
             return Ok(Some(ModuleOutput::Entry(entry)));
         }
-        if let Some(bytes) = self.member.take() {
-            self.awaiting_the_member = true;
-            return Ok(Some(ModuleOutput::Part(Part {
-                bytes,
-                role: PartRole::Child {
-                    kind: None,
-                    found_by: FoundBy::TheReference,
-                },
-            })));
+        if let Some((found_by, bytes)) = self.member.take() {
+            self.awaiting_the_member = found_by == FoundBy::TheReference;
+            return Ok(Some(child_found_by(found_by, bytes)));
         }
         if std::mem::take(&mut self.awaiting_the_member)
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
@@ -76,9 +81,13 @@ impl<'o> PartSource<'o> for Entries<'o> {
             self.finished = true;
         }
         while !self.finished {
-            match self.step() {
+            match self.step(context) {
                 Ok(Step::Skipped) => {}
                 Ok(Step::Ended) => self.finished = true,
+                Ok(Step::EndedByZeros { at }) => {
+                    self.finished = true;
+                    self.note_what_follows_the_zeros(at, context)?;
+                }
                 Ok(Step::Entry { entry, member }) => {
                     self.member = member;
                     if let Some(found) = self.damage_found(context) {
@@ -96,7 +105,15 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 }
             }
         }
-        Ok(self.damage_found(context))
+        if let Some(found) = self.damage_found(context) {
+            return Ok(Some(found));
+        }
+        Ok(self
+            .after_the_end
+            .pop_front()
+            .map(|ObjectWindow { offset, length }| {
+                child_found_by(FoundBy::DebarAlone, PartBytes::Window { offset, length })
+            }))
     }
 }
 
@@ -107,7 +124,7 @@ impl<'o> Entries<'o> {
         Some(ModuleOutput::Fact(Fact::BrokenStructure { at }))
     }
 
-    fn step(&mut self) -> Result<Step<'o>, ModuleError> {
+    fn step(&mut self, context: &ModuleContext) -> Result<Step<'o>, ModuleError> {
         let header_at = self.at;
         let header_bytes = self.layout.header_bytes();
         let length = self.object.length();
@@ -123,7 +140,7 @@ impl<'o> Entries<'o> {
         self.object.read_at(header_at, held)?;
         self.at = header_at.saturating_add(u64::try_from(header_bytes).unwrap_or(0));
         if self.trailer_seen && self.layout.magic_is_zero(held) {
-            return Ok(Step::Ended);
+            return Ok(Step::EndedByZeros { at: header_at });
         }
         let header = self
             .layout
@@ -140,10 +157,15 @@ impl<'o> Entries<'o> {
         if data_end > length {
             self.damage_at = Some(length);
         }
-        let member = header
-            .data_is_scanned
-            .then(|| self.member_bytes(header.file_size))
-            .flatten();
+        let found_by = if header.data_is_scanned {
+            FoundBy::TheReference
+        } else {
+            FoundBy::DebarAlone
+        };
+        let member = self
+            .member_bytes(header.file_size)
+            .filter(|_| header.data_is_scanned || context.accounts().is_some())
+            .map(|bytes| (found_by, bytes));
         self.at = self
             .at
             .saturating_add(u64::from(self.layout.data_with_padding(header.file_size)));
@@ -157,6 +179,32 @@ impl<'o> Entries<'o> {
             },
             member,
         })
+    }
+
+    fn note_what_follows_the_zeros(
+        &mut self,
+        at: u64,
+        context: &ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let Some(accounts) = context.accounts() else {
+            return Ok(());
+        };
+        let Some(rest) = what_follows_the_end(&self.object, at, 1, accounts)? else {
+            return Ok(());
+        };
+        self.after_the_end.push_back(rest);
+        let archive = accounts.read_apart(&self.object);
+        let later = match first_header_from(&archive, self.layout, rest.offset) {
+            Err(InputError::WorkSpent) => None,
+            later => later?,
+        };
+        if let Some(offset) = later.filter(|later| *later != rest.offset) {
+            self.after_the_end.push_back(ObjectWindow {
+                offset,
+                length: rest.end().saturating_sub(offset),
+            });
+        }
+        Ok(())
     }
 
     fn remainder_shorter_than_a_header(
@@ -210,4 +258,42 @@ impl<'o> Entries<'o> {
             length: u64::from(declared).min(available),
         })
     }
+}
+
+fn first_header_from(
+    archive: &Object<'_>,
+    layout: Layout,
+    from: u64,
+) -> Result<Option<u64>, InputError> {
+    let mut at = from;
+    let mut piece = Vec::new();
+    while at < archive.length() {
+        let taken = archive.length().saturating_sub(at).min(SEARCHED_AT_ONCE);
+        piece.resize(usize::try_from(taken).unwrap_or(0), 0);
+        archive
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Digested, taken)?;
+        archive.read_at(at, &mut piece)?;
+        let left = archive.length().saturating_sub(at);
+        if let Some(found) = layout.first_header_in(&piece, left) {
+            return Ok(Some(
+                at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
+            ));
+        }
+        if taken == left {
+            break;
+        }
+        at = at.saturating_add(taken.saturating_sub(LARGEST_HEADER_BYTES.try_into().unwrap_or(0)));
+    }
+    Ok(None)
+}
+
+const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
+    ModuleOutput::Part(Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    })
 }

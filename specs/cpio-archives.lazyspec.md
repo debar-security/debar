@@ -11,7 +11,7 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 ## A CPIO's Entries Are Scanned As Objects Of Their Own
 
 - Each entry whose header declares a size above zero is an object one level below the archive, holding the bytes its header declares.
-- An old binary archive scans only its regular files; the other three kinds scan every such entry whatever its mode.
+- An old binary archive scans only its regular files, and the data of its other entries as extra content in a scan alone; the other three kinds scan every such entry whatever its mode.
 - An entry declaring size zero, such as a directory or the trailer, is not an object.
 - An entry declaring five bytes or fewer is not an object either.
 - An old binary header is read in the byte order of its own magic, so one archive may mix both.
@@ -47,3 +47,17 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 
 - The entries after it are neither tested nor scanned.
 - The limit is reported when limit alerts are asked for.
+
+## What Follows A CPIO's End Is Scanned As Extra Content
+
+- What follows the header of zeros that ends an archive, from its first byte that is not zero, is an object one level below the archive.
+- Where a whole header of the archive's own kind lies further on in it, what follows from the first such header is another object, so an archive appended to another is read.
+- Each is extra content (`extra-content`), scanned after the archive's entries; an archive ended by zeros alone has none.
+- The comparison report neither scans nor names it.
+
+## A CPIO Holding Data No Entry Was Read From Is Incomplete, Naming It
+
+- An archive with nothing detected is `incomplete`, never `clean`, when bytes of one of its entries were read into nothing handed on for scanning and nothing else names them.
+- An entry's name of more than 4,096 bytes with its zero byte, longer than any path, names `bytes-in-use` with the cause `not-accounted-for`.
+- An intact archive names nothing, and neither does one that ends with an entry and has no trailer.
+- Nothing here is named in the comparison report.

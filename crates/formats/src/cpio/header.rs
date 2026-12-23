@@ -1,6 +1,10 @@
 use debar_image::ObjectKind;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cpio::numbers::{hexadecimal, octal};
+use crate::little_endian::read_within;
+use crate::object::Object;
+use crate::unix_path::LONGEST_PATH;
 
 pub const LARGEST_HEADER_BYTES: usize = NEWC_HEADER_BYTES;
 
@@ -54,6 +58,14 @@ pub struct Header {
     pub data_is_scanned: bool,
 }
 
+impl Header {
+    fn fits_in(self, left: u64) -> bool {
+        self.name_size > 0
+            && u64::from(self.name_size) <= LONGEST_PATH.saturating_add(1)
+            && u64::from(self.name_size).saturating_add(u64::from(self.file_size)) <= left
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unreadable;
 
@@ -63,6 +75,18 @@ impl Layout {
             .iter()
             .find(|(claimed, _)| *claimed == kind)
             .map(|(_, layout)| *layout)
+    }
+
+    pub fn of_an_archive_that_starts(archive: &Object<'_>) -> Result<Option<Self>, InputError> {
+        let Some(magic) = read_within(archive, 0, ObjectBytes::length(ODC_MAGIC))? else {
+            return Ok(None);
+        };
+        Ok(match magic.as_slice() {
+            ODC_MAGIC => Some(Self::Odc),
+            NEWC_MAGIC => Some(Self::Newc),
+            CRC_MAGIC => Some(Self::Crc),
+            magic => ByteOrder::of_the_magic(magic).map(|_| Self::OldBinary),
+        })
     }
 
     pub const fn header_bytes(self) -> usize {
@@ -81,6 +105,27 @@ impl Layout {
         header
             .get(..magic_bytes)
             .is_some_and(|magic| magic.iter().all(|byte| *byte == 0))
+    }
+
+    pub fn first_header_in(self, bytes: &[u8], left: u64) -> Option<usize> {
+        bytes
+            .windows(self.header_bytes())
+            .zip(0u64..)
+            .position(|(header, at)| {
+                self.starts_a_header(header)
+                    && self
+                        .parse(header)
+                        .is_ok_and(|parsed| parsed.fits_in(left.saturating_sub(at)))
+            })
+    }
+
+    fn starts_a_header(self, header: &[u8]) -> bool {
+        match self {
+            Self::OldBinary => ByteOrder::of_the_magic(header).is_some(),
+            Self::Odc => header.starts_with(ODC_MAGIC),
+            Self::Newc => header.starts_with(NEWC_MAGIC),
+            Self::Crc => header.starts_with(CRC_MAGIC),
+        }
     }
 
     pub fn parse(self, header: &[u8]) -> Result<Header, Unreadable> {
@@ -111,6 +156,28 @@ impl Layout {
                     padding
                 }
             }
+        }
+    }
+
+    pub fn name_with_padding(self, name_size: u32) -> u64 {
+        let header = u64::try_from(self.header_bytes()).unwrap_or(0);
+        let name = u64::from(name_size);
+        match self {
+            Self::OldBinary => name.next_multiple_of(2),
+            Self::Odc => name,
+            Self::Newc | Self::Crc => header
+                .saturating_add(name)
+                .next_multiple_of(u64::from(DATA_PADDING_MULTIPLE))
+                .saturating_sub(header),
+        }
+    }
+
+    pub fn data_and_padding(self, file_size: u32) -> u64 {
+        let data = u64::from(file_size);
+        match self {
+            Self::OldBinary => data.next_multiple_of(2),
+            Self::Odc => data,
+            Self::Newc | Self::Crc => data.next_multiple_of(u64::from(DATA_PADDING_MULTIPLE)),
         }
     }
 

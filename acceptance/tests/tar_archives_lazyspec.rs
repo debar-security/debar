@@ -9,7 +9,7 @@ use std::path::Path;
 
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -19,6 +19,10 @@ const FILE_TYPES: &str = "0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_T
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
 Test.Inner:0:*:494e4e4552424f445954455854
+";
+const MARKED_AT_ITS_START: &str = "\
+Test.StartsOne:0:0:4f4e455354415254
+Test.StartsTwo:0:0:54574f5354415254
 ";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const BLOCK: usize = 512;
@@ -30,7 +34,11 @@ fn databases(
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
-    let mut files = vec![("types.ftm", FILE_TYPES), ("local.ndb", BODIES)];
+    let mut files = vec![
+        ("types.ftm", FILE_TYPES),
+        ("local.ndb", BODIES),
+        ("starts.ndb", MARKED_AT_ITS_START),
+    ];
     if !container_signatures.is_empty() {
         files.push(("local.cdb", container_signatures));
     }
@@ -47,6 +55,43 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     let mut all = vec!["--every-match"];
     all.extend_from_slice(options);
     comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn native_scan(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+) -> (Vec<String>, Vec<String>, Value) {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .arg(&input)
+        .output()
+        .unwrap();
+    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |list: &str, keys: &[&str]| -> Vec<String> {
+        native[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                keys.iter()
+                    .find_map(|key| entry[*key].as_str())
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let mut found = texts("detections", &["signature", "name"]);
+    found.sort();
+    found.dedup();
+    let named = texts("findings", &["limit", "what"]);
+    (found, named, native["verdict"].clone())
 }
 
 fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
@@ -280,4 +325,131 @@ fn a_file_starting_with_a_tar_header_without_the_standard_magic_is_typed_as_an_o
 
     assert_eq!(found[0]["type"], "CL_TYPE_OLD_TAR", "{REQUIREMENT}");
     assert_eq!(hashes(&members(&found)), [sha256(&inside)], "{REQUIREMENT}");
+}
+
+#[test]
+fn what_follows_a_tars_end_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str = "What Follows A TAR's End Is Scanned As Extra Content";
+    let (directory, compiled) = databases("tar-after-its-end", "");
+    let archive = tar_archive(&[Entry::file("a", &text_holding(b"words", "a file", 20))]);
+    let marked = |mark: &str| {
+        let mut contents = mark.as_bytes().to_vec();
+        contents.extend(text_holding(b"words", "a file", 20));
+        contents
+    };
+    let appended = tar_archive(&[
+        Entry::file("one", &marked("ONESTART")),
+        Entry::file("two", &marked("TWOSTART")),
+    ]);
+    let rubbish = [b"not a header".as_slice(), &[0; BLOCK - 12]].concat();
+    let nameless = [
+        Entry::file("", &marked("ONESTART")).record(),
+        Entry::file("two", &marked("TWOSTART")).record(),
+    ]
+    .concat();
+    let first = Entry::file("a", &text_holding(b"words", "a file", 20)).record();
+    for (what, contents, found) in [
+        (
+            "an archive",
+            [archive.as_slice(), &appended].concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"][..],
+        ),
+        (
+            "an archive further on",
+            [archive.as_slice(), &rubbish, &appended].concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        ),
+        (
+            "no archive",
+            [archive.as_slice(), &marked("ONESTART")].concat(),
+            &["Test.StartsOne.UNOFFICIAL"],
+        ),
+        (
+            "an entry of no name and one after it",
+            [first.as_slice(), &nameless, &[0; 2 * BLOCK]].concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        ),
+        (
+            "an entry of no name after the zeros",
+            [archive.as_slice(), &nameless, &[0; 2 * BLOCK]].concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        ),
+        ("zeros", [archive.as_slice(), &[0; 8 * BLOCK]].concat(), &[]),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &contents);
+        assert_eq!(native.0, found, "{REQUIREMENT}: {what}");
+        assert_eq!(native.1, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
+        assert!(
+            reported[0]["limits"].as_array().is_none_or(Vec::is_empty),
+            "{REQUIREMENT}: {what}"
+        );
+    }
+}
+
+#[test]
+fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str = "A TAR Holding Data No File Was Read From Is Incomplete, Naming It";
+    let (directory, compiled) = databases("tar-data-left-out", "");
+    let file = Entry::file("a", &text_holding(b"words", "a file", 20));
+    let lines = text_holding(b"words", "no name and no record", 9);
+    let path = b"a folder/with/a long name.txt\0";
+    let record = b"30 path=a folder/a long name.\n";
+    assert_eq!(record.len(), 30);
+    let whole = tar_archive(&[
+        Entry::of_type("././@LongLink", b'L', path),
+        Entry::of_type("PaxHeader", b'x', record),
+        file.clone(),
+        Entry::of_type("link", b'2', b"").declaring(4_000),
+        file.clone(),
+    ]);
+    let mut in_base_256 = file.record();
+    in_base_256[124..136].copy_from_slice(b"\x80\0\0\0\0\0\0\0\0\0\x02\0");
+    in_base_256[148..156].copy_from_slice(b"        ");
+    let sum: u32 = in_base_256[..BLOCK]
+        .iter()
+        .map(|byte| u32::from(*byte))
+        .sum();
+    in_base_256[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut cases = vec![
+        ("an intact archive", whole.clone(), None),
+        (
+            "a file cut short",
+            whole[..whole.len() - 3 * BLOCK].to_vec(),
+            Some("damaged-structure"),
+        ),
+        (
+            "a header cut short",
+            [file.record(), file.header()[..100].to_vec()].concat(),
+            Some("damaged-structure"),
+        ),
+        ("a size in base 256", in_base_256, Some("damaged-structure")),
+    ];
+    for of_type in b"KLgxXNAEI" {
+        cases.push((
+            "lines of text",
+            tar_archive(&[
+                file.clone(),
+                Entry::of_type("metadata", *of_type, &lines),
+                file.clone(),
+            ]),
+            Some("bytes-in-use"),
+        ));
+    }
+    for (what, archive, named) in cases {
+        let (found, every, verdict) = native_scan(&directory, &compiled.image, &archive);
+        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        assert_eq!(
+            every.first().map(String::as_str),
+            named,
+            "{REQUIREMENT}: {what}"
+        );
+        let expected = if named.is_some() {
+            "incomplete"
+        } else {
+            "clean"
+        };
+        assert_eq!(verdict, expected, "{REQUIREMENT}: {what}");
+    }
 }

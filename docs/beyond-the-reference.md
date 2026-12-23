@@ -148,6 +148,22 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own headers and data hold.
 
+## What follows a tar or CPIO archive's end is scanned
+
+- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, and in the data of an old binary CPIO entry that is not a regular file.
+- **The reference scanner reports**: only what matches in the archive's own bytes there.
+- **Settings that matter**: native mode only, with archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report does not change.
+- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content".
+- **Never a false positive because**: the bytes matched are the file's own, uncompressed, from where the archive ends; programs told to read past zeros, such as GNU tar with `--ignore-zeros`, give the same files.
+
+## A tar or CPIO archive holding data no file was read from is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use`, with the cause `not-accounted-for`, for an archive in which the data of an entry was read into nothing that is scanned, such as a long name or extended header that holds neither; `damaged-structure` for one that is cut short or gives a size not written as its format defines. The archive is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/tar-archives.lazyspec.md`, "A TAR Holding Data No File Was Read From Is Incomplete, Naming It"; `specs/cpio-archives.lazyspec.md`, "A CPIO Holding Data No Entry Was Read From Is Incomplete, Naming It".
+- **Never a false positive because**: no detection is added. An archive is named only on what its own headers and data hold.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

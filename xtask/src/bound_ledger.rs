@@ -397,14 +397,28 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/bytes_in_use.rs",
+        path: "crates/formats/src/tar/bytes_in_use.rs",
+        name: "LONGEST_EXTENDED_RECORD",
+        basis: Basis::Format {
+            fact: "an extended attribute is at most 64 KiB, which is 88 KiB in base64 with its name before it",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/bytes_in_use.rs",
+        name: "LONGEST_RECORD_START",
+        basis: Basis::Format {
+            fact: "the length that starts an extended record is a 64-bit number of at most 20 digits and a space",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/unix_path.rs",
         name: "LONGEST_PATH",
         basis: Basis::Format {
             fact: "a path on Unix is at most 4,096 bytes with the zero byte that ends it",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/bytes_in_use.rs",
+        path: "crates/formats/src/unix_path.rs",
         name: "LONGEST_NAME_IN_A_PATH",
         basis: Basis::Format {
             fact: "a name between two slashes of a Unix path is at most 255 bytes",
