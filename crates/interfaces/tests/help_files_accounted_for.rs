@@ -30,7 +30,7 @@ use debar_scan::{
     FinishedObject, FormatModules, NotScannedCause, NotScannedRecords, ObjectObserver, ScanReport,
     ScanSettings, ScanTime, Verdict, scan_with_modules,
 };
-use help_file::{CONTENT, HelpFile, RESET_TABLE, SECTION_LENGTH, Written};
+use help_file::{CONTENT, CONTROL_DATA, HelpFile, RESET_TABLE, SECTION_LENGTH, Written};
 use lzx_compression::{FRAME_BYTES, LzxBlocks, LzxSettings};
 
 const DIRECTORY_PLACE_AT: usize = 72;
@@ -568,7 +568,21 @@ fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
     let listed_frames = u32::try_from(2 * (intervals - 1)).unwrap();
     let listed_bytes = (intervals - 1) * INTERVAL_BYTES;
     let the_table_ends_before_the_data = with_a_table_of(&unlisted, listed_frames, listed_bytes, 0);
+    let nothing_of_the_section_is_listed =
+        HelpFile::of(&[]).with_stored("/#SYSTEM", &text("the second page", 150_000));
+    let its_section = nothing_of_the_section_is_listed
+        .with_unlisted_compressed(&text("a page no entry lists", 900))
+        .written()
+        .unwrap();
     for (case, file) in [
+        (
+            "a section nothing says how to read",
+            changed(&its_section, CONTROL_DATA, 4, b"none"),
+        ),
+        (
+            "one of the format's own files ends past the file",
+            bytes_of(&ordinary.clone().with_entry("::Another", 0, 0, 1 << 30)),
+        ),
         (
             "one of the format's own files listed at two places",
             bytes_of(&ordinary.clone().with_stored(SECTION_LENGTH, &length)),
@@ -670,4 +684,23 @@ fn the_formats_own_files_are_found_by_the_index_where_the_listing_ends_before_th
             .found_by(FoundBy::TheReference)
             .contains(&&text("the second page", 150_000)[..])
     );
+}
+
+#[test]
+fn a_listing_too_long_to_note_what_was_handed_on_is_named() {
+    let pages = 4_000;
+    let help = (0..pages).fold(HelpFile::default(), |help, page| {
+        help.with_stored(
+            &format!("/{page:05}.htm"),
+            format!("page {page:05}").as_bytes(),
+        )
+    });
+    let mut settings = ScanSettings {
+        not_scanned: NotScannedRecords::Kept,
+        ..ScanSettings::default()
+    };
+    settings.limits.extra_content.most_bytes_held = 32 * 1024;
+    let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
+    assert_eq!(named(&report), ["ExtraSize"]);
+    assert_eq!(parts.found_by(FoundBy::TheReference).len(), pages);
 }
