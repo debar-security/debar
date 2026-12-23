@@ -34,13 +34,15 @@ What a scan finds inside an LHA or LZH archive, and how each file in it is teste
 ## A Damaged LHA Is Never Clean
 
 - An archive cut short at any byte of a header or of a file, one with a header that cannot be read, one whose header check is of fewer than two bytes, a file whose data does not decode or does not give the CRC-16 its header lists, and a directory with data name `damaged-structure` among the limits reached.
+- An archive cut within the first six bytes of a header behind an end mark is not named: nothing of that header's file is left in it.
 - The files before and after the damage are scanned, as is a file with a wrong CRC-16.
-- With one byte of any header changed, inserted or deleted, or two bytes side by side changed, a detection in a file is still made or the archive is not `clean`; also in an archive that stands behind another's end mark.
+- With one byte of a header changed, inserted or deleted, or two bytes side by side changed, a detection in a file is still made or the archive is not `clean`; also in an archive that stands behind another's end mark. This holds for a file still recognised as an LHA, for which its first header's method mark must be whole and in its place.
 
 ## What An LHA Holds Beside Its Files' Own Bytes Is Scanned
 
 - A comment, and every other header extension or field whose contents Debar does not read, is scanned.
-- Bytes that are in no file and in no header are not named when they stand behind the end mark, no file follows them and nothing in them is like a damaged header; they name `bytes-in-use` with the cause `not-accounted-for` when a file's packed size holds them.
+- Bytes that are in no file and in no header are not named when they stand behind the end mark, no file follows them and they hold no method mark that one such change would make whole, with a header level behind it.
+- Bytes that a file's packed size holds behind the file's data name `bytes-in-use` with the cause `not-accounted-for`, unless they repeat one byte or are one or two behind compressed data.
 
 ## An LHA File A Limit Refuses Is Named
 

@@ -3,11 +3,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::lha::damaged_headers::holds_a_damaged_header;
 use crate::lha::digests::Digests;
 use crate::lha::headers::{Header, METHOD_AT, METHOD_BYTES, Read, header_that_measures_itself_at};
+use crate::lha::search::Search;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const BYTES_SEARCHED_AT_FIRST: u64 = 64;
-const BYTES_SEARCHED_AT_ONCE: u64 = 4096;
 const BYTES_SEARCHED_FOR_A_UNIT: u64 = 8;
 
 pub struct AfterTheWalk {
@@ -23,7 +22,7 @@ pub struct SearchedArchive {
 impl SearchedArchive {
     pub const fn new() -> Self {
         Self {
-            search: Search::from(0),
+            search: Search::of(METHOD_BYTES, is_a_mark, BYTES_SEARCHED_FOR_A_UNIT),
             digests: Digests::none(),
         }
     }
@@ -38,7 +37,7 @@ pub fn after_the_walk(
     let mut a_mark_was_seen = false;
     search.go_on_from(from.max(METHOD_AT));
     let next = loop {
-        let Some(mark_at) = search.next_mark(archive)? else {
+        let Some(mark_at) = search.next_in(archive)? else {
             break None;
         };
         let at = mark_at.saturating_sub(METHOD_AT);
@@ -58,73 +57,6 @@ pub fn after_the_walk(
         unread: was_damaged.then_some(passed_over),
         next: next.map(|(_, header)| header),
     })
-}
-
-struct Search {
-    next_at: u64,
-    piece: Vec<u8>,
-    piece_at: u64,
-    read_next: u64,
-}
-
-impl Search {
-    const fn from(at: u64) -> Self {
-        Self {
-            next_at: at,
-            piece: Vec::new(),
-            piece_at: at,
-            read_next: BYTES_SEARCHED_AT_FIRST,
-        }
-    }
-
-    fn go_on_from(&mut self, at: u64) {
-        let held_up_to = self
-            .piece_at
-            .saturating_add(u64::try_from(self.piece.len()).unwrap_or(0));
-        if at >= held_up_to {
-            *self = Self::from(at);
-        }
-        self.next_at = at;
-    }
-
-    fn next_mark(&mut self, archive: &Object<'_>) -> Result<Option<u64>, InputError> {
-        loop {
-            let from =
-                usize::try_from(self.next_at.saturating_sub(self.piece_at)).unwrap_or(usize::MAX);
-            let found = self
-                .piece
-                .get(from..)
-                .unwrap_or_default()
-                .windows(METHOD_BYTES)
-                .position(is_a_mark)
-                .and_then(|place| u64::try_from(place).ok());
-            if let Some(place) = found {
-                let mark_at = self.next_at.saturating_add(place);
-                self.next_at = mark_at.saturating_add(1);
-                return Ok(Some(mark_at));
-            }
-            let held = u64::try_from(self.piece.len()).unwrap_or(0);
-            if held > 0 {
-                let kept = u64::try_from(METHOD_BYTES).unwrap_or(0).saturating_sub(1);
-                self.next_at = self
-                    .piece_at
-                    .saturating_add(held.saturating_sub(kept))
-                    .max(self.next_at);
-            }
-            let left = archive.length().saturating_sub(self.next_at);
-            if left < u64::try_from(METHOD_BYTES).unwrap_or(0) {
-                return Ok(None);
-            }
-            let read = left.min(self.read_next);
-            self.read_next = self.read_next.saturating_mul(2).min(BYTES_SEARCHED_AT_ONCE);
-            archive
-                .work()
-                .charge_within_the_budget(read.div_ceil(BYTES_SEARCHED_FOR_A_UNIT))?;
-            self.piece.resize(usize::try_from(read).unwrap_or(0), 0);
-            archive.read_at(self.next_at, &mut self.piece)?;
-            self.piece_at = self.next_at;
-        }
-    }
 }
 
 fn is_a_mark(bytes: &[u8]) -> bool {

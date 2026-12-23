@@ -17,6 +17,7 @@ mod names;
 mod pm1_decoder;
 mod pm2_decoder;
 mod recency_list;
+mod search;
 mod sliding_output;
 mod stopped;
 mod texts_beside_a_member;

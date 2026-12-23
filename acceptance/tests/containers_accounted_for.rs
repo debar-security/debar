@@ -36,6 +36,7 @@ const LHA_MARK: Range<usize> = 2..7;
 
 struct Planted {
     name: String,
+    markers: usize,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
     where_bytes_come_and_go: Vec<Range<usize>>,
@@ -85,6 +86,7 @@ fn planted_ole2_document() -> Planted {
         .unwrap();
     Planted {
         name: "ole2".to_owned(),
+        markers: MARKERS.len(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
         where_bytes_come_and_go: Vec::new(),
@@ -133,11 +135,78 @@ fn planted_lha_archives(level: u8, joined: &[usize]) -> Planted {
     let archives = joined.len();
     Planted {
         name: format!("lha-level-{level}-in-{archives}"),
+        markers: MARKERS.len(),
         file,
         structure,
         where_bytes_come_and_go,
         resealed: lha_headers_resealed,
     }
+}
+
+fn planted_lha_archives_behind_an_end_mark() -> Vec<Planted> {
+    const ON_AN_AMIGA: u8 = b'A';
+    const ON_UNIX: u8 = b'U';
+    const COMMENT: u8 = 0x3f;
+    const FIRST_FILE: &str = "first";
+    let [marker, ..] = MARKERS;
+    let text = text_starting_with(marker, 300);
+    let file = |name: &str| LhaEntry::compressed(name, "-lh5-", &text);
+    let ends_in_zeros = [&text[..], &[0; 40]].concat();
+    let commented = "name\0and a comment";
+    let stating_two_bytes_less = {
+        let mut bytes = file("name").at_level(2).extended_by(COMMENT, b"").bytes();
+        bytes[0] -= 2;
+        bytes
+    };
+    let before = LhaEntry::stored(FIRST_FILE, &text_starting_with(b"nothing", 100)).bytes();
+    [
+        (
+            "an Amiga comment, level 0",
+            file(commented).made_on(ON_AN_AMIGA).bytes(),
+            &b"\0"[..],
+        ),
+        (
+            "an Amiga comment, level 1",
+            file(commented).made_on(ON_AN_AMIGA).at_level(1).bytes(),
+            b"\0",
+        ),
+        (
+            "data that ends in zeros",
+            LhaEntry::packed_as("name", "-lz4-", &ends_in_zeros, ends_in_zeros.clone())
+                .at_level(2)
+                .bytes(),
+            b"\0",
+        ),
+        (
+            "text behind its end",
+            file("name").at_level(3).bytes(),
+            b"\0a line of text\r\n",
+        ),
+        (
+            "no name",
+            file("")
+                .made_on(ON_UNIX)
+                .with_bytes_beside_the_name(&[7; 11])
+                .bytes(),
+            b"\0",
+        ),
+        ("a size of two bytes less", stating_two_bytes_less, b"\0"),
+    ]
+    .into_iter()
+    .map(|(name, second, behind)| {
+        let archive_at = before.len() + 1;
+        let mark = archive_at + LHA_MARK.start - 1..archive_at + LHA_MARK.end;
+        let file = [&before[..], b"\0", &second, behind].concat();
+        Planted {
+            name: format!("lha-behind-{name}"),
+            markers: 1,
+            file,
+            structure: vec![mark.clone()],
+            where_bytes_come_and_go: vec![mark],
+            resealed: lha_headers_resealed,
+        }
+    })
+    .collect()
 }
 
 fn lha_headers_resealed(file: &mut [u8]) {
@@ -181,12 +250,12 @@ enum Seen {
     Silent,
 }
 
-fn seen(scanner: &Scanner, file: &[u8]) -> Seen {
+fn seen(scanner: &Scanner, file: &[u8], markers: usize) -> Seen {
     let (result, _) = scanner
         .per_scan_settings(&[])
         .unwrap()
         .scan_stream(&mut &file[..], PathBuf::from("planted"));
-    if result.detections().len() == MARKERS.len() {
+    if result.detections().len() == markers {
         return Seen::EveryMarker;
     }
     match result {
@@ -198,14 +267,14 @@ fn seen(scanner: &Scanner, file: &[u8]) -> Seen {
 
 fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(&'static str, usize, u8)> {
     assert_eq!(
-        seen(scanner, &planted.file),
+        seen(scanner, &planted.file, planted.markers),
         Seen::EveryMarker,
         "{}: untouched",
         planted.name
     );
     let mut silent = Vec::new();
     let mut judge = |how: &'static str, at: usize, byte: u8, damaged: &[u8]| {
-        if seen(scanner, damaged) == Seen::Silent {
+        if seen(scanner, damaged, planted.markers) == Seen::Silent {
             silent.push((how, at, byte));
         }
     };
@@ -251,6 +320,7 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         every.push(planted_lha_archives(level, &[4]));
         every.push(planted_lha_archives(level, &[1, 3]));
     }
+    every.extend(planted_lha_archives_behind_an_end_mark());
     for planted in every {
         let silent = silent_losses(&scanner, &planted);
         write_file(&directory.join(&planted.name), &planted.file).unwrap();

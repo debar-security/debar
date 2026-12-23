@@ -1,7 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::lha::headers::{LEVEL_3_WORD, METHOD_BYTES, extensions_end_at};
-use crate::little_endian::Fields;
+use crate::lha::headers::{METHOD_AT, a_header_was_at};
+use crate::lha::search::Search;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -9,22 +9,10 @@ const END_MARK: u8 = 0;
 const LINE_ENDS_BEFORE_AN_END_MARK: u64 = 2;
 const BYTES_LOOKED_AT_ONCE: usize = 4096;
 const BYTES_BEHIND_FOR_A_UNIT: u64 = 8;
-const PLACES_JUDGED_FOR_A_UNIT: u64 = 2;
-const UNITS_FOR_A_LIKELY_PLACE: u64 = 10;
-const UNITS_TO_JUDGE_A_MARK: u64 = 10;
+const BYTES_SEARCHED_FOR_A_UNIT: u64 = 1;
 const HIGHEST_LEVEL: u8 = 3;
-const PLACES_THE_FIRST_BYTES_MAY_HAVE_MOVED: usize = 5;
-const FROM_SIZE_TO_LEVEL: usize = 20;
-const FROM_PACKED_SIZE_TO_LEVEL: usize = 13;
-const FROM_ORIGINAL_SIZE_TO_LEVEL: usize = 9;
-const BYTES_BEFORE_THE_LEVEL: usize = FROM_SIZE_TO_LEVEL + PLACES_THE_FIRST_BYTES_MAY_HAVE_MOVED;
-const BYTES_FROM_THE_LEVEL_ON: usize = 16;
-const PLACES_THE_SIZES_MAY_HAVE_MOVED: usize = 2;
-const BYTES_UP_TO_THE_LEVEL: u64 = 21;
-const LEVEL_0_WITH_NO_NAME: u8 = 22;
-const LEVEL_1_WITH_NO_NAME: u8 = 25;
-const SYSTEM_BYTE: u8 = 1;
-const ORDINARY_BYTES_DATA_MAY_END_WITH: u64 = 4;
+const FROM_MARK_TO_LEVEL: usize = 18;
+const FROM_MARK_PAST_LEVEL: usize = FROM_MARK_TO_LEVEL + 2;
 
 pub fn holds_a_damaged_header(
     archive: &Object<'_>,
@@ -34,18 +22,10 @@ pub fn holds_a_damaged_header(
     let Some(from) = behind_the_end_mark(archive, passed_over)? else {
         return Ok(true);
     };
-    let Some(unknown) = bytes_no_archiver_pads_with(archive, from, passed_over.end())? else {
-        return Ok(false);
-    };
     if another_follows {
-        return Ok(true);
+        return holds_what_no_archiver_pads_with(archive, from, passed_over.end());
     }
-    Judge {
-        archive,
-        passed_over,
-        unknown,
-    }
-    .finds_one()
+    holds_a_damaged_mark(archive, passed_over.offset)
 }
 
 fn behind_the_end_mark(
@@ -71,12 +51,11 @@ fn behind_the_end_mark(
     ))
 }
 
-fn bytes_no_archiver_pads_with(
+fn holds_what_no_archiver_pads_with(
     archive: &Object<'_>,
     from: u64,
     to: u64,
-) -> Result<Option<ObjectWindow>, InputError> {
-    let mut found: Option<ObjectWindow> = None;
+) -> Result<bool, InputError> {
     let mut piece = Vec::new();
     let mut at = from;
     while at < to {
@@ -89,236 +68,100 @@ fn bytes_no_archiver_pads_with(
             .charge_within_the_budget(read.div_ceil(BYTES_BEHIND_FOR_A_UNIT))?;
         piece.resize(length, 0);
         archive.read_at(at, &mut piece)?;
-        let place = |index: usize| at.saturating_add(u64::try_from(index).unwrap_or(0));
-        let is_unknown = |byte: &u8| !matches!(byte, 0 | 0x1a | b'\r' | b'\n');
-        if let Some(first) = piece.iter().position(is_unknown) {
-            let last = piece.iter().rposition(is_unknown).unwrap_or(first);
-            let offset = found.map_or(place(first), |found| found.offset);
-            found = Some(ObjectWindow {
-                offset,
-                length: place(last).saturating_add(1).saturating_sub(offset),
-            });
+        if !piece
+            .iter()
+            .all(|byte| matches!(byte, 0 | 0x1a | b'\r' | b'\n'))
+        {
+            return Ok(true);
         }
         at = at.saturating_add(read);
     }
-    Ok(found)
+    Ok(false)
 }
 
-struct Judge<'a, 'o> {
-    archive: &'a Object<'o>,
-    passed_over: ObjectWindow,
-    unknown: ObjectWindow,
-}
-
-impl Judge<'_, '_> {
-    fn finds_one(&self) -> Result<bool, InputError> {
-        let mut piece = Vec::new();
-        let mut at = self.unknown.offset;
-        while at < self.unknown.end() {
-            let before = at
-                .saturating_sub(self.passed_over.offset)
-                .min(u64::try_from(BYTES_BEFORE_THE_LEVEL).unwrap_or(0));
-            let from = at.saturating_sub(before);
-            let levels = self
-                .unknown
-                .end()
-                .saturating_sub(at)
-                .min(u64::try_from(BYTES_LOOKED_AT_ONCE).unwrap_or(0));
-            let wanted = before
-                .saturating_add(levels)
-                .saturating_add(u64::try_from(BYTES_FROM_THE_LEVEL_ON).unwrap_or(0))
-                .min(self.archive.length().saturating_sub(from));
-            self.archive
-                .work()
-                .charge_within_the_budget(levels.div_ceil(PLACES_JUDGED_FOR_A_UNIT))?;
-            piece.resize(usize::try_from(wanted).unwrap_or(0), 0);
-            self.archive.read_at(from, &mut piece)?;
-            let first = usize::try_from(before).unwrap_or(0);
-            let levels = usize::try_from(levels).unwrap_or(0);
-            for (place, byte) in piece.iter().enumerate().skip(first).take(levels) {
-                if (*byte <= HIGHEST_LEVEL && self.leads_to_an_end(&piece, place, from)?)
-                    || (may_end_a_damaged_mark(*byte, &piece, place)
-                        && self.ends_a_damaged_mark(&piece, place)?)
-                {
-                    return Ok(true);
-                }
+fn holds_a_damaged_mark(archive: &Object<'_>, from: u64) -> Result<bool, InputError> {
+    let mut search = Search::of(
+        FROM_MARK_PAST_LEVEL,
+        |bytes| left_of_a_mark(bytes).is_some(),
+        BYTES_SEARCHED_FOR_A_UNIT,
+    );
+    search.go_on_from(from.saturating_add(METHOD_AT));
+    while let Some(mark_at) = search.next_in(archive)? {
+        let mut bytes = [0; FROM_MARK_PAST_LEVEL];
+        archive.read_at(mark_at, &mut bytes)?;
+        let is_a_header = match left_of_a_mark(&bytes) {
+            Some(LeftOfAMark::OneEditAway) => true,
+            Some(LeftOfAMark::WithoutTwoBytes { first_at }) => {
+                a_header_was_at(archive, mark_at.saturating_sub(METHOD_AT), first_at)?
             }
-            at = at.saturating_add(u64::try_from(levels).unwrap_or(1));
-        }
-        Ok(false)
-    }
-
-    fn leads_to_an_end(
-        &self,
-        piece: &[u8],
-        level_at: usize,
-        piece_at: u64,
-    ) -> Result<bool, InputError> {
-        let Some(packed_size_at) = level_at.checked_sub(FROM_PACKED_SIZE_TO_LEVEL) else {
-            return Ok(false);
+            None => false,
         };
-        let fields = Fields::of(piece);
-        let packed_size = u64::from(fields.u32_at(packed_size_at));
-        let original_size = fields.u32_at(level_at.saturating_sub(FROM_ORIGINAL_SIZE_TO_LEVEL));
-        let behind_the_level = piece_at
-            .saturating_add(u64::try_from(level_at).unwrap_or(0))
-            .saturating_add(1);
-        if packed_size == 0
-            || original_size == 0
-            || packed_size > self.archive.length().saturating_sub(behind_the_level)
-        {
-            return Ok(false);
+        if is_a_header {
+            return Ok(true);
         }
-        self.archive
-            .work()
-            .charge_within_the_budget(UNITS_FOR_A_LIKELY_PLACE)?;
-        let from_the_level = piece.get(level_at..).unwrap_or_default();
-        for moved in 0..=PLACES_THE_FIRST_BYTES_MAY_HAVE_MOVED * 2 {
-            let size_at = level_at
-                .saturating_add(PLACES_THE_FIRST_BYTES_MAY_HAVE_MOVED)
-                .checked_sub(FROM_SIZE_TO_LEVEL.saturating_add(moved));
-            let first_two = size_at.and_then(|at| piece.get(at..)?.first_chunk::<2>());
-            let Some(base) = first_two.and_then(|first_two| Base::read(from_the_level, *first_two))
-            else {
-                continue;
-            };
-            if self.is_an_end(base.data_at(behind_the_level).saturating_add(packed_size))
-                && base.is_named_in_print(from_the_level)
-                && base.extensions_end_well(self.archive, behind_the_level, packed_size)?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
-
-    fn ends_a_damaged_mark(&self, piece: &[u8], place: usize) -> Result<bool, InputError> {
-        self.archive
-            .work()
-            .charge_within_the_budget(UNITS_TO_JUDGE_A_MARK)?;
-        let end = place.saturating_add(1);
-        let nearest =
-            end.saturating_add(FROM_PACKED_SIZE_TO_LEVEL - PLACES_THE_SIZES_MAY_HAVE_MOVED);
-        let furthest =
-            end.saturating_add(FROM_PACKED_SIZE_TO_LEVEL + PLACES_THE_SIZES_MAY_HAVE_MOVED);
-        let mut levels = piece.get(nearest..).unwrap_or_default().iter();
-        Ok(levels
-            .by_ref()
-            .take(furthest.saturating_sub(nearest).saturating_add(1))
-            .any(|level| *level <= HIGHEST_LEVEL)
-            && is_one_edit_from_a_mark(piece.get(..end).unwrap_or_default()))
-    }
-
-    fn is_an_end(&self, at: u64) -> bool {
-        at == self.archive.length()
-            || at
-                .checked_sub(self.unknown.end())
-                .is_some_and(|ordinary| ordinary <= ORDINARY_BYTES_DATA_MAY_END_WITH)
-    }
+    Ok(false)
 }
 
-struct Base {
-    level: u8,
-    whole: u64,
+enum LeftOfAMark {
+    OneEditAway,
+    WithoutTwoBytes { first_at: usize },
 }
 
-impl Base {
-    fn read(from_the_level: &[u8], first_two: [u8; 2]) -> Option<Self> {
-        let [level, name_length, ..] = *from_the_level else {
-            return None;
-        };
-        let whole = match level {
-            0 | 1 => {
-                let [size, _] = first_two;
-                let fewest = if level == 0 {
-                    LEVEL_0_WITH_NO_NAME
-                } else {
-                    LEVEL_1_WITH_NO_NAME
-                };
-                let beside_the_name = size.checked_sub(name_length.checked_add(fewest)?)?;
-                if name_length == 0 && beside_the_name > SYSTEM_BYTE {
-                    return None;
-                }
-                u64::from(size).saturating_add(2)
-            }
-            2 => u64::from(u16::from_le_bytes(first_two)),
-            _ if first_two == LEVEL_3_WORD => u64::from(Fields::of(from_the_level).u32_at(4)),
-            _ => return None,
-        };
-        (whole > BYTES_UP_TO_THE_LEVEL).then_some(Self { level, whole })
-    }
-
-    fn is_named_in_print(&self, from_the_level: &[u8]) -> bool {
-        let [_, name_length, name @ ..] = from_the_level else {
-            return false;
-        };
-        let mut name = name.iter().take((*name_length).into());
-        self.level > 1 || !name.any(u8::is_ascii_control)
-    }
-
-    const fn data_at(&self, behind_the_level: u64) -> u64 {
-        behind_the_level
-            .saturating_add(self.whole)
-            .saturating_sub(BYTES_UP_TO_THE_LEVEL)
-    }
-
-    fn extensions_end_well(
-        &self,
-        archive: &Object<'_>,
-        behind_the_level: u64,
-        packed_size: u64,
-    ) -> Result<bool, InputError> {
-        let data_at = self.data_at(behind_the_level);
-        let (chain_at, size_bytes) = match self.level {
-            0 => return Ok(true),
-            1 => (data_at, 2),
-            2 => (behind_the_level.saturating_add(5), 2),
-            _ => (behind_the_level.saturating_add(11), 4),
-        };
-        let Some(ends_at) = extensions_end_at(archive, chain_at, size_bytes)? else {
-            return Ok(false);
-        };
-        Ok(if self.level == 1 {
-            ends_at <= data_at.saturating_add(packed_size)
-        } else {
-            data_at == ends_at || data_at == ends_at.saturating_add(1)
-        })
-    }
-}
-
-fn may_end_a_damaged_mark(byte: u8, piece: &[u8], place: usize) -> bool {
-    let starts_a_mark = |from: Option<usize>| {
-        let start = from.and_then(|from| piece.get(from..)?.first_chunk::<3>());
-        matches!(start, Some(b"-lh" | b"-lz" | b"-pm"))
+fn left_of_a_mark(bytes: &[u8]) -> Option<LeftOfAMark> {
+    let [mark @ .., after_one_less, in_place, after_one_more] = bytes else {
+        return None;
     };
-    byte == b'-'
-        || starts_a_mark(place.checked_sub(METHOD_BYTES - 1))
-        || starts_a_mark(place.checked_sub(METHOD_BYTES - 2))
+    if (*in_place <= HIGHEST_LEVEL && has_a_later_byte_changed(mark))
+        || (*after_one_less <= HIGHEST_LEVEL
+            && (is_whole_but_for_its_first_byte(mark) || lacks_a_later_byte(mark)))
+        || (*after_one_more <= HIGHEST_LEVEL && has_a_byte_too_many(mark))
+    {
+        return Some(LeftOfAMark::OneEditAway);
+    }
+    match mark {
+        _ if *in_place > HIGHEST_LEVEL => None,
+        [b'-', _, _, _, b'-', ..] => Some(LeftOfAMark::WithoutTwoBytes { first_at: 3 }),
+        [_, _, b'h' | b'z' | b'm', _, b'-', ..] => {
+            Some(LeftOfAMark::WithoutTwoBytes { first_at: 2 })
+        }
+        _ => None,
+    }
 }
 
-fn is_one_edit_from_a_mark(up_to_its_end: &[u8]) -> bool {
-    let changed = up_to_its_end.last_chunk::<METHOD_BYTES>();
-    let inserted = up_to_its_end.last_chunk::<{ METHOD_BYTES + 1 }>();
-    let deleted = up_to_its_end.last_chunk::<{ METHOD_BYTES - 1 }>();
-    [*b"-lh?-", *b"-lz?-", *b"-pm?-"].into_iter().any(|mark| {
-        changed.is_some_and(|bytes| letters_agreed(bytes, mark) >= METHOD_BYTES - 1)
-            || inserted.is_some_and(|bytes| letters_agreed(bytes, mark) >= METHOD_BYTES)
-            || deleted.is_some_and(|bytes| letters_agreed(bytes, mark) >= METHOD_BYTES - 1)
-    })
+const fn is_whole_but_for_its_first_byte(mark: &[u8]) -> bool {
+    matches!(
+        mark,
+        [b'l', b'h' | b'z', _, b'-', ..] | [b'p', b'm', _, b'-', ..]
+    )
 }
 
-fn letters_agreed(bytes: &[u8], mark: [u8; METHOD_BYTES]) -> usize {
-    let agree = |(byte, letter): &(&u8, &u8)| {
-        byte == letter || (**letter == b'?' && byte.is_ascii_alphanumeric())
-    };
-    let from_the_start = bytes.iter().zip(&mark).take_while(agree).count();
-    let to_the_end = bytes
-        .iter()
-        .rev()
-        .zip(mark.iter().rev())
-        .take_while(agree)
-        .count();
-    from_the_start.saturating_add(to_the_end)
+const fn has_a_later_byte_changed(mark: &[u8]) -> bool {
+    matches!(
+        mark,
+        [b'-', b'l' | b'p', _, _, b'-', ..]
+            | [b'-', b'l', b'h' | b'z', ..]
+            | [b'-', b'p', b'm', ..]
+    )
+}
+
+const fn lacks_a_later_byte(mark: &[u8]) -> bool {
+    matches!(
+        mark,
+        [b'-', b'l' | b'p' | b'h' | b'z' | b'm', _, b'-', ..]
+            | [b'-', b'l', b'h' | b'z', ..]
+            | [b'-', b'p', b'm', ..]
+    )
+}
+
+const fn has_a_byte_too_many(mark: &[u8]) -> bool {
+    matches!(
+        mark,
+        [b'-', b'l', _, b'h' | b'z', _, b'-', ..]
+            | [b'-', b'l', b'h' | b'z', _, _, b'-', ..]
+            | [b'-', b'p', _, b'm', _, b'-', ..]
+            | [b'-', b'p', b'm', _, _, b'-', ..]
+    )
 }
 
 #[cfg(test)]
@@ -334,41 +177,86 @@ mod tests {
     use super::*;
 
     const DATA: usize = 150;
+    const BEFORE_THE_NAME: usize = 21;
 
-    fn member(level: u8) -> Vec<u8> {
-        member_with_a_name(level, true)
+    fn with_a_level_0_or_1_header(level: u8, name: &[u8], behind_the_name: &[u8]) -> Vec<u8> {
+        let mut header = b"\0\0-lh5-".to_vec();
+        header.extend_from_slice(&u32::try_from(DATA).unwrap().to_le_bytes());
+        header.extend_from_slice(&[0x2c, 1, 0, 0, 1, 2, 3, 4, 0x20, level]);
+        assert_eq!(header.len(), BEFORE_THE_NAME);
+        header.push(u8::try_from(name.len()).unwrap());
+        header.extend_from_slice(name);
+        header.extend_from_slice(behind_the_name);
+        header[0] = u8::try_from(header.len() - 2).unwrap();
+        header[1] = header[2..].iter().fold(0, |sum, b| sum.wrapping_add(*b));
+        header
     }
 
-    fn member_with_a_name(level: u8, is_named: bool) -> Vec<u8> {
-        let data = u32::try_from(DATA).unwrap().to_le_bytes();
-        let mut header = b"\0\0-lh5-".to_vec();
-        header.extend_from_slice(&data);
-        header.extend_from_slice(&[0x2c, 1, 0, 0, 1, 2, 3, 4, 0x20, level]);
-        let behind_the_level: &[u8] = match (level, is_named) {
-            (0, true) => b"\x05b.txt\x77\x88M",
-            (0, false) => b"\0\x77\x88M",
-            (1, true) => b"\x05b.txt\x77\x88M\0\0",
-            (1, false) => b"\0\x77\x88M\0\0",
-            (2, true) => b"\x77\x88M\x08\0\x01b.txt\0\0",
-            (2, false) => b"\x77\x88M\0\0",
-            (_, true) => b"\x77\x88M\0\0\0\0\x0a\0\0\0\x01b.txt\0\0\0\0",
-            (_, false) => b"\x77\x88M\0\0\0\0\0\0\0\0",
-        };
-        header.extend_from_slice(behind_the_level);
-        let whole = header.len();
-        match level {
-            0 | 1 => {
-                header[0] = u8::try_from(whole - 2).unwrap();
-                header[1] = header[2..].iter().fold(0, |sum, b| sum.wrapping_add(*b));
-            }
-            2 => header[0] = u8::try_from(whole).unwrap(),
-            _ => {
-                header[0] = 4;
-                header[24] = u8::try_from(whole).unwrap();
-            }
+    fn with_a_level_2_or_3_header(level: u8, extensions: &[u8], states_less: u16) -> Vec<u8> {
+        let mut header = with_a_level_0_or_1_header(level, b"", &[]);
+        header.truncate(BEFORE_THE_NAME);
+        header.extend_from_slice(b"\x77\x88M");
+        if level == 3 {
+            header.extend_from_slice(&[0; 4]);
         }
-        header.extend(noise(DATA, 9).iter().map(|byte| byte | 0x40));
+        header.extend_from_slice(extensions);
+        let whole = u16::try_from(header.len()).unwrap() - states_less;
+        if level == 3 {
+            header[..2].copy_from_slice(&[4, 0]);
+            header[24..26].copy_from_slice(&whole.to_le_bytes());
+        } else {
+            header[..2].copy_from_slice(&whole.to_le_bytes());
+        }
         header
+    }
+
+    fn headers() -> Vec<(&'static str, Vec<u8>)> {
+        let unix_fields = [&b"\x77\x88U"[..], &[9; 11]].concat();
+        let thirty_three = [
+            &b"\x77\x88M\x03\0"[..],
+            &b"\x3f\x03\0".repeat(32),
+            b"\x3f\0\0",
+        ]
+        .concat();
+        let mut much_extended = with_a_level_0_or_1_header(1, b"b.txt", &thirty_three[..5]);
+        much_extended.extend_from_slice(&thirty_three[5..]);
+        vec![
+            (
+                "level 0",
+                with_a_level_0_or_1_header(0, b"b.txt", b"\x77\x88M"),
+            ),
+            ("no name", with_a_level_0_or_1_header(0, b"", b"\x77\x88")),
+            (
+                "no name and Unix fields",
+                with_a_level_0_or_1_header(0, b"", &unix_fields),
+            ),
+            (
+                "a comment",
+                with_a_level_0_or_1_header(0, b"b.txt\0more", b"\x77\x88A"),
+            ),
+            (
+                "level 1",
+                with_a_level_0_or_1_header(1, b"b.txt", b"\x77\x88M\0\0"),
+            ),
+            ("33 extensions", much_extended),
+            (
+                "level 2",
+                with_a_level_2_or_3_header(2, b"\x08\0\x01b.txt\0\0", 0),
+            ),
+            (
+                "a header check",
+                with_a_level_2_or_3_header(2, b"\x05\0\0\x12\x34\0\0", 0),
+            ),
+            ("level 2 alone", with_a_level_2_or_3_header(2, b"\0\0", 0)),
+            (
+                "two bytes less",
+                with_a_level_2_or_3_header(2, b"\x04\0\x01b\x05\0\x50\xa4\x81\0\0", 2),
+            ),
+            (
+                "level 3",
+                with_a_level_2_or_3_header(3, b"\x0a\0\0\0\x01b.txt\0\0\0\0", 0),
+            ),
+        ]
     }
 
     fn noise(length: usize, seed: u32) -> Vec<u8> {
@@ -390,80 +278,109 @@ mod tests {
         holds_a_damaged_header(&archive, all, another_follows).unwrap()
     }
 
-    fn with_a_damaged_mark(level: u8, is_named: bool) -> Vec<(String, Vec<u8>)> {
-        let whole = member_with_a_name(level, is_named);
+    fn with_one_edit(whole: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut all = Vec::new();
+        for flipped in [0x01, 0x11, 0x50, 0x80] {
+            for at in 2..7 {
+                let mut changed = whole.to_vec();
+                changed[at] ^= flipped;
+                all.push((format!("{at} changed by {flipped}"), changed));
+            }
+            for at in 1..7 {
+                let mut changed = whole.to_vec();
+                changed[at] ^= flipped;
+                changed[at + 1] ^= flipped;
+                all.push((format!("{at} and the next changed by {flipped}"), changed));
+            }
+        }
         for at in 2..7 {
-            for more in 1..=7 - at {
-                let mut changed = whole.clone();
-                for byte in &mut changed[at..at + more] {
-                    *byte ^= 0x11;
-                }
-                all.push((format!("{more} changed at {at}"), changed));
-                let deleted = [&whole[..at], &whole[at + more..]].concat();
-                all.push((format!("{more} deleted at {at}"), deleted));
-                let inserted = [&whole[..at], &b"xxxxx"[..more], &whole[at..]].concat();
-                all.push((format!("{more} inserted at {at}"), inserted));
+            let deleted = [&whole[..at], &whole[at + 1..]].concat();
+            all.push((format!("{at} deleted"), deleted));
+        }
+        for at in 3..7 {
+            for more in [b"x", b"-", b"\0", b"l", b"\xff"] {
+                let inserted = [&whole[..at], more, &whole[at..]].concat();
+                all.push((format!("{more:?} inserted at {at}"), inserted));
             }
         }
         all
     }
 
     #[test]
-    fn a_header_whose_mark_is_damaged_is_seen_wherever_it_stands_behind_the_end_mark() {
-        for level in 0..=3 {
-            let named = with_a_damaged_mark(level, true);
-            let nameless = with_a_damaged_mark(level, false);
-            for (how, damaged) in named.into_iter().chain(nameless) {
-                for before in [0, 1, 7, 60, 4_060, 4_075, 4_090, 4_099, 9_000] {
-                    for behind in [&b""[..], b"\0", b"\0\x1a\x1a\x1a\x1a", b"\r\n\0"] {
-                        let bytes = [b"\0", &noise(before, 5)[..], &damaged, behind].concat();
-                        assert!(
-                            is_judged_damaged(&bytes, false),
-                            "level {level}, {how}, behind {before} bytes, before {behind:?}"
-                        );
+    fn a_header_one_edit_from_whole_in_its_mark_is_seen_whatever_it_holds_and_wherever_it_stands() {
+        let data: Vec<u8> = noise(DATA, 9).iter().map(|byte| byte | 0x40).collect();
+        for (header_of, header) in headers() {
+            for mark in [b"-lh5-", b"-lzs-", b"-pm2-"] {
+                let mut whole = header.clone();
+                whole[2..7].copy_from_slice(mark);
+                if whole[20] < 2 {
+                    let size = usize::from(whole[0]) + 2;
+                    whole[1] = whole[2..size].iter().fold(0, |sum, b| sum.wrapping_add(*b));
+                }
+                for (how, damaged) in with_one_edit(&whole) {
+                    for before in [0, 1, 43, 44, 45, 61, 62, 63, 190, 4_100] {
+                        for behind in [&b""[..], &[0; 40], b"\0a line of text"] {
+                            let member = [&damaged, &data[..], behind].concat();
+                            let bytes = [b"\0", &vec![b'.'; before][..], &member].concat();
+                            assert!(
+                                is_judged_damaged(&bytes, false),
+                                "{header_of}, {mark:?}, {how}, behind {before}, before {behind:?}"
+                            );
+                        }
                     }
                 }
             }
         }
     }
 
-    fn with_no_mark(level: u8) -> Vec<u8> {
-        let mut member = member(level);
-        member[2..7].copy_from_slice(b"\x81\x82\x83\x84\x85");
-        member
+    #[test]
+    fn a_header_whose_size_starts_with_the_byte_of_an_end_mark_is_seen_where_it_stands() {
+        let extension = [&[230, 0, 0x3f][..], &[b'c'; 227], &[0, 0]].concat();
+        let whole = with_a_level_2_or_3_header(2, &extension, 0);
+        assert_eq!(whole[..2], [0, 1]);
+        for (how, damaged) in with_one_edit(&whole) {
+            let bytes = [&damaged[..], &[b'd'; DATA]].concat();
+            assert!(is_judged_damaged(&bytes, false), "{how}");
+        }
     }
 
     #[test]
-    fn a_header_with_no_mark_left_is_judged_by_its_name_its_extensions_and_its_end() {
-        for level in 0..=3 {
-            let whole = with_no_mark(level);
-            let behind = |member: &[u8], more: &[u8]| {
-                is_judged_damaged(&[b"\0", member, more].concat(), false)
+    fn few_of_the_extensions_behind_a_lost_mark_are_followed() {
+        let extensions = [&[3, 0][..], &b"\x3f\x03\0".repeat(5_000), b"\x3f\0\0"].concat();
+        let mut header = with_a_level_2_or_3_header(2, &extensions, 0);
+        header[3..5].copy_from_slice(b"##");
+        let archive = Object::held(header, WorkMeter::unlimited());
+        let before = archive.work().spent();
+        assert!(a_header_was_at(&archive, 0, 3).unwrap());
+        let charged = archive.work().spent() - before;
+        assert!(charged <= 200, "{charged} units for one header");
+    }
+
+    #[test]
+    fn two_bytes_lost_of_a_mark_are_damage_only_where_the_rest_reads_as_a_header() {
+        for (header_of, whole) in headers() {
+            let mut damaged = whole.clone();
+            damaged[3..5].copy_from_slice(b"##");
+            let level = damaged[20];
+            let judged = |header: &[u8]| {
+                is_judged_damaged(&[b"\0", header, &[b'd'; DATA][..]].concat(), false)
             };
-            assert!(behind(&whole, b"\0"), "level {level}");
-            assert!(!behind(&whole, b"x"), "level {level}");
-            assert!(!behind(&whole, b"\0x"), "level {level}");
-
-            let mut ends_in_zeros = whole.clone();
-            let length = ends_in_zeros.len();
-            ends_in_zeros[length - 3..].fill(0);
-            assert!(behind(&ends_in_zeros, b"\0\x1a"), "level {level}");
-            ends_in_zeros[length - 60..].fill(0);
-            assert!(behind(&ends_in_zeros, b""), "level {level}");
-            assert!(!behind(&ends_in_zeros, b"\0"), "level {level}");
-
-            let mut breaks = whole.clone();
-            let at = [24, 24, 24, 28][usize::from(level)];
-            breaks[at] = [7, 7, 7, 9][usize::from(level)];
-            assert!(!behind(&breaks, b"\0"), "level {level}");
+            assert!(judged(&damaged), "{header_of}");
+            let mut broken = damaged.clone();
+            if level < 2 {
+                broken[15] ^= 1;
+            } else {
+                broken[0] = 3;
+            }
+            assert!(!judged(&broken), "{header_of}");
+            damaged[2] = b'#';
+            assert!(!judged(&damaged), "{header_of}");
         }
     }
 
     #[test]
     fn bytes_that_are_no_header_are_not_judged_one() {
-        let text =
-            b"--help -l -h a-list, -lh and -pm; \0-l\0-h\0-p\0-m\0\0\0\0\0\x01\0".repeat(900);
+        let text = b"--help -l -h a-list, -lh and -pm;\0\0\x01\0".repeat(900);
         let numbers: Vec<u8> = (0..20_000u32).flat_map(u32::to_le_bytes).collect();
         for bytes in [
             Vec::new(),

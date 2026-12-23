@@ -466,6 +466,18 @@ fn a_damaged_lha_is_never_clean() {
         }
     }
 
+    for level in LEVELS {
+        let middle = middle.clone().at_level(level);
+        let joined = [before.clone(), vec![0], middle.bytes()].concat();
+        let behind_the_end_mark = before.len() + 1;
+        for left in 1..middle.header_length() {
+            let (found, limits) = fixture.seen_natively(&joined[..behind_the_end_mark + left]);
+            let named: &[&str] = if left <= 6 { &[] } else { &[DAMAGED] };
+            assert_eq!(found, [FIRST], "{REQUIREMENT}: level {level}, {left} left");
+            assert_eq!(limits, named, "{REQUIREMENT}: level {level}, {left} left");
+        }
+    }
+
     for (short, how) in [
         (0, "a header check of no bytes"),
         (1, "a header check of one byte"),
@@ -548,16 +560,34 @@ fn what_an_lha_holds_beside_its_files_own_bytes_is_scanned() {
     .concat();
     assert_eq!(fixture.seen(&padded).verdict(), "clean", "{REQUIREMENT}");
 
-    let longer = [contents.clone(), b"twenty bytes and more".to_vec()].concat();
-    let spare = lha_archive(&[Entry::packed_as("a", "-lh0-", &contents, longer)]);
-    let seen = fixture.seen(&spare);
-    assert_eq!(seen.members(), [sha256(&contents)], "{REQUIREMENT}");
-    assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
-    assert_eq!(
-        seen.content_named(),
-        [(&json!("bytes-in-use"), &json!("not-accounted-for"))],
-        "{REQUIREMENT}"
-    );
+    let compressed = Entry::compressed("a", "-lh5-", &contents);
+    let packed = compressed.bytes()[compressed.header_length()..].to_vec();
+    for (method, data, spare, named) in [
+        ("-lh0-", &contents, &b"x"[..], false),
+        ("-lh0-", &contents, b"xxxx", false),
+        ("-lh0-", &contents, b"xy", true),
+        ("-lh0-", &contents, b"twenty bytes and more", true),
+        ("-lh5-", &packed, b"xy", false),
+        ("-lh5-", &packed, b"xxxx", false),
+        ("-lh5-", &packed, b"xyz", true),
+        ("-lh5-", &packed, b"twenty bytes and more", true),
+    ] {
+        let how = format!("{method} and {} bytes, the first {}", spare.len(), spare[0]);
+        let longer = [&data[..], spare].concat();
+        let archive = lha_archive(&[Entry::packed_as("a", method, &contents, longer)]);
+        let seen = fixture.seen(&archive);
+        assert_eq!(seen.members(), [sha256(&contents)], "{REQUIREMENT}: {how}");
+        if !named {
+            assert_eq!(seen.verdict(), "clean", "{REQUIREMENT}: {how}");
+            continue;
+        }
+        assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}: {how}");
+        assert_eq!(
+            seen.content_named(),
+            [(&json!("bytes-in-use"), &json!("not-accounted-for"))],
+            "{REQUIREMENT}: {how}"
+        );
+    }
 }
 
 #[test]

@@ -22,6 +22,7 @@ const BYTES_READ_AHEAD_FOR_ONE_EXTENSION: u64 = 32;
 const UNITS_FOR_A_HEADER: u64 = 64;
 const UNITS_FOR_AN_EXTENSION: u64 = 12;
 const MOST_EXTENSIONS_BEHIND_A_MARK: u32 = 32;
+const EXTENSIONS_JUDGED_WITHOUT_A_MARK: u32 = 4;
 const BYTES_NAMED_FOR_A_UNIT: u64 = 2;
 pub const COMMON: u8 = 0x00;
 pub const CHECK_BYTES: u64 = 2;
@@ -33,6 +34,24 @@ pub const LARGE_SIZES: u8 = 0x42;
 enum ReadAs {
     TheReferenceReadsIt,
     TheHeaderMeasuresItself,
+    TwoBytesOfItsMarkAreLost { first_at: usize },
+}
+
+impl ReadAs {
+    const fn most_extensions(self) -> Option<u32> {
+        match self {
+            Self::TheReferenceReadsIt => None,
+            Self::TheHeaderMeasuresItself => Some(MOST_EXTENSIONS_BEHIND_A_MARK),
+            Self::TwoBytesOfItsMarkAreLost { .. } => Some(EXTENSIONS_JUDGED_WITHOUT_A_MARK),
+        }
+    }
+
+    const fn lost_bytes_at(self) -> Option<usize> {
+        match self {
+            Self::TwoBytesOfItsMarkAreLost { first_at } => Some(first_at),
+            Self::TheReferenceReadsIt | Self::TheHeaderMeasuresItself => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -233,6 +252,18 @@ pub fn header_that_measures_itself_at(
     header_at(archive, at, ReadAs::TheHeaderMeasuresItself, Some(digests))
 }
 
+pub fn a_header_was_at(
+    archive: &Object<'_>,
+    at: u64,
+    first_lost_byte_at: usize,
+) -> Result<bool, InputError> {
+    let read_as = ReadAs::TwoBytesOfItsMarkAreLost {
+        first_at: first_lost_byte_at,
+    };
+    let read = header_at(archive, at, read_as, None)?;
+    Ok(matches!(read, Read::Header(_)))
+}
+
 fn header_at(
     archive: &Object<'_>,
     at: u64,
@@ -253,7 +284,7 @@ fn header_at(
         return Ok(Read::Broken);
     };
     let read = match fixed.last() {
-        Some(0 | 1) if first != 0 => small_header(&mut bytes, at, &fixed, digests)?,
+        Some(0 | 1) if first != 0 => small_header(&mut bytes, at, &fixed, read_as, digests)?,
         Some(2 | 3) => large_header(&mut bytes, at, &fixed, read_as, digests)?,
         _ => None,
     };
@@ -290,6 +321,7 @@ fn small_header(
     bytes: &mut BytesAhead<'_, '_>,
     at: u64,
     fixed: &[u8; FIXED_FIELDS],
+    read_as: ReadAs,
     digests: Option<&mut Digests>,
 ) -> Result<Option<Header>, InputError> {
     let [size, sum, ..] = *fixed;
@@ -312,7 +344,10 @@ fn small_header(
     else {
         return Ok(None);
     };
-    if summed != sum {
+    let sum_agrees = read_as.lost_bytes_at().map_or(summed == sum, |first_at| {
+        sum_agrees_with_a_mark_restored(sum.wrapping_sub(summed), fixed, first_at)
+    });
+    if !sum_agrees {
         return Ok(None);
     }
     let fields = Fields::of(small);
@@ -346,7 +381,21 @@ fn small_header(
         next_size: u64::from(first_size),
         size_bytes: 2,
     };
-    with_its_extensions(bytes, at, header, None, digests)
+    with_its_extensions(bytes, at, header, None, read_as, digests)
+}
+
+fn sum_agrees_with_a_mark_restored(
+    lacking: u8,
+    fixed: &[u8; FIXED_FIELDS],
+    first_lost_at: usize,
+) -> bool {
+    let lost = |header: &[u8]| {
+        let bytes = header.iter().skip(first_lost_at).take(2);
+        bytes.fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+    };
+    [*b"\0\0-lh", *b"\0\0-lz", *b"\0\0-pm"]
+        .iter()
+        .any(|whole| lost(whole).wrapping_sub(lost(fixed)) == lacking)
 }
 
 fn large_header(
@@ -400,46 +449,37 @@ fn large_header(
         next_size: first_size,
         size_bytes,
     };
-    with_its_extensions(
-        bytes,
-        at,
-        header,
-        Some(Measured { whole, read_as }),
-        digests,
-    )
-}
-
-#[derive(Clone, Copy)]
-struct Measured {
-    whole: u64,
-    read_as: ReadAs,
+    with_its_extensions(bytes, at, header, Some(whole), read_as, digests)
 }
 
 fn with_its_extensions(
     bytes: &mut BytesAhead<'_, '_>,
     at: u64,
     mut header: Header,
-    measured: Option<Measured>,
+    stated_length: Option<u64>,
+    read_as: ReadAs,
     digests: Option<&mut Digests>,
 ) -> Result<Option<Header>, InputError> {
     let chain_at = header.extensions.next_at;
-    let room_ends_at = measured.map_or_else(
+    let room_ends_at = stated_length.map_or_else(
         || chain_at.saturating_add(header.packed_size),
-        |measured| at.saturating_add(measured.whole).saturating_add(2),
+        |whole| at.saturating_add(whole).saturating_add(2),
     );
-    let most_extensions = digests.as_ref().map(|_| MOST_EXTENSIONS_BEHIND_A_MARK);
-    let Some(chain) = followed(header.extensions, room_ends_at, most_extensions, bytes)? else {
+    let Some(chain) = followed(header.extensions, room_ends_at, read_as, bytes)? else {
         return Ok(None);
     };
     header.data_at = chain.ends_at;
-    if measured.is_none() {
+    if stated_length.is_none() {
         let extensions = header.data_at.saturating_sub(chain_at);
         header.packed_size = header.packed_size.saturating_sub(extensions);
     }
-    if let Some(measured) = measured
-        && !measured.end_agrees(&mut header, at, bytes.archive.length())
+    if let Some(whole) = stated_length
+        && !end_agrees(whole, read_as, &mut header, at, bytes.archive.length())
     {
         return Ok(None);
+    }
+    if read_as.lost_bytes_at().is_some() {
+        return Ok(Some(header));
     }
     if let Some(check_at) = chain.check_at {
         let check: [u8; 2] = bytes.array_at(check_at)?.unwrap_or_default();
@@ -455,7 +495,7 @@ fn with_its_extensions(
             return Ok(None);
         }
     }
-    named_and_sized_by_its_extensions(bytes, header, measured.is_some()).map(Some)
+    named_and_sized_by_its_extensions(bytes, header, stated_length.is_some()).map(Some)
 }
 
 struct Followed {
@@ -466,15 +506,19 @@ struct Followed {
 fn followed(
     mut chain: Extensions,
     room_ends_at: u64,
-    most_extensions: Option<u32>,
+    read_as: ReadAs,
     bytes: &mut BytesAhead<'_, '_>,
 ) -> Result<Option<Followed>, InputError> {
     let mut check_at = None;
     let mut extensions = 0u32;
     while chain.next_size > 0 {
-        if chain.next_at.saturating_add(chain.next_size) > room_ends_at
-            || most_extensions.is_some_and(|most| extensions >= most)
-        {
+        if read_as.most_extensions() == Some(extensions) {
+            if read_as.lost_bytes_at().is_some() {
+                break;
+            }
+            return Ok(None);
+        }
+        if chain.next_at.saturating_add(chain.next_size) > room_ends_at {
             return Ok(None);
         }
         let Ok(Some(extension)) = chain.next_from(bytes)? else {
@@ -489,29 +533,6 @@ fn followed(
         ends_at: chain.next_at,
         check_at,
     }))
-}
-
-pub fn extensions_end_at(
-    archive: &Object<'_>,
-    chain_at: u64,
-    size_bytes: u64,
-) -> Result<Option<u64>, InputError> {
-    archive
-        .work()
-        .charge_within_the_budget(UNITS_FOR_A_HEADER)?;
-    let mut chain = Extensions {
-        next_at: chain_at,
-        next_size: 0,
-        size_bytes,
-    };
-    let mut bytes = BytesAhead::of(archive, BYTES_READ_AHEAD);
-    let Some(first_size) = chain.size_field_before(chain_at, &mut bytes)? else {
-        return Ok(None);
-    };
-    chain.next_size = first_size;
-    let most = Some(MOST_EXTENSIONS_BEHIND_A_MARK);
-    let chain = followed(chain, archive.length(), most, &mut bytes)?;
-    Ok(chain.map(|chain| chain.ends_at))
 }
 
 fn named_and_sized_by_its_extensions(
@@ -553,28 +574,32 @@ fn named_and_sized_by_its_extensions(
     Ok(header)
 }
 
-impl Measured {
-    fn end_agrees(self, header: &mut Header, at: u64, archive_length: u64) -> bool {
-        let read = header.data_at.saturating_sub(at);
-        if self.whole == read {
-            return true;
-        }
-        if header.level == 3 {
-            header.reads_one_way = false;
-            if self.read_as == ReadAs::TheHeaderMeasuresItself {
-                header.data_at = at.saturating_add(self.whole.max(read));
-            }
-            return header.data_at <= archive_length;
-        }
-        if self.whole == read.saturating_sub(2) {
-            return true;
-        }
-        let one_byte_of_padding = self.whole == read.saturating_add(1);
-        header.reads_one_way &= one_byte_of_padding;
-        header.data_at = at.saturating_add(self.whole);
-        (one_byte_of_padding || self.read_as == ReadAs::TheHeaderMeasuresItself)
-            && header.data_at <= archive_length
+fn end_agrees(
+    whole: u64,
+    read_as: ReadAs,
+    header: &mut Header,
+    at: u64,
+    archive_length: u64,
+) -> bool {
+    let measures_itself = read_as != ReadAs::TheReferenceReadsIt;
+    let read = header.data_at.saturating_sub(at);
+    if whole == read {
+        return true;
     }
+    if header.level == 3 {
+        header.reads_one_way = false;
+        if measures_itself {
+            header.data_at = at.saturating_add(whole.max(read));
+        }
+        return header.data_at <= archive_length;
+    }
+    if whole == read.saturating_sub(2) {
+        return true;
+    }
+    let one_byte_of_padding = whole == read.saturating_add(1);
+    header.reads_one_way &= one_byte_of_padding;
+    header.data_at = at.saturating_add(whole);
+    (one_byte_of_padding || measures_itself) && header.data_at <= archive_length
 }
 
 fn charge_a_name(bytes: &BytesAhead<'_, '_>, name: ObjectWindow) -> Result<(), InputError> {
