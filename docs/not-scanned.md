@@ -280,10 +280,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Other document formats
 
-- **What**: Word and Excel 2003 XML documents, XDP packages, HWP documents and OneNote files.
-- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, such as `word-2003-xml-document`, `hwp-ole2-document` for an HWP document in an OLE2 file, or `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: Word and Excel 2003 XML documents, XDP packages and HWP documents.
+- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, such as `word-2003-xml-document` or `hwp-ole2-document` for an HWP document in an OLE2 file (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
+
+## Parts of OneNote notebooks
+
+- **What**: A notebook's table of contents (`.onetoc2`). In a section (`.one`): a file its page only names, kept in a folder beside the section or on a server; and the texts, drawings and other values of a page as contents of their own.
+- **What Debar does instead**: The files a section holds are scanned (`specs/onenote-files.lazyspec.md`). A page's own values are matched as bytes of the section; its texts are UTF-16, or one byte for a character, and lie there as they are. A table of contents is matched as its own bytes, and nothing names it, because no signature database gives it a type.
+- **Why**: A table of contents and a named file hold no content of their own here; the values of a page are not packed or encoded, so scanning them again would find nothing more.
+- **Status**: Not planned.
 
 ## Uuencoded files, encoded scripts and CryptFF files
 

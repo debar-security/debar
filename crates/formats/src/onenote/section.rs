@@ -17,7 +17,7 @@ const LAST_SHAPE_OF_A_TAG: u64 = 143;
 const LAST_ALIGNMENT: u64 = 5;
 const END_OF_A_LINE: u64 = 0x0002_0027;
 const SPACE_IN_INK: u64 = 0x0002_0026;
-const MOST_POINTS_THE_REFERENCE_CAN_HOLD: u64 = 1 << 32;
+const POINTS_THE_REFERENCE_HAS_NO_ROOM_FOR: u64 = 1 << 32;
 const BYTES_OF_A_DIMENSION: u64 = 32;
 const ACROSS: [u8; 16] = [
     0x8f, 0x6a, 0x8a, 0x59, 0xc0, 0x52, 0xa0, 0x4b, 0x93, 0xaf, 0xaf, 0x35, 0x74, 0x11, 0xa5, 0x61,
@@ -226,7 +226,10 @@ impl Reading<'_, '_> {
         let Some(only) = mapped.get(first).filter(same) else {
             return Ok(None);
         };
-        if mapped.get(first.saturating_add(1)).filter(same).is_none() {
+        if mapped
+            .get(first.saturating_add(1))
+            .is_none_or(|next| !same(&next))
+        {
             return Ok(Some(only.to));
         }
         Ok(mapped
@@ -327,7 +330,7 @@ impl Reading<'_, '_> {
                 .charge_within_the_budget(UNITS_FOR_A_STEP)?;
             match step {
                 Step::Check(id, expected) => {
-                    self.check_an_object(space, id, expected, &mut steps)?
+                    self.check_an_object(space, id, expected, &mut steps)?;
                 }
                 Step::Runs(at) => self.check_the_runs(space, at, &mut steps)?,
                 Step::Finish(at) => {
@@ -643,7 +646,7 @@ impl Reading<'_, '_> {
                 break;
             }
         }
-        the_reference_has_an_answer(points >> 1 <= MOST_POINTS_THE_REFERENCE_CAN_HOLD)
+        the_reference_has_an_answer(points >> 1 <= POINTS_THE_REFERENCE_HAS_NO_ROOM_FOR)
     }
 
     fn check_the_dimensions(&self, found: Found) -> Read<()> {

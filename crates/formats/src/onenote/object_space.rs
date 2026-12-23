@@ -58,6 +58,7 @@ pub fn charge_a_look_up(work: &WorkMeter, items: usize) -> Read<()> {
 struct Placed {
     element: Element,
     read_for: Option<u32>,
+    its_objects_were_checked: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,6 +155,7 @@ impl<'a, 'o> Store<'a, 'o> {
             Seen::Element(element) => room_was_found(elements.pushed(Placed {
                 element,
                 read_for: None,
+                its_objects_were_checked: false,
             })),
             Seen::HeldWhole(_) | Seen::KindOfAnObject(_) | Seen::PropertiesOfAnObject(_) => Ok(()),
         })
@@ -326,7 +328,14 @@ impl<'a, 'o> Store<'a, 'o> {
                     .work()
                     .charge_within_the_budget(UNITS_FOR_AN_ITEM)?;
             } else if mapped.cell != roots.header && mapped.cell != roots.data {
-                self.space_of(at, sets)?;
+                let revision = self.revision_of_the_cell_at(at)?;
+                let checked = self.position_of(ElementKind::RevisionManifest, revision)?;
+                let first_time = self.elements.get_mut(checked).is_some_and(|placed| {
+                    !std::mem::replace(&mut placed.its_objects_were_checked, true)
+                });
+                if first_time {
+                    self.space_of(at, sets)?;
+                }
             }
         }
         holds(roots.schema == SECTION_SCHEMA)?;

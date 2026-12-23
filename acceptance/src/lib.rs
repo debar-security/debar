@@ -17,6 +17,7 @@ pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
 mod held_bytes_losses;
+pub mod hostile_onenote_files;
 pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzx_compression;

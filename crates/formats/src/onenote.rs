@@ -8,16 +8,17 @@ mod property_sets;
 mod revision_store;
 mod section;
 
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
+use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
-    Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
+    PartRole, PartSource, Stage,
 };
 use crate::object::Object;
 use crate::onenote::bytes::{Read, Unread};
@@ -45,6 +46,13 @@ impl FormatModule for OneNoteSections {
         AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::DocumentOneNote,
+            left_unopened_when_off: a_section_left_unopened,
+        })
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -56,6 +64,11 @@ impl FormatModule for OneNoteSections {
             next: Next::WhatTheReferenceReads,
         }))
     }
+}
+
+#[expect(clippy::unnecessary_wraps)]
+const fn a_section_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(Some(Unsupported::OneNoteSection))
 }
 
 impl StatesBytesInUse for OneNoteSections {

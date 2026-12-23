@@ -3,7 +3,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::object::Object;
 
 const PIECE: usize = 512;
-const UNITS_FOR_A_FIELD: u64 = 1;
+const UNITS_FOR_A_FIELD: u64 = 2;
+const PADDING_READ_AT_ONCE: u64 = 4096;
+const PADDING_COMPARED_FOR_A_UNIT: u64 = 32;
+const UNITS_FOR_A_PIECE_OF_PADDING: u64 = 8;
 const ONE_BYTE_WITH_A_WHOLE_NUMBER_AFTER_IT: u8 = 0x80;
 
 pub enum Unread {
@@ -221,18 +224,22 @@ impl<'a, 'o> Cursor<'a, 'o> {
 }
 
 pub fn first_byte_set(object: &Object<'_>, start: u64, end: u64) -> Read<Option<u64>> {
-    let mut left = Cursor::between(object, start, end);
-    while left.left() >= 16 {
-        let bytes: [u8; 16] = left.take()?;
-        if let Some(set) = bytes.iter().position(|byte| *byte != 0) {
-            let before = 16u64.saturating_sub(u64::try_from(set).unwrap_or(0));
-            return Ok(Some(left.at().saturating_sub(before)));
+    let mut piece = Vec::new();
+    let mut at = start;
+    while at < end {
+        let length = end.saturating_sub(at).min(PADDING_READ_AT_ONCE);
+        object.work().charge_within_the_budget(
+            length
+                .div_ceil(PADDING_COMPARED_FOR_A_UNIT)
+                .saturating_add(UNITS_FOR_A_PIECE_OF_PADDING),
+        )?;
+        piece.resize(usize::try_from(length).unwrap_or(0), 0);
+        object.read_at(at, &mut piece)?;
+        if piece.iter().fold(0, |set, byte| set | byte) != 0 {
+            let before = piece.iter().take_while(|byte| **byte == 0).count();
+            return Ok(Some(at.saturating_add(u64::try_from(before).unwrap_or(0))));
         }
-    }
-    while left.left() > 0 {
-        if left.u8()? != 0 {
-            return Ok(Some(left.at().saturating_sub(1)));
-        }
+        at = at.saturating_add(length);
     }
     Ok(None)
 }

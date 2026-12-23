@@ -8,9 +8,9 @@
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
-#[path = "modules/ole2_scans.rs"]
+#[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
-mod ole2_scans;
+mod scans_by_one_module;
 #[path = "../../../acceptance/src/vba_project.rs"]
 #[allow(dead_code)]
 mod vba_project;
@@ -22,7 +22,7 @@ use debar_scan::{NotScannedRecords, ScanReport, ScanTime, Verdict};
 use ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document_with_layout, sector_offset,
 };
-use ole2_scans::{scanned_by, scanned_keeping};
+use scans_by_one_module::{scanned_by, scanned_keeping};
 use vba_project::{Module, compressed, dir_stream_in_codepage, minimal_vba_project_stream};
 
 const SECTOR: usize = 512;

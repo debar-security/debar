@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::onenote_file::{section_on_disk, section_saved_online};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -22,8 +23,10 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
+const SECTION_MARK_BYTES: usize = 16;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
 struct Planted {
@@ -78,6 +81,29 @@ fn planted_ole2_document() -> Planted {
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
     }
+}
+
+fn planted_section(name: &'static str, file: Vec<u8>, embedded: &Range<usize>) -> Planted {
+    Planted {
+        name,
+        structure: vec![SECTION_MARK_BYTES..embedded.start, embedded.end..file.len()],
+        file,
+    }
+}
+
+fn planted_section_kept_on_disk() -> Planted {
+    let section = section_on_disk(&[&planted_ole2_document().file]);
+    planted_section("onenote-on-disk", section.bytes, &section.file_data[0])
+}
+
+fn planted_section_saved_online() -> Planted {
+    let embedded = planted_ole2_document().file;
+    let file = section_saved_online(&[&embedded]);
+    let at = file
+        .windows(embedded.len())
+        .position(|window| window == embedded)
+        .unwrap();
+    planted_section("onenote-saved-online", file, &(at..at + embedded.len()))
 }
 
 fn scanner(directory: &Path) -> (Image, Scanner) {
@@ -157,8 +183,13 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [
+        planted_ole2_document(),
+        planted_section_kept_on_disk(),
+        planted_section_saved_online(),
+    ] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

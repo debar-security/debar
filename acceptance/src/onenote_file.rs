@@ -535,6 +535,7 @@ pub struct Package {
     pub section: Space,
     pub pages: Vec<Space>,
     pub elements_beside: Vec<u8>,
+    pub more_mappings: Vec<u8>,
     pub after: Vec<u8>,
 }
 
@@ -623,6 +624,7 @@ impl Package {
             manifest.sized(0x07, false, &declared.0);
         }
         elements.element(id(4), 2, &manifest.0);
+        index.0.extend_from_slice(&self.more_mappings);
         elements.element(id(5), 1, &index.0);
         elements.0.extend_from_slice(&self.elements_beside);
         packaged(&elements.0, &self.after)
@@ -814,6 +816,7 @@ pub fn section_of(pages: Vec<Space>) -> Package {
         },
         pages,
         elements_beside: Vec::new(),
+        more_mappings: Vec::new(),
         after: Vec::new(),
     }
 }

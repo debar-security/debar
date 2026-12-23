@@ -1,0 +1,34 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# OneNote files
+
+What a scan finds inside a OneNote section (`.one`), as a user of the supported signature format observes it. A section is written in one of two forms that start with the same 16 bytes: the one the desktop program keeps on a disk, and the one OneDrive and SharePoint hand out.
+
+## The Files Embedded In A OneNote Section Are Scanned Each As One Object
+
+- Each is one object one level below the section, typed from its bytes, and a detection in it is reported on it.
+- In a section kept on a disk they are the objects that start with the mark of embedded file data, in the order they lie in, up to the first that does not fit in the file. A length above 4 GiB counts by its lower four bytes.
+- In a section handed out by OneDrive or SharePoint they are the files attached to a page in an outline's own paragraphs, the last one first.
+- A section of that second form that is not wholly as the format defines it is searched for the first form's objects.
+- When the signature databases switch OneNote reading off, the section is not opened and names `onenote-document`, so with nothing detected it is not wholly scanned.
+
+## What Else A OneNote Section Holds Is Scanned In Native Mode As Extra Content
+
+- In a section kept on a disk that is the embedded files after one that does not fit, whether a list of the section still names them or not, and what follows the section's own end.
+- In a section handed out by OneDrive or SharePoint that is every other file it holds: pictures, files attached to a paragraph below another, on an earlier version of a page or on none, and what follows the section's end or the properties of an object.
+- Bytes scanned as an embedded file above are not scanned again, and zeros that fill up the file are nothing.
+- A comparison report leaves it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
+
+## A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read
+
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where the section ends before its own structure does, a list or an object of it is not as the format defines it, or the data of an embedded file has no end mark where its length puts it.
+- What of an embedded file is left is scanned as extra content.
+- A file that only starts with the 16 bytes of a section names `damaged-structure`.
+
+## A OneNote Section Protected By A Password Is Named As Encrypted
+
+- `encrypted` is named among the limits reached, and the scan is not wholly scanned.

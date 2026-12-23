@@ -5,6 +5,7 @@ use crate::object::Object;
 use crate::onenote::bytes::{Cursor, Id, Read, Unread, holds};
 
 const BEFORE_THE_PACKAGE: u64 = 64;
+const UNITS_FOR_AN_ELEMENT: u64 = 8;
 
 pub mod starts {
     pub const STORAGE_MANIFEST_ROOT: u32 = 0x07;
@@ -209,6 +210,9 @@ fn read_an_element(
     cursor: &mut Cursor<'_, '_>,
     seen: &mut dyn FnMut(Seen) -> Read<()>,
 ) -> Read<()> {
+    object
+        .work()
+        .charge_within_the_budget(UNITS_FOR_AN_ELEMENT)?;
     cursor.expect_a_short_start(DATA_ELEMENT)?;
     let id = cursor.id()?;
     cursor.past_a_serial_number()?;

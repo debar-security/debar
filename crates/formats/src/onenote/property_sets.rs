@@ -4,7 +4,7 @@ use crate::object::Object;
 use crate::onenote::bytes::{Cursor, Read, Unread, holds, room_was_found};
 
 const PROPERTY_NUMBER: u32 = 0x3ff_ffff;
-const UNITS_FOR_A_PROPERTY_PUT_IN_ORDER: u64 = 2;
+const UNITS_FOR_A_SET: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -225,8 +225,8 @@ impl PropertySets {
         object.work().charge_within_the_budget(
             u64::try_from(count)
                 .unwrap_or(u64::MAX)
-                .saturating_mul(UNITS_FOR_A_PROPERTY_PUT_IN_ORDER)
-                .saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)).saturating_add(1)),
+                .saturating_mul(u64::from(count.checked_ilog2().unwrap_or(0)).saturating_add(1))
+                .saturating_add(UNITS_FOR_A_SET),
         )?;
         self.found.sort_from_by_key(first, |found| found.number);
         if self.frames.len() == 0 {

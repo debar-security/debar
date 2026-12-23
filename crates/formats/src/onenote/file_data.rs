@@ -14,7 +14,8 @@ const FOOTER: [u8; 16] = [
 ];
 const HEADER_LENGTH: u64 = 36;
 const READ_AT_ONCE: u64 = 4096;
-const UNITS_FOR_A_MARK: u64 = 8;
+const UNITS_FOR_A_MARK: u64 = 16;
+const BYTES_OF_NEAR_MARKS_FOR_A_UNIT: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileData {
@@ -98,6 +99,9 @@ impl Marks {
             object
                 .work()
                 .charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+            object
+                .work()
+                .charge_within_the_budget(length.div_ceil(BYTES_OF_NEAR_MARKS_FOR_A_UNIT))?;
             self.piece.resize(usize::try_from(length).unwrap_or(0), 0);
             self.piece_at = from;
             object.read_at(from, &mut self.piece)?;

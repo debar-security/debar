@@ -165,8 +165,8 @@ const LAST_MODIFIED: Field = must(0x1d7a, Is::U32);
 const ALIGNED_IN_PARENT: Field = may(0x1c3e, Is::Alignment);
 const ALIGNED_ITSELF: Field = may(0x1c84, Is::Alignment);
 const CHILD_LEVEL: Field = must(0x1c03, Is::U8);
-const MOST_WIDTH: Field = may(0x1c1b, Is::U32);
-const MOST_HEIGHT: Field = may(0x1c1c, Is::U32);
+const WIDTH_AT_MOST: Field = may(0x1c1b, Is::U32);
+const HEIGHT_AT_MOST: Field = may(0x1c1c, Is::U32);
 const SIZE_SET_BY_USER: Field = may(0x1cbd, Is::Flag);
 const FROM_PARENT_ACROSS: Field = may(0x1c14, Is::U32);
 const FROM_PARENT_DOWN: Field = may(0x1c15, Is::U32);
@@ -230,8 +230,8 @@ static EMBEDDED_FILE: Node = Node {
     fields: &[
         LAST_MODIFIED,
         PICTURE,
-        MOST_WIDTH,
-        MOST_HEIGHT,
+        WIDTH_AT_MOST,
+        HEIGHT_AT_MOST,
         SIZE_SET_BY_USER,
         TEXT,
         TEXT_LANGUAGE,
@@ -262,8 +262,8 @@ static IMAGE: Node = Node {
     fields: &[
         LAST_MODIFIED,
         PICTURE,
-        MOST_WIDTH,
-        MOST_HEIGHT,
+        WIDTH_AT_MOST,
+        HEIGHT_AT_MOST,
         SIZE_SET_BY_USER,
         LANGUAGE,
         may(0x1e58, Is::Text),
@@ -362,10 +362,10 @@ static OUTLINE: Node = Node {
         LAST_MODIFIED,
         ELEMENT_CHILDREN,
         CHILD_LEVEL,
-        MOST_HEIGHT,
+        HEIGHT_AT_MOST,
         may(0x1cdb, Is::U32),
         may(0x1cec, Is::U32),
-        MOST_WIDTH,
+        WIDTH_AT_MOST,
         may(0x1cff, Is::Flag),
         SIZE_SET_BY_USER,
         LIST_SPACING,
@@ -568,7 +568,7 @@ static TABLE_CELL: Node = Node {
     fields: &[
         may(0x1d7a, Is::U32),
         ELEMENT_CHILDREN_NEEDED,
-        MOST_WIDTH,
+        WIDTH_AT_MOST,
         must(0x1c12, Is::Indents),
         may(0x1e26, Is::U32),
     ],

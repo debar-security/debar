@@ -1,0 +1,420 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::Path;
+
+use acceptance::onenote_file::{
+    ENCRYPTION_KEY, FILE_DATA_FOOTER, FILE_DATA_HEADER, FILE_DATA_REFERENCE, Id, Object, Package,
+    SECTION, Value, attachment, author, file_data_object, id, image, node, outline,
+    outline_element, page, section_of, section_on_disk, section_on_disk_with, section_saved_online,
+};
+use acceptance::{
+    CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
+    native_scan, scratch_directory, write_file,
+};
+use serde_json::Value as Json;
+use sha2::{Digest as _, Sha256};
+
+const FILE_TYPES: &str = "\
+0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
+";
+const BODIES: &str = "Test.Member:0:0:4d454d424552424f4459\n";
+const MEMBER: &str = "Test.Member.UNOFFICIAL";
+const HOLDING: &[u8] = b"MEMBERBODY of an embedded file";
+const FIRST: &[u8] = b"the first embedded file";
+const SECOND: &[u8] = b"the second embedded file, a longer one";
+const DELETED: &[u8] = b"a file taken out of the section";
+const PICTURE: &[u8] = b"what stands for a picture";
+const AFTER_THE_PROPERTIES: &[u8] = b"what follows the properties";
+const UNPROVED: &str = "--unproved-extra-content";
+const OUTLINE: usize = 0x100;
+const PARAGRAPH: usize = 0x200;
+const PARAGRAPH_BELOW: usize = 0x300;
+const ATTACHED: usize = 0x400;
+const EXPECTED_LENGTH_AT: usize = 196;
+const LENGTH_OF_FILE_DATA_AT: usize = 16;
+const FILE_DATA_STARTS_AFTER: usize = 36;
+
+fn databases(test: &str, more: &[(&str, &str)]) -> (ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [("types.ftm", FILE_TYPES), ("local.ndb", BODIES)]
+        .iter()
+        .chain(more)
+    {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) -> Vec<Json> {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn contents_reported(found: &[Json]) -> Vec<String> {
+    found
+        .iter()
+        .filter(|object| object["parent"] == found[0]["id"])
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+struct Scanned {
+    verdict: String,
+    detections: Vec<String>,
+    limits_named: Vec<String>,
+    left_out: Vec<String>,
+}
+
+fn scanned(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Scanned {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let mut all = vec!["--matching.every-match=true"];
+    all.extend_from_slice(settings);
+    let record = native_scan(image, &all, &input).unwrap();
+    let texts = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    Scanned {
+        verdict: record["verdict"].as_str().unwrap().to_owned(),
+        detections: texts("detections", "name"),
+        limits_named: texts("findings", "limit"),
+        left_out: texts("findings", "what"),
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn digests(contents: &[&[u8]]) -> Vec<String> {
+    contents.iter().map(|contents| sha256(contents)).collect()
+}
+
+fn in_order(mut digests: Vec<String>) -> Vec<String> {
+    digests.sort();
+    digests
+}
+
+fn first_place_of(wanted: &[u8], within: &[u8]) -> usize {
+    within
+        .windows(wanted.len())
+        .position(|window| window == wanted)
+        .unwrap()
+}
+
+fn paragraph(contents: Vec<Id>, below: Vec<Id>, more: Vec<Object>) -> Package {
+    let mut objects = vec![
+        outline(OUTLINE, vec![id(PARAGRAPH)]),
+        outline_element(PARAGRAPH, contents, below),
+        author(PARAGRAPH + 1),
+    ];
+    objects.extend(more);
+    section_of(vec![page(0, vec![id(OUTLINE)], objects)])
+}
+
+fn a_section_holding_a_file_in_every_place() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let below: &[u8] = b"a file below another paragraph";
+    let on_no_page: &[u8] = b"a file on no page";
+    let mut objects = Vec::new();
+    objects.extend(attachment(ATTACHED, "first.txt", FIRST));
+    objects.extend(image(ATTACHED + 2, PICTURE));
+    objects.extend(attachment(ATTACHED + 4, "below.txt", below));
+    objects.extend(attachment(ATTACHED + 6, "none.txt", on_no_page));
+    objects.push(outline_element(
+        PARAGRAPH_BELOW,
+        vec![id(ATTACHED + 4)],
+        Vec::new(),
+    ));
+    objects.push(author(PARAGRAPH_BELOW + 1));
+    let mut package = paragraph(
+        vec![id(ATTACHED), id(ATTACHED + 2)],
+        vec![id(PARAGRAPH_BELOW)],
+        objects,
+    );
+    let after = b"text after the end";
+    package.after = after.to_vec();
+    let beyond = [PICTURE, below, on_no_page, after]
+        .map(<[u8]>::to_vec)
+        .to_vec();
+    (package.bytes(), beyond)
+}
+
+#[test]
+fn the_files_embedded_in_a_onenote_section_are_scanned_each_as_one_object() {
+    const REQUIREMENT: &str =
+        "The Files Embedded In A OneNote Section Are Scanned Each As One Object";
+    let (directory, compiled) = databases("onenote-embedded", &[]);
+    let files = [FIRST, HOLDING, SECOND];
+    let on_disk = section_on_disk(&files);
+    let saved_online = section_saved_online(&files);
+    let mut above_four_gib = on_disk.bytes.clone();
+    above_four_gib[on_disk.file_data[1].start - 16] = 1;
+    let mut past_the_end = on_disk.bytes.clone();
+    past_the_end[on_disk.file_data[1].start - 18] = 1;
+    let mut not_as_defined = saved_online.clone();
+    let last = not_as_defined.len() - 1;
+    not_as_defined[last] = 0;
+    not_as_defined.extend_from_slice(&file_data_object(HOLDING));
+
+    for (case, file, found_in_it) in [
+        ("on a disk", &on_disk.bytes, vec![FIRST, HOLDING, SECOND]),
+        ("saved online", &saved_online, vec![SECOND, HOLDING, FIRST]),
+        (
+            "a length above 4 GiB",
+            &above_four_gib,
+            vec![FIRST, HOLDING, SECOND],
+        ),
+        ("one that does not fit", &past_the_end, vec![FIRST]),
+        ("saved online and damaged", &not_as_defined, vec![HOLDING]),
+    ] {
+        let found = objects(&directory, &compiled.image, file, &[]);
+        assert_eq!(found[0]["type"], "CL_TYPE_ONENOTE", "{REQUIREMENT}: {case}");
+        assert_eq!(
+            contents_reported(&found),
+            digests(&found_in_it),
+            "{REQUIREMENT}: {case}"
+        );
+        for object in &found[1..] {
+            assert_eq!(object["depth"], 1, "{REQUIREMENT}: {case}");
+            assert_eq!(
+                object["type"], "CL_TYPE_TEXT_ASCII",
+                "{REQUIREMENT}: {case}"
+            );
+            let detected = object["sha256"] == sha256(HOLDING);
+            assert_eq!(
+                detections(object) == [MEMBER],
+                detected,
+                "{REQUIREMENT}: {case}"
+            );
+        }
+    }
+
+    let (directory, switched_off) =
+        databases("onenote-switched-off", &[("daily.cfg", "DOCUMENT:0x3FF\n")]);
+    for file in [&on_disk.bytes, &saved_online] {
+        let found = objects(&directory, &switched_off.image, file, &[]);
+        assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off");
+        let seen = scanned(&directory, &switched_off.image, file, &[]);
+        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: switched off");
+        assert_eq!(
+            seen.left_out,
+            ["onenote-document"],
+            "{REQUIREMENT}: switched off"
+        );
+    }
+}
+
+#[test]
+fn what_else_a_onenote_section_holds_is_scanned_in_native_mode_as_extra_content() {
+    const REQUIREMENT: &str =
+        "What Else A OneNote Section Holds Is Scanned In Native Mode As Extra Content";
+    let (directory, compiled) = databases("onenote-extra", &[]);
+    let mut on_disk = section_on_disk_with(&[FIRST, SECOND], &[DELETED], &[]);
+    on_disk.bytes.extend_from_slice(b"text after the end");
+    on_disk.bytes[on_disk.file_data[0].start - 20 + 3] = 0x7f;
+    let (saved_online, beyond) = a_section_holding_a_file_in_every_place();
+    let mut in_the_slack = paragraph(
+        Vec::new(),
+        Vec::new(),
+        vec![Object::new(
+            id(ATTACHED),
+            0x0012_0001,
+            vec![(0x2222, Value::Bytes(AFTER_THE_PROPERTIES.to_vec()))],
+        )],
+    )
+    .bytes();
+    let left_over = first_place_of(AFTER_THE_PROPERTIES, &in_the_slack);
+    in_the_slack[left_over - 4] = 0;
+
+    let up_to_the_next = on_disk.file_data[1].start - FILE_DATA_STARTS_AFTER;
+    let cut_short = &on_disk.bytes[on_disk.file_data[0].start..up_to_the_next];
+    for (case, file, proved, unproved) in [
+        (
+            "on a disk",
+            &on_disk.bytes,
+            vec![],
+            vec![
+                cut_short.to_vec(),
+                SECOND.to_vec(),
+                DELETED.to_vec(),
+                b"text after the end".to_vec(),
+            ],
+        ),
+        ("saved online", &saved_online, vec![FIRST], beyond),
+        (
+            "after an object's properties",
+            &in_the_slack,
+            vec![],
+            vec![AFTER_THE_PROPERTIES.to_vec()],
+        ),
+    ] {
+        let plain = objects(&directory, &compiled.image, file, &[]);
+        assert_eq!(
+            contents_reported(&plain),
+            digests(&proved),
+            "{REQUIREMENT}: {case}"
+        );
+        let every = objects(&directory, &compiled.image, file, &[UNPROVED]);
+        let mut expected = digests(&proved);
+        expected.extend(unproved.iter().map(|contents| sha256(contents)));
+        assert_eq!(
+            in_order(contents_reported(&every)),
+            in_order(expected),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+
+    let mut filled_up = section_on_disk(&[FIRST]).bytes;
+    filled_up.extend_from_slice(&[0; 3000]);
+    let held = [section_saved_online(&[FIRST]), vec![0; 3000]].concat();
+    for file in [&filled_up, &held] {
+        let every = objects(&directory, &compiled.image, file, &[UNPROVED]);
+        assert_eq!(
+            contents_reported(&every),
+            digests(&[FIRST]),
+            "{REQUIREMENT}"
+        );
+        let seen = scanned(&directory, &compiled.image, file, &[]);
+        assert_eq!(
+            seen.verdict, "clean",
+            "{REQUIREMENT}: {:?}",
+            seen.limits_named
+        );
+    }
+
+    let deleted = section_on_disk_with(&[FIRST], &[HOLDING], &[]).bytes;
+    let picture = paragraph(
+        vec![id(ATTACHED)],
+        Vec::new(),
+        image(ATTACHED, HOLDING).to_vec(),
+    )
+    .bytes();
+    for file in [&deleted, &picture] {
+        let seen = scanned(&directory, &compiled.image, file, &[]);
+        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
+    }
+    let harmless = paragraph(
+        vec![id(ATTACHED)],
+        Vec::new(),
+        image(ATTACHED, PICTURE).to_vec(),
+    )
+    .bytes();
+    for (setting, limit) in [
+        ("--limits.extra-files=0", "extra-files"),
+        ("--limits.extra-size=1B", "extra-size"),
+        ("--limits.added-scan-time=0ms", "added-scan-time"),
+    ] {
+        let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
+        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
+        assert_eq!(left_out.limits_named, [limit], "{REQUIREMENT}: {setting}");
+    }
+}
+
+#[test]
+fn a_onenote_section_whose_structure_is_damaged_is_named_and_scanned_as_far_as_it_is_read() {
+    const REQUIREMENT: &str =
+        "A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read";
+    let (directory, compiled) = databases("onenote-damaged", &[]);
+    let on_disk = section_on_disk(&[FIRST, SECOND]);
+    let saved_online = section_saved_online(&[FIRST, SECOND]);
+    let changed = |at: usize| {
+        let mut file = on_disk.bytes.clone();
+        file[at] ^= 0x40;
+        file
+    };
+    let list = first_place_of(&0xa456_7ab1_f5f7_f4c4_u64.to_le_bytes(), &on_disk.bytes);
+    let nowhere = section_on_disk_with(
+        &[FIRST],
+        &[],
+        &node(FILE_DATA_REFERENCE, 1, 0x40, 0x20, &[]),
+    );
+    for (case, file, damaged) in [
+        ("whole, on a disk", on_disk.bytes.clone(), false),
+        ("whole, saved online", saved_online.clone(), false),
+        (
+            "cut short, on a disk",
+            on_disk.bytes[..on_disk.bytes.len() - 8].to_vec(),
+            true,
+        ),
+        (
+            "cut short, saved online",
+            saved_online[..saved_online.len() - 40].to_vec(),
+            true,
+        ),
+        ("a list without its mark", changed(list), true),
+        (
+            "a list without its end mark",
+            changed(on_disk.bytes.len() - 1),
+            true,
+        ),
+        (
+            "file data without its end mark",
+            changed(first_place_of(&FILE_DATA_FOOTER, &on_disk.bytes)),
+            true,
+        ),
+        (
+            "file data without its mark",
+            changed(first_place_of(&FILE_DATA_HEADER, &on_disk.bytes)),
+            true,
+        ),
+        (
+            "an expected length past its end",
+            changed(EXPECTED_LENGTH_AT + 3),
+            true,
+        ),
+        ("a reference to something else", nowhere.bytes, true),
+        ("the first 16 bytes alone", SECTION.to_vec(), true),
+        (
+            "the first 16 bytes before a text",
+            [SECTION.as_slice(), &[b'x'; 2000]].concat(),
+            true,
+        ),
+    ] {
+        let seen = scanned(&directory, &compiled.image, &file, &[]);
+        let limits: &[&str] = if damaged { &["damaged-structure"] } else { &[] };
+        assert_eq!(seen.limits_named, limits, "{REQUIREMENT}: {case}");
+        let verdict = if damaged { "incomplete" } else { "clean" };
+        assert_eq!(seen.verdict, verdict, "{REQUIREMENT}: {case}");
+    }
+
+    let holding = section_on_disk(&[HOLDING]);
+    let mut longer_than_the_file = holding.bytes.clone();
+    let length_at = holding.file_data[0].start - FILE_DATA_STARTS_AFTER + LENGTH_OF_FILE_DATA_AT;
+    longer_than_the_file[length_at + 3] = 0x7f;
+    let cut = [
+        section_on_disk(&[]).bytes.as_slice(),
+        &file_data_object(HOLDING)[..FILE_DATA_STARTS_AFTER + HOLDING.len() - 1],
+    ]
+    .concat();
+    for file in [&longer_than_the_file, &cut] {
+        let seen = scanned(&directory, &compiled.image, file, &[]);
+        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn a_onenote_section_protected_by_a_password_is_named_as_encrypted() {
+    const REQUIREMENT: &str = "A OneNote Section Protected By A Password Is Named As Encrypted";
+    let (directory, compiled) = databases("onenote-encrypted", &[]);
+    let key_at = section_on_disk(&[FIRST]).file_data[0].start - FILE_DATA_STARTS_AFTER;
+    let file = section_on_disk_with(&[FIRST], &[], &node(ENCRYPTION_KEY, 1, key_at, 64, &[])).bytes;
+    let seen = scanned(&directory, &compiled.image, &file, &[]);
+    assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}");
+    assert_eq!(seen.limits_named, ["encrypted"], "{REQUIREMENT}");
+}

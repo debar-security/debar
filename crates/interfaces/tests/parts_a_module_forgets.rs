@@ -8,20 +8,27 @@
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
-#[path = "modules/ole2_scans.rs"]
+#[path = "../../../acceptance/src/onenote_file.rs"]
 #[allow(dead_code)]
-mod ole2_scans;
+mod onenote_file;
+#[path = "modules/scans_by_one_module.rs"]
+#[allow(dead_code)]
+mod scans_by_one_module;
 
 use debar_formats::{
     AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, Stage,
+    ONENOTE_SECTIONS, Object, PartSource, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
-use ole2_scans::scanned_by;
+use onenote_file::{
+    attachment, author, id, image, outline, outline_element, page, section_of, section_on_disk_with,
+};
+use scans_by_one_module::scanned_by;
 
 struct Forgetting {
+    by: &'static dyn FormatModule,
     the_part: Option<usize>,
 }
 
@@ -32,15 +39,15 @@ struct Forgotten<'o> {
 
 impl FormatModule for Forgetting {
     fn kinds(&self) -> &[ObjectKind] {
-        OLE2_DOCUMENTS.kinds()
+        self.by.kinds()
     }
 
     fn stage(&self) -> Stage {
-        OLE2_DOCUMENTS.stage()
+        self.by.stage()
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        OLE2_DOCUMENTS.accounts_for_itself()
+        self.by.accounts_for_itself()
     }
 
     fn open<'o>(
@@ -49,7 +56,7 @@ impl FormatModule for Forgetting {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
-            parts: OLE2_DOCUMENTS.open(object, context)?,
+            parts: self.by.open(object, context)?,
             to_the_part: self.the_part,
         }))
     }
@@ -84,25 +91,14 @@ fn text(name: u32, length: usize) -> Vec<u8> {
         .collect()
 }
 
-fn scanned(document: &[u8], the_part: Option<usize>) -> ScanReport {
-    scanned_by(&Forgetting { the_part }, document, None)
-}
-
-#[test]
-fn a_stream_a_module_forgets_is_named_whichever_it_is() {
-    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
-    let streams: Vec<Node> = (0u32..)
-        .zip(lengths)
-        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
-        .collect();
-    let document = ole2_document(&streams);
-
-    let whole = scanned(&document, None);
-    assert_eq!(whole.verdict, Verdict::NothingFound);
+fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
+    let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
+    let whole = scanned(None);
+    assert_eq!(whole.verdict, Verdict::NothingFound, "{:?}", whole.limits);
     assert_eq!(whole.not_scanned, []);
 
-    for the_part in 0..lengths.len() {
-        let report = scanned(&document, Some(the_part));
+    for the_part in 0..parts {
+        let report = scanned(Some(the_part));
         assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
         assert_eq!(
             report
@@ -114,4 +110,41 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
             "{the_part}"
         );
     }
+    let past_the_last = scanned(Some(parts));
+    assert_eq!(past_the_last.verdict, Verdict::NothingFound);
+}
+
+#[test]
+fn a_stream_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
+    let streams: Vec<Node> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
+        .collect();
+    each_part_forgotten_is_named(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len());
+}
+
+#[test]
+fn a_file_in_a_section_kept_on_disk_that_a_module_forgets_is_named_whichever_it_is() {
+    let files = [text(0, 70), text(1, 6_000), text(2, 513)];
+    let deleted = text(3, 900);
+    let section = section_on_disk_with(&[&files[0], &files[1], &files[2]], &[&deleted], &[]);
+    each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section.bytes, files.len() + 1);
+}
+
+#[test]
+fn a_file_or_picture_in_a_section_saved_online_that_a_module_forgets_is_named_whichever_it_is() {
+    let [first, second, third, picture] =
+        [(0, 70), (1, 6_000), (2, 513), (3, 900)].map(|(name, length)| text(name, length));
+    let mut objects = Vec::new();
+    objects.extend(attachment(0x20_100, "first.bin", &first));
+    objects.extend(attachment(0x20_102, "second.bin", &second));
+    objects.extend(attachment(0x20_104, "third.bin", &third));
+    objects.extend(image(0x20_106, &picture));
+    let held = [0x20_100, 0x20_102, 0x20_104, 0x20_106].map(id).to_vec();
+    objects.push(outline(0x20_010, vec![id(0x20_020)]));
+    objects.push(outline_element(0x20_020, held, Vec::new()));
+    objects.push(author(0x20_021));
+    let section = section_of(vec![page(0, vec![id(0x20_010)], objects)]).bytes();
+    each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section, 4);
 }

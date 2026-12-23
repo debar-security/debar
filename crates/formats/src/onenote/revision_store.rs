@@ -28,6 +28,7 @@ const REFERS_TO_DATA: u32 = 1;
 const REFERS_TO_A_LIST: u32 = 2;
 const BYTES_NOTED_BY_A_WORD: u64 = 8 * 64;
 const UNITS_FOR_A_NODE: u64 = 4;
+const UNITS_FOR_A_FRAGMENT: u64 = 16;
 const WORDS_CLEARED_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,28 +207,31 @@ impl Lists<'_, '_> {
 
     fn read_a_fragment(&mut self, fragment: &Fragment, contents: &mut Contents) -> Read<()> {
         let Chunk { start, length } = fragment.chunk;
-        if self.read.already(start) {
-            return Ok(());
-        }
         let end = start.saturating_add(length);
         as_the_format_has_it(
             length >= LIST_HEADER_LENGTH.saturating_add(LIST_END_LENGTH)
                 && end <= self.object.length(),
         )?;
-        let mut nodes = Cursor::between(self.object, start, end);
-        let magic = nodes.u64()?;
+        self.object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_FRAGMENT)?;
+        if self.read.already(start) {
+            return Ok(());
+        }
+        let mut start_of_the_list = Cursor::between(self.object, start, end);
+        let magic = start_of_the_list.u64()?;
         as_the_format_has_it(magic == LIST_MAGIC)?;
-        let list = nodes.u32()?;
-        nodes.u32()?;
-        let nodes_end = end.saturating_sub(LIST_END_LENGTH);
-        let mut last = Cursor::between(self.object, nodes_end, end);
-        let next = whole_chunk(&mut last)?;
-        let footer = last.u64()?;
-        let committed = self.committed_nodes(list)?;
+        let list = start_of_the_list.u32()?;
+        start_of_the_list.u32()?;
+        let end_of_the_nodes = end.saturating_sub(LIST_END_LENGTH);
+        let mut after_the_nodes = Cursor::between(self.object, end_of_the_nodes, end);
+        let next = whole_chunk(&mut after_the_nodes)?;
+        let footer = after_the_nodes.u64()?;
+        let in_use = self.committed_nodes(list)?;
         let mut read = fragment.nodes_before;
-        let mut nodes = Cursor::between(self.object, nodes.at(), nodes_end);
+        let mut nodes = Cursor::between(self.object, start_of_the_list.at(), end_of_the_nodes);
         let mut whole = footer == LIST_FOOTER;
-        while read < committed && nodes.left() >= 4 {
+        while read < in_use && nodes.left() >= 4 {
             self.object
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_NODE)?;
@@ -246,7 +250,7 @@ impl Lists<'_, '_> {
             nodes.go_to(at.saturating_add(size));
             read = read.saturating_add(1);
         }
-        if read < committed && !next.is_nowhere() {
+        if read < in_use && !next.is_nowhere() {
             room_was_found(self.waiting.pushed(Fragment {
                 chunk: next,
                 nodes_before: read,

@@ -56,6 +56,7 @@ pub enum Unsupported {
     MacroSheetInABookStream,
     RtfContentOutsideObjectData,
     RtfDocument,
+    OneNoteSection,
     UpxPackedImage,
     UpackPackedImage,
     FsgPackedImage,

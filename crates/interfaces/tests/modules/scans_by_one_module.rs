@@ -8,9 +8,15 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const OLE2_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+const MAGICS: [(&[u8], ObjectKind); 2] = [
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
+    (
+        b"\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29\x96\xd3",
+        ObjectKind::OneNote,
+    ),
+];
 
-fn image_knowing_ole2_documents() -> Vec<u8> {
+fn image_knowing_each_format() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -21,9 +27,12 @@ fn image_knowing_ole2_documents() -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    for (magic, kind) in MAGICS {
+        builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+    }
     for kind in [
         ObjectKind::Ole2,
+        ObjectKind::OneNote,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,
@@ -65,7 +74,7 @@ pub fn scanned_keeping(
     document: &[u8],
     longest_scan: Option<ScanTime>,
 ) -> ScanReport {
-    let image = image_knowing_ole2_documents();
+    let image = image_knowing_each_format();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
         not_scanned,
