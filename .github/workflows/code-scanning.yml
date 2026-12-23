@@ -28,6 +28,8 @@ jobs:
     permissions:
       contents: read
       security-events: write # uploads the analysis to code scanning
+    env:
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +51,7 @@ jobs:
         run: |
           jq --raw-output '.runs[].results[] | .locations[0].physicalLocation as $place
             | "::error::\(.ruleId) in \($place.artifactLocation.uri):\($place.region.startLine // 1): \(.message.text | gsub("\\s+"; " "))"' "$FOUND"
-          jq --exit-status '(.runs | length > 0) and all(.runs[]; .results == [])' "$FOUND"
+          jq --exit-status '(.runs | length > 0) and all(.runs[]; .results == [] and (.properties.incrementalMode // "" | contains("diff-informed") | not))' "$FOUND"
 
   advisories:
     name: dependencies against today's advisories

@@ -147,6 +147,7 @@ class NightFuzzingIssues(unittest.TestCase):
         self.assertIn("    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 1 * * *'\n", workflow)
         self.assertIn("          mode: batch\n          fuzz-seconds: 16200\n", workflow)
         self.assertNotIn("continue-on-error", workflow)
+        self.assertEqual(workflow.count('REPORT_TIMEOUTS: "true"'), workflow.count("actions/run_fuzzers@"))
 
 
 if __name__ == "__main__":

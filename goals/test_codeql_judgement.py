@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -7,6 +8,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "code-scanning.yml"
+ANALYSIS = """\
+    env:
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false"
+    steps:
+      - uses: actions/checkout@SHA
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@SHA
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+      - uses: github/codeql-action/analyze@SHA
+        id: analysis
+"""
 STEP = """\
         id: analysis
         with:
@@ -33,6 +49,14 @@ class CodeqlJudgement(unittest.TestCase):
             if content is not None:
                 found.write_text(content)
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env={**os.environ, "FOUND": str(found)}, capture_output=True, text=True)
+
+    def test_it_analyses_every_workflow_whole_with_every_query(self):
+        self.assertIn(ANALYSIS, re.sub(r"@[0-9a-f]{40} # v\S+", "@SHA", WORKFLOW.read_text()))
+
+    def test_an_analysis_of_the_changed_lines_alone_fails(self):
+        for mode, passes in [("diff-informed", False), ("diff-informed,overlay", False), ("overlay", True)]:
+            done = self.judge(json.dumps({"runs": [{"results": [], "properties": {"incrementalMode": mode}}]}))
+            self.assertEqual(done.returncode == 0, passes, mode)
 
     def test_it_passes_only_an_analysis_that_found_nothing(self):
         done = self.judge(json.dumps({"runs": [{"results": []}]}))

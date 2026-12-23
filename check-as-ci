@@ -74,7 +74,7 @@ stop_containers() {
 }
 
 finish() {
-    trap '' HUP INT PIPE TERM
+    trap '' HUP INT PIPE QUIT TERM
     name_the_starting
     if [ -n "$started" ]; then
         while stop_containers; do sleep 0.2; done &
@@ -104,16 +104,18 @@ git merge-base --is-ancestor FETCH_HEAD HEAD ||
 commit="$(git rev-parse HEAD)"
 origin="$(git remote get-url origin)"
 shared="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P)"
-checkout="$shared/check-as-ci/checkout"
-logs="$shared/check-as-ci/logs"
-running="$shared/check-as-ci/running"
-mkdir -p "$logs"
-mkdir "$running" 2>/dev/null ||
-    refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
+mkdir -p "$shared/check-as-ci/logs"
+own="$(cd "$shared/check-as-ci" && pwd -P)"
+checkout="$own/checkout"
+logs="$own/logs"
+running="$own/running"
 started=
 starting=
+trap '' HUP INT PIPE QUIT TERM
+mkdir "$running" 2>/dev/null ||
+    refuse "another run on this machine uses $checkout; if none does, remove the empty folder $running"
 trap finish EXIT
-trap 'exit 130' HUP INT PIPE TERM
+trap 'exit 130' HUP INT PIPE QUIT TERM
 
 stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
 bring_checkout_to_the_commit ||

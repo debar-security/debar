@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -351,6 +351,9 @@ fn nothing_an_earlier_run_left_but_its_build_output_reaches_the_next() {
     let used = checkout.directory.join(".git/check-as-ci/checkout");
     fs::write(used.join("in-toolchain"), "#!/bin/sh\nexit 1\n").unwrap();
     fs::write(used.join("forgotten.rs"), "").unwrap();
+    fs::create_dir_all(used.join(".git/info")).unwrap();
+    fs::write(used.join(".git/info/exclude"), "/hidden.rs\n").unwrap();
+    fs::write(used.join("hidden.rs"), "").unwrap();
     for built in ["target", "fuzz/target"] {
         fs::create_dir_all(used.join(built)).unwrap();
         fs::write(used.join(built).join("built"), "").unwrap();
@@ -360,6 +363,7 @@ fn nothing_an_earlier_run_left_but_its_build_output_reaches_the_next() {
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(!used.join("forgotten.rs").exists());
+    assert!(!used.join("hidden.rs").exists());
     assert!(used.join("target/built").exists());
     assert!(used.join("fuzz/target/built").exists());
 }
@@ -370,7 +374,7 @@ fn an_interrupted_run_stops_its_containers_and_leaves_the_next_free_to_start() {
         ("interrupted-early", "check --without-tests"),
         ("interrupted-late", "cargo xtask miri"),
     ] {
-        for signal in ["HUP", "INT", "TERM"] {
+        for signal in ["HUP", "INT", "QUIT", "TERM"] {
             let checkout = Checkout::new(&format!("{name}-{signal}"));
             checkout.stand_in(
                 "in-toolchain",
@@ -488,6 +492,21 @@ fn containers_a_killed_run_left_are_stopped_before_the_checkout_changes() {
         "docker ps --all --quiet --filter label=debar.worktree={}\n",
         used.display()
     )));
+}
+
+#[test]
+fn a_folder_kept_on_another_disk_is_named_as_its_containers_are() {
+    let checkout = Checkout::new("linked-folder");
+    let elsewhere = checkout.stand_ins.with_file_name("another-disk");
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, checkout.directory.join(".git/check-as-ci")).unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let asked = fs::read_to_string(&checkout.commands_run).unwrap();
+    let used = elsewhere.canonicalize().unwrap().join("checkout");
+    assert!(asked.contains(&format!("label=debar.worktree={}\n", used.display())));
 }
 
 #[test]
