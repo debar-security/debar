@@ -17,12 +17,12 @@ use debar_image::{
     ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
-    ExecutableSection, GroupSelection, IconLikeness, LinkFinding, LinkRules, LogicalEvent,
-    MatchedGroups, MeasuredIcon, ObjectContext, ObjectDigests, PatternDetection, PatternRequest,
-    PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason,
-    Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need,
+    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
+    ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, IconLikeness,
+    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
+    ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -287,6 +287,7 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
         last_part_scanned: None,
+        container_signature_tests: ContainerSignatureTests::default(),
     };
     let ended = scan.scan_top_level();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
@@ -672,6 +673,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     examining_a_certificate_table: bool,
     accounts: Accounts,
     last_part_scanned: Option<LastPart<'o>>,
+    container_signature_tests: ContainerSignatureTests<'m>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -2416,13 +2418,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.sighted(Sight::Entry(EntrySeen::of(&tested)));
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
-        for detection in container_entry_detections(self.image, &tested, every_match)? {
+        let work = self.ledger.shared_work();
+        let tested =
+            self.container_signature_tests
+                .of_entry(self.image, &tested, every_match, &work);
+        for detection in tested.detections {
             if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
                 == Flow::Abort
             {
                 return Ok(Flow::Abort);
             }
         }
+        tested.ended?;
         Ok(Flow::Continue)
     }
 

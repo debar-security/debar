@@ -223,13 +223,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. The holes are not put back, so a signature on the whole file, on its size or across a hole cannot match.
 - **Status**: Not yet. [#948](https://github.com/debar-security/debar/issues/948).
 
-## CAB folders compressed with Quantum
-
-- **What**: The files of a cabinet folder compressed with the Quantum method.
-- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned").
-- **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
-- **Status**: Not yet. Roadmap piece 6.
-
 ## Other archive and compressed-file formats
 
 - **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.

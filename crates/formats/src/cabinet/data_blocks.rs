@@ -34,6 +34,13 @@ pub struct BlockLayout {
     pub reserve: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockOpened {
+    Opened,
+    NoneLeft,
+    Unreadable,
+}
+
 #[derive(Debug, Clone)]
 pub struct DataBlocks {
     cabinet_length: u64,
@@ -82,6 +89,10 @@ impl DataBlocks {
         } else {
             None
         }
+    }
+
+    pub const fn declared_decoded_so_far(&self) -> u64 {
+        self.declared_decoded
     }
 
     pub const fn unread_in_the_block(&self) -> u64 {
@@ -170,15 +181,25 @@ impl DataBlocks {
                 take(self, cabinet, piece)?;
                 continue;
             }
-            let Some(fewer) = self.blocks_left.checked_sub(1) else {
-                break;
-            };
-            self.blocks_left = fewer;
-            if !self.next_block(cabinet)? {
-                return Ok(false);
+            match self.open_next(cabinet)? {
+                BlockOpened::Opened => {}
+                BlockOpened::NoneLeft => break,
+                BlockOpened::Unreadable => return Ok(false),
             }
         }
         Ok(true)
+    }
+
+    pub fn open_next(&mut self, cabinet: &Object<'_>) -> Result<BlockOpened, InputError> {
+        let Some(fewer) = self.blocks_left.checked_sub(1) else {
+            return Ok(BlockOpened::NoneLeft);
+        };
+        self.blocks_left = fewer;
+        Ok(if self.next_block(cabinet)? {
+            BlockOpened::Opened
+        } else {
+            BlockOpened::Unreadable
+        })
     }
 
     fn bytes_at(

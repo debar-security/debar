@@ -21,6 +21,9 @@ mod ole2_document;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
+#[path = "../../../acceptance/src/quantum_compression.rs"]
+#[allow(dead_code)]
+mod quantum_compression;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -65,6 +68,7 @@ use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use lzx_compression::LzxBlocks;
 use ole2_document::{Node, ole2_document};
+use quantum_compression::QuantumMatches;
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
@@ -301,6 +305,7 @@ fn a_file_of_a_cabinet_or_what_follows_it_a_module_forgets_is_named_whichever_it
         cabinet::Compression::Stored,
         cabinet::Compression::Mszip,
         cabinet::Compression::lzx(15, LzxBlocks::Verbatim),
+        cabinet::Compression::quantum(15, QuantumMatches::WithinTheWindow),
     ] {
         let files: Vec<cabinet::File> = (0u32..)
             .zip(lengths)

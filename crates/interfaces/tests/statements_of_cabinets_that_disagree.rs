@@ -15,6 +15,9 @@ mod lzx_compression;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
+#[path = "../../../acceptance/src/quantum_compression.rs"]
+#[allow(dead_code)]
+mod quantum_compression;
 #[path = "../../../acceptance/src/repeated_strings.rs"]
 #[allow(dead_code)]
 mod repeated_strings;
@@ -28,6 +31,7 @@ use cabinet::{Built, Compression, File, Folder, cabinet_listing};
 use debar_formats::CABINET_ARCHIVES;
 use debar_scan::{NotScannedRecords, Verdict};
 use lzx_compression::LzxBlocks;
+use quantum_compression::QuantumMatches;
 use scans_by_one_module::{EveryObject, scanned_before};
 
 const CABINET_LENGTH_AT: usize = 8;
@@ -159,13 +163,15 @@ impl Scanned {
     }
 }
 
-fn compressions() -> [Compression; 5] {
+fn compressions() -> [Compression; 7] {
     [
         Compression::Stored,
         Compression::Mszip,
         Compression::lzx(15, LzxBlocks::Verbatim),
         Compression::lzx(21, LzxBlocks::Aligned),
         Compression::lzx(16, LzxBlocks::Uncompressed),
+        Compression::quantum(10, QuantumMatches::WithinTheWindow),
+        Compression::quantum(21, QuantumMatches::WithinTheWindow),
     ]
 }
 

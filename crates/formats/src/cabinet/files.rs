@@ -16,6 +16,8 @@ use crate::cabinet::folders_accounted_for::{
 use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
+use crate::cabinet::quantum::QUANTUM_STARTING_WORK;
+use crate::cabinet::quantum_folder::QuantumFolder;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
@@ -56,7 +58,7 @@ enum Decoder<'o> {
     Stored(StoredFolder),
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
     Lzx(Box<LzxFolder<'o>>),
-    NotYetDecoded,
+    Quantum(Box<QuantumFolder<'o>>),
     Refused(Limit),
 }
 
@@ -70,7 +72,6 @@ enum Extraction<'o> {
     NoFile,
     Empty,
     Lost(Limit),
-    NotYetDecoded,
     Bytes {
         bytes: PartBytes<'o>,
         short_by: Option<Limit>,
@@ -196,7 +197,6 @@ impl<'o> Walking<'o> {
         Ok(match extraction {
             Extraction::NoFile => left_out(owed, Limit::DamagedStructure, context),
             Extraction::Lost(limit) => left_out(owed, limit, context),
-            Extraction::NotYetDecoded => left_out(owed, Limit::UndecodedCompression, context),
             Extraction::Empty => {
                 owed.was_never_of_this_format("a file of no bytes");
                 Step::NothingToHandOn
@@ -278,17 +278,20 @@ impl<'o> Walking<'o> {
                 decoder,
             });
         }
-        if length == 0 {
-            return Ok(Extraction::Empty);
-        }
         let Some(active) = self.active.as_mut() else {
             return Ok(Extraction::NoFile);
         };
+        if length == 0 {
+            if let Decoder::Quantum(folder) = &mut active.decoder {
+                folder.pass_an_empty_file(offset, context)?;
+            }
+            return Ok(Extraction::Empty);
+        }
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::Lzx(folder) => kept_file(folder.file(offset, length, room, context)?),
-            Decoder::NotYetDecoded => Extraction::NotYetDecoded,
+            Decoder::Quantum(folder) => kept_file(folder.file(offset, length, room, context)?),
             Decoder::Refused(limit) => Extraction::Lost(*limit),
         })
     }
@@ -373,10 +376,8 @@ fn decoded_part<'o>(kept: Rc<dyn ObjectBytes>) -> PartBytes<'o> {
 const fn starting_work(compression: Compression) -> usize {
     match compression {
         Compression::Lzx(_) => LZX_STARTING_WORK,
-        Compression::Stored
-        | Compression::Mszip
-        | Compression::Quantum
-        | Compression::Unreadable => 0,
+        Compression::Quantum(_) => QUANTUM_STARTING_WORK,
+        Compression::Stored | Compression::Mszip | Compression::Unreadable => 0,
     }
 }
 
@@ -403,7 +404,12 @@ fn decoder_for<'o>(
                 Err(limit) => Decoder::Refused(limit),
             }
         }
-        Compression::Quantum => Decoder::NotYetDecoded,
+        Compression::Quantum(window) => {
+            match QuantumFolder::opened(cabinet, layout, blocks, window, context) {
+                Ok(folder) => Decoder::Quantum(Box::new(folder)),
+                Err(limit) => Decoder::Refused(limit),
+            }
+        }
         Compression::Unreadable => return None,
     })
 }
@@ -413,7 +419,7 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
-            Self::Lzx(_) | Self::NotYetDecoded | Self::Refused(_) => 0,
+            Self::Lzx(_) | Self::Quantum(_) | Self::Refused(_) => 0,
         }
     }
 
@@ -421,7 +427,8 @@ impl Decoder<'_> {
         match self {
             Self::Mszip(stream) => stream.progress(),
             Self::Lzx(folder) => folder.progress(),
-            Self::Stored(_) | Self::NotYetDecoded | Self::Refused(_) => Progress::default(),
+            Self::Quantum(folder) => folder.progress(),
+            Self::Stored(_) | Self::Refused(_) => Progress::default(),
         }
     }
 
@@ -430,7 +437,8 @@ impl Decoder<'_> {
             Self::Stored(stored) => stored.read_up_to(),
             Self::Mszip(stream) => stream.read_up_to(),
             Self::Lzx(folder) => folder.read_up_to(),
-            Self::NotYetDecoded | Self::Refused(_) => 0,
+            Self::Quantum(folder) => folder.read_up_to(),
+            Self::Refused(_) => 0,
         }
     }
 }

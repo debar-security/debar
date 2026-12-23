@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use acceptance::cabinet::{Compression, File, Folder as CabinetFolder, cabinet_listing};
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::quantum_compression::QuantumMatches;
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
@@ -480,6 +481,10 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_cabinet("cab-stored", Compression::Stored),
         planted_cabinet("cab-mszip", Compression::Mszip),
         planted_cabinet("cab-lzx", Compression::lzx(15, LzxBlocks::Verbatim)),
+        planted_cabinet(
+            "cab-quantum",
+            Compression::quantum(15, QuantumMatches::WithinTheWindow),
+        ),
     ];
     every.extend(Variant::ALL.map(planted_cpio_archive));
     every.extend(PackedBy::ALL.map(planted_rar_archive));

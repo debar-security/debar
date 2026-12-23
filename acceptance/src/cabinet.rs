@@ -5,6 +5,9 @@ use std::io;
 
 use crate::cabinet::mszip_frames::mszip_deflated;
 use crate::lzx_compression::{LzxBlocks, LzxSettings, lzx_frames};
+use crate::quantum_compression::{
+    QUANTUM_WINDOW_BITS, QuantumMatches, QuantumSettings, quantum_frames, quantum_steps,
+};
 
 const SIGNATURE: &[u8] = b"MSCF";
 const HEADER_BYTES: usize = 36;
@@ -16,6 +19,7 @@ const VERSION_MINOR: u8 = 3;
 const VERSION_MAJOR: u8 = 1;
 const STORED: u16 = 0;
 const MSZIP: u16 = 1;
+const QUANTUM: u16 = 2;
 const LZX: u16 = 3;
 const WINDOW_BITS_SHIFT: u32 = 8;
 const LZX_WINDOW_BITS: std::ops::RangeInclusive<u32> = 15..=21;
@@ -29,6 +33,7 @@ pub enum Compression {
     Stored,
     Mszip,
     Lzx(LzxSettings),
+    Quantum(QuantumSettings),
     Declared(u16),
 }
 
@@ -42,27 +47,46 @@ impl Compression {
         })
     }
 
+    #[must_use]
+    pub const fn quantum(window_bits: u32, matches: QuantumMatches) -> Self {
+        Self::Quantum(QuantumSettings {
+            window_bits,
+            matches,
+        })
+    }
+
     fn code(self) -> io::Result<u16> {
         Ok(match self {
             Self::Stored => STORED,
             Self::Mszip => MSZIP,
-            Self::Lzx(settings) => {
-                if !LZX_WINDOW_BITS.contains(&settings.window_bits) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "an LZX window of 2^{} bytes is not one LZX has; declare it with Compression::Declared",
-                            settings.window_bits
-                        ),
-                    ));
-                }
-                LZX | u16_of(
-                    usize::try_from(settings.window_bits).map_err(|_| beyond_its_field())?,
-                )? << WINDOW_BITS_SHIFT
-            }
+            Self::Lzx(settings) => windowed(LZX, "LZX", settings.window_bits, &LZX_WINDOW_BITS)?,
+            Self::Quantum(settings) => windowed(
+                QUANTUM,
+                "Quantum",
+                settings.window_bits,
+                &QUANTUM_WINDOW_BITS,
+            )?,
             Self::Declared(code) => code,
         })
     }
+}
+
+fn windowed(
+    method: u16,
+    named: &str,
+    window_bits: u32,
+    allowed: &std::ops::RangeInclusive<u32>,
+) -> io::Result<u16> {
+    if !allowed.contains(&window_bits) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{named} has no window of 2^{window_bits} bytes; declare it with Compression::Declared"
+            ),
+        ));
+    }
+    let window = u16_of(usize::try_from(window_bits).map_err(|_| beyond_its_field())?)?;
+    Ok(method | window << WINDOW_BITS_SHIFT)
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +293,16 @@ fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>
                 "the LZX test encoder could not encode these contents",
             )
         })?,
+        Compression::Quantum(settings) => {
+            quantum_frames(&quantum_steps(joined, settings), settings.window_bits).ok_or_else(
+                || {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the Quantum test encoder could not encode these contents",
+                    )
+                },
+            )?
+        }
     })
 }
 

@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::BlockLayout;
 use crate::cabinet::lzx_window::LzxWindow;
+use crate::cabinet::quantum_window::QuantumWindow;
 use crate::little_endian::Fields;
 use crate::object::Object;
 
@@ -42,7 +43,6 @@ const STORED: u16 = 0;
 const MSZIP: u16 = 1;
 const QUANTUM: u16 = 2;
 const LZX: u16 = 3;
-const QUANTUM_WINDOWS: std::ops::RangeInclusive<u16> = 10..=21;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Damage {
@@ -83,7 +83,7 @@ impl Folder {
 pub enum Compression {
     Stored,
     Mszip,
-    Quantum,
+    Quantum(QuantumWindow),
     Lzx(LzxWindow),
     Unreadable,
 }
@@ -94,7 +94,7 @@ impl Compression {
         match field & COMPRESSION_METHOD_MASK {
             STORED => Self::Stored,
             MSZIP => Self::Mszip,
-            QUANTUM if QUANTUM_WINDOWS.contains(&window) => Self::Quantum,
+            QUANTUM => QuantumWindow::of(window).map_or(Self::Unreadable, Self::Quantum),
             LZX => LzxWindow::of(window).map_or(Self::Unreadable, Self::Lzx),
             _ => Self::Unreadable,
         }
