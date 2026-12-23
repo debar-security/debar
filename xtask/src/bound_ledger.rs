@@ -12,6 +12,34 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_SHOWN_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_GROUPED_HIGH_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "LONGEST_ADDRESS_IN_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail.rs",
+        name: "LARGEST_TEXT_CHECKED_FOR_LINKS",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
         basis: Basis::Format {

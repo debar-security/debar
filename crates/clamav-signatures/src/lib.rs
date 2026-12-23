@@ -31,6 +31,7 @@ mod program_text;
 mod regular_expression_classes;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
+mod top_level_domains;
 mod type_names;
 mod url_lines;
 

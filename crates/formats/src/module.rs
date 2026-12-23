@@ -136,6 +136,7 @@ pub enum ModuleOutput<'o> {
         kind: ProgramKind,
         executable: Rc<ExecutableFacts>,
     },
+    TextWithLinks(Vec<u8>),
 }
 
 pub trait TrustJudgement<'o> {

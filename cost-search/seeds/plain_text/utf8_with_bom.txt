@@ -1,0 +1,2 @@
+﻿Plain ASCII line one
+Second line with a tab	here
