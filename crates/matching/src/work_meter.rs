@@ -80,6 +80,7 @@ const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
 const INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED: u64 = 30;
@@ -330,6 +331,7 @@ impl SetupWork {
             Self::TextConverted { ascii, others } => parts_for_instructions(
                 as_count(ascii)
                     .saturating_mul(INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED)
+                    .saturating_add(INSTRUCTIONS_FOR_A_TEXT_CONVERTED)
                     .saturating_add(
                         as_count(others).saturating_mul(INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED),
                     ),

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::ole2::codepages::compositions::{hebrew_joined, vietnamese_joined};
 use crate::ole2::codepages::encodings::{Encoding, Read};
 use crate::ole2::codepages::switching::{CharacterSets, NotDefined};
@@ -95,6 +97,15 @@ impl AsciiBytes {
     const EVERY_ONE: Self = Self(u128::MAX);
 
     fn read_as_themselves_in(encoding: Encoding) -> Self {
+        static OF_EACH_ENCODING: [OnceLock<AsciiBytes>; Encoding::COUNT] =
+            [const { OnceLock::new() }; Encoding::COUNT];
+        OF_EACH_ENCODING.get(encoding.number()).map_or_else(
+            || Self::tried_in(encoding),
+            |known| *known.get_or_init(|| Self::tried_in(encoding)),
+        )
+    }
+
+    fn tried_in(encoding: Encoding) -> Self {
         let itself = |byte: u8| match encoding {
             Encoding::Utf7 => byte != b'+' && standing_for_itself(byte).is_ok(),
             Encoding::Switching(scheme) => CharacterSets::is_read_as_itself(scheme, byte),

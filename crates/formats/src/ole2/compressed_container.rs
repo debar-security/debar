@@ -10,7 +10,10 @@ const RING_BYTES: usize = 4096;
 const RING_MASK: u64 = 4095;
 const POSITION_COUNTER_MASK: u64 = 0xffff_ffff;
 const SKIPPED_BEFORE_THE_FIRST_FLAG: u64 = 3;
+const CONTAINER_SIGNATURE_BYTES: u64 = 1;
 const CHUNK_HEADER_BYTES: u64 = 2;
+const CHUNK_LENGTH_BITS: u16 = 0x0fff;
+const CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD: u64 = 3;
 pub const TEXT_BYTES_BEFORE_A_WINDOW_STAYS_OPEN: u64 = POSITION_COUNTER_MASK;
 const COPY_TOKEN_BYTES: u64 = 2;
 const SHORTEST_COPY: u64 = 3;
@@ -131,6 +134,7 @@ pub struct Decompression {
     work: WorkMeter,
     after_a_token: bool,
     copied_from_before_its_start: bool,
+    chunk_header_at: u64,
     output: Output,
 }
 
@@ -156,6 +160,7 @@ impl Decompression {
             work,
             after_a_token: true,
             copied_from_before_its_start: false,
+            chunk_header_at: from.saturating_add(CONTAINER_SIGNATURE_BYTES),
             output: Output::Bytes,
         }
     }
@@ -172,6 +177,24 @@ impl Decompression {
 
     pub const fn copied_from_before_its_start(&self) -> bool {
         self.copied_from_before_its_start
+    }
+
+    pub fn last_chunk_ends_at(
+        &self,
+        container: &mut dyn ContainerBytes,
+    ) -> Result<Option<u64>, InputError> {
+        let (Some(low), Some(high)) = (
+            container.byte(self.chunk_header_at)?,
+            container.byte(self.chunk_header_at.saturating_add(1))?,
+        ) else {
+            return Ok(None);
+        };
+        let length = u16::from_le_bytes([low, high]) & CHUNK_LENGTH_BITS;
+        Ok(Some(
+            self.chunk_header_at
+                .saturating_add(u64::from(length))
+                .saturating_add(CHUNK_BYTES_BEYOND_ITS_LENGTH_FIELD),
+        ))
     }
 
     pub fn goes_on_as(&self, other: &Self) -> bool {
@@ -218,6 +241,7 @@ impl Decompression {
                         {
                             return Ok(Decompressed::Damaged);
                         }
+                        self.chunk_header_at = self.at;
                         self.at = self.at.saturating_add(CHUNK_HEADER_BYTES);
                         self.after_a_token = false;
                         return Ok(Decompressed::Chunk(&self.ring));

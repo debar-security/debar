@@ -20,6 +20,11 @@ use crate::pulled::{Pull, Reading};
 
 const UNDECODABLE_SOURCE: &[u8] = b"\n<Error decoding module data>\n";
 const MAP_ENTRY_BYTES: u64 = 128;
+const ONE_TEXT_LOOKED_UP: SetupWork = SetupWork::DocumentWalk {
+    objects_read: 1,
+    bytes_examined: 0,
+    searches: 0,
+};
 
 #[derive(Debug, Clone)]
 struct ConvertedModule {
@@ -77,7 +82,7 @@ pub struct ProjectSources<'o> {
     work: WorkMeter,
     memory: BoundedMemory,
     modules: BTreeSet<ModuleKey>,
-    checked: BTreeMap<(StreamChain, String), Option<TextsChecked>>,
+    checked: BTreeMap<String, BTreeMap<StreamChain, Option<TextsChecked>>>,
     given: BTreeMap<ModuleKey, Option<usize>>,
     room_for_the_given: GrowingRoom,
     texts: ChargedList<SourceText>,
@@ -152,15 +157,26 @@ impl<'o> ProjectSources<'o> {
         chain: StreamChain,
         source: &ModuleSource,
     ) -> Result<Option<Check>, ModuleError> {
-        let key = (chain, source.stream_name.clone());
-        if !self.checked.contains_key(&key) {
-            self.hold_the_name(&key.1)?;
-            let texts = self.texts_checked(chain, &key.1)?;
-            self.checked.insert(key.clone(), texts);
+        self.work
+            .charge_setup_within_the_budget(ONE_TEXT_LOOKED_UP)?;
+        let name = &source.stream_name;
+        let known = |checked: &BTreeMap<String, BTreeMap<_, _>>| {
+            checked
+                .get(name)
+                .is_some_and(|streams| streams.contains_key(&chain))
+        };
+        if !known(&self.checked) {
+            self.hold_the_name(name)?;
+            let texts = self.texts_checked(chain, name)?;
+            self.checked
+                .entry(name.clone())
+                .or_default()
+                .insert(chain, texts);
         }
         Ok(self
             .checked
-            .get(&key)
+            .get(name)
+            .and_then(|streams| streams.get(&chain))
             .and_then(Option::as_ref)
             .and_then(|texts| texts.at(text_at(source)))
             .cloned())
@@ -188,6 +204,7 @@ impl<'o> ProjectSources<'o> {
         let checking = Checking {
             decoding: self.decoding,
             largest_text: self.largest_module,
+            stream_length: stream.length(),
             work: &self.work,
             memory: &self.memory,
         };

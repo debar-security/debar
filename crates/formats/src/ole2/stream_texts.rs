@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
@@ -14,6 +14,11 @@ use crate::ole2::compressed_container::{
 
 const CONTAINER_BLOCK_BYTES: u64 = 64 * 1024;
 const TEXT_HELD_BYTES: u64 = 512;
+const ONE_WALK_BEGUN: SetupWork = SetupWork::DocumentWalk {
+    objects_read: 6,
+    bytes_examined: 0,
+    searches: 0,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TextAt {
@@ -55,7 +60,7 @@ impl Check {
             verdict,
             kept: 0,
             cut_by_the_module_size,
-            damaged_where_it_was_read: false,
+            damaged_where_it_was_read: !cut_by_the_module_size,
             losses: Losses::default(),
         }
     }
@@ -76,6 +81,7 @@ impl TextsChecked {
 pub struct Checking<'c> {
     pub decoding: Decoding,
     pub largest_text: u64,
+    pub stream_length: u64,
     pub work: &'c WorkMeter,
     pub memory: &'c BoundedMemory,
 }
@@ -103,8 +109,7 @@ impl Checking<'_> {
         };
         while sweep.goes_on()? {}
         for (text, check) in &mut sweep.checks {
-            check.damaged_where_it_was_read |= u64::from(text.offset) >= stream.length()
-                || sweep.copying_from_before_their_start.contains(text);
+            check.damaged_where_it_was_read |= sweep.copying_from_before_their_start.contains(text);
         }
         Ok(Some(TextsChecked {
             checks: sweep.checks,
@@ -117,7 +122,7 @@ struct Sweep<'c, 's> {
     checking: Checking<'c>,
     container: ContainerBlocks<'s>,
     waiting: VecDeque<TextAt>,
-    walks: BTreeMap<(u64, u64), Walk>,
+    walks: BTreeMap<(u64, u64), Box<Walk>>,
     walks_begun: u64,
     checks: BTreeMap<TextAt, Check>,
     copying_from_before_their_start: BTreeSet<TextAt>,
@@ -125,7 +130,7 @@ struct Sweep<'c, 's> {
 
 impl Sweep<'_, '_> {
     fn goes_on(&mut self) -> Result<bool, InputError> {
-        self.begin_what_starts_before_every_walk();
+        self.begin_what_starts_before_every_walk()?;
         let Some((_, mut walk)) = self.walks.pop_first() else {
             return Ok(false);
         };
@@ -140,7 +145,7 @@ impl Sweep<'_, '_> {
         let at = walk.decompression.position();
         for (_, other) in self.walks.range_mut((at, 0)..=(at, u64::MAX)) {
             if walk.goes_on_as(other, self.checking)? {
-                other.take_over(walk);
+                other.take_over(*walk);
                 return Ok(true);
             }
         }
@@ -148,33 +153,37 @@ impl Sweep<'_, '_> {
         Ok(true)
     }
 
-    fn begin_what_starts_before_every_walk(&mut self) {
+    fn begin_what_starts_before_every_walk(&mut self) -> Result<(), InputError> {
         while let Some(text) = self.waiting.front().copied() {
             let begun = Decompression::from(u64::from(text.offset), self.checking.work.clone());
             let first = self.walks.first_key_value().map(|((at, _), _)| *at);
             if first.is_some_and(|first| first < begun.position()) {
-                return;
+                return Ok(());
             }
             let held = self.checking.memory.room_for(Walk::HELD_BYTES);
             if held.is_none() && first.is_some() {
-                return;
+                return Ok(());
             }
-            let mut walk = Walk {
+            self.checking
+                .work
+                .charge_setup_within_the_budget(ONE_WALK_BEGUN)?;
+            let mut walk = Box::new(Walk {
                 decompression: begun,
                 begun_with_it: Vec::new(),
                 conversions: Vec::new(),
                 cut: Vec::new(),
                 _held: held,
-            };
+            });
             while let Some(text) = self.waiting.pop_front_if(|next| next.offset == text.offset) {
                 walk.begun_with_it.push(text);
                 walk.conversions.push(Conversion::of(text));
             }
             self.keep(walk);
         }
+        Ok(())
     }
 
-    fn keep(&mut self, walk: Walk) {
+    fn keep(&mut self, walk: Box<Walk>) {
         self.walks_begun = self.walks_begun.saturating_add(1);
         self.walks
             .insert((walk.decompression.position(), self.walks_begun), walk);
@@ -228,10 +237,19 @@ impl Walk {
                         *check = Check::without_text(Verdict::Empty, true);
                     }
                 }
-                for conversion in &self.conversions {
-                    checks.extend(conversion.checks_of_every_text(checking));
-                }
-                checks.extend(self.cut.drain(..));
+                let cut_short = self
+                    .decompression
+                    .last_chunk_ends_at(container)?
+                    .is_none_or(|end| end > checking.stream_length);
+                let checked = self
+                    .conversions
+                    .iter()
+                    .flat_map(|conversion| conversion.checks_of_every_text(checking))
+                    .chain(self.cut.drain(..));
+                checks.extend(checked.map(|(text, mut check)| {
+                    check.damaged_where_it_was_read |= cut_short;
+                    (text, check)
+                }));
                 Ok(Advanced::ToTheEnd)
             }
             Decompressed::Damaged => {
@@ -446,6 +464,7 @@ mod tests {
     )]
 
     use debar_matching::WorkMeter;
+    use debar_platform::input::ObjectBytes as _;
 
     use super::{Checking, TextAt};
     use crate::held_bytes::BoundedMemory;
@@ -510,6 +529,7 @@ mod tests {
         let checking = Checking {
             decoding: Decoding::AsTheReference,
             largest_text,
+            stream_length: container.length(),
             work,
             memory: &memory,
         };
@@ -626,6 +646,7 @@ mod tests {
         let checking = Checking {
             decoding: Decoding::AsTheReference,
             largest_text: 1 << 30,
+            stream_length: container.as_slice().length(),
             work: &work,
             memory: &memory,
         };

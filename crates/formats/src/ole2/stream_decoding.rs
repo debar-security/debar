@@ -219,7 +219,7 @@ fn every_source_noted(
         }
     }
     unless_the_work_ran_out(work)?;
-    if text.holds_fewer_modules_than_it_declares() {
+    if text.may_hold_a_module_not_read() {
         sources.note_a_module_not_found();
     }
     Ok(text.losses())

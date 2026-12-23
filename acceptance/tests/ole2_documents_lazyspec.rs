@@ -902,6 +902,7 @@ fn stream_named_at_many_offsets() -> Vec<u8> {
 
 const RECORD_OF_THE_SECOND_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module2";
 const RECORD_OF_THE_FIRST_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module1";
+const RECORD_OF_TWO_MODULES: &[u8] = b"\x0f\0\x02\0\0\0\x02\0";
 const TERMINATOR_RECORD: &[u8] = b"\x10\0\0\0\0\0";
 
 fn project_of_two_modules(directory: &[u8], streams: Vec<Node>) -> Vec<u8> {
@@ -940,7 +941,14 @@ fn ended_before(record: &[u8], directory: &[u8]) -> Vec<u8> {
     [&directory[..place_of(record, directory)], TERMINATOR_RECORD].concat()
 }
 
-fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 3] {
+fn declaring_one_module(directory: &[u8]) -> Vec<u8> {
+    let mut lowered = directory.to_vec();
+    let count = place_of(RECORD_OF_TWO_MODULES, directory) + RECORD_OF_TWO_MODULES.len() - 2;
+    lowered[count] = 1;
+    lowered
+}
+
+fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 6] {
     let whole = dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]);
     let mut second_unrecognised = whole.clone();
     second_unrecognised[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)] = 0x18;
@@ -962,6 +970,24 @@ fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 3]
             "a list of modules that ends early",
             with(&ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)),
         ),
+        not_whole(
+            "a module record of another kind in a project declaring one module fewer",
+            with(&declaring_one_module(&second_unrecognised)),
+        ),
+        not_whole(
+            "a module after the list's end in a project declaring one module fewer",
+            with(&declaring_one_module(
+                &[
+                    &ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)[..],
+                    &whole[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)..],
+                ]
+                .concat(),
+            )),
+        ),
+        not_whole(
+            "a list of modules with no end",
+            with(&whole[..whole.len() - TERMINATOR_RECORD.len()]),
+        ),
         NotWhole {
             holds_the_first_module: false,
             ..not_whole(
@@ -972,7 +998,7 @@ fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 3]
     ]
 }
 
-fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 5] {
+fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 9] {
     let mut not_decompressing = packed(
         &(0..8)
             .map(|_| Item::CopyOfThePrevious(3))
@@ -1002,6 +1028,19 @@ fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 5
     let its_end = u32::try_from(harmless.len()).unwrap();
     [
         not_whole("a source at its stream's end", with(its_end, &[&harmless])),
+        not_whole(
+            "a source one byte before its stream's end",
+            with(its_end - 1, &[&harmless]),
+        ),
+        not_whole(
+            "a source three bytes before its stream's end",
+            with(its_end - 3, &[&harmless]),
+        ),
+        not_whole("a stream of one byte", with(0, &[&harmless[..1]])),
+        not_whole(
+            "a source cut short between two tokens",
+            with(0, &[&harmless[..harmless.len() - 4]]),
+        ),
         not_whole("a source past its stream's end", with(9_999, &[&harmless])),
         not_whole(
             "a source copying from before its beginning",
@@ -1090,8 +1129,10 @@ fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -
         }
         letters_window(&mut items);
     }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
     let stream = packed(&items);
-    let bytes_of_a_window = (stream.len() - 1) / windows;
+    let bytes_of_a_window = (stream.len() - 5) / windows;
     let named: Vec<(&str, u32)> = (0..modules)
         .map(|module| {
             (
@@ -1104,6 +1145,40 @@ fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -
         &dir_stream_naming_streams_in(codepage, &named),
         vec![Node::stream("Module1", &stream)],
     )
+}
+
+fn writing_a_source_out_is_charged_for_converting_and_for_normalising_it(
+    requirement: &str,
+    names_found: impl Fn(&[u8], &[&str]) -> Vec<String>,
+) {
+    for (codepage, milliseconds, what) in [
+        (
+            US_ASCII,
+            "240",
+            "normalised, after a conversion that costs little",
+        ),
+        (
+            EBCDIC,
+            "2400",
+            "converted once to check it and once to write it",
+        ),
+    ] {
+        let found = names_found(
+            &a_stream_of_windows_named_at(codepage, WINDOWS_CONVERTED, 1),
+            &[
+                "--max-scan-time",
+                milliseconds,
+                "--max-file-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        );
+        assert_eq!(
+            found,
+            [MAX_SCAN_TIME],
+            "{requirement}: {WINDOWS_CONVERTED} windows {what} pass the scan time limit before the file size limit refuses their text"
+        );
+    }
 }
 
 #[test]
@@ -1174,6 +1249,7 @@ fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
         !within_a_second(&a_stream_of_windows_named_at(EBCDIC, WINDOWS_CONVERTED, 1)),
         "{REQUIREMENT}: {WINDOWS_CONVERTED} windows converted a character at a time"
     );
+    writing_a_source_out_is_charged_for_converting_and_for_normalising_it(REQUIREMENT, matched);
     let records = dir_stream(
         "VBAProject",
         &[Module {

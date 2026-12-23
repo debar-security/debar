@@ -45,6 +45,9 @@ const HELP_FILE_PATH_2: u16 = 0x003d;
 const DOCSTRING_UNICODE: u16 = 0x0040;
 const MODULE_NAME_UNICODE: u16 = 0x0047;
 const MODULE_DOCSTRING_UNICODE: u16 = 0x0048;
+const RECORDS_NOT_WRITTEN: [u16; 10] = [
+    0x000c, 0x000d, 0x000e, 0x0016, 0x002f, 0x0030, 0x0033, 0x003c, 0x003e, 0x004a,
+];
 
 const SYSKIND_NAMES: [&str; 4] = [
     "Windows 16 bit",
@@ -89,6 +92,7 @@ impl<'d> ProjectText<'d> {
                 work,
                 modules_declared: 0,
                 modules_read: 0,
+                holds_records_not_read: false,
             },
             ended: false,
         }
@@ -98,8 +102,9 @@ impl<'d> ProjectText<'d> {
         self.writer.losses
     }
 
-    pub const fn holds_fewer_modules_than_it_declares(&self) -> bool {
+    pub const fn may_hold_a_module_not_read(&self) -> bool {
         self.writer.modules_read < self.writer.modules_declared
+            || self.writer.holds_records_not_read
     }
 
     pub fn next_segment(&mut self) -> Result<Option<ProjectSegment>, ProjectUnread> {
@@ -194,6 +199,7 @@ struct Writer<'d> {
     work: WorkMeter,
     modules_declared: u64,
     modules_read: u64,
+    holds_records_not_read: bool,
 }
 
 impl<'d> Writer<'d> {
@@ -227,8 +233,14 @@ impl<'d> Writer<'d> {
                 MODULES => self.modules_declared(record.data),
                 COOKIE => self.hex_line(b"REM PROJECTCOOKIE: ", record.data, 2, 4),
                 MODULE_NAME => self.module(record.data),
-                TERMINATOR => return Written::ToTheEnd,
-                _ => true,
+                TERMINATOR => {
+                    self.holds_records_not_read |= self.records.remaining() > 0;
+                    return Written::ToTheEnd;
+                }
+                other => {
+                    self.holds_records_not_read |= !RECORDS_NOT_WRITTEN.contains(&other);
+                    true
+                }
             };
             if !written {
                 return Written::NoFurther;
@@ -237,6 +249,7 @@ impl<'d> Writer<'d> {
         if self.source.is_some() {
             Written::PartWay
         } else {
+            self.holds_records_not_read = true;
             Written::ToTheEnd
         }
     }
@@ -558,5 +571,30 @@ fn exact_number(data: &[u8], size: usize) -> Option<u64> {
         2 => Some(u64::from(u16::from_le_bytes(data.try_into().ok()?))),
         4 => Some(u64::from(u32::from_le_bytes(data.try_into().ok()?))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::ProjectText;
+    use crate::ole2::codepages::Decoding;
+
+    #[test]
+    fn every_name_is_charged_for_even_an_empty_one() {
+        const NAMES: u64 = 1_000;
+        const INSTRUCTIONS_FOR_A_NAME: u64 = 1_500;
+        for name in [[5u8, 0, 0, 0, 0, 0], [0x40, 0, 0, 0, 0, 0]] {
+            let work = WorkMeter::unlimited();
+            let records = name.repeat(usize::try_from(NAMES).unwrap_or(0));
+            let mut text = ProjectText::of(&records, Decoding::AsTheReference, work.clone());
+            while let Ok(Some(_)) = text.next_segment() {}
+            assert!(
+                work.spent() >= NAMES * INSTRUCTIONS_FOR_A_NAME / 35,
+                "{} units for {NAMES} names",
+                work.spent()
+            );
+        }
     }
 }

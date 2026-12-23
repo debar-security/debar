@@ -10,7 +10,8 @@ const POSTAL_CODE_MARK: char = '\u{327e}';
 const EUC_TRAILS: (u8, u8) = (0xa1, 0xfe);
 
 static ONE_BYTE: &[u8] = include_bytes!("tables/one_byte.table");
-static ONE_BYTE_CODEPAGES: [u16; 58] = [
+const OTHER_ENCODINGS: usize = 17;
+const ONE_BYTE_CODEPAGES: [u16; 58] = [
     37, 437, 500, 708, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869, 870, 874, 875,
     1026, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 10000, 20273, 20277, 20278, 20280,
     20284, 20285, 20290, 20297, 20420, 20423, 20424, 20866, 20871, 20880, 20905, 21025, 21866,
@@ -155,6 +156,32 @@ impl Encoding {
                 row: ONE_BYTE_CODEPAGES.binary_search(&codepage).ok()?,
             },
         })
+    }
+
+    pub const COUNT: usize = ONE_BYTE_CODEPAGES.len() + OTHER_ENCODINGS;
+
+    pub fn number(self) -> usize {
+        let among_the_others = match self {
+            Self::OneByte { row } => return row,
+            Self::ShiftJis => 0,
+            Self::EucJapanese => 1,
+            Self::Gb2312 => 2,
+            Self::Gb18030 => 3,
+            Self::Big5 => 4,
+            Self::UnifiedHangul => 5,
+            Self::EucKorean => 6,
+            Self::Johab => 7,
+            Self::Utf16 { big_endian: false } => 8,
+            Self::Utf16 { big_endian: true } => 9,
+            Self::Utf32 { big_endian: false } => 10,
+            Self::Utf32 { big_endian: true } => 11,
+            Self::Utf7 => 12,
+            Self::Switching(Scheme::Japanese) => 13,
+            Self::Switching(Scheme::JapaneseWithOtherLanguages) => 14,
+            Self::Switching(Scheme::JapaneseOfTwoPlanes) => 15,
+            Self::Switching(Scheme::Korean) => 16,
+        };
+        ONE_BYTE_CODEPAGES.len().saturating_add(among_the_others)
     }
 
     pub fn extends_ascii(self) -> bool {
@@ -393,4 +420,18 @@ fn utf_32(bytes: &[u8], big_endian: bool) -> Read {
         u32::from_le_bytes(bytes)
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::Encoding;
+
+    #[test]
+    fn every_encoding_has_a_number_of_its_own() {
+        let encodings: Vec<Encoding> = (0..=u16::MAX).filter_map(Encoding::of).collect();
+        let numbers: BTreeSet<usize> = encodings.iter().map(|encoding| encoding.number()).collect();
+        assert_eq!(numbers, (0..Encoding::COUNT).collect());
+    }
 }

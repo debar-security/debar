@@ -58,7 +58,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A VBA Project That Is Not Read Whole Names What Is Missing
 
-- A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, when it holds fewer modules than it declares; when a module's source begins at or past the end of its stream; when a module's stream does not decompress, whatever other stream of its name does; and when a source copies text from before its own beginning.
+- A project names `damaged-structure`, and a file in which nothing is detected is `incomplete`, whenever a module's source may be left unread: when it holds fewer modules than it declares, a record of a number the format does not give, or anything but its closing record at its end; when a stream of a module's name gives no source, for any reason but `limits.vba-module-size`, or does not decompress, whatever other stream of that name does; when its last chunk is longer than what the stream holds of it; and when a source copies text from before its own beginning.
 - What the rest of the project holds is matched as it is, and a comparison report does not change.
 
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
@@ -75,7 +75,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## Decompressing A VBA Project Counts Against The Scan Time Limit
 
 - Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
-- A project's names and its modules' sources count against it too as they are converted from their code page and normalised, by the byte, before each is done.
+- A project's names and its modules' sources count against it too as they are converted from their code page and normalised, by the byte and for each name or stretch of text, before each is done.
 - A stream many modules name is checked once, wherever in it each module's source begins, but for the bytes read before the sources run together.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
 - A project whose decompression passes the scan time limit stops the scan as that limit does.
