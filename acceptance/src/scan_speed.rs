@@ -5,7 +5,12 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::bzip2_files::bzip2_file;
+use crate::rar_archives::Format;
 use crate::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive};
+use crate::slices_of_composed_files::{
+    jpeg_pictures, ole2_office_document, ooxml_document, png_pictures, rar_of_members,
+    zip_of_members,
+};
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
 use crate::xz_files::{Check, compressed_xz_file};
 use crate::{
@@ -246,6 +251,14 @@ pub(crate) fn measurement_key(image: &Path, measuring_source: &[u8]) -> Outcome<
     hasher.update(include_bytes!("bzip2_files.rs"));
     hasher.update(include_bytes!("xz_files.rs"));
     hasher.update(include_bytes!("seven_zip_archive.rs"));
+    hasher.update(include_bytes!("slices_of_composed_files.rs"));
+    hasher.update(include_bytes!("ole2_document.rs"));
+    hasher.update(include_bytes!("vba_project.rs"));
+    hasher.update(include_bytes!("zip_archive.rs"));
+    hasher.update(include_bytes!("../tests/builders/jpegs.rs"));
+    hasher.update(include_bytes!("../tests/builders/rar3_compression.rs"));
+    hasher.update(include_bytes!("../tests/builders/rar5_compression.rs"));
+    hasher.update(include_bytes!("../tests/builders/rar_archive.rs"));
     hasher.update(measuring_source);
     hasher.update(crate::STRING_ROUTINES_FIXED_ON_X86_64);
     hasher.update(crate::SEARCH_PATH_OF_A_COUNTED_RUN);
@@ -331,16 +344,16 @@ impl SliceRandom {
         self.0
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         let bound = u64::try_from(bound.max(1)).unwrap_or(1);
         usize::try_from(self.next().checked_rem(bound).unwrap_or(0)).unwrap_or(0)
     }
 
-    fn byte(&mut self) -> u8 {
+    pub(crate) fn byte(&mut self) -> u8 {
         self.next().to_le_bytes().first().copied().unwrap_or(0)
     }
 
-    fn bytes(&mut self, length: usize) -> Vec<u8> {
+    pub(crate) fn bytes(&mut self, length: usize) -> Vec<u8> {
         (0..length).map(|_| self.byte()).collect()
     }
 }
@@ -366,7 +379,7 @@ pub(crate) fn vocabulary(random: &mut SliceRandom) -> Vec<String> {
         .collect()
 }
 
-fn prose(random: &mut SliceRandom, words: &[String], length: usize) -> Vec<u8> {
+pub(crate) fn prose(random: &mut SliceRandom, words: &[String], length: usize) -> Vec<u8> {
     let mut text = Vec::with_capacity(length.saturating_add(128));
     while text.len() < length {
         for index in 0..random.below(10).saturating_add(6) {
@@ -383,7 +396,7 @@ fn prose(random: &mut SliceRandom, words: &[String], length: usize) -> Vec<u8> {
     text
 }
 
-fn web_page(random: &mut SliceRandom, words: &[String], length: usize) -> Vec<u8> {
+pub(crate) fn web_page(random: &mut SliceRandom, words: &[String], length: usize) -> Vec<u8> {
     let mut page = b"<!DOCTYPE html>\n<html><head><title>page</title></head>\n<body>\n".to_vec();
     while page.len() < length {
         page.extend_from_slice(b"<p class=\"c\">");
@@ -475,7 +488,7 @@ const PROGRAM_FILE_ALIGNMENT: u32 = 0x200;
 const PROGRAM_SECTION_ALIGNMENT: u32 = 0x1000;
 const PROGRAM_SECTIONS: u32 = 3;
 
-fn windows_program(random: &mut SliceRandom, length: usize) -> Vec<u8> {
+pub(crate) fn windows_program(random: &mut SliceRandom, length: usize) -> Vec<u8> {
     let blocks = u32::try_from(length)
         .unwrap_or(u32::MAX)
         .saturating_sub(PROGRAM_HEADERS_LENGTH)
@@ -585,7 +598,65 @@ pub fn benchmark_slices(into: &Path) -> Outcome<Vec<(String, Vec<PathBuf>)>> {
             seven_zip_holding,
         )?,
     ));
+    for (kind, pictures) in [
+        ("png", png_pictures(&mut random)?),
+        ("jpeg", jpeg_pictures()),
+    ] {
+        slices.push(slice_of(into, kind, &pictures)?);
+    }
+    let composed: [(&str, ComposedFile); 4] = [
+        ("zip", |random, words, length, _| {
+            zip_of_members(random, words, length)
+        }),
+        ("rar", |random, words, length, index| {
+            let format = if index.is_multiple_of(2) {
+                Format::Rar5
+            } else {
+                Format::Rar4
+            };
+            rar_of_members(random, words, length, format)
+        }),
+        ("ooxml", |random, words, length, _| {
+            ooxml_document(random, words, length)
+        }),
+        ("ole2-office", |random, words, length, _| {
+            ole2_office_document(random, words, length)
+        }),
+    ];
+    for (kind, file) in composed {
+        let files: Vec<Vec<u8>> = COMPOSED_FILE_LENGTHS
+            .into_iter()
+            .zip(0..)
+            .map(|(length, index)| file(&mut random, &words, length, index))
+            .collect();
+        slices.push(slice_of(into, kind, &files)?);
+    }
     Ok(slices)
+}
+
+const COMPOSED_FILE_LENGTHS: [usize; 8] = [
+    1 << 13,
+    1 << 13,
+    1 << 15,
+    1 << 15,
+    1 << 17,
+    1 << 17,
+    1 << 18,
+    1 << 18,
+];
+
+type ComposedFile = fn(&mut SliceRandom, &[String], usize, usize) -> Vec<u8>;
+
+fn slice_of(into: &Path, kind: &str, files: &[Vec<u8>]) -> Outcome<(String, Vec<PathBuf>)> {
+    let directory = into.join(kind);
+    fs::create_dir_all(&directory)?;
+    let mut paths = Vec::new();
+    for (index, contents) in files.iter().enumerate() {
+        let path = directory.join(format!("{kind}-{:08}-{index:02}", contents.len()));
+        fs::write(&path, contents)?;
+        paths.push(path);
+    }
+    Ok((kind.to_owned(), paths))
 }
 
 fn generated_slice(
