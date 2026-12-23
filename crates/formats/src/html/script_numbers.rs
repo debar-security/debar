@@ -1,5 +1,6 @@
 const SIGNIFICANT_DIGITS: i32 = 6;
 const LOWEST_PLAIN_EXPONENT: i32 = -4;
+const BYTES_OF_A_LONG_FLOAT: usize = 12;
 
 pub fn integer_value(digits: &[u8]) -> i64 {
     let mut value: i64 = 0;
@@ -51,6 +52,37 @@ fn exponent_part(text: &[u8]) -> &[u8] {
     }
     text.get(..signed.saturating_add(digits).saturating_add(1))
         .unwrap_or_default()
+}
+
+pub fn decimal_digits(value: usize) -> usize {
+    value
+        .checked_ilog10()
+        .and_then(|below| usize::try_from(below).ok())
+        .map_or(1, |below| below.saturating_add(1))
+}
+
+pub fn most_bytes_of_an_integer(value: i64) -> usize {
+    const SIGN: usize = 1;
+    usize::try_from(value.unsigned_abs())
+        .map_or(BYTES_OF_A_LONG_FLOAT, decimal_digits)
+        .saturating_add(if value < 0 { SIGN } else { 0 })
+}
+
+pub fn most_bytes_of_a_float(value: f64) -> usize {
+    const POINT: usize = 1;
+    const WHOLE_DIGITS: [f64; 6] = [1e1, 1e2, 1e3, 1e4, 1e5, 1e6];
+    const DECIMALS: [f64; 3] = [1.0, 10.0, 100.0];
+    let whole = WHOLE_DIGITS.iter().position(|&end| value < end);
+    let decimals = DECIMALS
+        .iter()
+        .position(|scale| (value * scale).fract() == 0.0);
+    match (whole, decimals) {
+        (Some(whole), Some(decimals)) if value >= 0.0 => whole
+            .saturating_add(1)
+            .saturating_add(POINT)
+            .saturating_add(decimals),
+        _ => BYTES_OF_A_LONG_FLOAT,
+    }
 }
 
 pub fn integer_text(value: i64) -> Vec<u8> {

@@ -5,75 +5,107 @@ use debar_matching::{PageStep, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 const INSTRUCTIONS_PAID_AT_ONCE: u64 = 128 * 1024;
+const VISITS_TO_WRITE_A_TOKEN: usize = 2;
 
 #[derive(Clone)]
 pub struct ViewWork {
     meter: WorkMeter,
     owed: Rc<Cell<u64>>,
     ran_out: Rc<Cell<bool>>,
-    share: Option<Rc<Share>>,
+    unpacking: Rc<Unpacking>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShareOfTheWork {
-    All,
-    Instructions(u64),
+pub struct UnpackingBound {
+    pub instructions: u64,
+    pub to_match_a_byte_it_adds: u64,
 }
 
-struct Share {
+impl UnpackingBound {
+    pub const NONE: Self = Self {
+        instructions: u64::MAX,
+        to_match_a_byte_it_adds: 0,
+    };
+}
+
+struct Unpacking {
     left: Cell<u64>,
-    state: Cell<ShareState>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShareState {
-    BeingSpent,
-    Spent,
-    SpentAndPassed,
+    spent: Cell<u64>,
+    to_match_a_byte_it_adds: u64,
+    under_way: Cell<bool>,
+    stopped: Cell<bool>,
 }
 
 impl ViewWork {
     pub fn charged_to(meter: WorkMeter) -> Self {
+        Self::unpacking_within(meter, UnpackingBound::NONE)
+    }
+
+    pub fn unpacking_within(meter: WorkMeter, bound: UnpackingBound) -> Self {
         Self {
             meter,
             owed: Rc::default(),
             ran_out: Rc::default(),
-            share: None,
+            unpacking: Rc::new(Unpacking {
+                left: Cell::new(bound.instructions),
+                spent: Cell::new(0),
+                to_match_a_byte_it_adds: bound.to_match_a_byte_it_adds,
+                under_way: Cell::new(false),
+                stopped: Cell::new(bound.instructions == 0),
+            }),
         }
     }
 
-    pub fn spending_at_most(&self, share: ShareOfTheWork) -> Self {
-        Self {
-            share: match share {
-                ShareOfTheWork::All => None,
-                ShareOfTheWork::Instructions(left) => Some(Rc::new(Share {
-                    left: Cell::new(left),
-                    state: Cell::new(ShareState::BeingSpent),
-                })),
-            },
-            ..self.clone()
-        }
+    pub fn unpacking_was_stopped(&self) -> bool {
+        self.unpacking.stopped.get()
     }
 
-    pub fn share_was_spent(&self) -> bool {
-        self.share
-            .as_ref()
-            .is_some_and(|share| share.state.get() != ShareState::BeingSpent)
+    pub fn spent_on_unpacking(&self) -> u64 {
+        self.unpacking.spent.get()
     }
 
-    pub fn spend_past_the_share(&self) {
-        if let Some(share) = &self.share
-            && share.state.get() == ShareState::Spent
-        {
-            share.state.set(ShareState::SpentAndPassed);
-        }
+    pub fn while_unpacking(&self, unpack: impl FnOnce()) {
+        self.unpacking.under_way.set(true);
+        unpack();
+        self.unpacking.under_way.set(false);
+    }
+
+    pub fn is_unpacking(&self) -> bool {
+        self.unpacking.under_way.get()
+    }
+
+    pub fn set_aside_to_write_a_token(&self, converting: Option<PageStep>, bytes: usize) {
+        self.unpacking.take(
+            PageStep::ScriptTokenVisited
+                .instructions(VISITS_TO_WRITE_A_TOKEN)
+                .saturating_add(converting.map_or(0, |step| step.instructions(1)))
+                .saturating_add(self.to_write_and_match(bytes)),
+        );
+    }
+
+    pub fn set_aside_to_write_more_text(&self, bytes: usize) {
+        self.unpacking.take(self.to_write_and_match(bytes));
+    }
+
+    pub fn give_back_for_text_no_longer_written(&self, bytes: usize) {
+        self.unpacking.give_back(self.to_write_and_match(bytes));
+    }
+
+    fn to_write_and_match(&self, bytes: usize) -> u64 {
+        u64::try_from(bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(self.unpacking.to_match_a_byte_it_adds)
+            .saturating_add(PageStep::ViewByteWritten.instructions(bytes))
     }
 
     #[inline]
     pub fn take(&self, step: PageStep, count: usize) {
         let taken = step.instructions(count);
-        if let Some(share) = &self.share {
-            share.take(taken);
+        if self.is_unpacking() {
+            self.unpacking
+                .spent
+                .set(self.unpacking.spent.get().saturating_add(taken));
+            self.unpacking.take(taken);
         }
         let owed = self.owed.get().saturating_add(taken);
         self.owed.set(owed);
@@ -84,11 +116,7 @@ impl ViewWork {
 
     #[inline]
     pub fn ran_out(&self) -> bool {
-        self.ran_out.get()
-            || self
-                .share
-                .as_ref()
-                .is_some_and(|share| share.state.get() == ShareState::Spent)
+        self.ran_out.get() || (self.is_unpacking() && self.unpacking_was_stopped())
     }
 
     pub fn paid(&self) -> Result<(), InputError> {
@@ -111,12 +139,16 @@ impl ViewWork {
     }
 }
 
-impl Share {
+impl Unpacking {
+    fn give_back(&self, instructions: u64) {
+        self.left.set(self.left.get().saturating_add(instructions));
+    }
+
     fn take(&self, instructions: u64) {
-        let left = self.left.get().saturating_sub(instructions);
-        self.left.set(left);
-        if left == 0 && self.state.get() == ShareState::BeingSpent {
-            self.state.set(ShareState::Spent);
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(instructions));
+        if instructions >= left {
+            self.stopped.set(true);
         }
     }
 }

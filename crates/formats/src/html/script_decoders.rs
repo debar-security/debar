@@ -19,6 +19,7 @@ const PACKED_ARGUMENTS: usize = 6;
 const PACKED_WORD_SEPARATOR: u8 = b'|';
 const DIGIT_SHIFT_BASE: u8 = b'0';
 const PACKED_WORDS_BLOCK_BYTES: usize = 256;
+const DECODED_BYTES_CHARGED_AT_ONCE: usize = 4 * 1024;
 
 enum Placement {
     Replacing,
@@ -28,14 +29,20 @@ enum Placement {
 struct Replacement {
     tokens: Range<usize>,
     decoded: Vec<u8>,
+    text_read: usize,
     placement: Placement,
 }
 
 impl Script {
     pub fn decode(&mut self) {
-        if !self.may_hold_a_call_to_decode() {
+        if self.work.unpacking_was_stopped() || !self.may_hold_a_call_to_decode() {
             return;
         }
+        let work = self.work.clone();
+        work.while_unpacking(|| self.unpack_every_call());
+    }
+
+    fn unpack_every_call(&mut self) {
         let mut tokens = self.taken_tokens();
         let mut at = 0usize;
         let mut most_decoded = self.most_decoded(&tokens);
@@ -73,10 +80,16 @@ impl Script {
                 },
                 _ => None,
             };
+            if self.work.ran_out() {
+                break;
+            }
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
                 if self.left_out_for_its_memory {
                     return;
+                }
+                if self.work.ran_out() {
+                    break;
                 }
                 tokens.open_around(at);
                 most_decoded = self.most_decoded(&tokens);
@@ -111,6 +124,7 @@ impl Script {
         let Replacement {
             tokens: range,
             decoded,
+            text_read,
             placement,
         } = replacement;
         let held = self.most_held_with(tokens);
@@ -126,12 +140,20 @@ impl Script {
             end = end.saturating_add(1);
         }
         let decoded = self.within_the_decoding_allowance(decoded);
-        self.work.take(PageStep::ScriptByteDecoded, decoded.len());
-        let mut fresh = TokenList::new(self.work.clone());
+        let (current, declared) = (self.current, self.scopes.declared_so_far());
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
-        self.tokenise(&decoded, &mut fresh, held_beside);
+        let fresh = self.tokenise_unpacked(&decoded, held_beside);
+        if self.left_out_for_its_memory {
+            return;
+        }
+        if self.work.ran_out() {
+            self.current = current;
+            self.scopes.forget_what_was_declared_since(declared);
+            return;
+        }
+        self.work.give_back_for_text_no_longer_written(text_read);
         let start = range.start.min(end);
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
@@ -190,12 +212,17 @@ impl<'s> Reading<'s> {
         if !self.tokens.get(end.checked_sub(1)?)?.is_punctuation(b')') {
             return None;
         }
+        let decoded = evaluated
+            .get(..evaluated.len().min(self.most_decoded))
+            .unwrap_or_default();
+        self.work.take(PageStep::ScriptByteDecoded, decoded.len());
+        if self.work.ran_out() {
+            return None;
+        }
         Some(Replacement {
             tokens: at..end,
-            decoded: evaluated
-                .get(..evaluated.len().min(self.most_decoded))
-                .unwrap_or_default()
-                .to_vec(),
+            decoded: decoded.to_vec(),
+            text_read: evaluated.len(),
             placement: Placement::Replacing,
         })
     }
@@ -207,6 +234,10 @@ impl<'s> Reading<'s> {
         let encoded = self.string_at(at.checked_add(2)?)?;
         let end = at.checked_add(4)?;
         self.tokens.get(end.checked_sub(1)?)?;
+        self.work.take(PageStep::ScriptByteDecoded, encoded.len());
+        if self.work.ran_out() {
+            return None;
+        }
         let (&shift_digit, shifted) = encoded.split_last()?;
         let shift = shift_digit.wrapping_sub(DIGIT_SHIFT_BASE);
         let unshifted = Unescaping::new(shifted.iter().copied())
@@ -216,6 +247,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.collect(),
+            text_read: encoded.len(),
             placement: Placement::Appending,
         })
     }
@@ -247,6 +279,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: first_argument..after_the_arguments.saturating_add(trailing),
             decoded: unpacked.decoded,
+            text_read: unpacked.text_read,
             placement: Placement::Replacing,
         })
     }
@@ -283,6 +316,11 @@ impl<'s> Reading<'s> {
             .map_or(call.first_argument, |(first_argument, _)| first_argument);
         unpacked.arguments = Some((first_argument, call.last_argument));
         self.unpack_into(call, &mut unpacked.decoded);
+        let [packed, _, _, words, _, _] = call.arguments;
+        for argument in [packed, words] {
+            let read = self.string_at(argument).map_or(0, <[u8]>::len);
+            unpacked.text_read = unpacked.text_read.saturating_add(read);
+        }
     }
 
     fn packed_arguments_from(&self, mut at: usize) -> Option<PackedCall> {
@@ -334,9 +372,16 @@ impl<'s> Reading<'s> {
         let [first, second, third, fourth, ..] = radix.to_le_bytes();
         let radix = u32::from_le_bytes([first, second, third, fourth]);
         let mut at = 0usize;
+        let mut charged = decoded.len();
         while decoded.len() < self.most_decoded
             && let Some(&byte) = packed.get(at)
         {
+            if decoded.len().saturating_sub(charged) >= DECODED_BYTES_CHARGED_AT_ONCE {
+                self.charge_the_decoded(decoded, &mut charged);
+                if self.work.ran_out() {
+                    return;
+                }
+            }
             if byte.is_ascii_alphanumeric() {
                 let run = packed
                     .get(at..)
@@ -367,6 +412,15 @@ impl<'s> Reading<'s> {
             }
             at = at.saturating_add(1);
         }
+        self.charge_the_decoded(decoded, &mut charged);
+    }
+
+    fn charge_the_decoded(&self, decoded: &[u8], charged: &mut usize) {
+        self.work.take(
+            PageStep::ScriptByteDecoded,
+            decoded.len().saturating_sub(*charged),
+        );
+        *charged = decoded.len();
     }
 
     fn extend_decoded(&self, decoded: &mut Vec<u8>, more: &[u8]) {
@@ -395,6 +449,7 @@ impl<'s> Reading<'s> {
 struct Unpacked {
     arguments: Option<(usize, usize)>,
     decoded: Vec<u8>,
+    text_read: usize,
 }
 
 struct PackedWords<'t> {
