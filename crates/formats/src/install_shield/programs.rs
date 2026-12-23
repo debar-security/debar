@@ -7,13 +7,13 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
 };
+use crate::install_shield::cabinet_tables::Generation;
 use crate::install_shield::chunks::{ChunkInflater, SetFile};
 use crate::install_shield::encoded_files::is_opened_by_the_reference_at;
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
-use crate::install_shield::packages::PACKAGE_MARK;
+use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
-use crate::install_shield::setup_stream::SETUP_STREAM_MARK;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{
@@ -27,7 +27,6 @@ pub struct InstallShieldPrograms;
 pub static INSTALL_SHIELD_PROGRAMS: InstallShieldPrograms = InstallShieldPrograms;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
-const OLDEST_VERSION_THE_REFERENCE_READS: u32 = 6;
 
 impl FormatModule for InstallShieldPrograms {
     fn kinds(&self) -> &[ObjectKind] {
@@ -125,8 +124,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
             if std::mem::take(&mut self.awaiting_a_part)
                 && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
             {
-                self.step = Step::TheWholeChainByTheFormat;
-                self.left_to_the_format = true;
+                self.ended_early();
             }
             if let Some(data) = self.data_of_the_record.take() {
                 self.awaiting_a_part = true;
@@ -184,6 +182,7 @@ impl<'o> Carried<'o> {
             NamedAs::TheCabinet(number) => self.cabinets.keep(KeptCabinet {
                 number,
                 window: record.data,
+                files_were_read_from_it: false,
             }),
             NamedAs::TheHeader | NamedAs::AnyOtherFile => Kept::TurnedAway,
         };
@@ -232,7 +231,7 @@ impl<'o> Carried<'o> {
             return Ok(());
         };
         self.left_to_the_format |=
-            major_version(items.version()) < OLDEST_VERSION_THE_REFERENCE_READS;
+            Generation::of_the_version(items.version()) == Generation::PointedAt;
         self.cabinets.put_in_order_of_their_numbers();
         self.step = Step::SetFiles(items, Box::new(ChunkInflater::of(self.object.clone())));
         self.position = 0;
@@ -246,9 +245,16 @@ impl<'o> Carried<'o> {
         let Step::SetFiles(items, inflater) = &mut self.step else {
             return Ok(None);
         };
-        let data = match items.next(&self.cabinets)? {
+        let item = items.next(&self.cabinets)?;
+        if matches!(item, Some(Item::Opened(_) | Item::WithoutItsData))
+            && context.admit_a_declared_size(Some(0)).is_err()
+        {
+            self.ended_early();
+            return Ok(None);
+        }
+        let data = match item {
             Some(Item::Opened(data)) => data,
-            Some(Item::Odd) => {
+            Some(Item::WithoutItsData | Item::BeyondTheEnd) => {
                 self.is_odd = true;
                 return Ok(None);
             }
@@ -274,8 +280,7 @@ impl<'o> Carried<'o> {
             .is_some_and(|most| self.position >= most)
         {
             context.reached_silently(Limit::MostFiles);
-            self.left_to_the_format = true;
-            self.step = Step::TheWholeChainByTheFormat;
+            self.ended_early();
             return Ok(None);
         }
         let mut production = context.produce()?;
@@ -289,8 +294,7 @@ impl<'o> Carried<'o> {
             SetFile::LeftOutUnder(limit) => {
                 released_unfinished(production);
                 context.reached_silently(limit);
-                self.left_to_the_format = true;
-                self.step = Step::TheWholeChainByTheFormat;
+                self.ended_early();
                 return Ok(None);
             }
         }
@@ -308,6 +312,11 @@ impl<'o> Carried<'o> {
                 found_by: FoundBy::TheReference,
             },
         })))
+    }
+
+    fn ended_early(&mut self) {
+        self.left_to_the_format = true;
+        self.step = Step::TheWholeChainByTheFormat;
     }
 
     fn read_by_the_format_from(
@@ -357,14 +366,6 @@ impl<'o> Carried<'o> {
         Ok(records
             .next()?
             .is_some_and(|record| record.is_plausibly_a_file()))
-    }
-}
-
-pub fn major_version(version: u32) -> u32 {
-    match version >> 24 {
-        1 => (version >> 12) & 0xf,
-        2 | 4 => (version & 0xffff).checked_div(100).unwrap_or(0),
-        _ => 0,
     }
 }
 

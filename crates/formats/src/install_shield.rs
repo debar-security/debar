@@ -1,3 +1,7 @@
+mod cabinet_files;
+mod cabinet_sets;
+mod cabinet_tables;
+mod cabinet_volumes;
 mod chunks;
 mod encoded_files;
 mod gaps;
@@ -8,18 +12,24 @@ mod read_ahead;
 mod records;
 mod scrambled_names;
 mod set_as_the_reference_reads;
-mod setup_stream;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
-use crate::context::ModuleContext;
+use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::facts::Unsupported;
-use crate::install_shield::packages::Package;
-use crate::module::{FeatureSwitch, FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
+use crate::install_shield::cabinet_sets::CabinetSet;
+use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
+use crate::install_shield::packages::{PACKAGE_MARK, Package, SETUP_STREAM_MARK};
+use crate::install_shield::records::{LastRecord, Records};
+use crate::little_endian::read_within;
+use crate::module::{
+    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
+    ObjectWindow, PartSource, Stage,
+};
 use crate::object::Object;
 
 pub use programs::{INSTALL_SHIELD_PROGRAMS, InstallShieldPrograms};
@@ -28,7 +38,11 @@ pub struct InstallShieldPackages;
 
 pub static INSTALL_SHIELD_PACKAGES: InstallShieldPackages = InstallShieldPackages;
 
-const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::InstallShieldMsi];
+const CLAIMED_KINDS: [ObjectKind; 2] = [
+    ObjectKind::InstallShieldMsi,
+    ObjectKind::InstallShieldCabinet,
+];
+const MARK_BYTES: u64 = 14;
 
 impl FormatModule for InstallShieldPackages {
     fn kinds(&self) -> &[ObjectKind] {
@@ -50,18 +64,62 @@ impl FormatModule for InstallShieldPackages {
         })
     }
 
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        _: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        Ok(if is_a_cabinet(from)? {
+            HeaderCheck::NotNeeded
+        } else {
+            HeaderCheck::Fails
+        })
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let start = read_within(&object, 0, MARK_BYTES)?.unwrap_or_default();
+        if start.starts_with(CABINET_MARK) {
+            return Ok(Box::new(CabinetSet::of_one_cabinet(object, context)));
+        }
+        if context.content_being_scanned() == ContentBeingScanned::Required {
+            return Ok(Box::new(Package::opened(object, context)?));
+        }
+        if start == SETUP_STREAM_MARK {
+            return Ok(Box::new(Package::opened_as_a_setup_stream(
+                object, context,
+            )?));
+        }
+        let mut records = Records::starting_at(object.clone(), 0, LastRecord::MayEndTheObject);
+        if start != PACKAGE_MARK && records.next()?.is_some() {
+            return Ok(Box::new(CabinetSet::of_the_records_in(object, context)));
+        }
         Ok(Box::new(Package::opened(object, context)?))
     }
 }
 
-#[allow(clippy::unnecessary_wraps)]
+#[expect(clippy::unnecessary_wraps)]
 fn package_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
     Ok(Some(Unsupported::InstallShieldInstaller))
+}
+
+fn is_a_cabinet(from: &Object<'_>) -> Result<bool, InputError> {
+    let Some(start) = read_within(from, 0, COMMON_HEADER_BYTES)? else {
+        return Ok(true);
+    };
+    if !start.starts_with(CABINET_MARK) {
+        return Ok(true);
+    }
+    let Some(header) = common_header(&start) else {
+        return Ok(false);
+    };
+    Ok(header.is_of_a_known_version
+        && header
+            .tables
+            .is_none_or(|tables_at| tables_at < from.length()))
 }
 
 impl StatesBytesInUse for InstallShieldPackages {

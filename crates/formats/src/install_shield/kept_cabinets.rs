@@ -6,6 +6,7 @@ use crate::module::ObjectWindow;
 pub struct KeptCabinet {
     pub number: u32,
     pub window: ObjectWindow,
+    pub files_were_read_from_it: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,20 +57,40 @@ impl KeptCabinets {
     }
 
     pub fn put_in_order_of_their_numbers(&mut self) {
-        self.cabinets.sort_by_key(|cabinet| cabinet.number);
+        self.cabinets
+            .sort_by_key(|cabinet| (cabinet.number, cabinet.window.offset));
     }
 
     pub fn put_in_order_of_their_places(&mut self) {
         self.cabinets.sort_by_key(|cabinet| cabinet.window.offset);
     }
 
-    pub fn first_of_the_number(&self, number: u32) -> Option<ObjectWindow> {
+    fn place_of_the_first(&self, number: u32) -> Option<usize> {
         let cabinets = self.cabinets.as_slice();
         let at = cabinets.partition_point(|cabinet| cabinet.number < number);
         cabinets
             .get(at)
-            .filter(|cabinet| cabinet.number == number)
-            .map(|cabinet| cabinet.window)
+            .is_some_and(|cabinet| cabinet.number == number)
+            .then_some(at)
+    }
+
+    pub fn first_of_the_number(&self, number: u32) -> Option<ObjectWindow> {
+        self.place_of_the_first(number).and_then(|at| self.at(at))
+    }
+
+    pub fn files_were_read_from(&mut self, number: u32) {
+        if let Some(at) = self.place_of_the_first(number)
+            && let Some(cabinet) = self.cabinets.get_mut(at)
+        {
+            cabinet.files_were_read_from_it = true;
+        }
+    }
+
+    pub fn no_file_was_read_from(&self, place: usize) -> bool {
+        self.cabinets
+            .as_slice()
+            .get(place)
+            .is_some_and(|cabinet| !cabinet.files_were_read_from_it)
     }
 
     pub fn at(&self, place: usize) -> Option<ObjectWindow> {

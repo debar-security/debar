@@ -30,7 +30,8 @@ const SAME_AS_AN_EARLIER_FILE: u16 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Opened(ObjectWindow),
-    Odd,
+    WithoutItsData,
+    BeyondTheEnd,
     PassedOver,
     OpenedOnlyByTheFormat,
 }
@@ -89,7 +90,7 @@ impl<'o> Items<'o> {
         let at = self.header_at.saturating_add(u64::from(self.next_at));
         let Some(item) = self.ahead.exactly(at, u64::from(ITEM_BYTES))? else {
             self.pass_over_those_beyond_the_end();
-            return Ok(Some(Item::Odd));
+            return Ok(Some(Item::BeyondTheEnd));
         };
         let item = item_of(item, cabinets);
         self.left = left;
@@ -138,7 +139,7 @@ fn item_of(bytes: &[u8], cabinets: &KeptCabinets) -> Item {
                     .checked_add(data_length)
                     .is_some_and(|end| end <= cabinet.length)
         })
-        .map_or(Item::Odd, |cabinet| {
+        .map_or(Item::WithoutItsData, |cabinet| {
             Item::Opened(ObjectWindow {
                 offset: cabinet.offset.saturating_add(data_at),
                 length: data_length,

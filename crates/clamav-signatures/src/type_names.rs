@@ -209,7 +209,7 @@ pub enum FoundIn {
 
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 3] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 4] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -242,6 +242,19 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 3] = [
         mark_at: Placement::Anywhere,
         priority: 1_002,
         found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "INSTALLSHIELD-CABINET",
+        kind: ObjectKind::InstallShieldCabinet,
+        scanned_as: ObjectKind::InstallShieldMsi,
+        gate: EngineFeature::ArchiveInstallShield,
+        mark: b"ISc(",
+        mark_at: Placement::FromStart {
+            distance: 0,
+            shift: 0,
+        },
+        priority: 1_003,
+        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
     },
 ];
 

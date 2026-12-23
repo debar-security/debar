@@ -5,8 +5,8 @@ use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies, everythin
 use crate::byte_store::released_unfinished;
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
 use crate::install_shield::encoded_files::{
-    BeforeTheDamage, EncodedFile, MARK_BYTES, PACKAGE_HEADER_BYTES, PackageHeader, StreamEnd,
-    Unpacked, package_header, unpack,
+    BeforeTheDamage, EncodedFile, MARK_BYTES, NamesLie, PACKAGE_HEADER_BYTES, PackageHeader,
+    StreamEnd, Unpacked, package_header, unpack,
 };
 use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone};
 use crate::limits::Limit;
@@ -16,6 +16,7 @@ use crate::module::{
 use crate::object::Object;
 
 pub const PACKAGE_MARK: &[u8] = b"InstallShield\0";
+pub const SETUP_STREAM_MARK: &[u8] = b"ISSetupStream\0";
 const FIRST_FILE_AT: u64 = MARK_BYTES + PACKAGE_HEADER_BYTES;
 const MARK_LOOKED_FOR_WITHIN: u64 = 1024;
 
@@ -42,6 +43,7 @@ fn counts_as_read(window: ObjectWindow, context: &ModuleContext) {
 pub struct Package<'o> {
     object: Object<'o>,
     read_as: ReadAs,
+    names_lie: NamesLie,
     next_file_at: u64,
     files_left: u32,
     files_scanned: u64,
@@ -56,29 +58,47 @@ impl<'o> Package<'o> {
             ContentBeingScanned::Required => ReadAs::TheReferenceReads,
             ContentBeingScanned::Extra => ReadAs::TheFormatDefines,
         };
+        let mut package = Self::not_yet_read(object, read_as);
+        package.header_read(context)?;
+        Ok(package)
+    }
+
+    pub fn opened_as_a_setup_stream(
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Self, ModuleError> {
         let mut package = Self {
+            names_lie: NamesLie::BehindTheirOwnLength,
+            ..Self::not_yet_read(object, ReadAs::TheFormatDefines)
+        };
+        package.header_read(context)?;
+        Ok(package)
+    }
+
+    const fn not_yet_read(object: Object<'o>, read_as: ReadAs) -> Self {
+        Self {
             object,
             read_as,
+            names_lie: NamesLie::InFieldsOfOneLength,
             next_file_at: FIRST_FILE_AT,
             files_left: 0,
             files_scanned: 0,
             awaiting_the_file: false,
             whole_again: false,
             step: Step::Files,
-        };
-        package.header_read(context)?;
-        Ok(package)
+        }
     }
 
     fn header_read(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         if self.read_as == ReadAs::TheFormatDefines
+            && self.names_lie == NamesLie::InFieldsOfOneLength
             && let Some(starts_at) = self.where_its_mark_lies()?
             && starts_at > 0
         {
             self.step = Step::FromItsMark { starts_at };
             return Ok(());
         }
-        let header = package_header(&self.object)?;
+        let header = package_header(&self.object, self.names_lie)?;
         match (header, self.read_as) {
             (PackageHeader::Counts(count), _) => {
                 self.files_left = count;
@@ -150,11 +170,30 @@ impl<'o> Package<'o> {
             self.left_unread_under(Limit::LargestFile, context);
             return Ok(None);
         }
-        counts_as_read(file.header, context);
+        for window in file.fields_read {
+            counts_as_read(window, context);
+        }
         if file.data.length == 0 {
             return Ok(None);
         }
         let owed = context.content_owed();
+        if file.is_stored && self.read_as == ReadAs::TheFormatDefines {
+            return Ok(Some(
+                owed.handed_on_as(Part {
+                    bytes: PartBytes::Window {
+                        offset: file.data.offset,
+                        length: file
+                            .data
+                            .length
+                            .min(self.object.length().saturating_sub(file.data.offset)),
+                    },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::DebarAlone,
+                    },
+                }),
+            ));
+        }
         self.unpacked(file, owed, context)
     }
 
@@ -181,7 +220,14 @@ impl<'o> Package<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<EncodedFile>, ModuleError> {
-        let file = EncodedFile::header_at(&self.object, self.next_file_at)?;
+        let file = match self.names_lie {
+            NamesLie::InFieldsOfOneLength => {
+                EncodedFile::header_at(&self.object, self.next_file_at)?
+            }
+            NamesLie::BehindTheirOwnLength => {
+                EncodedFile::behind_its_length_at(&self.object, self.next_file_at)?
+            }
+        };
         let whole = file.as_ref().is_some_and(|file| {
             file.is_named() && file.data.length > 0 && file.lies_within(&self.object)
         });

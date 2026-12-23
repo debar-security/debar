@@ -11,12 +11,23 @@ pub const MARK_BYTES: u64 = 14;
 pub const PACKAGE_HEADER_BYTES: u64 = 32;
 pub const FILE_HEADER_BYTES: u64 = 312;
 const FIRST_ZERO_AT: usize = 8;
+const FLAGS_AT: usize = 260;
 const DATA_LENGTH_AT: usize = 268;
+const NAMED_FILE_HEADER_BYTES: u64 = 24;
+const NAMED_FLAGS_AT: usize = 4;
+const NAMED_DATA_LENGTH_AT: usize = 10;
+const LONGEST_NAME_BYTES: u64 = 520;
 const MARK_GOES_ON_AT: u64 = 14 + 292;
 const MARK_GOES_ON_FOR: u64 = 21;
 const PIECE_BYTES: usize = 8192;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
 const UNITS_FOR_A_FILE: u64 = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesLie {
+    InFieldsOfOneLength,
+    BehindTheirOwnLength,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageHeader {
@@ -25,11 +36,17 @@ pub enum PackageHeader {
     CutShort,
 }
 
-pub fn package_header(object: &Object<'_>) -> Result<PackageHeader, InputError> {
+pub fn package_header(
+    object: &Object<'_>,
+    names_lie: NamesLie,
+) -> Result<PackageHeader, InputError> {
     let Some(header) = read_within(object, MARK_BYTES, PACKAGE_HEADER_BYTES)? else {
         return Ok(PackageHeader::CutShort);
     };
-    let count = Fields::of(&header).u32_at(0);
+    let count = match names_lie {
+        NamesLie::InFieldsOfOneLength => Fields::of(&header).u32_at(0),
+        NamesLie::BehindTheirOwnLength => u32::from(Fields::of(&header).u16_at(0)),
+    };
     let zeros = header.get(FIRST_ZERO_AT..).unwrap_or_default();
     Ok(if zeros.iter().all(|byte| *byte == 0) {
         PackageHeader::Counts(count)
@@ -51,8 +68,9 @@ pub fn is_opened_by_the_reference_at(object: &Object<'_>, at: u64) -> Result<boo
 }
 
 pub struct EncodedFile {
-    pub header: ObjectWindow,
+    pub fields_read: [ObjectWindow; 3],
     pub data: ObjectWindow,
+    pub is_stored: bool,
     unscrambler: Option<Unscrambler>,
 }
 
@@ -63,18 +81,63 @@ impl EncodedFile {
         };
         object.work().charge_within_the_budget(UNITS_FOR_A_FILE)?;
         let fields = Fields::of(&header);
+        let name = header.get(..NAME_BYTES).unwrap_or_default();
+        let name_ends = name
+            .iter()
+            .position(|byte| *byte == 0)
+            .map_or(NAME_BYTES, |end| end.saturating_add(1));
         let low = u64::from(fields.u32_at(DATA_LENGTH_AT));
         let high = u64::from(fields.u32_at(DATA_LENGTH_AT.saturating_add(4)));
         Ok(Some(Self {
-            header: ObjectWindow {
-                offset: at,
-                length: FILE_HEADER_BYTES,
-            },
+            fields_read: [
+                field(at, 0, name_ends),
+                field(at, FLAGS_AT, 4),
+                field(at, DATA_LENGTH_AT, 8),
+            ],
+            is_stored: fields.u32_at(FLAGS_AT) == 0,
             data: ObjectWindow {
                 offset: at.saturating_add(FILE_HEADER_BYTES),
                 length: low | (high << 32),
             },
-            unscrambler: Unscrambler::for_the_name(header.get(..NAME_BYTES).unwrap_or_default()),
+            unscrambler: Unscrambler::for_the_name(name),
+        }))
+    }
+
+    pub fn behind_its_length_at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
+        let Some(header) = read_within(object, at, NAMED_FILE_HEADER_BYTES)? else {
+            return Ok(None);
+        };
+        object.work().charge_within_the_budget(UNITS_FOR_A_FILE)?;
+        let fields = Fields::of(&header);
+        let name_length = u64::from(fields.u32_at(0));
+        if name_length > LONGEST_NAME_BYTES {
+            return Ok(None);
+        }
+        let name_at = at.saturating_add(NAMED_FILE_HEADER_BYTES);
+        let Some(name) = read_within(object, name_at, name_length)? else {
+            return Ok(None);
+        };
+        let name: Vec<u8> = name
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[low, _]| *low)
+            .collect();
+        Ok(Some(Self {
+            fields_read: [
+                field(at, 0, 8),
+                field(at, NAMED_DATA_LENGTH_AT, 4),
+                ObjectWindow {
+                    offset: name_at,
+                    length: name_length,
+                },
+            ],
+            data: ObjectWindow {
+                offset: name_at.saturating_add(name_length),
+                length: u64::from(fields.u32_at(NAMED_DATA_LENGTH_AT)),
+            },
+            is_stored: fields.u32_at(NAMED_FLAGS_AT) == 0,
+            unscrambler: Unscrambler::for_the_name(&name),
         }))
     }
 
@@ -84,6 +147,13 @@ impl EncodedFile {
 
     pub fn lies_within(&self, object: &Object<'_>) -> bool {
         self.data.length <= object.length().saturating_sub(self.data.offset)
+    }
+}
+
+fn field(header_at: u64, at: usize, length: usize) -> ObjectWindow {
+    ObjectWindow {
+        offset: header_at.saturating_add(as_count(at)),
+        length: as_count(length),
     }
 }
 
