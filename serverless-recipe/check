@@ -26,8 +26,7 @@ settings_of_the_page() {
 
 build() {
     ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
-    rm -rf "$context"
-    mkdir -p "$context/databases"
+    ./in-toolchain sh -c 'rm -rf "$1" && install --directory --mode 777 "$1" "$1/databases"' sh "$context"
     printf 'an object a serverless function was handed to scan\n' > "$context/detected"
     printf 'an object that no signature matches\n' > "$context/clean"
     head -c 16777216 /dev/zero > "$context/largest-stream"
