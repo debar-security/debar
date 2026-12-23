@@ -48,7 +48,7 @@ impl FormatModule for OneNoteSections {
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         Some(FeatureSwitch {
-            feature: EngineFeature::DocumentOneNote,
+            feature: EngineFeature::ArchiveSis,
             left_unopened_when_off: a_section_left_unopened,
         })
     }

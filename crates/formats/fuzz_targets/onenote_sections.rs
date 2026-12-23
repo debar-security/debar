@@ -67,7 +67,7 @@ fn compiled_image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
         let mut builder = ImageBuilder::new();
-        builder.set_engine_features(&[EngineFeature::DocumentOneNote]);
+        builder.set_engine_features(&[EngineFeature::ArchiveSis]);
         builder.set_typing(TypingRules {
             prefix_length: 1024,
             recognition_group: Some(RECOGNITION),

@@ -205,8 +205,20 @@ fn the_files_embedded_in_a_onenote_section_are_scanned_each_as_one_object() {
         }
     }
 
-    let (directory, switched_off) =
-        databases("onenote-switched-off", &[("daily.cfg", "DOCUMENT:0x3FF\n")]);
+    let (directory, of_the_same_name) = databases(
+        "onenote-switch-of-the-same-name",
+        &[("daily.cfg", "DOCUMENT:0x3FF\n")],
+    );
+    let found = objects(&directory, &of_the_same_name.image, &on_disk.bytes, &[]);
+    assert_eq!(
+        contents_reported(&found),
+        digests(&files),
+        "{REQUIREMENT}: the switch named for OneNote"
+    );
+    let (directory, switched_off) = databases(
+        "onenote-switched-off",
+        &[("daily.cfg", "ARCHIVE:0x3FFFFBFF\n")],
+    );
     for file in [&on_disk.bytes, &saved_online] {
         let found = objects(&directory, &switched_off.image, file, &[]);
         assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off");

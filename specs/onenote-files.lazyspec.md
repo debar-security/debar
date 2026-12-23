@@ -14,7 +14,7 @@ What a scan finds inside a OneNote section (`.one`), as a user of the supported 
 - In a section kept on a disk they are the objects that start with the mark of embedded file data, in the order they lie in, up to the first that does not fit in the file. A length above 4 GiB counts by its lower four bytes.
 - In a section handed out by OneDrive or SharePoint they are the files attached to a page in an outline's own paragraphs, the last one first.
 - A section of that second form that is not wholly as the format defines it is searched for the first form's objects.
-- When the signature databases switch OneNote reading off, the section is not opened and names `onenote-document`, so with nothing detected it is not wholly scanned.
+- When the signature databases switch the reading of SIS files off, which is the switch that OneNote reading goes by as well, the section is not opened and names `onenote-document`, so with nothing detected it is not wholly scanned. The bit of the document switches that is named for OneNote changes nothing.
 
 ## What Else A OneNote Section Holds Is Scanned In Native Mode As Extra Content
 
