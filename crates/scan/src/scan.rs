@@ -4179,12 +4179,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     const fn as_reached(&self, limit: Limit) -> Limit {
-        match (self.content, limit) {
-            (Content::Extra, Limit::ScanTime) => Limit::AddedScanTime,
-            (Content::Extra, Limit::MostFiles) => Limit::ExtraFiles,
-            (Content::Extra, Limit::MostProducedBytesHeld) => Limit::ExtraSize,
-            (Content::Extra, Limit::DeepestLevel) => Limit::ExtraDepth,
-            (Content::Required | Content::Extra, limit) => limit,
+        match self.content {
+            Content::Required => limit,
+            Content::Extra => limit.of_extra_content(),
         }
     }
 

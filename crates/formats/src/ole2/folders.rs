@@ -7,7 +7,9 @@ use crate::ole2::findings::LISTED_WORKBOOK_NAME;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
-const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const PRESENTATION_STREAM: &str = "powerpoint document";
+pub const PACKAGE_STREAM: &str = "_1_ole10native";
 const MAP_ENTRY_BYTES: u64 = 64;
 
 #[derive(Debug, Clone)]
@@ -34,20 +36,15 @@ pub enum FolderOutput {
     Stream(StreamChain),
     ProjectText { dir: StreamChain, folder: FolderId },
     Workbook(StreamChain),
+    Presentation(StreamChain),
+    Package(StreamChain),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FolderSteps {
     pub projects_are_read: bool,
     pub workbooks_are_listed: bool,
-    pub streams_are_scanned: StreamsScanned,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamsScanned {
-    OnceMoreForEachStorage,
-    Once,
-    Never,
+    pub streams_are_scanned: bool,
 }
 
 impl Folders {
@@ -126,11 +123,37 @@ impl Folders {
     }
 
     pub fn scan_order(self, steps: FolderSteps) -> FolderScan {
+        let in_name_order = steps
+            .projects_are_read
+            .then(|| self.streams_in_name_order())
+            .flatten();
         FolderScan {
             folders: self,
             steps,
             tasks: vec![Task::Process(TOP_FOLDER)],
+            in_name_order,
         }
+    }
+
+    fn streams_in_name_order(&self) -> Option<ChargedList<(FolderId, usize)>> {
+        let mut streams = ChargedList::within(&self.memory);
+        for folder in (0..self.items.len()).map(FolderId) {
+            for (item, held) in self.items_of(folder).iter().enumerate() {
+                if matches!(held, Item::Stream(_)) && !streams.pushed((folder, item)) {
+                    return None;
+                }
+            }
+        }
+        streams.sort_by_key(|stream| self.place_of(*stream));
+        Some(streams)
+    }
+
+    fn place_of(&self, (folder, item): (FolderId, usize)) -> (usize, Option<&str>) {
+        let name = match self.items_of(folder).get(item) {
+            Some(Item::Stream(stream)) => stream.name.as_deref(),
+            Some(Item::Folder(_)) | None => None,
+        };
+        (folder.0, name)
     }
 
     fn items_of(&self, folder: FolderId) -> &[Item] {
@@ -177,6 +200,8 @@ enum Task {
     Project { dir: StreamChain, folder: FolderId },
     Workbooks(FolderId),
     Workbook(StreamChain),
+    Presentation(StreamChain),
+    Package(StreamChain),
     Scan { folder: FolderId, item: usize },
 }
 
@@ -184,13 +209,30 @@ pub struct FolderScan {
     folders: Folders,
     steps: FolderSteps,
     tasks: Vec<Task>,
+    in_name_order: Option<ChargedList<(FolderId, usize)>>,
 }
 
 impl FolderScan {
     pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
-        self.folders
-            .items_of(folder)
+        let items = self.folders.items_of(folder);
+        let Some(in_name_order) = &self.in_name_order else {
+            return Self::named_among(items, name);
+        };
+        let wanted = (folder.0, Some(name));
+        let streams = in_name_order.as_slice();
+        let first = streams.partition_point(|stream| self.folders.place_of(*stream) < wanted);
+        let named = streams
+            .get(first..)
+            .unwrap_or_default()
             .iter()
+            .take_while(|stream| self.folders.place_of(**stream) == wanted)
+            .filter_map(|(_, item)| items.get(*item));
+        Self::named_among(named, name)
+    }
+
+    fn named_among<'i>(items: impl IntoIterator<Item = &'i Item>, name: &str) -> Vec<StreamChain> {
+        items
+            .into_iter()
             .filter_map(|item| match item {
                 Item::Stream(stream) if stream.name.as_deref() == Some(name) => Some(stream.chain),
                 Item::Stream(_) | Item::Folder(_) => None,
@@ -209,11 +251,7 @@ impl Iterator for FolderScan {
                     let subfolders = self.folders.subfolders(folder);
                     self.tasks
                         .extend(subfolders.into_iter().rev().map(Task::Process));
-                    if match self.steps.streams_are_scanned {
-                        StreamsScanned::OnceMoreForEachStorage => true,
-                        StreamsScanned::Once => folder == TOP_FOLDER,
-                        StreamsScanned::Never => false,
-                    } {
+                    if self.steps.streams_are_scanned {
                         self.tasks.push(Task::Scan { folder, item: 0 });
                     }
                     if self.steps.workbooks_are_listed {
@@ -221,7 +259,12 @@ impl Iterator for FolderScan {
                     }
                     if self.steps.projects_are_read {
                         self.tasks.push(Task::Projects(folder));
+                        let presentations = self.streams_named(folder, PRESENTATION_STREAM);
+                        self.tasks
+                            .extend(presentations.into_iter().map(Task::Presentation));
                     }
+                    let packages = self.streams_named(folder, PACKAGE_STREAM);
+                    self.tasks.extend(packages.into_iter().map(Task::Package));
                 }
                 Task::Projects(folder) => {
                     let directories = self.folders.project_directories_below(folder);
@@ -239,6 +282,8 @@ impl Iterator for FolderScan {
                     self.tasks.extend(workbooks.into_iter().map(Task::Workbook));
                 }
                 Task::Workbook(chain) => return Some(FolderOutput::Workbook(chain)),
+                Task::Package(chain) => return Some(FolderOutput::Package(chain)),
+                Task::Presentation(chain) => return Some(FolderOutput::Presentation(chain)),
                 Task::Scan { folder, item } => {
                     let Some(found) = self.folders.items_of(folder).get(item) else {
                         continue;

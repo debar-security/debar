@@ -34,6 +34,7 @@ mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod x86_instruction_records;
 
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
@@ -125,4 +126,9 @@ pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
     RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
     UrlVerdict,
+};
+pub use x86_instruction_records::{
+    LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
+    X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,
+    X86RegisterNumbers,
 };

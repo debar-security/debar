@@ -13,7 +13,7 @@ use debar_image::{
     OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram,
-    Subsignature, TypeFinding, TypingRules, Width,
+    Subsignature, TypeFinding, TypingRules, Width, X86InstructionRecord,
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -1251,6 +1251,7 @@ fn add_triggered_program(
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
