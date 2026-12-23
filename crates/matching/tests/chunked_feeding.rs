@@ -1280,7 +1280,49 @@ fn varied_placement(random: &mut Random) -> Placement {
     }
 }
 
-fn varied_image(random: &mut Random) -> (Vec<u8>, Vec<Vec<PatternElement>>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypeMarks {
+    None,
+    OverRangesOfStarts,
+}
+
+fn add_type_mark(
+    builder: &mut ImageBuilder,
+    placement: Placement,
+    elements: Vec<PatternElement>,
+    found: ObjectKind,
+) -> bool {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement,
+            report_rank: 0,
+            pattern: &pattern(elements),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found,
+                required: None,
+            }),
+        })
+        .is_ok()
+}
+
+fn range_of_starts(random: &mut Random) -> Placement {
+    let shift = one_of(random, &[1, 40, 700, 4_095, 4_096, 9_000]);
+    if random.below(4) == 0 {
+        Placement::BeforeEnd {
+            distance: shift + 20 + random.below(900) as u32,
+            shift,
+        }
+    } else {
+        Placement::FromStart {
+            distance: one_of(random, &[0, 0, 1, 300]),
+            shift,
+        }
+    }
+}
+
+fn varied_image(random: &mut Random, marks: TypeMarks) -> (Vec<u8>, Vec<Vec<PatternElement>>) {
     let alphabet = if random.below(2) == 0 {
         ALPHABET
     } else {
@@ -1357,6 +1399,19 @@ fn varied_image(random: &mut Random) -> (Vec<u8>, Vec<Vec<PatternElement>>) {
                 .is_ok();
             patterns.extend(counted);
         }
+        if marks == TypeMarks::OverRangesOfStarts {
+            for index in 0..1 + random.below(4) as usize {
+                let elements = varied_pattern(random, &parts);
+                let placement = if index > 0 && random.below(2) == 0 {
+                    Placement::Anywhere
+                } else {
+                    range_of_starts(random)
+                };
+                let found = FOUND_KINDS[index % FOUND_KINDS.len()];
+                accepted &= add_type_mark(&mut builder, placement, elements.clone(), found);
+                patterns.push(elements);
+            }
+        }
         recognising(&mut builder);
         if accepted && let Ok(image) = builder.finish() {
             return (image, patterns);
@@ -1419,9 +1474,9 @@ fn varied_object(random: &mut Random, patterns: &[Vec<PatternElement>]) -> Vec<u
     object
 }
 
-fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random) {
+fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random, marks: TypeMarks) {
     let state = random.0;
-    let (bytes, patterns) = varied_image(random);
+    let (bytes, patterns) = varied_image(random, marks);
     let image = Image::open(&bytes).unwrap();
     let object = varied_object(random, &patterns);
     let bounds = MatchingBounds {
@@ -1471,7 +1526,89 @@ fn assert_a_varied_scan_is_the_same_whatever_the_chunks(random: &mut Random) {
 fn varied_signatures_give_the_whole_object_outcome_whatever_the_chunks() {
     let mut random = Random(0x000f_eed5);
     for _ in 0..VARIED_ROUNDS {
-        assert_a_varied_scan_is_the_same_whatever_the_chunks(&mut random);
+        assert_a_varied_scan_is_the_same_whatever_the_chunks(&mut random, TypeMarks::None);
+    }
+}
+
+#[test]
+fn type_marks_over_ranges_of_starts_give_the_whole_object_outcome_whatever_the_chunks() {
+    let mut random = Random(0x0007_9e5a);
+    for _ in 0..VARIED_ROUNDS {
+        assert_a_varied_scan_is_the_same_whatever_the_chunks(
+            &mut random,
+            TypeMarks::OverRangesOfStarts,
+        );
+    }
+}
+
+#[test]
+fn type_marks_over_a_range_are_found_in_their_places_among_the_others_whatever_the_chunks() {
+    let of_two_lengths = || {
+        let mut mark = exact_run(b"RS");
+        mark.push(PatternElement::Choice(vec![
+            b"FX".map(MaskedByte::exactly).to_vec(),
+            b"FXFX".map(MaskedByte::exactly).to_vec(),
+        ]));
+        mark
+    };
+    for ranged in [exact_run(b"RSFX"), of_two_lengths()] {
+        let mut builder = ImageBuilder::new();
+        let first_kilobytes = Placement::FromStart {
+            distance: 0,
+            shift: 9_000,
+        };
+        for (placement, mark, found) in [
+            (first_kilobytes, ranged, FOUND_KINDS[0]),
+            (Placement::Anywhere, exact_run(b"ZSFX"), FOUND_KINDS[1]),
+        ] {
+            let accepted = add_type_mark(&mut builder, placement, mark, found);
+            assert!(accepted);
+        }
+        recognising(&mut builder);
+        let bytes = builder.finish().unwrap();
+        let image = Image::open(&bytes).unwrap();
+        let mut object = object_holding(&[
+            (10, &b"RSFX"[..]),
+            (50, b"ZSFX"),
+            (54, b"RSFX"),
+            (4_090, b"ZSFX"),
+            (4_094, b"RSFXRSFX"),
+            (8_996, b"ZSFXRSFXRSFX"),
+            (12_000, b"ZSFX"),
+        ]);
+        object.resize(13_000, BYTE_NO_PATTERN_HOLDS);
+        let outcomes = outcomes_fed_in_chunks(
+            &image,
+            &object,
+            &[object.len()],
+            true,
+            &MatchingBounds::DEFAULT,
+        );
+        let found: Vec<(ObjectKind, u64)> = outcomes
+            .types_found
+            .iter()
+            .map(|found| (found.kind, found.offset))
+            .collect();
+        let expected = [
+            (0, 10),
+            (1, 50),
+            (0, 54),
+            (1, 4_090),
+            (0, 4_094),
+            (0, 4_098),
+            (1, 8_996),
+            (0, 9_000),
+            (1, 12_000),
+        ];
+        assert_eq!(found, expected.map(|(kind, at)| (FOUND_KINDS[kind], at)));
+        let whole = outcomes_described(
+            &image,
+            &object,
+            &[object.len()],
+            true,
+            &MatchingBounds::DEFAULT,
+        );
+        assert_the_same_whatever_the_chunks(&image, &object, &whole);
     }
 }
 

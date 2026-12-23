@@ -45,6 +45,7 @@ const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
 const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
 const INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER: u64 = 80;
+const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
@@ -334,6 +335,7 @@ impl SetupWork {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
     Found { candidates: u64 },
+    TypeFound,
     Examined(Examined),
     Verified { examined: Examined, kept: Kept },
 }
@@ -375,6 +377,7 @@ impl CandidateWork {
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
+            Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
             Self::Examined(examined) => parts_for_instructions(examined.instructions()),
             Self::Verified { examined, kept } => {
                 parts_for_instructions(examined.instructions().saturating_add(kept.instructions()))
