@@ -236,6 +236,7 @@ pub enum PartOutcome {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    StoppedByWhatIsSetAside,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -778,6 +779,18 @@ impl<'s> ModuleContext<'s> {
                     .saturating_sub(self.held_without_a_live_room)
                     .saturating_sub(self.kept_beyond_without_a_live_room)
             }),
+        }
+    }
+
+    pub fn set_aside_for_later_views(&self, units: u64) {
+        if let Some(live) = self.live_room {
+            live.set_aside_for_later_views(units);
+        }
+    }
+
+    pub fn take_up_what_was_set_aside(&self) {
+        if let Some(live) = self.live_room {
+            live.take_up_what_was_set_aside();
         }
     }
 

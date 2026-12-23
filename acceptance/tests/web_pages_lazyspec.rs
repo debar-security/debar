@@ -1202,9 +1202,128 @@ fn scripts_that_take_longer_than_the_scan_time_limit_hide_nothing_else() {
     }
 }
 
+#[test]
+fn scripts_that_take_long_to_unpack_are_matched_whatever_the_data_files_before_them_take() {
+    const FAR_APART: usize = 9_000;
+    const MOST_FILES: usize = 60;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-costly-data-files",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InAScript", 0, "*", b"debar_folded"),
+            signature("Test.InTheStoppedScript", 0, "*", b"debar_after"),
+        ],
+    );
+    let long = padding("scripts packed with fractions", 24 * 1024);
+    let long_file = data_file_typed("text/html", format!("<html>{long}").as_bytes());
+    let long_files_within = data_file_typed(
+        "text/html",
+        format!("<html>{}", long_file.repeat(2)).as_bytes(),
+    );
+    let file = data_file_of(&[b'a'; 4 * 1024]);
+    let apart = "word ".repeat(FAR_APART / 5);
+    let stopped = long.replacen("</script>", "x=\"debar_\"+\"after\"</script>", 1);
+    for (name, files, options, limits) in [
+        (
+            "costly files",
+            long_file.repeat(3),
+            vec![],
+            vec!["scan-time"],
+        ),
+        (
+            "costly files in a file",
+            long_files_within,
+            vec![],
+            vec!["scan-time"],
+        ),
+        (
+            "many small files",
+            "<a href=\"data:,x\">".repeat(MOST_FILES * 2),
+            vec![format!("--limits.files={MOST_FILES}")],
+            vec!["files", "scan-time"],
+        ),
+        (
+            "files of the whole scan size",
+            file.repeat(MOST_FILES),
+            vec!["--limits.scan-size=800KiB".to_owned()],
+            vec!["scan-size", "scan-time"],
+        ),
+    ] {
+        let page =
+            format!("<html><script>x=\"debar_\"+\"folded\"</script>{apart}{files}{apart}{stopped}");
+        for every_match in [true, false] {
+            let every_match_option = format!("--matching.every-match={every_match}");
+            let mut arguments = vec!["--limits.scan-time=1s", every_match_option.as_str()];
+            arguments.extend(options.iter().map(String::as_str));
+            let result = native_result(&directory, &compiled.image, &arguments, page.as_bytes());
+            assert_eq!(
+                result.verdict, "detected",
+                "{LONG_SCRIPTS_REQUIREMENT}: {name}"
+            );
+            if every_match {
+                assert_eq!(
+                    result.detections,
+                    [
+                        "Test.InAScript.UNOFFICIAL",
+                        "Test.InTheStoppedScript.UNOFFICIAL"
+                    ],
+                    "{LONG_SCRIPTS_REQUIREMENT}: {name}"
+                );
+                let mut named = not_scanned_limits(&result);
+                named.sort_unstable();
+                named.dedup();
+                assert_eq!(named, limits, "{LONG_SCRIPTS_REQUIREMENT}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_unpack() {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-long-and-cut",
+        TYPED_FROM_FIRST_BYTES,
+        &[signature("Test.Anything", 0, "*", b"debar_folded")],
+    );
+    let cut = format!("<script>eval('{}')</script>", "a;".repeat(768 * 1024));
+    for (unpacked, scripts, scan_time, named) in [
+        (
+            "in a pass of their own",
+            4,
+            "20s",
+            vec!["decoded-script-size"],
+        ),
+        (
+            "no further than in the first pass",
+            8,
+            "5s",
+            vec!["decoded-script-size", "scan-time"],
+        ),
+    ] {
+        let result = native_result(
+            &directory,
+            &compiled.image,
+            &[
+                "--limits.decoded-script-size=1MiB",
+                &format!("--limits.scan-time={scan_time}"),
+            ],
+            format!("<html>{}", cut.repeat(scripts)).as_bytes(),
+        );
+        assert_eq!(
+            not_scanned_limits(&result),
+            named,
+            "{LONG_SCRIPTS_REQUIREMENT}: {unpacked}"
+        );
+    }
+}
+
 fn data_file_of(contents: &[u8]) -> String {
+    data_file_typed("text/plain", contents)
+}
+
+fn data_file_typed(media_type: &str, contents: &[u8]) -> String {
     format!(
-        "<a href=\"data:text/plain;base64,{}\">",
+        "<a href=\"data:{media_type};base64,{}\">",
         Base64::encode_string(contents)
     )
 }

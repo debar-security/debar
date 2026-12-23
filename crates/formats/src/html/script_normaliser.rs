@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_matching::PageStep;
 
@@ -45,6 +46,7 @@ pub struct Script {
     pub most_held: Option<u64>,
     pub left_out_for_its_memory: bool,
     pub work: ViewWork,
+    unpacked_bytes_read_at_once: usize,
 }
 
 impl Script {
@@ -61,6 +63,7 @@ impl Script {
             most_held: bounds.most_held,
             left_out_for_its_memory: false,
             work,
+            unpacked_bytes_read_at_once: UNPACKED_BYTES_READ_AT_ONCE,
         }
     }
 
@@ -69,7 +72,7 @@ impl Script {
             return;
         }
         let mut tokens = self.taken_tokens();
-        self.tokenise(piece, &mut tokens, 0);
+        self.tokenise(piece, 0..piece.len(), &mut tokens, 0);
         if self.left_out_for_its_memory {
             return;
         }
@@ -122,23 +125,30 @@ impl Script {
 
     pub fn tokenise_unpacked(&mut self, decoded: &[u8], held_beside: u64) -> TokenList {
         let mut fresh = TokenList::new(self.work.clone());
-        for piece in decoded.chunks(UNPACKED_BYTES_READ_AT_ONCE) {
-            if self.work.ran_out() || self.left_out_for_its_memory {
-                break;
-            }
-            self.tokenise(piece, &mut fresh, held_beside);
+        let mut at = 0usize;
+        while at < decoded.len() && !self.work.ran_out() && !self.left_out_for_its_memory {
+            let end = at
+                .saturating_add(self.unpacked_bytes_read_at_once)
+                .min(decoded.len());
+            at = self.tokenise(decoded, at..end, &mut fresh, held_beside);
         }
         fresh
     }
 
-    pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList, held_beside: u64) {
-        self.work.take(PageStep::ScriptByteTokenised, piece.len());
+    fn tokenise(
+        &mut self,
+        text: &[u8],
+        slice: Range<usize>,
+        into: &mut TokenList,
+        held_beside: u64,
+    ) -> usize {
+        self.work.take(PageStep::ScriptByteTokenised, slice.len());
         let room = self
             .most_held
             .map(|most_held| most_held.saturating_sub(held_beside));
         let Self {
             tokeniser,
-            text,
+            text: script_text,
             scopes,
             current,
             open_parentheses,
@@ -147,7 +157,7 @@ impl Script {
         } = self;
         let mut recording = Recording {
             into,
-            text,
+            text: script_text,
             scopes,
             current,
             open_parentheses,
@@ -156,13 +166,14 @@ impl Script {
             past_its_room: false,
             work,
         };
-        tokeniser.read(piece, &mut |lexeme| {
+        let read_to = tokeniser.read(text, slice, &mut |lexeme| {
             recording.record_within_its_room(lexeme);
         });
         recording.look_at_the_memory();
         if recording.past_its_room {
             self.leave_out();
         }
+        read_to
     }
 
     fn close_open_parentheses(&mut self) {
@@ -447,12 +458,21 @@ mod tests {
     use crate::html::script_writer::Written;
 
     fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
+        written_reading_what_is_unpacked_by(UNPACKED_BYTES_READ_AT_ONCE, script, allowance)
+    }
+
+    fn written_reading_what_is_unpacked_by(
+        unpacked_bytes_read_at_once: usize,
+        script: &str,
+        allowance: Option<u64>,
+    ) -> (String, bool) {
         let work = ViewWork::charged_to(WorkMeter::unlimited());
         let bounds = ScriptBounds {
             decoding_allowance: allowance,
             most_held: None,
         };
         let mut reading = Script::new(bounds, work.clone());
+        reading.unpacked_bytes_read_at_once = unpacked_bytes_read_at_once;
         reading.read(script.as_bytes());
         let mut output = Output::new(work);
         let ScriptEnd::Finished(finished) = reading.finish() else {
@@ -540,6 +560,131 @@ mod tests {
             written,
             format!("<script>{}</script>", script.replace('\'', "\""))
         );
+    }
+
+    const PACKER: &str = "function(p,a,c,k){}";
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33)
+                .unwrap()
+                .checked_rem(bound)
+                .unwrap()
+        }
+
+        fn code(&mut self, pieces: usize) -> String {
+            (0..pieces)
+                .map(|_| PIECES_OF_CODE[self.below(PIECES_OF_CODE.len())])
+                .collect()
+        }
+    }
+
+    const PIECES_OF_CODE: [&str; 72] = [
+        "/*",
+        "*/",
+        "/* x */",
+        "/*/",
+        "//",
+        "// y\n",
+        "/",
+        "*",
+        "\n",
+        " ",
+        "'",
+        "'",
+        "\"",
+        "\"",
+        "'a'+'b'",
+        "'c\\'d'",
+        "\"e\\\\\"",
+        "\\'",
+        "\\\"",
+        "\\\\",
+        "\\",
+        "\\n",
+        "\\x41",
+        "\\x4",
+        "\\x",
+        "\\u0041",
+        "\\u00e9",
+        "\\u12",
+        "\\u",
+        "\\0",
+        "%41",
+        "%u0042",
+        "%4",
+        "+",
+        "=",
+        "===",
+        ">>>=",
+        ">>>",
+        "<<",
+        "!==",
+        "&&",
+        "-",
+        "?",
+        ":",
+        "1",
+        "27",
+        "1.5",
+        "1.5e",
+        "1.5e+3",
+        "1.5e3",
+        "1..2",
+        "0x1F",
+        "var ",
+        "var",
+        "function f(a){",
+        "}",
+        "{",
+        "(",
+        ")",
+        "[",
+        "]",
+        ",",
+        ";",
+        ".",
+        "a",
+        "b",
+        "foo",
+        "eval('b;')",
+        "unescape('%62')",
+        "return ",
+        "\0",
+        "\u{e9}",
+    ];
+
+    fn quoted(code: &str) -> String {
+        format!("'{}'", code.replace('\\', "\\\\").replace('\'', "\\x27"))
+    }
+
+    #[test]
+    fn what_is_unpacked_is_read_the_same_however_few_of_its_bytes_are_read_at_once() {
+        const SCRIPTS: usize = 6_000;
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..SCRIPTS {
+            let pieces = random.below(24) + 1;
+            let code = random.code(pieces);
+            let unpacking = match random.below(3) {
+                0 => format!("eval({});", quoted(&code)),
+                1 => format!("eval({});", quoted(&format!("eval({});", quoted(&code)))),
+                _ => format!("eval({PACKER}({},9,1,'a|b',0,0));", quoted(&code)),
+            };
+            let script = format!("var a;{unpacking}{}", random.code(3));
+            let whole = written_reading_what_is_unpacked_by(usize::MAX, &script, None);
+            for at_once in [1, 2, 3, 5, 7, 16] {
+                assert_eq!(
+                    written_reading_what_is_unpacked_by(at_once, &script, None),
+                    whole,
+                    "{script:?} {at_once} bytes at once"
+                );
+            }
+        }
     }
 
     #[test]

@@ -4,10 +4,10 @@ use debar_formats::{
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
     ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanRoom, ScanTimeCharge, ScannedFor,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
     recognised_picture, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -686,6 +686,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 || self.layers.top_level().verdict() != Verdict::NothingFound)
     }
 
+    const fn a_first_match_was_made(&self) -> bool {
+        matches!(self.settings.matching, Matching::FirstMatch) && !self.reported.is_empty()
+    }
+
     fn extra_content_left_for_the_spent_scan_time(&mut self) {
         self.extra_content_left_waiting_named(Limit::ScanTime);
     }
@@ -855,11 +859,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         matched_as: ObjectKind,
         bytes: Object<'o>,
+        room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         if bytes.length() == 0 {
             return Ok(Child::Scanned);
         }
-        if let Some(refused) = self.refused_at_the_push(bytes.length())? {
+        if let Some(refused) = self.view_refused_at_the_push(bytes.length(), room)? {
             return Ok(refused);
         }
         let of = self.current().id;
@@ -890,7 +895,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn refused_at_the_push(&mut self, length: u64) -> Result<Option<Child>, ScanFailure> {
-        let Err(limit) = self.admission_a_level_below(length) else {
+        self.refused_unless(self.admission_a_level_below(length))
+    }
+
+    fn view_refused_at_the_push(
+        &mut self,
+        length: u64,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Option<Child>, ScanFailure> {
+        let admitted = room
+            .room()
+            .admit(length)
+            .and_then(|()| self.ledger.admits_a_level_below(self.current().depth));
+        self.refused_unless(admitted)
+    }
+
+    fn refused_unless(
+        &mut self,
+        admitted: Result<(), Limit>,
+    ) -> Result<Option<Child>, ScanFailure> {
+        let Err(limit) = admitted else {
             return Ok(None);
         };
         Ok(Some(match self.limit_reached(limit)? {
@@ -1231,11 +1255,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         loop {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
+            let handled = self.gone_on_with_what_was_set_aside(handled, &mut run, &room);
             self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
             if let Stepped::Ended(flow) = handled? {
                 return Ok(flow);
             }
         }
+    }
+
+    fn gone_on_with_what_was_set_aside(
+        &self,
+        handled: Result<Stepped<()>, ScanFailure>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Stepped<()>, ScanFailure> {
+        let ended = matches!(handled, Ok(Stepped::Ended(Flow::Abort)));
+        if ended && room.only_what_is_set_aside_is_left() && !self.a_first_match_was_made() {
+            run.last_part = Some(PartOutcome::StoppedByWhatIsSetAside);
+            return Ok(Stepped::On(()));
+        }
+        handled
     }
 
     fn added_scan_time_named_beside(
@@ -1324,7 +1363,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 {
                     Child::Aborted
                 } else {
-                    self.part_scanned_or_contained(part)?
+                    self.part_scanned_or_contained(part, room)?
                 };
                 run.last_part = child.of_part_in(self.current());
                 if child == Child::Aborted {
@@ -1977,8 +2016,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn part_scanned_or_contained(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
-        match (self.content, self.scan_part(part)) {
+    fn part_scanned_or_contained(
+        &mut self,
+        part: Part<'o>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Child, ScanFailure> {
+        match (self.content, self.scan_part(part, room)) {
             (Content::Extra, Err(failure)) if failure.ends_only_the_object_it_came_from() => {
                 self.record_the_limit(Limit::ExtraContentFailed);
                 Ok(Child::FailedOnItsOwn)
@@ -1987,10 +2030,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+    fn scan_part(&mut self, part: Part<'o>, room: &RoomOfAModuleRun) -> Result<Child, ScanFailure> {
         let carried = windows_a_child_carries(&part);
         self.last_part_scanned = None;
-        let child = self.part_scanned(part);
+        let child = self.part_scanned(part, room);
         let last_part = self.last_part_scanned.take();
         let child = child?;
         if matches!(child, Child::Scanned | Child::Trusted)
@@ -2091,7 +2134,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+    fn part_scanned(
+        &mut self,
+        part: Part<'o>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Child, ScanFailure> {
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -2105,7 +2152,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.left_waiting(Arrival::Part, kind, bytes, None)?;
             return Ok(Child::Queued);
         }
-        if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
+        if let Some(refused) =
+            self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
+        {
             return Ok(refused);
         }
         let (bytes, produced) = match self.part_bytes(part.bytes)? {
@@ -2133,7 +2182,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
             ),
             PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, bytes);
+                let child = self.scan_view(matched_as, bytes, room);
                 drop(held);
                 child
             }
@@ -2144,20 +2193,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         role: PartRole,
         length: u64,
+        room: &RoomOfAModuleRun,
     ) -> Result<Option<Child>, ScanFailure> {
-        let pushed = match role {
+        match role {
             PartRole::Child { .. } | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
                     return Ok(Some(Child::Aborted));
                 }
-                length > LARGEST_OBJECT_LEFT_UNSCANNED
+                if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+                    return Ok(None);
+                }
+                self.refused_at_the_push(length)
             }
-            PartRole::View { .. } => length > 0,
-        };
-        if pushed {
-            self.refused_at_the_push(length)
-        } else {
-            Ok(None)
+            PartRole::View { .. } if length == 0 => Ok(None),
+            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
         }
     }
 
