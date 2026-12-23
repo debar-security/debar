@@ -253,6 +253,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "links_in_mail"
+path = "../crates/formats/fuzz_targets/links_in_mail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mail_messages"
 path = "../crates/formats/fuzz_targets/mail_messages.rs"
 test = false

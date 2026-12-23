@@ -1,0 +1,24 @@
+Content-Type: multipart/related; boundary="==mht=="
+MIME-Version: 1.0
+From: <Saved by seed>
+Subject: Saved page
+Date: Tue, 01 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+
+--==mht==
+Content-Type: text/html; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHk+PGgxPlNhdmVkPC9oMT48aW1nIHNyYz0iY2lkOmxvZ28iPjwvYm9keT48L2h0
+bWw+
+
+--==mht==
+Content-Type: image/gif
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-ID: <logo>
+
+R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
+
+--==mht==--

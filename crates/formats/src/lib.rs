@@ -23,6 +23,7 @@ mod decoding;
 mod deflate_decoder;
 mod executable_layout;
 mod facts;
+mod file_system_volume;
 mod filter_chain;
 mod filtered_history;
 mod flash;
@@ -81,9 +82,9 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
+    ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -95,6 +96,7 @@ pub use executable_layout::{
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
+pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
@@ -123,7 +125,7 @@ pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
-pub use html::{HTML_PAGES, HtmlPages};
+pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};

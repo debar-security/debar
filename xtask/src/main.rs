@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
 use xtask::bounds::{bound_findings, is_checked_source};
+use xtask::cost_search::{self, CostSearch};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
@@ -61,6 +62,8 @@ const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
 const THE_LIBRARYS_DOCUMENTATION: &str = "target/doc/debar.json";
+const PINNED_DATABASES_SETTING: &str = "DEBAR_PINNED_DATABASES";
+const PINNED_DATABASES: &str = "pinned-databases";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -277,6 +280,10 @@ fn main() -> ExitCode {
             let shard = Shard::parse(shard)?;
             run_fuzz_targets(&root, seconds, Some(shard))
         }
+        [task, options @ ..] if task == "cost-search" => {
+            let asked = CostSearch::from_arguments(options, std::env::var_os("CI").is_some())?;
+            Ok(cost_search::run(&root, &asked, &pinned_databases(&root)?)?)
+        }
         [task] if task == "release-check" => check_release(&root),
         [task] => match EVERY_CHANGE.iter().find(|check| check.name() == task) {
             Some(check) => check.run(&root),
@@ -312,8 +319,9 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
-        checks.join("\n  ")
+        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
+        checks.join("\n  "),
+        cost_search::USAGE
     ))
 }
 
@@ -464,6 +472,18 @@ fn shared_fuzz_corpus(root: &Path) -> Result<PathBuf, Failure> {
         &git_directory,
         std::env::var_os(OWN_FUZZ_CORPUS_SETTING),
     )?)
+}
+
+fn pinned_databases(root: &Path) -> Result<PathBuf, Failure> {
+    if let Some(named) = std::env::var_os(PINNED_DATABASES_SETTING) {
+        return Ok(PathBuf::from(named));
+    }
+    let git_directory = command_output(
+        root,
+        "git",
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    Ok(Path::new(git_directory.trim_end_matches('\n')).join(PINNED_DATABASES))
 }
 
 fn check_release(root: &Path) -> Result<(), Failure> {

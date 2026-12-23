@@ -602,13 +602,6 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
             "signatures of the oldest form",
             1,
         ),
-        (
-            "monitored-urls",
-            "own.pdb",
-            b"H:example.com\n",
-            "monitored URL rules",
-            1,
-        ),
         ("construct", "own.ldb", CONDITIONAL, "logical signatures", 1),
     ] {
         let good = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
