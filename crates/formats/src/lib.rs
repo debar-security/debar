@@ -161,7 +161,7 @@ pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
 pub use xml_documents::{
-    HANGUL_XML_DOCUMENTS, WORD_AND_EXCEL_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
+    EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
 };
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
@@ -181,7 +181,8 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &PDF_DOCUMENTS,
     &FLASH_FILES,
     &RTF_DOCUMENTS,
-    &WORD_AND_EXCEL_XML_DOCUMENTS,
+    &WORD_XML_DOCUMENTS,
+    &EXCEL_XML_DOCUMENTS,
     &HANGUL_XML_DOCUMENTS,
     &XML_DATA_PACKAGES,
     &HTML_PAGES,

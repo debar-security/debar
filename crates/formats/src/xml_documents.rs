@@ -47,12 +47,21 @@ pub struct XmlDocuments {
     switch: FeatureSwitch,
 }
 
-pub static WORD_AND_EXCEL_XML_DOCUMENTS: XmlDocuments = XmlDocuments {
+pub static WORD_XML_DOCUMENTS: XmlDocuments = XmlDocuments {
     language: Language::WordAndExcel,
-    kinds: &[ObjectKind::XmlWord, ObjectKind::XmlSpreadsheet],
+    kinds: &[ObjectKind::XmlWord],
     switch: FeatureSwitch {
         feature: EngineFeature::DocumentMsXml,
-        left_unopened_when_off: word_and_excel_left_unopened,
+        left_unopened_when_off: word_document_left_unopened,
+    },
+};
+
+pub static EXCEL_XML_DOCUMENTS: XmlDocuments = XmlDocuments {
+    language: Language::WordAndExcel,
+    kinds: &[ObjectKind::XmlSpreadsheet],
+    switch: FeatureSwitch {
+        feature: EngineFeature::DocumentMsXml,
+        left_unopened_when_off: excel_document_left_unopened,
     },
 };
 
@@ -78,8 +87,16 @@ pub static XML_DATA_PACKAGES: XmlDocuments = XmlDocuments {
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn word_and_excel_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::WordOrExcelXmlDocument))
+const fn word_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(Some(Unsupported::WordXmlDocument))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the type of the switch asks for it"
+)]
+const fn excel_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(Some(Unsupported::ExcelXmlDocument))
 }
 
 #[expect(

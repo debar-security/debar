@@ -17,6 +17,7 @@ pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
 mod held_bytes_losses;
+pub mod hostile_xml_documents;
 pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzx_compression;
@@ -38,6 +39,7 @@ pub mod swap_cost_corpus;
 pub mod tar_archive;
 pub mod vba_project;
 pub mod windows_executable;
+pub mod xml_document;
 pub mod xz_files;
 pub mod zip_archive;
 

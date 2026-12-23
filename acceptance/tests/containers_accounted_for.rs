@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::xml_document::{Language, base64_lines, file_types, stored_deflate};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -24,6 +25,7 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
+const EMBEDDED_FILE_BYTES: usize = 100;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
 struct Planted {
@@ -80,10 +82,105 @@ fn planted_ole2_document() -> Planted {
     }
 }
 
+fn planted_xml_document(name: &'static str, language: Language, parts: [&str; 5]) -> Planted {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, EMBEDDED_FILE_BYTES));
+    let mut file = Vec::new();
+    let mut structure = Vec::new();
+    let body = parts
+        .iter()
+        .zip(&texts)
+        .map(|(part, text)| {
+            part.replace("CODED", &base64_lines(text))
+                .replace("PACKED", &base64_lines(&stored_deflate(text)))
+                .replace("PLAIN", std::str::from_utf8(text).unwrap())
+        })
+        .collect::<String>();
+    let document = language.document(&body);
+    let mark_ends_at = document
+        .windows(language.mark().len())
+        .position(|window| window == language.mark().as_bytes())
+        .unwrap()
+        + language.mark().len();
+    file.extend_from_slice(&document);
+    let mut from = mark_ends_at;
+    for (part, text) in parts.iter().zip(&texts) {
+        let coded = [
+            base64_lines(text),
+            base64_lines(&stored_deflate(text)),
+            std::str::from_utf8(text).unwrap().to_owned(),
+        ]
+        .into_iter()
+        .zip(["CODED", "PACKED", "PLAIN"])
+        .find_map(|(coded, stands_for)| part.contains(stands_for).then_some(coded))
+        .unwrap();
+        let at = from
+            + file[from..]
+                .windows(coded.len())
+                .position(|window| window == coded.as_bytes())
+                .unwrap();
+        structure.push(from..at);
+        from = at + coded.len();
+    }
+    structure.push(from..file.len());
+    Planted {
+        name,
+        file,
+        structure,
+    }
+}
+
+fn planted_word_document() -> Planted {
+    let picture = "<w:pict><w:binData w:name=\"wordml://1.jpg\">CODED</w:binData></w:pict>";
+    planted_xml_document(
+        "word-2003-xml",
+        Language::Word,
+        [
+            picture,
+            "<w:styles><w:binData>CODED</w:binData></w:styles>",
+            "<w:p a=\"1\"><w:t>words &amp; more</w:t></w:p><w:binData>CODED</w:binData>",
+            "<!-- a comment --><w:binData>CODED</w:binData>",
+            picture,
+        ],
+    )
+}
+
+fn planted_hangul_document() -> Planted {
+    planted_xml_document(
+        "hwpml",
+        Language::Hangul,
+        [
+            "<BINDATA Encoding=\"Base64\">CODED</BINDATA>",
+            "<BINDATA Compress=\"true\" Encoding=\"Base64\">PACKED</BINDATA>",
+            "<BODY><BINDATA Encoding=\"Base64\">CODED</BINDATA></BODY>",
+            "<SCRIPTHEADER>PLAIN</SCRIPTHEADER>",
+            "<BINDATA Encoding=\"Base64\" Compress=\"true\">PACKED</BINDATA>",
+        ],
+    )
+}
+
+fn planted_package() -> Planted {
+    let chunk = "<pdf><document><chunk>CODED</chunk></document></pdf>";
+    planted_xml_document(
+        "xdp",
+        Language::Package,
+        [
+            chunk,
+            chunk,
+            "<document><chunk>CODED</chunk></document>",
+            chunk,
+            chunk,
+        ],
+    )
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
-    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        (FILE_TYPES.to_owned() + &file_types()).as_bytes(),
+    )
+    .unwrap();
     let signatures: String = MARKERS
         .iter()
         .enumerate()
@@ -157,8 +254,14 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [
+        planted_ole2_document(),
+        planted_word_document(),
+        planted_hangul_document(),
+        planted_package(),
+    ] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

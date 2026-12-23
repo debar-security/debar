@@ -8,20 +8,25 @@
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
-#[path = "modules/ole2_scans.rs"]
+#[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
-mod ole2_scans;
+mod scans_by_one_module;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
 
 use debar_formats::{
-    AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, Stage,
+    AccountsForItself, FormatModule, HANGUL_XML_DOCUMENTS, ModuleContext, ModuleError,
+    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, Stage, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
-use ole2_scans::scanned_by;
+use scans_by_one_module::scanned_by;
+use xml_document::base64_lines;
 
 struct Forgetting {
+    by: &'static dyn FormatModule,
     the_part: Option<usize>,
 }
 
@@ -32,15 +37,15 @@ struct Forgotten<'o> {
 
 impl FormatModule for Forgetting {
     fn kinds(&self) -> &[ObjectKind] {
-        OLE2_DOCUMENTS.kinds()
+        self.by.kinds()
     }
 
     fn stage(&self) -> Stage {
-        OLE2_DOCUMENTS.stage()
+        self.by.stage()
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        OLE2_DOCUMENTS.accounts_for_itself()
+        self.by.accounts_for_itself()
     }
 
     fn open<'o>(
@@ -49,7 +54,7 @@ impl FormatModule for Forgetting {
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
-            parts: OLE2_DOCUMENTS.open(object, context)?,
+            parts: self.by.open(object, context)?,
             to_the_part: self.the_part,
         }))
     }
@@ -84,25 +89,14 @@ fn text(name: u32, length: usize) -> Vec<u8> {
         .collect()
 }
 
-fn scanned(document: &[u8], the_part: Option<usize>) -> ScanReport {
-    scanned_by(&Forgetting { the_part }, document, None)
-}
-
-#[test]
-fn a_stream_a_module_forgets_is_named_whichever_it_is() {
-    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
-    let streams: Vec<Node> = (0u32..)
-        .zip(lengths)
-        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
-        .collect();
-    let document = ole2_document(&streams);
-
-    let whole = scanned(&document, None);
-    assert_eq!(whole.verdict, Verdict::NothingFound);
+fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
+    let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
+    let whole = scanned(None);
+    assert_eq!(whole.verdict, Verdict::NothingFound, "{:?}", whole.limits);
     assert_eq!(whole.not_scanned, []);
 
-    for the_part in 0..lengths.len() {
-        let report = scanned(&document, Some(the_part));
+    for the_part in 0..parts {
+        let report = scanned(Some(the_part));
         assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
         assert_eq!(
             report
@@ -113,5 +107,55 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
             [NotScannedCause::NotAccountedFor],
             "{the_part}"
         );
+    }
+    let past_the_last = scanned(Some(parts));
+    assert_eq!(past_the_last.verdict, Verdict::NothingFound);
+}
+
+#[test]
+fn a_stream_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
+    let streams: Vec<Node> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
+        .collect();
+    each_part_forgotten_is_named(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len());
+}
+
+#[test]
+fn a_file_in_an_xml_document_that_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 513];
+    for (by, opens, before, after, closes) in [
+        (
+            &WORD_XML_DOCUMENTS as &'static dyn FormatModule,
+            "<?xml version='1.0'?><w:wordDocument xmlns:w='u'>",
+            "<w:binData>",
+            "</w:binData>",
+            "</w:wordDocument>",
+        ),
+        (
+            &HANGUL_XML_DOCUMENTS,
+            "<?xml version='1.0'?><HWPML>",
+            "<BINDATA Encoding='Base64'>",
+            "</BINDATA>",
+            "</HWPML>",
+        ),
+        (
+            &XML_DATA_PACKAGES,
+            "<?xml version='1.0'?><xdp:xdp xmlns:xdp='u'>",
+            "<document><chunk>",
+            "</chunk></document>",
+            "</xdp:xdp>",
+        ),
+    ] {
+        let contents: String = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let file = [b"%PDF-1.4 ".as_slice(), &text(name, length)].concat();
+                format!("{before}{}{after}", base64_lines(&file))
+            })
+            .collect();
+        let document = format!("{opens}{contents}{closes}");
+        each_part_forgotten_is_named(by, document.as_bytes(), lengths.len());
     }
 }
