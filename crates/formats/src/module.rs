@@ -69,6 +69,11 @@ pub trait FormatModule: Sync {
         Ok(false)
     }
 
+    fn may_be_found_by_its_beginning(&self, first_bytes: &Object<'_>) -> Result<bool, ModuleError> {
+        let _ = first_bytes;
+        Ok(false)
+    }
+
     fn found_by_its_beginning_beyond_the_reference(
         &self,
         object: &Object<'_>,

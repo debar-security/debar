@@ -20,7 +20,7 @@ use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
 use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
-use crate::mail::message_start::message_an_ordinary_reader_opens;
+use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
 use crate::mail::output::{Output, Planned, produce};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
@@ -46,6 +46,10 @@ impl FormatModule for MailMessages {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn may_be_found_by_its_beginning(&self, first_bytes: &Object<'_>) -> Result<bool, ModuleError> {
+        Ok(may_begin_a_message(first_bytes)?)
     }
 
     fn found_by_its_beginning_beyond_the_reference(

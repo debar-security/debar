@@ -74,6 +74,18 @@ impl<'r> FormatModules<'r> {
         Ok(false)
     }
 
+    pub(crate) fn may_find_by_its_beginning(
+        self,
+        first_bytes: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        for module in self.modules {
+            if module.may_be_found_by_its_beginning(first_bytes)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn found_by_its_beginning_beyond_the_reference(
         self,
         opened_as: ObjectKind,

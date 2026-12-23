@@ -1,6 +1,6 @@
 use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
-use memchr::{memchr, memchr2};
+use memchr::{memchr, memchr2, memrchr2};
 
 use crate::mail::stored::is_c_blank;
 use crate::object::Object;
@@ -27,13 +27,50 @@ const MEDIA_TYPES_HOLDING_PARTS: [&[u8]; 2] = [b"multipart", b"message"];
 const ENCODINGS_THAT_LEAVE_CONTENT_AS_WRITTEN: [&[u8]; 4] = [b"", b"7bit", b"8bit", b"binary"];
 
 pub fn message_an_ordinary_reader_opens(object: &Object<'_>) -> Result<Option<u64>, InputError> {
+    Ok(match message_start_in(object)? {
+        MessageStart::At(starts_at)
+        | MessageStart::HeaderGoesOn {
+            starts_at,
+            is_a_messages: true,
+        } => Some(starts_at),
+        MessageStart::HeaderGoesOn { .. } | MessageStart::Nowhere => None,
+    })
+}
+
+pub fn may_begin_a_message(first_bytes: &Object<'_>) -> Result<bool, InputError> {
+    let mut bytes = vec![0u8; usize::try_from(first_bytes.length()).unwrap_or(0)];
+    first_bytes.read_at(0, &mut bytes)?;
+    let Some(last_line_end) = memrchr2(b'\n', b'\r', &bytes) else {
+        return Ok(may_go_on_to_be_a_field(&bytes));
+    };
+    let whole_lines = first_bytes.window(0, as_offset(last_line_end.saturating_add(1)));
+    let start = whole_lines.as_ref().map(message_start_in).transpose()?;
+    Ok(start != Some(MessageStart::Nowhere))
+}
+
+fn may_go_on_to_be_a_field(line_so_far: &[u8]) -> bool {
+    line_so_far.first().copied().is_some_and(is_c_blank)
+        || line_so_far
+            .iter()
+            .find(|byte| **byte == b':' || byte.is_ascii_control())
+            .is_none_or(|first| *first == b':')
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageStart {
+    At(u64),
+    HeaderGoesOn { starts_at: u64, is_a_messages: bool },
+    Nowhere,
+}
+
+fn message_start_in(object: &Object<'_>) -> Result<MessageStart, InputError> {
     let mut lines = LineStarts::from_the_first_text_in(object)?;
-    let found = message_starting_in(&mut lines)?;
+    let found = header_read_in(&mut lines)?;
     lines.ahead.charge_reading(0)?;
     Ok(found)
 }
 
-fn message_starting_in(lines: &mut LineStarts<'_, '_>) -> Result<Option<u64>, InputError> {
+fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputError> {
     let mut header = HeaderSeen::default();
     let starts_at = lines.next_starts_at();
     let mut is_the_first_line = true;
@@ -42,16 +79,23 @@ fn message_starting_in(lines: &mut LineStarts<'_, '_>) -> Result<Option<u64>, In
             continue;
         }
         if line.is_empty() {
-            return Ok(header.names_a_correspondence().then_some(starts_at));
+            return Ok(if header.names_a_correspondence() {
+                MessageStart::At(starts_at)
+            } else {
+                MessageStart::Nowhere
+            });
         }
         match header.read(line) {
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
-            HeaderStep::HoldsWhatIsNotAsWritten => return Ok(Some(starts_at)),
-            HeaderStep::NotAHeader => return Ok(None),
+            HeaderStep::HoldsWhatIsNotAsWritten => return Ok(MessageStart::At(starts_at)),
+            HeaderStep::NotAHeader => return Ok(MessageStart::Nowhere),
         }
     }
-    Ok(header.stated_what_is_not_as_written().then_some(starts_at))
+    Ok(MessageStart::HeaderGoesOn {
+        starts_at,
+        is_a_messages: header.stated_what_is_not_as_written(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,7 +420,7 @@ impl BytesAhead<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use debar_matching::WorkMeter;
 
@@ -474,6 +518,23 @@ mod tests {
             opened_from(b"MZ\x90\0: x\nContent-Type: multipart/x\n\n"),
             None
         );
+    }
+
+    #[test]
+    fn the_first_bytes_rule_out_only_what_no_message_begins_with() {
+        let message = format!(
+            "DKIM-Signature: v=1;\n b=abc=\nX-Odd: {}\nContent-Transfer-Encoding: base64\n\nQUJD",
+            "w".repeat(60)
+        );
+        let may_begin = |bytes: &[u8]| {
+            may_begin_a_message(&Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()
+        };
+        for length in 1..message.len() {
+            assert!(may_begin(&message.as_bytes()[..length]), "{length}");
+        }
+        for text in ["words\nmore", "a: b\n\nmore", "MZ\u{1}\0\nmore", "name\0\0"] {
+            assert!(!may_begin(text.as_bytes()), "{text:?}");
+        }
     }
 
     #[test]

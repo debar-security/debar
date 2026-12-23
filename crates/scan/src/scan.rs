@@ -1146,7 +1146,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if found == Flow::Abort || self.current().trusted_by_its_signature {
             return Ok(found);
         }
-        self.read_again_beyond_the_reference()
+        if self.current().may_be_found_by_its_beginning {
+            self.read_again_beyond_the_reference()
+        } else {
+            Ok(Flow::Continue)
+        }
     }
 
     fn read_again_beyond_the_reference(&mut self) -> Result<Flow, ScanFailure> {
@@ -4329,6 +4333,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut first_bytes = vec![0u8; usize::try_from(prefix_length).unwrap_or(0)];
         bytes.read_at(0, &mut first_bytes)?;
         let modules = self.modules;
+        let held = Object::held(first_bytes.clone(), self.work_beyond_the_reference());
+        self.current_mut().may_be_found_by_its_beginning =
+            modules.may_find_by_its_beginning(&held).unwrap_or(true);
         Ok(kind_from_first_bytes_and_structure(
             self.image,
             &first_bytes,

@@ -66,6 +66,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) may_be_found_by_its_beginning: bool,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -120,6 +121,7 @@ impl<'o> Layer<'o> {
             objects_its_search_found: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            may_be_found_by_its_beginning: false,
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
