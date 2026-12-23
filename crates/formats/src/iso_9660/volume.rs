@@ -6,6 +6,7 @@ use crate::strided_bytes::{BetweenThePieces, Strided};
 
 pub const SECTOR_DATA_BYTES: u64 = 2048;
 pub const SYSTEM_AREA_SECTORS: u64 = 16;
+pub const BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR: u32 = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Volume {
@@ -29,6 +30,14 @@ impl Volume {
             block_bytes,
             object_length: object.length(),
         })
+    }
+
+    pub fn in_sectors_and_in_blocks(self) -> impl Iterator<Item = Self> {
+        let in_sectors = Self {
+            block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
+            ..self
+        };
+        std::iter::once(in_sectors).chain((self != in_sectors).then_some(self))
     }
 
     pub const fn sector_at(&self, sector: u64) -> u64 {

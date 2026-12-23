@@ -6,6 +6,7 @@ use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::little_endian::Fields;
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::stated_twice::StatedTwice;
 use crate::strided_bytes::Strided;
 
 const MAGIC: [u8; 8] = [0x37, 0xe4, 0x53, 0x96, 0xc9, 0xdb, 0xd6, 0x07];
@@ -85,16 +86,18 @@ pub fn packed_as(file: &Object<'_>) -> Result<Option<PackedAs>, InputError> {
 }
 
 impl PackedAs {
-    pub fn stated_by_a_name(field: &[u8]) -> Option<Self> {
+    pub fn stated_by_a_name(field: &[u8], is_contradicted: &mut bool) -> Option<Self> {
         if field.starts_with(SECOND_ALGORITHM) {
             return Some(Self::TheSecondVersion);
         }
         let [_, _, header_words, block_size_log, ..] = *field else {
             return None;
         };
-        field
-            .starts_with(FIRST_ALGORITHM)
-            .then(|| Self::in_blocks(Fields::of(field).u32_at(4), header_words, block_size_log))
+        field.starts_with(FIRST_ALGORITHM).then(|| {
+            let unpacked_bytes =
+                StatedTwice::at(field, 4).one_naming_a_contradiction(is_contradicted);
+            Self::in_blocks(unpacked_bytes, header_words, block_size_log)
+        })
     }
 
     fn in_blocks(unpacked_bytes: u32, header_words: u8, block_size_log: u8) -> Self {

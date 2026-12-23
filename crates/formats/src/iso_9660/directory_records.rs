@@ -1,4 +1,4 @@
-use crate::little_endian::Fields;
+use crate::stated_twice::StatedTwice;
 
 pub const SHORTEST_RECORD: usize = 34;
 pub const LONGEST_RECORD_READ: usize = NAME_AT + LONGEST_NAME;
@@ -15,30 +15,6 @@ const DIRECTORY: u8 = 2;
 const GOES_ON_IN_THE_NEXT_RECORD: u8 = 0x80;
 const ITSELF: u8 = 0;
 const ITS_PARENT: u8 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoredTwice {
-    pub little_endian: u32,
-    pub big_endian: u32,
-}
-
-impl StoredTwice {
-    pub fn at(bytes: &[u8], at: usize) -> Self {
-        let fields = Fields::of(bytes);
-        Self {
-            little_endian: fields.u32_at(at),
-            big_endian: fields.u32_at(at.saturating_add(4)).swap_bytes(),
-        }
-    }
-
-    pub const fn agrees(self) -> bool {
-        self.little_endian == self.big_endian
-    }
-
-    pub const fn is_said_to_be(self, value: u32) -> bool {
-        self.little_endian == value || self.big_endian == value
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct DirectoryRecord<'b> {
@@ -79,7 +55,11 @@ impl<'b> DirectoryRecord<'b> {
     }
 
     pub fn names_itself_or_its_parent(&self) -> bool {
-        self.name_length() == 1 && matches!(self.byte(NAME_AT), ITSELF | ITS_PARENT)
+        self.names_itself() || self.names_its_parent()
+    }
+
+    pub fn names_its_parent(&self) -> bool {
+        self.name_length() == 1 && self.byte(NAME_AT) == ITS_PARENT
     }
 
     pub fn names_itself(&self) -> bool {
@@ -107,21 +87,34 @@ impl<'b> DirectoryRecord<'b> {
         self.byte(EXTENDED_ATTRIBUTE_BLOCKS_AT)
     }
 
-    pub fn extent(&self) -> StoredTwice {
-        StoredTwice::at(self.bytes, EXTENT_AT)
+    pub fn extent(&self) -> StatedTwice {
+        StatedTwice::at(self.bytes, EXTENT_AT)
     }
 
-    pub fn size(&self) -> StoredTwice {
-        StoredTwice::at(self.bytes, SIZE_AT)
+    pub fn size(&self) -> StatedTwice {
+        StatedTwice::at(self.bytes, SIZE_AT)
+    }
+
+    pub fn each_extent_stated(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
+        self.extent()
+            .together_with(self.size())
+            .each()
+            .enumerate()
+            .filter(|(nth, (block, length))| *nth == 0 || (*block != 0 && *length != 0))
+            .map(|(_, stated)| stated)
+    }
+
+    pub fn a_mix_of_what_it_states_may_be_meant(&self) -> bool {
+        !self.extent().agrees() && !self.size().agrees() && self.each_extent_stated().count() > 1
     }
 
     pub fn as_the_reference_reads_it(&self) -> StoredExtent {
         StoredExtent {
             block: self
                 .extent()
-                .little_endian
+                .as_the_reference_reads_it()
                 .wrapping_add(u32::from(self.extended_attribute_blocks())),
-            length: self.size().little_endian,
+            length: self.size().as_the_reference_reads_it(),
         }
     }
 

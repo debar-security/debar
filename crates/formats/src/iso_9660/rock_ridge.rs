@@ -3,8 +3,8 @@ use debar_platform::input::InputError;
 use crate::iso_9660::directory_records::DirectoryRecord;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::iso_9660::zisofs::PackedAs;
-use crate::little_endian::Fields;
 use crate::object::Object;
+use crate::stated_twice::StatedTwice;
 
 const HEADER_BYTES: usize = 4;
 const SHORTEST_FIELD: usize = 3;
@@ -13,6 +13,7 @@ const SHARING_IS_USED_CHECK: [u8; 2] = [0xbe, 0xef];
 const GOES_ON_ELSEWHERE: [u8; 2] = *b"CE";
 const PACKED_FILE: [u8; 2] = *b"ZF";
 const CHILD_LINK: [u8; 2] = *b"CL";
+const PARENT_LINK: [u8; 2] = *b"PL";
 const POSIX_ATTRIBUTES: [u8; 2] = *b"PX";
 const KIND_OF_FILE: u32 = 0o170_000;
 const DIRECTORY: u32 = 0o040_000;
@@ -56,7 +57,8 @@ impl BytesSkippedInEachRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SaidOfAFile {
     pub packed_as: Option<PackedAs>,
-    pub directory_moved_to: Option<u32>,
+    pub directory_moved_to: Option<StatedTwice>,
+    pub directory_moved_from: Option<StatedTwice>,
     pub is_a_directory: bool,
     pub skipped_in_each_record: Option<u8>,
     pub was_damaged: bool,
@@ -131,7 +133,6 @@ impl SaidOfAFile {
                 break;
             };
             let body = entry.get(HEADER_BYTES..).unwrap_or_default();
-            let fields = Fields::of(body);
             match [first, second] {
                 SHARING_IS_USED => {
                     if let [check, again, skipped, ..] = *body
@@ -142,7 +143,8 @@ impl SaidOfAFile {
                     }
                 }
                 PACKED_FILE => {
-                    if let Some(packed_as) = PackedAs::stated_by_a_name(body) {
+                    if let Some(packed_as) = PackedAs::stated_by_a_name(body, &mut self.was_damaged)
+                    {
                         self.was_damaged |= self
                             .packed_as
                             .replace(packed_as)
@@ -151,19 +153,29 @@ impl SaidOfAFile {
                 }
                 CHILD_LINK => {
                     self.was_damaged |=
-                        another_was_stated(&mut self.directory_moved_to, fields.u32_at(0));
+                        another_was_stated(&mut self.directory_moved_to, StatedTwice::at(body, 0));
+                }
+                PARENT_LINK => {
+                    self.was_damaged |= another_was_stated(
+                        &mut self.directory_moved_from,
+                        StatedTwice::at(body, 0),
+                    );
                 }
                 POSIX_ATTRIBUTES => {
-                    self.is_a_directory |= fields.u32_at(0) & KIND_OF_FILE == DIRECTORY;
+                    self.is_a_directory |= StatedTwice::at(body, 0)
+                        .each()
+                        .any(|mode| mode & KIND_OF_FILE == DIRECTORY);
                 }
                 GOES_ON_ELSEWHERE => {
-                    let offset = u64::from(fields.u32_at(8)) % SECTOR_DATA_BYTES;
+                    let [block, offset, length] = [0, 8, 16].map(|at| {
+                        StatedTwice::at(body, at).one_naming_a_contradiction(&mut self.was_damaged)
+                    });
                     self.was_damaged |= elsewhere.is_some();
                     elsewhere = Some(AreaElsewhere {
                         address: volume
-                            .address_of(u64::from(fields.u32_at(0)))
-                            .saturating_add(offset),
-                        length: usize::try_from(fields.u32_at(16))
+                            .address_of(u64::from(block))
+                            .saturating_add(u64::from(offset) % SECTOR_DATA_BYTES),
+                        length: usize::try_from(length)
                             .unwrap_or(usize::MAX)
                             .min(AREA_BYTES),
                     });

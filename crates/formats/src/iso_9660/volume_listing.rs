@@ -7,13 +7,13 @@ use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::boot_catalog::{BootCatalog, BootImageThere};
 use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, SHORTEST_RECORD};
 use crate::iso_9660::files_listed::{FilesListed, Listed};
-use crate::iso_9660::path_tables::PathTable;
+use crate::iso_9660::path_tables::{PathTable, StoredFirst};
 use crate::iso_9660::placement::{Descriptor, Placed, begins_as_a_directory};
 use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
 use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
+use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
 use crate::object::Object;
 use crate::strided_bytes::{BetweenThePieces, Strided};
@@ -33,14 +33,35 @@ pub struct VolumeListing {
     boot_catalogs: ChargedList<u32>,
     directory: Option<DirectoryBeingRead>,
     directories_read: StretchesRead,
-    path_tables_read: StretchesRead,
+    path_tables_read: PathTablesRead,
     files: FilesListed,
     found: VecDeque<FileFound>,
     going_on: Option<ChargedList<Strided>>,
     memory: BoundedMemory,
     left: LeftUnread,
     skipped: BytesSkippedInEachRecord,
-    read_last: Option<Box<Placed>>,
+    places_left: Vec<Placed>,
+}
+
+struct PathTablesRead {
+    low_byte_first: StretchesRead,
+    high_byte_first: StretchesRead,
+}
+
+impl PathTablesRead {
+    fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            low_byte_first: StretchesRead::within(memory),
+            high_byte_first: StretchesRead::within(memory),
+        }
+    }
+
+    const fn in_the_order_of(&mut self, stored_first: StoredFirst) -> &mut StretchesRead {
+        match stored_first {
+            StoredFirst::LowByte => &mut self.low_byte_first,
+            StoredFirst::HighByte => &mut self.high_byte_first,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,14 +144,14 @@ impl VolumeListing {
             boot_catalogs: ChargedList::within(memory),
             directory: None,
             directories_read: StretchesRead::within(memory),
-            path_tables_read: StretchesRead::within(memory),
+            path_tables_read: PathTablesRead::within(memory),
             files,
             found: VecDeque::new(),
             going_on: None,
             memory: memory.clone(),
             left: LeftUnread::default(),
             skipped: BytesSkippedInEachRecord::default(),
-            read_last: None,
+            places_left: Vec::new(),
         };
         listing.read_a_volume(placed, object)?;
         Ok(listing)
@@ -139,7 +160,7 @@ impl VolumeListing {
     fn read_a_volume(&mut self, placed: &Placed, object: &Object<'_>) -> Result<(), InputError> {
         self.volume = placed.volume;
         self.directories_read = StretchesRead::within(&self.memory);
-        self.path_tables_read = StretchesRead::within(&self.memory);
+        self.path_tables_read = PathTablesRead::within(&self.memory);
         self.skipped = BytesSkippedInEachRecord::default();
         self.left.something_was_damaged |= placed.another_block_size_may_be_meant;
         if let Some(first) = placed.first_session_before {
@@ -158,7 +179,7 @@ impl VolumeListing {
         self.add(StepLeft::Descriptors {
             from_sector: placed.first_descriptor,
         });
-        self.read_last.clone_from(&placed.where_the_object_starts);
+        self.places_left.extend(placed.other_places.iter().cloned());
         Ok(())
     }
 
@@ -196,7 +217,7 @@ impl VolumeListing {
                         self.read_a_boot_catalog(block, object)?;
                         continue;
                     }
-                    let Some(placed) = self.read_last.take() else {
+                    let Some(placed) = self.places_left.pop() else {
                         return Ok(None);
                     };
                     self.read_a_volume(&placed, object)?;
@@ -255,10 +276,8 @@ impl VolumeListing {
         descriptor: &Descriptor,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        for table in PathTable::each_named_by(descriptor, &self.volume)
-            .into_iter()
-            .flatten()
-        {
+        self.left.something_was_damaged |= descriptor.states_another_block_size_than(&self.volume);
+        for table in PathTable::each_named_by(descriptor, self.volume) {
             self.add(StepLeft::PathTable(table));
         }
         let root = root_record_of(&descriptor.0);
@@ -288,13 +307,14 @@ impl VolumeListing {
         Ok(())
     }
 
-    fn compare_what_each_record_skips(
+    fn name_what_its_own_record_contradicts(
         &mut self,
         itself: &DirectoryRecord<'_>,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let said = SaidOfAFile::in_the_system_use_of(itself, &self.skipped, &self.volume, object)?;
-        self.left.something_was_damaged |= said.was_damaged;
+        self.left.something_was_damaged |=
+            said.was_damaged || itself.a_mix_of_what_it_states_may_be_meant();
         Ok(())
     }
 
@@ -306,6 +326,7 @@ impl VolumeListing {
         loop {
             let (start, end) = match self
                 .path_tables_read
+                .in_the_order_of(table.stored_first)
                 .next_in(table.address, table.address.saturating_add(table.length))
             {
                 NextToRead::Stretch { start, end } => (start, end),
@@ -329,9 +350,28 @@ impl VolumeListing {
                     let address = self.volume.address_of(first);
                     let length = self.length_a_directory_states(address, object)?;
                     self.read_later(Stretch { address, length });
+                } else {
+                    self.name_a_directory_that_does_not_name_itself(directory.block, object)?;
                 }
             }
         }
+    }
+
+    fn name_a_directory_that_does_not_name_itself(
+        &mut self,
+        block: u32,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let mut stored = [0u8; LONGEST_RECORD_READ];
+        let address = self.volume.address_of(u64::from(block));
+        if self
+            .volume
+            .read_at_the_address(address, &mut stored, object)?
+        {
+            let first = DirectoryRecord::at_the_start_of(&stored);
+            self.left.something_was_damaged |= first.fields_agree() && first.length_fits();
+        }
+        Ok(())
     }
 
     fn length_a_directory_states(
@@ -341,25 +381,30 @@ impl VolumeListing {
     ) -> Result<u64, InputError> {
         let mut stored = [0u8; SHORTEST_RECORD];
         object.read_at(self.volume.place_of(address), &mut stored)?;
-        let size = DirectoryRecord::at_the_start_of(&stored).size();
-        Ok(u64::from(size.little_endian.max(size.big_endian)))
+        Ok(u64::from(
+            DirectoryRecord::at_the_start_of(&stored).size().largest(),
+        ))
     }
 
     fn read_a_boot_catalog(&mut self, block: u32, object: &Object<'_>) -> Result<(), InputError> {
-        let Some(catalog) = BootCatalog::read(object, &self.volume, block)? else {
-            self.left.something_was_damaged = true;
-            return Ok(());
-        };
-        self.left.something_was_damaged |= catalog.goes_on_past_what_was_read();
-        for image in catalog.images() {
-            match image.lies_in(&self.volume, &self.files, object)? {
-                BootImageThere::AsAFile => {}
-                BootImageThere::Beside { run, is_cut_short } => {
-                    self.left.something_was_damaged |= is_cut_short && image.is_stated;
-                    self.list(run);
+        let mut a_catalog_was_read = false;
+        for counted_in in self.volume.in_sectors_and_in_blocks() {
+            let Some(catalog) = BootCatalog::read(object, &counted_in, block)? else {
+                continue;
+            };
+            a_catalog_was_read = true;
+            self.left.something_was_damaged |= catalog.goes_on_past_what_was_read();
+            for image in catalog.images() {
+                match image.lies_in(&counted_in, &self.files, object)? {
+                    BootImageThere::AsAFile => {}
+                    BootImageThere::Beside { run, is_cut_short } => {
+                        self.left.something_was_damaged |= is_cut_short && image.is_stated;
+                        self.list(run);
+                    }
                 }
             }
         }
+        self.left.something_was_damaged |= !a_catalog_was_read;
         Ok(())
     }
 
@@ -390,11 +435,13 @@ impl VolumeListing {
                     };
                     let run = self.note_apart(&record, missing, object)?;
                     if found != FoundWhere::BehindAnotherOnesName {
-                        self.join(run, record.goes_on_in_the_next_record());
+                        self.join(run, &record);
                     }
                 } else if record.names_itself() {
                     self.read_on_where_it_says_it_lies(&record);
-                    self.compare_what_each_record_skips(&record, object)?;
+                    self.name_what_its_own_record_contradicts(&record, object)?;
+                } else {
+                    self.read_the_parent_named_by(&record, object)?;
                 }
                 true
             }
@@ -532,13 +579,14 @@ impl VolumeListing {
     }
 
     fn read_on_where_it_says_it_lies(&mut self, itself: &DirectoryRecord<'_>) {
-        for reading in self.readings_of(itself).into_iter().flatten() {
+        for reading in self.readings_of(itself) {
             let Stretch { address, length } = reading.stretch;
-            if length > 0 && self.volume.holds(address) {
+            if self.volume.holds(address) {
                 let there = self
                     .volume
                     .run_from(address, length)
                     .length_before(self.volume.object_length);
+                self.left.something_was_damaged |= there < length;
                 self.read_later(Stretch {
                     address,
                     length: there,
@@ -547,11 +595,29 @@ impl VolumeListing {
         }
     }
 
-    fn read_a_directory_moved_to(
+    fn read_the_parent_named_by(
         &mut self,
-        block: u32,
+        record: &DirectoryRecord<'_>,
         object: &Object<'_>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<(), InputError> {
+        let said = SaidOfAFile::in_the_system_use_of(record, &self.skipped, &self.volume, object)?;
+        self.left.something_was_damaged |= said.was_damaged;
+        let attribute_blocks = u32::from(record.extended_attribute_blocks());
+        let moved_from = said
+            .directory_moved_from
+            .iter()
+            .flat_map(|from| from.each());
+        let stated = record
+            .extent()
+            .each()
+            .map(|block| block.saturating_add(attribute_blocks));
+        for block in stated.chain(moved_from) {
+            self.read_a_directory_at(block, object)?;
+        }
+        Ok(())
+    }
+
+    fn read_a_directory_at(&mut self, block: u32, object: &Object<'_>) -> Result<bool, InputError> {
         if !begins_as_a_directory(object, &self.volume, block, 0)? {
             return Ok(false);
         }
@@ -568,7 +634,7 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let run = self.note_apart(record, missing, object)?;
-        self.join(run, record.goes_on_in_the_next_record());
+        self.join(run, record);
         Ok(())
     }
 
@@ -579,20 +645,18 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<Option<Strided>, InputError> {
         let said = SaidOfAFile::in_the_system_use_of(record, &self.skipped, &self.volume, object)?;
-        self.left.something_was_damaged |= said.was_damaged && missing == Missing::IsDamage;
-        if let Some(block) = said.directory_moved_to
-            && !self.read_a_directory_moved_to(block, object)?
-        {
-            self.left.something_was_damaged |= missing == Missing::IsDamage;
+        let is_contradicted = said.was_damaged || record.a_mix_of_what_it_states_may_be_meant();
+        self.left.something_was_damaged |= is_contradicted && missing == Missing::IsDamage;
+        for block in said.directory_moved_to.iter().flat_map(|to| to.each()) {
+            self.left.something_was_damaged |=
+                !self.read_a_directory_at(block, object)? && missing == Missing::IsDamage;
         }
-        let mut is_there_whole = false;
+        let holds_nothing = record.size().largest() == 0;
+        let mut is_there_whole = holds_nothing;
         let mut is_a_directory_of_none = record.is_a_directory();
         let mut first_run = None;
-        for reading in self.readings_of(record).into_iter().flatten() {
-            if reading.stretch.length == 0 {
-                is_there_whole = true;
-                continue;
-            }
+        let mut directories = Vec::new();
+        for reading in self.readings_of(record) {
             if !self.volume.holds(reading.stretch.address) {
                 continue;
             }
@@ -609,14 +673,11 @@ impl VolumeListing {
             )?;
             is_a_directory_of_none &= !begins_as_one;
             if begins_as_one || record.is_a_directory() || said.is_a_directory {
-                let length = if begins_as_one && !record.size().agrees() {
-                    self.length_a_directory_states(reading.stretch.address, object)?
-                } else {
-                    there
-                };
-                self.read_later(Stretch {
+                self.left.something_was_damaged |=
+                    there < run.length && missing == Missing::IsDamage;
+                directories.push(Stretch {
                     address: reading.stretch.address,
-                    length,
+                    length: there,
                 });
             }
             if !begins_as_one || !record.is_a_directory() {
@@ -625,56 +686,43 @@ impl VolumeListing {
                 first_run.get_or_insert(as_interleaved.unwrap_or_else(|| run.cut_to(there)));
             }
         }
+        directories.sort_by_key(|directory| directory.length);
+        for directory in directories {
+            self.read_later(directory);
+        }
         self.left.something_was_damaged |=
             (!is_there_whole || is_a_directory_of_none) && missing == Missing::IsDamage;
         self.note_how_a_file_is_packed(said.packed_as, first_run, object)?;
         Ok(first_run)
     }
 
-    fn readings_of(&self, record: &DirectoryRecord<'_>) -> [Option<Reading>; 3] {
-        let reading = |block: u32, attribute_blocks: u8, length: u64| Reading {
+    fn readings_of(&self, record: &DirectoryRecord<'_>) -> impl Iterator<Item = Reading> + use<> {
+        let volume = self.volume;
+        let reading = move |block: u32, attribute_blocks: u8, length: u64| Reading {
             block,
             attribute_blocks,
             stretch: Stretch {
-                address: self
-                    .volume
+                address: volume
                     .address_of(u64::from(block).saturating_add(u64::from(attribute_blocks))),
                 length,
             },
         };
-        let (extent, size) = (record.extent(), record.size());
         let attribute_blocks = record.extended_attribute_blocks();
-        let as_stored_low_byte_first = reading(
-            extent.little_endian,
-            attribute_blocks,
-            u64::from(size.little_endian),
-        );
-        let as_stored_high_byte_first = (!extent.agrees() || !size.agrees())
-            .then(|| {
-                reading(
-                    extent.big_endian,
-                    attribute_blocks,
-                    u64::from(size.big_endian),
-                )
+        record
+            .each_extent_stated()
+            .flat_map(move |(block, length)| {
+                let length = u64::from(length);
+                let with_its_attributes = (attribute_blocks != 0).then(|| {
+                    let of_the_attributes = volume.address_of(u64::from(attribute_blocks));
+                    reading(block, 0, length.saturating_add(of_the_attributes))
+                });
+                [
+                    Some(reading(block, attribute_blocks, length)),
+                    with_its_attributes,
+                ]
             })
-            .filter(|reading| {
-                reading.stretch.length > 0
-                    && reading.stretch.address
-                        >= SYSTEM_AREA_SECTORS.saturating_mul(SECTOR_DATA_BYTES)
-            });
-        let with_its_attributes = (attribute_blocks != 0).then(|| {
-            reading(
-                extent.little_endian,
-                0,
-                u64::from(size.little_endian)
-                    .saturating_add(self.volume.address_of(u64::from(attribute_blocks))),
-            )
-        });
-        [
-            Some(as_stored_low_byte_first),
-            as_stored_high_byte_first,
-            with_its_attributes,
-        ]
+            .flatten()
+            .filter(|reading| reading.stretch.length > 0)
     }
 
     fn note_how_a_file_is_packed(
@@ -723,10 +771,12 @@ impl VolumeListing {
         self.the_last_extent_was_read();
     }
 
-    fn join(&mut self, run: Option<Strided>, goes_on: bool) {
+    fn join(&mut self, run: Option<Strided>, record: &DirectoryRecord<'_>) {
+        let goes_on = record.goes_on_in_the_next_record();
         if !goes_on && self.going_on.is_none() {
             return;
         }
+        self.left.something_was_damaged |= record.each_extent_stated().count() > 1;
         let runs = self
             .going_on
             .get_or_insert_with(|| ChargedList::within(&self.memory));
