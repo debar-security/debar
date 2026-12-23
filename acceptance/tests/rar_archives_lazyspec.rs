@@ -718,10 +718,20 @@ fn a_rar4_comment_is_converted_from_the_characters_it_is_stored_in(file: &[u8]) 
         ),
     ] {
         let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)]);
+        let old_style = (!wide).then(|| {
+            archive.clone().with_packed_old_style_comment(
+                &comment,
+                rar3_compression::compressed(&comment),
+                u16::try_from(comment.len()).unwrap(),
+            )
+        });
         for commented in [
             archive.clone().with_comment(&comment),
             archive.with_packed_comment(&comment, rar3_compression::compressed(&comment)),
-        ] {
+        ]
+        .into_iter()
+        .chain(old_style)
+        {
             let archive = if wide {
                 marked_as_utf_16(&commented)
             } else {
@@ -739,51 +749,80 @@ fn a_rar4_comment_is_converted_from_the_characters_it_is_stored_in(file: &[u8]) 
     }
 }
 
+fn databases_finding_an_object_of_the_comment(
+    test: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
+    let starts = format!(
+        "Test.Starts:0:0:{}\n",
+        lowercase_hex(COMMENT_HOLDING_THE_BODY)
+    );
+    databases_holding(test, "", &[("starts.ndb", &starts)])
+}
+
 fn a_comment_is_checked_against_the_blake2sp_hash_its_header_lists(file: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
-    let (directory, compiled) = databases("rar-comment-blake2sp", "");
+    let (directory, compiled) = databases_finding_an_object_of_the_comment("rar-comment-blake2sp");
     let mut another = ITS_BLAKE2SP;
     another[0] ^= 1;
+    let text = sha256(&[COMMENT_HOLDING_THE_BODY, b"\0"].concat());
     for packed in [None, Some(compressed(COMMENT_HOLDING_THE_BODY))] {
-        for (digest, holds) in [(ITS_BLAKE2SP, true), (another, false)] {
+        for (checksum, holds) in [
+            (Checksum::Blake2sp(ITS_BLAKE2SP), true),
+            (Checksum::Blake2spBesideAnotherCrc(ITS_BLAKE2SP), true),
+            (Checksum::HashOfAnotherType, true),
+            (Checksum::Blake2sp(another), false),
+            (Checksum::Blake2spBesideAnotherCrc(another), false),
+        ] {
             let mut header = Entry::named(b"CMT", COMMENT_HOLDING_THE_BODY);
             if let Some(packed) = &packed {
                 header = header.packed_as(packed.clone());
             }
-            header.checksum = Checksum::Blake2sp(digest);
+            header.checksum = checksum;
             let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", file)])
                 .with_comment_header(header)
                 .bytes();
             let found = objects(&directory, &compiled.image, &archive, &[]);
-            let text = [COMMENT_HOLDING_THE_BODY, b"\0"].concat();
+            let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+            assert!(
+                native["detections"].to_string().contains("Test.Starts"),
+                "{REQUIREMENT} {checksum:?} {native}"
+            );
             if holds {
                 assert_eq!(
                     hashes(&members(&found)),
-                    [sha256(&text), sha256(file)],
-                    "{REQUIREMENT}"
+                    [text.clone(), sha256(file)],
+                    "{REQUIREMENT} {checksum:?}"
                 );
                 assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
-            } else {
-                assert_eq!(hashes(&members(&found)), [sha256(file)], "{REQUIREMENT}");
-                assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+                assert!(everything_named(&native).is_empty(), "{REQUIREMENT}");
+                continue;
             }
+            assert_eq!(hashes(&members(&found)), [sha256(file)], "{REQUIREMENT}");
+            assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+            assert_eq!(
+                everything_named(&native),
+                ["damaged-structure"],
+                "{REQUIREMENT}"
+            );
+            let unproved = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--unproved-extra-content"],
+            );
+            assert_eq!(
+                hashes(&members(&unproved)),
+                [sha256(file), text.clone()],
+                "{REQUIREMENT}"
+            );
         }
     }
 }
 
 fn a_comment_before_a_file_whose_header_holds_one_is_left_to_a_scan(file: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
-    let (directory, compiled) = databases_holding(
-        "rar-comment-beside-a-files",
-        "",
-        &[(
-            "starts.ndb",
-            &format!(
-                "Test.Starts:0:0:{}\n",
-                lowercase_hex(COMMENT_HOLDING_THE_BODY)
-            ),
-        )],
-    );
+    let (directory, compiled) =
+        databases_finding_an_object_of_the_comment("rar-comment-beside-a-files");
     let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)]);
     let block = comment_block(b"of the file");
     for commented in [
@@ -801,6 +840,17 @@ fn a_comment_before_a_file_whose_header_holds_one_is_left_to_a_scan(file: &[u8])
         );
         assert!(
             everything_named(&native).is_empty(),
+            "{REQUIREMENT} {native}"
+        );
+        let mut broken_before_it = archive;
+        broken_before_it[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
+        let native = debar_scan(&directory, &compiled.image, &broken_before_it, &[]);
+        assert!(
+            !native["detections"].to_string().contains("Test.Starts"),
+            "{REQUIREMENT} {native}"
+        );
+        assert!(
+            everything_named(&native).contains(&"damaged-structure".to_owned()),
             "{REQUIREMENT} {native}"
         );
     }
@@ -6683,6 +6733,21 @@ fn all_of_a_rar_comment_is_scanned_as_extra_content() {
 
     without_a_zero_byte_or_over_a_pieces_end_a_utf_16_comment_is_text_too(&file);
     a_utf_16_comments_text_over_a_limit_is_named(&file);
+
+    let mut hashed_otherwise = Entry::service("CMT", COMMENT_HOLDING_THE_BODY);
+    hashed_otherwise.checksum = Checksum::Blake2sp([0; 32]);
+    let archive = rar_archive(Format::Rar5, &[file.clone(), hashed_otherwise]);
+    let (directory, compiled) = databases_finding_an_object_of_the_comment("rar-comment-hash");
+    let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+    assert!(
+        native["detections"].to_string().contains("Test.Starts"),
+        "{REQUIREMENT} {native}"
+    );
+    assert_eq!(
+        everything_named(&native),
+        ["damaged-structure"],
+        "{REQUIREMENT}"
+    );
 
     let failing = {
         let mut block = comment_block(b"a comment whose check fails");

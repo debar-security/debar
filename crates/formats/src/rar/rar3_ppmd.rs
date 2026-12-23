@@ -235,7 +235,7 @@ impl Steps for Charged<'_, '_> {
     fn take(&mut self, steps: u32) -> Result<(), PpmdStop> {
         Ok(self
             .0
-            .charge_decoded(usize::try_from(steps).unwrap_or(usize::MAX))?)
+            .charge_decoded_byte_by_byte(usize::try_from(steps).unwrap_or(usize::MAX))?)
     }
 }
 
@@ -251,7 +251,7 @@ impl Steps for Decoding<'_, '_, '_> {
     fn take(&mut self, steps: u32) -> Result<(), PpmdStop> {
         Ok(self
             .packed
-            .charge_decoded(usize::try_from(steps).unwrap_or(usize::MAX))?)
+            .charge_decoded_byte_by_byte(usize::try_from(steps).unwrap_or(usize::MAX))?)
     }
 }
 

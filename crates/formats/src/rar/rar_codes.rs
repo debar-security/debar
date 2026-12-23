@@ -3,8 +3,11 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 use crate::prefix_codes::{Decoded as Found, PrefixCode};
+use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
 
 pub const LONGEST_CODE_BITS: u32 = 15;
+const BYTES_A_SYMBOL_COSTS: usize = 3;
+const BYTES_A_SYMBOL_OF_A_LONG_CODE_COSTS: usize = 12;
 const LENGTH_BITS_KEPT: u8 = 0x0f;
 const PEEKED: u32 = 16;
 const CACHED_BITS: u32 = 9;
@@ -50,6 +53,21 @@ impl RarCode {
             .map(|prefix| decoder.within(prefix, CACHED_BITS))
             .collect();
         Ok(decoder)
+    }
+
+    pub fn read_from(
+        &self,
+        bits: &mut PackedBits<'_>,
+        packed: &Object<'_>,
+    ) -> Result<u16, InputError> {
+        let decoded = self.decoded(bits.peek(PEEKED_BITS)?);
+        bits.skip(decoded.bits);
+        packed.charge_decoded_byte_by_byte(if decoded.bits > CACHED_BITS {
+            BYTES_A_SYMBOL_OF_A_LONG_CODE_COSTS
+        } else {
+            BYTES_A_SYMBOL_COSTS
+        })?;
+        Ok(decoded.symbol)
     }
 
     pub fn decoded(&self, next_sixteen_bits: u32) -> Decoded {

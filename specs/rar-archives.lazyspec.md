@@ -42,7 +42,8 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - It is the same object whatever `memory.produced-bytes` holds.
 - A comment of four characters or fewer is not an object.
 - A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
-- A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is scanned as extra content (`extra-content`) only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named among the limits reached either way.
+- A comment whose data fails its CRC-32 or RAR 1.4 checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is scanned as extra content (`extra-content`) only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named among the limits reached either way.
+- A comment whose data fails its BLAKE2sp hash is scanned by a scan as extra content, and by the comparison report only with `--unproved-extra-content`; `damaged-structure` is named either way.
 - A RAR 1.5 to 4.x comment in a service header whose method byte is outside 0x30 to 0x35 is scanned only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named either way.
 - A RAR 5 header there that the end of the file cuts short, one whose size field ends within the first 7 bytes and whose size runs past the end of the file included, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 5 header whose size field does not end within the 7 bytes read is broken, and so is a RAR 1.5 to 4.x header cut within its first 7 bytes, whose header size is 0.
 
@@ -70,10 +71,10 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is.
-- A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is not an object.
+- A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is scanned only as a stored one whose checksum fails is.
 - A compressed comment's checksum is taken over the bytes its decoder writes, cut to its declared size, those it decodes from zero bits past the end of its packed data included.
 - A compressed comment whose window does not fit what remains of `memory.decoder` is not scanned, the `memory.decoder` limit is named, and the entries after it are scanned.
-- A compressed comment of a method above 5 is refused, though a file of method 6 or 7 is decoded: it is scanned only as a comment whose checksum fails is, `damaged-structure` is named, and the entries after it are scanned.
+- A compressed comment of a method above 5 is refused, though a file of method 6 or 7 is decoded: it is scanned only by `debar comparison-report --unproved-extra-content`, whatever its check, `damaged-structure` is named, and the entries after it are scanned.
 - Only a compressed comment's text is held against the file-size and scan-size limits, not its decoded size: under limits its text fits, the comment and the entries after it are scanned.
 - An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers up to and including its first file header are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
 
@@ -188,7 +189,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A comment a RAR 3 to 4.x service header marks as UTF-16 is so scanned whole, and as UTF-8 text too, a unit that is no character becoming U+FFFD.
 - So are scanned whole: a comment after a file header, a second one, one in a later main header, and a comment block inside a RAR 1.5 to 2.x file's own header.
 - Each is extra content (`extra-content`) one level below the archive, scanned after the files the walk has handed on before it, and an archive whose comments and files are all scanned names nothing.
-- A comment of these that is encrypted, fails its checksum or cannot be decoded is not scanned, and is named as extra content.
+- A comment of these that is encrypted, fails a checksum other than a BLAKE2sp hash or cannot be decoded is not scanned, and is named as extra content; one that fails its BLAKE2sp hash is scanned and names `damaged-structure`.
 - The header checksum of a RAR 1.5 to 2.x file whose header holds a comment covers the header before the comment.
 - The comparison report neither scans nor names a comment as extra content.
 

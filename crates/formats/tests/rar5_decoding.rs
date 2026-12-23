@@ -693,7 +693,10 @@ fn a_stored_comment_costs_the_same_work_to_read_however_many_produced_bytes_are_
 #[test]
 fn growing_a_window_again_and_again_is_charged_as_work_until_the_scan_runs_out() {
     let one_cycle = WorkMeter::unlimited();
-    one_cycle.charge_bytes(debar_matching::ByteWork::Decoded, 32 * 1024 * 1024);
+    one_cycle.charge_bytes(
+        debar_matching::ByteWork::DecodedByteByByte,
+        32 * 1024 * 1024,
+    );
     let allowed = one_cycle.spent() * 4;
     assert!(
         walked_with_work(
@@ -943,12 +946,12 @@ fn held_across_the_margin_walked(
 
 fn work_of_walking_filters(visits: u64) -> u64 {
     let walking = WorkMeter::unlimited();
-    walking.charge_bytes(debar_matching::ByteWork::Decoded, visits);
+    walking.charge_bytes(debar_matching::ByteWork::DecodedByteByByte, visits);
     walking.spent()
 }
 
 const FILTERS_WAITING_BEHIND: usize = 1000;
-const VISITS_A_WAITING_FILTER_NEEDS: u64 = 8;
+const VISITS_READING_AND_WALKING_A_FILTER_COST: u64 = 32;
 
 #[test]
 fn a_release_held_by_an_incomplete_block_walks_the_waiting_filters_again_only_once_it_can_move() {
@@ -962,7 +965,8 @@ fn a_release_held_by_an_incomplete_block_walks_the_waiting_filters_again_only_on
     }
     let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
     assert!(
-        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        more_spent - fewer_spent
+            < work_of_walking_filters(VISITS_READING_AND_WALKING_A_FILTER_COST * filters),
         "{fewer_spent} then {more_spent}"
     );
 }
@@ -980,7 +984,8 @@ fn a_release_held_behind_a_waiting_filter_walks_again_only_once_that_filter_can_
     }
     let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
     assert!(
-        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        more_spent - fewer_spent
+            < work_of_walking_filters(VISITS_READING_AND_WALKING_A_FILTER_COST * filters),
         "{fewer_spent} then {more_spent}"
     );
 }

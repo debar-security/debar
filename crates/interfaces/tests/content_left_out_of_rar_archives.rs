@@ -638,7 +638,23 @@ fn a_damaged_file_of_a_volume_names_a_missing_volume_only_when_its_stream_may_be
     ] {
         let mut volume = two_files(packed_by).marked_as_a_volume();
         volume.entries.remove(0);
-        assert_eq!(named_in(&volume.bytes()), [MISSING_VOLUME], "{packed_by:?}");
+        let volume = volume.bytes();
+        assert_eq!(named_in(&volume), [MISSING_VOLUME], "{packed_by:?}");
+        let said_nothing =
+            scanned_keeping(NotScannedRecords::Dropped, &RAR_ARCHIVES, &volume, None);
+        assert!(
+            !named(&said_nothing).contains(&MISSING_VOLUME.to_owned()),
+            "{packed_by:?}"
+        );
+
+        let mut volume = two_files(packed_by).marked_as_a_volume();
+        volume.entries[0] = volume.entries[0].clone().continued_from_before();
+        volume.entries[1].data[5] ^= 1;
+        assert_eq!(
+            named_in(&volume.bytes()),
+            [MISSING_VOLUME],
+            "{packed_by:?}, its first file begun in an earlier volume"
+        );
     }
 }
 

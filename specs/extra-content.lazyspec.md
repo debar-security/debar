@@ -37,7 +37,7 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 
-- A RAR comment the reference drops is extra content no comparison has proved.
+- A RAR comment the reference drops is extra content no comparison has proved, but for one whose data fails its BLAKE2sp hash, which a scan scans and names (`specs/rar-archives.lazyspec.md`).
 - So are a RAR 5 archive inside another file that other bytes follow, or whose end block or headers cannot be read whole, a RAR 1.4 archive inside a self-extractor, a RAR 1.5 to 4.x or RAR 5 archive ending a partition object, and the entries after a file a size limit refuses that continues into a later volume (`specs/rar-archives.lazyspec.md`).
 - A scan does not scan it, whatever its settings: the limit its format names for it is named among the limits reached, and the scan is not wholly scanned.
 - `debar comparison-report --unproved-extra-content` scans it as extra content, under the extra-content limits, for that report alone.

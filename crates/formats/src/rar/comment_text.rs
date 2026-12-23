@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ModuleError;
@@ -24,15 +25,16 @@ enum Conversion {
 pub fn comment_text(
     characters: CommentCharacters,
     stored: &dyn ObjectBytes,
+    work: &WorkMeter,
 ) -> Result<Vec<u8>, InputError> {
     let mut text = CommentTextOfAStream::new(characters);
     each_piece(stored, &mut |piece, _| {
-        text.take(piece);
-        if text.done() {
+        text.take(piece, work)?;
+        Ok(if text.done() {
             Piece::Stopped
         } else {
             Piece::Carry(&[])
-        }
+        })
     })?;
     Ok(text.text())
 }
@@ -48,7 +50,7 @@ pub fn utf8_of_utf16(
         let taken = length.saturating_sub(at).min(PIECE_LENGTH);
         let piece = bytes_present(comment, at, taken)?;
         at = at.saturating_add(taken);
-        comment.charge_decoded(piece.len())?;
+        comment.charge_decoded_byte_by_byte(piece.len())?;
         let units = piece.chunks(2).map(|unit| match unit {
             [low, high] => u16::from_le_bytes([*low, *high]),
             _ => UNPAIRED_BYTE,
@@ -80,7 +82,7 @@ impl ContentExtent {
         let mut extent = Self::new();
         each_piece(comment, &mut |piece, _| {
             extent.take(piece);
-            Piece::Carry(&[])
+            Ok(Piece::Carry(&[]))
         })?;
         Ok(extent)
     }
@@ -204,8 +206,15 @@ impl CommentTextOfAStream {
         }
     }
 
-    pub fn take(&mut self, bytes: &[u8]) {
-        self.decode(bytes, false);
+    pub fn take(&mut self, bytes: &[u8], work: &WorkMeter) -> Result<(), InputError> {
+        if !self.done() {
+            work.charge_bytes_within_the_budget(
+                ByteWork::DecodedByteByByte,
+                u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            )?;
+            self.decode(bytes, false);
+        }
+        Ok(())
     }
 
     pub fn text(mut self) -> Vec<u8> {
@@ -275,15 +284,14 @@ fn utf16_units<'p>(piece: &'p [u8], visit: &mut dyn FnMut(u32) -> ControlFlow<()
     Piece::Carry(rest)
 }
 
+type VisitPiece<'v> = &'v mut dyn for<'p> FnMut(&'p [u8], bool) -> Result<Piece<'p>, InputError>;
+
 enum Piece<'p> {
     Stopped,
     Carry(&'p [u8]),
 }
 
-fn each_piece(
-    stored: &dyn ObjectBytes,
-    visit: &mut dyn for<'p> FnMut(&'p [u8], bool) -> Piece<'p>,
-) -> Result<(), InputError> {
+fn each_piece(stored: &dyn ObjectBytes, visit: VisitPiece<'_>) -> Result<(), InputError> {
     let length = stored.length();
     let mut at = 0u64;
     let mut carried = Vec::new();
@@ -297,7 +305,7 @@ fn each_piece(
         );
         stored.read_at(at, piece.get_mut(start..).unwrap_or_default())?;
         at = at.saturating_add(wanted);
-        match visit(&piece, at >= length) {
+        match visit(&piece, at >= length)? {
             Piece::Stopped => return Ok(()),
             Piece::Carry(rest) => carried = rest.to_vec(),
         }
@@ -350,11 +358,11 @@ mod tests {
     use CommentCharacters::{Bytes, Utf8, Utf16LittleEndian};
 
     fn converted(characters: CommentCharacters, stored: &[u8]) -> Vec<u8> {
-        let text = comment_text(characters, &stored).unwrap();
+        let text = comment_text(characters, &stored, &WorkMeter::unlimited()).unwrap();
         for piece in [1, 2, 3, 7] {
             let mut in_pieces = CommentTextOfAStream::new(characters);
             for bytes in stored.chunks(piece) {
-                in_pieces.take(bytes);
+                in_pieces.take(bytes, &WorkMeter::unlimited()).unwrap();
             }
             assert_eq!(in_pieces.text(), text, "in pieces of {piece}");
         }
@@ -390,10 +398,10 @@ mod tests {
                 .collect();
             let mut found = Vec::new();
             each_piece(&stored.as_slice(), &mut |piece, last| {
-                utf8_decoded(piece, last, &mut |character| {
+                Ok(utf8_decoded(piece, last, &mut |character| {
                     found.push(character);
                     ControlFlow::Continue(())
-                })
+                }))
             })
             .unwrap();
             assert_eq!(found, expected);

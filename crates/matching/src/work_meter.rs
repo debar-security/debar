@@ -20,6 +20,8 @@ const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 pub const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
+const INSTRUCTIONS_FOR_A_BYTE_DECODED_BY_ITSELF: u64 = 60;
+const INSTRUCTIONS_FOR_A_BYTE_HASHED_BY_BLAKE2SP: u64 = 43;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -122,7 +124,9 @@ pub enum ByteWork {
     Read,
     MatchedBeyondItsRead,
     Decoded,
+    DecodedByteByByte,
     Digested,
+    HashedByBlake2sp,
     ConvertedAgain,
     Searched,
 }
@@ -142,7 +146,9 @@ impl ByteWork {
             Self::Read => parts.max(LEAST_PARTS_FOR_A_READ),
             Self::MatchedBeyondItsRead
             | Self::Decoded
+            | Self::DecodedByteByByte
             | Self::Digested
+            | Self::HashedByBlake2sp
             | Self::ConvertedAgain
             | Self::Searched => parts,
         }
@@ -153,7 +159,13 @@ impl ByteWork {
             Self::Read => PARTS_FOR_A_BYTE_READ,
             Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
+            Self::DecodedByteByByte => {
+                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_DECODED_BY_ITSELF)
+            }
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
+            Self::HashedByBlake2sp => {
+                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_HASHED_BY_BLAKE2SP)
+            }
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
         }

@@ -572,7 +572,7 @@ impl<'o> Entries<'o> {
         let Some(stored) = self.stored_comment(comment, found_by, context) else {
             return Ok(None);
         };
-        let text = comment_text(comment.characters, &stored)
+        let text = comment_text(comment.characters, &stored, &stored.work())
             .and_then(|text| Ok((text, extent_of_a_stored_comment(&stored, context)?)));
         let Some((text, extent)) =
             contained_beyond_the_reference(found_by, text.map_err(ModuleError::Input), context)?
@@ -619,7 +619,7 @@ impl<'o> Entries<'o> {
             },
             Some(CommentDecoded::FailingItsCheck(text, extent, reading, whole)) => {
                 self.not_scanned_where_found(NotScanned::Damaged, walked_by, context);
-                if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                if !failing_its_check_is_scanned(comment, context) {
                     return Ok(None);
                 }
                 CommentRead {
@@ -668,11 +668,17 @@ impl<'o> Entries<'o> {
         walked_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<Option<FoundBy>, ModuleError> {
-        if broken_while_opening || comment.refused_by_its_header || !self.check_holds(comment)? {
+        if broken_while_opening || comment.refused_by_its_header {
             self.not_scanned_where_found(NotScanned::Damaged, walked_by, context);
             return Ok(
                 (context.unproved_extra_content() != UnprovedExtraContent::LeftOut)
                     .then_some(FoundBy::DebarAlone),
+            );
+        }
+        if !self.check_holds(comment)? {
+            self.not_scanned_where_found(NotScanned::Damaged, walked_by, context);
+            return Ok(
+                failing_its_check_is_scanned(comment, context).then_some(FoundBy::DebarAlone)
             );
         }
         if self.object.length().saturating_sub(comment.data.at) < comment.data.length_stored() {
@@ -1467,6 +1473,17 @@ const fn begins_a_stream(file: &FileHeader, archive_is_solid: bool) -> bool {
 
 fn holds_no_bytes(owed: ContentOwed) {
     owed.was_never_of_this_format("a file of no bytes");
+}
+
+const fn failing_its_check_is_scanned(comment: &CommentData, context: &ModuleContext) -> bool {
+    match comment.check {
+        Some(ListedCheck::Blake2sp(_)) => context.content_the_reference_passes_over_is_scanned(),
+        Some(ListedCheck::Crc32(_) | ListedCheck::LowCrc16(_) | ListedCheck::Rar14Checksum(_))
+        | None => match context.unproved_extra_content() {
+            UnprovedExtraContent::Scanned => true,
+            UnprovedExtraContent::LeftOut => false,
+        },
+    }
 }
 
 fn extent_of_a_stored_comment(
