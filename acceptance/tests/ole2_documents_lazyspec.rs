@@ -6,12 +6,16 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use acceptance::produced_bytes::{
+    hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
+};
+use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
     dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
@@ -38,11 +42,14 @@ const DIRECTORY_RIGHT_FIELD: usize = 72;
 const SECTOR_SHIFT_FIELD: usize = 0x1e;
 const FIRST_FAT_SECTOR_OFFSET: usize = 512;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases_with(test, &[])
 }
 
-fn databases_with(test: &str, more: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    more: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1364,4 +1371,737 @@ fn a_comparison_report_is_written_for_a_scan_stopped_while_reading_a_project_tex
     names.dedup();
 
     assert_eq!(names, [MAX_SCAN_TIME, HELLO]);
+}
+
+const LISTING_HEADER: &[u8] = b"-- BIFF content extracted and disassembled from CL_TYPE_MSXL .xls file because a XLM macro was found in the document\n";
+const LISTING_BLOCK: usize = 4096;
+const BEGINNING_OF_FILE: u16 = 0x0809;
+const END_OF_FILE: u16 = 0x000a;
+const SHEET: u16 = 0x0085;
+const STRING_VALUE: u16 = 0x0207;
+const LISTING_MARKERS: &str = "\
+Test.ListingHeader:0:*:62656361757365206120584c4d206d6163726f2077617320666f756e64
+";
+
+fn biff_record(opcode: u16, data: &[u8]) -> Vec<u8> {
+    let mut record = opcode.to_le_bytes().to_vec();
+    record.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    record.extend_from_slice(data);
+    record
+}
+
+fn beginning_of_file() -> Vec<u8> {
+    [0x0600u16, 0x0005, 0x1f2a, 0x07cd]
+        .iter()
+        .flat_map(|field| field.to_le_bytes())
+        .chain([0u8; 8])
+        .collect()
+}
+
+fn sheet(name: &[u8], state: u8, kind: u8) -> Vec<u8> {
+    let mut data = vec![
+        0,
+        0,
+        0,
+        0,
+        state,
+        kind,
+        u8::try_from(name.len()).unwrap(),
+        0,
+    ];
+    data.extend_from_slice(name);
+    data
+}
+
+fn narrow_string(text: &[u8]) -> Vec<u8> {
+    let mut data = u16::try_from(text.len()).unwrap().to_le_bytes().to_vec();
+    data.push(0);
+    data.extend_from_slice(text);
+    data
+}
+
+fn listing_line(opcode: u16, data: &[u8]) -> Vec<u8> {
+    let name = match opcode {
+        BEGINNING_OF_FILE => "BOF : Beginning of File",
+        END_OF_FILE => "EOF : End of File",
+        SHEET => "BOUNDSHEET : Sheet Information",
+        _ => "STRING : String Value of a Formula",
+    };
+    let mut line = format!("{opcode:04x} {:6}   {name}", data.len()).into_bytes();
+    match opcode {
+        SHEET => {
+            let kind = ["worksheet or dialog sheet", "Excel 4.0 macro sheet"][usize::from(data[5])];
+            let state = ["visible", "hidden"][usize::from(data[4])];
+            line.extend_from_slice(format!(" - {kind}, {state}").as_bytes());
+        }
+        STRING_VALUE => {
+            let text = &data[6..];
+            let end = text
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(text.len());
+            line.extend_from_slice(b" - \"");
+            line.extend_from_slice(&text[..end]);
+            line.push(b'"');
+        }
+        _ => {}
+    }
+    line.push(b'\n');
+    line
+}
+
+fn workbook_and_listing(records: &[(u16, Vec<u8>)]) -> (Vec<u8>, Vec<u8>) {
+    let workbook = records
+        .iter()
+        .flat_map(|(opcode, data)| biff_record(*opcode, data))
+        .collect();
+    let lines = records
+        .iter()
+        .flat_map(|(opcode, data)| listing_line(*opcode, data))
+        .collect();
+    (workbook, lines)
+}
+
+fn macro_sheet_records(strings: &[Vec<u8>]) -> Vec<(u16, Vec<u8>)> {
+    let mut records = vec![
+        (BEGINNING_OF_FILE, beginning_of_file()),
+        (SHEET, sheet(b"Macro1", 1, 1)),
+    ];
+    records.extend(
+        strings
+            .iter()
+            .map(|text| (STRING_VALUE, narrow_string(text))),
+    );
+    records.push((END_OF_FILE, Vec::new()));
+    records
+}
+
+fn listing_detections(test: &str, hashes: &str, document: &[u8]) -> Vec<String> {
+    listing_detections_and_limits(test, hashes, document).0
+}
+
+fn listing_detections_and_limits(
+    test: &str,
+    hashes: &str,
+    document: &[u8],
+) -> (Vec<String>, Value) {
+    let (directory, compiled) = databases_with(
+        test,
+        &[("listing.hdb", hashes), ("listing.ndb", LISTING_MARKERS)],
+    );
+    let found = objects(&directory, &compiled.image, document, &[]);
+    let mut names = detections(&found[0]);
+    names.sort();
+    (names, found[0]["limits"].clone())
+}
+
+fn damaged_workbooks(short_workbook: &[u8]) -> [Vec<u8>; 3] {
+    let before_the_end = &short_workbook[..short_workbook.len() - 4];
+    let mut longer_than_any = before_the_end.to_vec();
+    longer_than_any.extend_from_slice(&0x0099u16.to_le_bytes());
+    longer_than_any.extend_from_slice(&8229u16.to_le_bytes());
+    longer_than_any.resize(longer_than_any.len() + 8229, 0);
+    [
+        [before_the_end, &biff_record(0x0099, &[0; 20])[..14]].concat(),
+        longer_than_any,
+        [
+            before_the_end,
+            &biff_record(DRAWING_GROUP, &[]),
+            &biff_record(CONTINUED, &[]),
+            &biff_record(END_OF_FILE, &[]),
+        ]
+        .concat(),
+    ]
+}
+
+#[test]
+fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
+    const REQUIREMENT: &str = "An Excel Workbook's Macro Sheet Is Matched As Its Record Listing";
+    let short_strings = vec![b"XLMSTRINGMARK\0".to_vec()];
+    let (short_workbook, short_lines) = workbook_and_listing(&macro_sheet_records(&short_strings));
+    let many_strings: Vec<Vec<u8>> = (0..400)
+        .map(|index| format!("___FILLER{index:05}\0").into_bytes())
+        .collect();
+    let (long_workbook, long_lines) = workbook_and_listing(&macro_sheet_records(&many_strings));
+    let whole_blocks = long_lines.len() / LISTING_BLOCK * LISTING_BLOCK;
+    assert!(whole_blocks >= 2 * LISTING_BLOCK && whole_blocks < long_lines.len());
+    let hashes = [
+        md5_line(LISTING_HEADER, "Test.HeaderOnly"),
+        md5_line(&[LISTING_HEADER, &short_lines].concat(), "Test.ShortWhole"),
+        md5_line(
+            &[LISTING_HEADER, &long_lines[..whole_blocks]].concat(),
+            "Test.WholeBlocks",
+        ),
+        md5_line(&[LISTING_HEADER, &long_lines].concat(), "Test.LongWhole"),
+    ]
+    .concat();
+
+    let short = listing_detections(
+        "ole2-xlm-short",
+        &hashes,
+        &ole2_document(&[Node::stream("Workbook", &short_workbook)]),
+    );
+    let long = listing_detections(
+        "ole2-xlm-long",
+        &hashes,
+        &ole2_document(&[Node::stream("Workbook", &long_workbook)]),
+    );
+    let as_book = listing_detections(
+        "ole2-xlm-book",
+        &hashes,
+        &ole2_document(&[Node::stream("Book", &short_workbook)]),
+    );
+    let drawing_only = listing_detections(
+        "ole2-xlm-drawing",
+        &hashes,
+        &ole2_document(&[Node::stream(
+            "Workbook",
+            &workbook_with_pictures(&png_record()),
+        )]),
+    );
+    let damaged_workbooks = damaged_workbooks(&short_workbook);
+    let damaged: Vec<(Vec<String>, Value)> = damaged_workbooks
+        .iter()
+        .enumerate()
+        .map(|(index, workbook)| {
+            listing_detections_and_limits(
+                &format!("ole2-xlm-damaged-{index}"),
+                &hashes,
+                &ole2_document(&[Node::stream("Workbook", workbook)]),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        short,
+        [
+            "Test.HeaderOnly.UNOFFICIAL",
+            "Test.ListingHeader.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        long,
+        [
+            "Test.ListingHeader.UNOFFICIAL",
+            "Test.WholeBlocks.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        drawing_only,
+        [
+            "Test.HeaderOnly.UNOFFICIAL",
+            "Test.ListingHeader.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    assert!(as_book.is_empty(), "{REQUIREMENT}: {as_book:?}");
+    for (names, limits) in damaged {
+        assert!(names.is_empty(), "{REQUIREMENT}: {names:?}");
+        assert_eq!(
+            limits,
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+const DRAWING_GROUP: u16 = 0x00eb;
+const CONTINUED: u16 = 0x003c;
+const LARGEST_RECORD_PIECE: usize = 8224;
+const BYTES_BEFORE_A_PNG_PICTURE: usize = 17;
+const PNG_PICTURE: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
+
+fn office_art(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
+    let mut record = (version | instance << 4).to_le_bytes().to_vec();
+    record.extend_from_slice(&kind.to_le_bytes());
+    record.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+    record.extend_from_slice(body);
+    record
+}
+
+fn png_record() -> Vec<u8> {
+    picture_record(PNG_PICTURE)
+}
+
+fn picture_record(picture: &[u8]) -> Vec<u8> {
+    let body = [&[0x11; 16][..], &[0xff], picture].concat();
+    office_art(0, 0x6e0, 0xf01e, &body)
+}
+
+fn workbook_with_pictures(store: &[u8]) -> Vec<u8> {
+    let container = office_art(0xf, 0, 0xf000, &office_art(0xf, 1, 0xf001, store));
+    let mut workbook = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
+    for (index, piece) in container.chunks(LARGEST_RECORD_PIECE).enumerate() {
+        let opcode = if index == 0 { DRAWING_GROUP } else { CONTINUED };
+        workbook.extend(biff_record(opcode, piece));
+    }
+    workbook.extend(biff_record(SHEET, &sheet(b"Sheet1", 0, 0)));
+    workbook.extend(biff_record(END_OF_FILE, &[]));
+    workbook
+}
+
+#[test]
+fn the_pictures_in_an_excel_workbooks_drawing_group_are_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str =
+        "The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own";
+    let picture = png_record();
+    let mut entry = vec![6, 6];
+    entry.extend_from_slice(&[0x11; 16]);
+    entry.extend_from_slice(&0u16.to_le_bytes());
+    entry.extend_from_slice(&u32::try_from(picture.len()).unwrap().to_le_bytes());
+    entry.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    entry.extend_from_slice(&picture);
+    let in_an_entry = workbook_with_pictures(&office_art(2, 6, 0xf007, &entry));
+    let trailing = office_art(0, 0, 0xf00b, b"TRAILINGBYTES-0123456789");
+    let directly = workbook_with_pictures(&[picture.as_slice(), &trailing].concat());
+    let (directory, compiled) = databases("ole2-xlm-pictures");
+
+    let entry_found = objects(
+        &directory,
+        &compiled.image,
+        &ole2_document(&[Node::stream("Workbook", &in_an_entry)]),
+        &[],
+    );
+    let direct_found = objects(
+        &directory,
+        &compiled.image,
+        &ole2_document(&[Node::stream("Workbook", &directly)]),
+        &[],
+    );
+
+    let png_and_trail = [PNG_PICTURE, &trailing[..17]].concat();
+    assert_eq!(
+        sorted_hashes(&children_of(&entry_found, &entry_found[0]["id"])),
+        sorted(&[PNG_PICTURE]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&direct_found, &direct_found[0]["id"])),
+        sorted(&[&png_and_trail]),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn the_pictures_of_a_drawing_group_larger_than_the_produced_bytes_held_are_scanned_from_the_spill()
+{
+    let large_picture = text_holding(PNG_PICTURE, "a large picture", 256 * 1024);
+    let store = [
+        picture_record(&large_picture),
+        office_art(0, 0, 0xf00b, &[]),
+        png_record(),
+    ]
+    .concat();
+    let (directory, compiled) = databases("ole2-xlm-pictures-spilled");
+    let input = directory.join("workbook");
+    let document = ole2_document(&[Node::stream("Workbook", &workbook_with_pictures(&store))]);
+    write_file(&input, &document).unwrap();
+
+    let held = seen_by_signatures(&compiled.image, &input, "16MiB").unwrap();
+    let spilled = seen_by_signatures(&compiled.image, &input, "64KiB").unwrap();
+
+    let large_length = u64::try_from(large_picture.len() + BYTES_BEFORE_A_PNG_PICTURE).unwrap();
+    let small_length = u64::try_from(PNG_PICTURE.len()).unwrap();
+    for seen in [&held, &spilled] {
+        assert!(hands_matching_a_part_whole(seen, large_length), "{seen:?}");
+        assert!(hands_matching_a_part_whole(seen, small_length), "{seen:?}");
+    }
+    assert_eq!(pages_opened_from_the_spill(&held), 0);
+    assert!(pages_opened_from_the_spill(&spilled) > 0);
+}
+
+const LARGER_THAN_THE_EXTRA_BYTES_HELD: usize = 5 << 20;
+const ZIP_TYPE: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
+
+struct WorkbookBesideOtherStreams {
+    document: Vec<u8>,
+    workbook: Vec<u8>,
+    small: Vec<u8>,
+    nested: Vec<u8>,
+    large: Vec<u8>,
+}
+
+fn workbook_beside_other_streams() -> WorkbookBesideOtherStreams {
+    let small = text_holding(b"a small stream", "small", 700);
+    let nested = text_holding(b"a nested stream", "nested", 5000);
+    let large: Vec<u8> = (0..LARGER_THAN_THE_EXTRA_BYTES_HELD)
+        .map(|at| u8::try_from((at / 251 + at) % 256).unwrap())
+        .collect();
+    let workbook = workbook_with_pictures(&png_record());
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook),
+        Node::stream("Small", &small),
+        Node::storage(
+            "Outer",
+            vec![Node::storage(
+                "Inner",
+                vec![Node::stream("Nested", &nested)],
+            )],
+        ),
+        Node::stream("Large", &large),
+    ]);
+    WorkbookBesideOtherStreams {
+        document,
+        workbook,
+        small,
+        nested,
+        large,
+    }
+}
+
+fn native_scan(image: &Path, input: &Path, settings: &[&str]) -> Value {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()
+        .unwrap();
+    let results = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str(results.lines().next().unwrap()).unwrap()
+}
+
+fn sorted_native_detections(result: &Value) -> Vec<String> {
+    let mut names: Vec<String> = result["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn limits_leaving_content_out(result: &Value) -> Vec<(String, String)> {
+    result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["kind"].as_str().unwrap().to_owned(),
+                finding["limit"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_holds() {
+    const REQUIREMENT: &str =
+        "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds";
+    const EVERY_MATCH: &str = "--matching.every-match=true";
+    let workbook = workbook_beside_other_streams();
+    let hashes = [
+        md5_line(&workbook.small, "Test.Small"),
+        md5_line(&workbook.nested, "Test.Nested"),
+        md5_line(&workbook.large, "Test.Large"),
+    ]
+    .concat();
+    let (directory, compiled) = databases_with(
+        "ole2-workbook-streams",
+        &[("streams.hdb", hashes.as_str()), ("zip.ftm", ZIP_TYPE)],
+    );
+    let (clean_directory, clean) = databases("ole2-workbook-streams-clean");
+    let input = directory.join("workbook");
+    write_file(&input, &workbook.document).unwrap();
+
+    let detected = native_scan(&compiled.image, &input, &[EVERY_MATCH]);
+    assert_eq!(
+        sorted_native_detections(&detected),
+        [
+            "Test.Large.UNOFFICIAL",
+            "Test.Nested.UNOFFICIAL",
+            "Test.Small.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}: {detected}"
+    );
+    let unmatched = native_scan(&clean.image, &input, &[]);
+    assert_eq!(unmatched["verdict"], "clean", "{REQUIREMENT}: {unmatched}");
+
+    let left_out = native_scan(&clean.image, &input, &["--limits.extra-files=0"]);
+    assert_eq!(left_out["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(
+        limits_leaving_content_out(&left_out),
+        [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
+        "{REQUIREMENT}"
+    );
+
+    let archive = clean_directory.join("archive");
+    write_file(&archive, &zip_of_one_member(&workbook.document)).unwrap();
+    let inside = native_scan(&compiled.image, &archive, &[EVERY_MATCH]);
+    assert_eq!(
+        sorted_native_detections(&inside),
+        ["Test.Nested.UNOFFICIAL", "Test.Small.UNOFFICIAL"],
+        "{REQUIREMENT}: {inside}"
+    );
+    assert_eq!(
+        limits_leaving_content_out(&inside),
+        [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+        "{REQUIREMENT}: a stream not read from the scanned file is held to be scanned"
+    );
+
+    let reported = objects(&directory, &compiled.image, &workbook.document, &[]);
+    assert_eq!(
+        sorted_hashes(&children_of(&reported, &reported[0]["id"])),
+        sorted(&[PNG_PICTURE]),
+        "{REQUIREMENT}: a comparison report holds what the reference reaches"
+    );
+    assert_eq!(
+        reported[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &workbook.document,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&unproved, &unproved[0]["id"])),
+        sorted(&[
+            PNG_PICTURE,
+            &workbook.workbook,
+            &workbook.small,
+            &workbook.nested,
+            &workbook.large
+        ]),
+        "{REQUIREMENT}: once each, whatever storages hold it"
+    );
+    assert_a_compressed_stream_is_inflated_too(REQUIREMENT);
+    assert_damage_in_a_compressed_stream_is_named(REQUIREMENT);
+    assert_waiting_streams_take_nothing_from_the_rest_of_the_file(REQUIREMENT);
+    assert_streams_the_reference_scans_are_no_extra_content(REQUIREMENT);
+}
+
+struct StreamsLeftWaiting {
+    archive: Vec<u8>,
+    streams: usize,
+    last_member: Vec<u8>,
+}
+
+fn archive_of_workbooks_before_a_document() -> StreamsLeftWaiting {
+    const WORKBOOKS: usize = 60;
+    const STREAMS_IN_EACH: usize = 20;
+    let workbook = workbook_with_pictures(&png_record());
+    let members: Vec<Vec<u8>> = (0..WORKBOOKS)
+        .map(|which| {
+            let large = text_holding(b"nothing", &format!("large {which}"), 100_000);
+            let small: Vec<(String, Vec<u8>)> = (1..STREAMS_IN_EACH)
+                .map(|stream| {
+                    let name = format!("S{stream}");
+                    let body = text_holding(b"nothing", &format!("{which} {stream}"), 300);
+                    (name, body)
+                })
+                .collect();
+            let mut nodes = vec![
+                Node::stream("Workbook", &workbook),
+                Node::stream("Large", &large),
+            ];
+            nodes.extend(small.iter().map(|(name, body)| Node::stream(name, body)));
+            ole2_document(&nodes)
+        })
+        .collect();
+    let last_member = text_holding(b"the last member", "last", 60_000);
+    let last = ole2_document(&[Node::stream("Last", &last_member)]);
+    let entries: Vec<Entry> = members
+        .iter()
+        .chain([&last])
+        .enumerate()
+        .map(|(at, member)| Entry::file(&format!("{at}.doc"), member))
+        .collect();
+    StreamsLeftWaiting {
+        archive: tar_archive(&entries),
+        streams: WORKBOOKS * STREAMS_IN_EACH,
+        last_member,
+    }
+}
+
+fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &str) {
+    let waiting = archive_of_workbooks_before_a_document();
+    let hash = md5_line(&waiting.last_member, "Test.Last");
+    let (directory, compiled) = databases_with(
+        "ole2-workbook-streams-waiting",
+        &[
+            ("last.hdb", hash.as_str()),
+            (
+                "tar.ftm",
+                "0:257:7573746172:POSIX tar:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n",
+            ),
+        ],
+    );
+    let input = directory.join("archive");
+    write_file(&input, &waiting.archive).unwrap();
+    let detected = |settings: &[&str]| {
+        let result = native_scan(&compiled.image, &input, settings);
+        (
+            sorted_native_detections(&result) == ["Test.Last.UNOFFICIAL"],
+            limits_leaving_content_out(&result),
+        )
+    };
+
+    assert_eq!(
+        detected(&["--memory.regenerated-reading=64KiB"]),
+        (true, Vec::new()),
+        "{requirement}: {} streams wait",
+        waiting.streams
+    );
+
+    let (mut too_little, mut enough) = (0u32, 2_000u32);
+    while enough - too_little > 1 {
+        let tried = too_little.midpoint(enough);
+        let scan_time = format!("--limits.scan-time={tried}ms");
+        if detected(&[&scan_time, "--limits.extra-files=0"]).0 {
+            enough = tried;
+        } else {
+            too_little = tried;
+        }
+    }
+    assert!(
+        detected(&[&format!("--limits.scan-time={enough}ms")]).0,
+        "{requirement}: found in {enough}ms when no stream waits"
+    );
+}
+
+fn assert_a_compressed_stream_is_inflated_too(requirement: &str) {
+    let inflated = text_holding(MEMBER_BODY, "a compressed stream", 3000);
+    let compressed = [&3000u32.to_le_bytes()[..], &zlib(&inflated)].concat();
+    let broken = [&[0u8, 0, 0, 0, 0x78, 0x9c][..], b"not deflate data at all"].concat();
+    let workbook = workbook_with_pictures(&png_record());
+    let document = ole2_document(&[
+        Node::stream("Workbook", &workbook),
+        Node::stream("Compressed", &compressed),
+        Node::stream("Broken", &broken),
+    ]);
+    let (directory, compiled) = databases("ole2-workbook-compressed-streams");
+    let input = directory.join("workbook");
+    write_file(&input, &document).unwrap();
+
+    let result = native_scan(&compiled.image, &input, &[]);
+    assert_eq!(
+        sorted_native_detections(&result),
+        ["Test.Member.UNOFFICIAL"],
+        "{requirement}: {result}"
+    );
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &document,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(
+        sorted_hashes(&children_of(&unproved, &unproved[0]["id"])),
+        sorted(&[PNG_PICTURE, &workbook, &compressed, &inflated, &broken]),
+        "{requirement}"
+    );
+}
+
+fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
+    let numbers: Vec<String> = (0u32..3000)
+        .map(|at| (at * 7919 % 100_003).to_string())
+        .collect();
+    let numbers = numbers.join(" ");
+    let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
+    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *damaged_at_its_end.last_mut().unwrap() ^= 1;
+    let cut_part_way = &whole[..whole.len() / 2];
+    let mut damaged_at_its_start = whole.clone();
+    damaged_at_its_start[2] = 0x07;
+    let (directory, compiled) = databases("ole2-workbook-damaged-compressed-streams");
+    let input = directory.join("workbook");
+    let damage = (
+        "extra-not-scanned".to_owned(),
+        "damaged-structure".to_owned(),
+    );
+    for (compressed, verdict, detections, left_out) in [
+        (
+            whole.as_slice(),
+            "detected",
+            ["Test.Member.UNOFFICIAL"].as_slice(),
+            [].as_slice(),
+        ),
+        (
+            cut_part_way,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_end,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
+        ),
+        (
+            &damaged_at_its_start,
+            "incomplete",
+            &[],
+            std::slice::from_ref(&damage),
+        ),
+    ] {
+        let document = ole2_document(&[
+            Node::stream("Workbook", &workbook_with_pictures(&png_record())),
+            Node::stream("Compressed", &[&[0u8; 4][..], compressed].concat()),
+        ]);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--matching.every-match=true"]);
+        assert_eq!(result["verdict"], verdict, "{requirement}: {result}");
+        assert_eq!(
+            sorted_native_detections(&result),
+            detections,
+            "{requirement}: {result}"
+        );
+        assert_eq!(
+            limits_leaving_content_out(&result),
+            left_out,
+            "{requirement}: {result}"
+        );
+        let reported = objects(&directory, &compiled.image, &document, &[]);
+        assert_eq!(
+            reported[0]["limits"],
+            serde_json::json!([]),
+            "{requirement}: a comparison report names nothing the reference does not reach"
+        );
+    }
+}
+
+fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
+    let stream = text_holding(b"a stream the reference scans", "scanned", 700);
+    let (macro_sheet, _) = workbook_and_listing(&macro_sheet_records(&[]));
+    let hash = md5_line(&stream, "Test.Stream");
+    let (directory, compiled) = databases_with(
+        "ole2-streams-the-reference-scans",
+        &[("stream.hdb", hash.as_str())],
+    );
+    for (holding, contents) in [
+        ("WordDocument", stream.as_slice()),
+        ("Workbook", macro_sheet.as_slice()),
+        ("Another", stream.as_slice()),
+    ] {
+        let input = directory.join(holding);
+        let document = ole2_document(&[
+            Node::stream(holding, contents),
+            Node::stream("Stream", &stream),
+        ]);
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        assert_eq!(
+            sorted_native_detections(&result),
+            ["Test.Stream.UNOFFICIAL"],
+            "{requirement}: {holding}: {result}"
+        );
+        assert_eq!(limits_leaving_content_out(&result), [], "{requirement}");
+    }
+}
+
+fn zip_of_one_member(contents: &[u8]) -> Vec<u8> {
+    acceptance::zip_archive::zip_archive(&[acceptance::zip_archive::Member::deflated(
+        "workbook.xls",
+        contents,
+    )])
 }

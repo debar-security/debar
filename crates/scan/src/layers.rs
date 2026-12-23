@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
@@ -5,7 +6,7 @@ use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::accounted_bytes::AccountOfAnObject;
+use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
@@ -13,9 +14,9 @@ use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BytesItStartsIn {
-    AccountedForByTheModule,
-    NotAccountedFor,
+pub(crate) enum Embedding {
+    FragmentOfAMemberAPartScanned,
+    ObjectOfItsOwn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub(crate) enum Arrival {
     Part,
     NormalisedPart,
     View,
-    Embedded(BytesItStartsIn),
+    Embedded(Embedding),
     Retyped,
 }
 
@@ -55,6 +56,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) depth: u32,
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
+    pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -67,9 +69,11 @@ pub(crate) struct Layer<'o> {
     pub(crate) picture_fingerprint: Option<u64>,
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
-    pub(crate) account: AccountOfAnObject,
-    pub(crate) naming: Naming,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
+    pub(crate) members_scanned_where_they_start: Vec<u64>,
+    pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -108,6 +112,7 @@ impl<'o> Layer<'o> {
             depth: parent.map_or(0, |parent| parent.depth.saturating_add(1)),
             arrival,
             kind: None,
+            hooks_reached_as: None,
             bytes,
             evidence: Evidence::default(),
             trusted: false,
@@ -120,9 +125,11 @@ impl<'o> Layer<'o> {
             picture_fingerprint: None,
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
-            account: AccountOfAnObject::default(),
-            naming: Naming::NothingYet,
             objects_its_search_found: Vec::new(),
+            members_scanned_where_they_start: Vec::new(),
+            fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            account: None,
+            naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
@@ -233,6 +240,10 @@ impl<'o> Layers<'o> {
         for popped in &self.popped_producers {
             popped.release_if_still_held();
         }
+    }
+
+    pub(crate) fn current_is_a_fragment(&self) -> bool {
+        self.current().arrival == Arrival::Embedded(Embedding::FragmentOfAMemberAPartScanned)
     }
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {

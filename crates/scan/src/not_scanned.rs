@@ -11,8 +11,8 @@ pub enum NotScannedCause {
     ProgramFault,
     Damage,
     Unsupported,
-    NotAccountedFor,
     SwitchedOff(SwitchedOff),
+    NotAccountedFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,9 +62,21 @@ pub(crate) enum Structure {
     MbrPartitionTable,
 }
 
-pub(crate) const BYTES_IN_USE_NOT_ACCOUNTED_FOR: LeftUnscanned = LeftUnscanned {
+pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
     what: "bytes-in-use",
     cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const CONTENT_NOT_HANDED_ON: LeftUnscanned = LeftUnscanned {
+    what: "content-found-and-not-handed-on",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const PART_SHORTER_THAN_DECLARED: LeftUnscanned = LeftUnscanned {
+    what: "part-shorter-than-declared",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {
+    what: "account-of-what-was-scanned",
+    cause: NotScannedCause::Limit,
 };
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
@@ -248,6 +260,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             Some(not_built("zip-member-compression-method"))
         }
         Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
+        Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
+            Some(not_built("excel-4-macro-sheet"))
+        }
         Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
         Fact::Unsupported(Unsupported::CompressedFlashFile) => {
             Some(not_built("compressed-flash-file"))
@@ -277,16 +292,11 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
             Some(not_built("web-page-views-after-a-trusted-view"))
         }
-        Fact::Unsupported(Unsupported::PartShorterThanDeclared) => Some(LeftUnscanned {
-            what: "part-shorter-than-declared",
-            cause: NotScannedCause::NotAccountedFor,
-        }),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
-        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(not_built("excel-4-macro-sheet")),
-        Fact::Macros(MacroLanguage::VisualBasic)
+        Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
         | Fact::DocumentAction(_)

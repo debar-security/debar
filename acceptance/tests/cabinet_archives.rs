@@ -152,7 +152,7 @@ fn a_cabinet_found_after_a_host_counts_as_one_file_against_the_file_limit() {
     }
 }
 
-fn lzx_databases(test: &str) -> (std::path::PathBuf, acceptance::CompiledImage) {
+fn lzx_databases(test: &str) -> (acceptance::ScratchDirectory, acceptance::CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

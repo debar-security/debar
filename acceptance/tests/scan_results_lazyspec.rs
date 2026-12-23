@@ -16,7 +16,8 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::ole2_document::{
-    Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
+    Node, directory_entry_offset, ole2_document,
+    ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
 };
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
@@ -25,7 +26,7 @@ use acceptance::seven_zip_archive::{
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream};
 use acceptance::xz_files::{Check, crc32, xz_file};
-use acceptance::zip_archive::{Member, deflate, end_record, zip_archive, zip_archive_listing};
+use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
@@ -37,6 +38,10 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
+const OLE2_TYPE_AT: usize = 66;
+const OLE2_SIZE_AT: usize = 120;
+const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
+const OLE2_SIZE_ABOVE_THE_TEXTS: u32 = 4_000_000;
 const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
@@ -51,7 +56,10 @@ const UNBOUNDED_SCAN: [&str; 3] = [
     "--limits.scan-time=unbounded",
 ];
 
-fn images(test: &str, false_positive: Option<&[u8]>) -> Checked<(PathBuf, CompiledImage)> {
+fn images(
+    test: &str,
+    false_positive: Option<&[u8]>,
+) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
@@ -67,9 +75,8 @@ fn images(test: &str, false_positive: Option<&[u8]>) -> Checked<(PathBuf, Compil
         write_file(&databases.join("local.fp"), listed.as_bytes())?;
     }
     let compiled = compile(&databases, &directory, "loose")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    std::fs::create_dir(directory.join("files"))?;
+    Ok((directory, compiled))
 }
 
 fn detected_contents() -> Vec<u8> {
@@ -270,7 +277,8 @@ fn is_lowercase_digest(value: &Value) -> bool {
 #[test]
 fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Writes One Result Per File As That File Finishes";
-    let (files, compiled) = images("scan-results-one-per-file", None)?;
+    let (scratch, compiled) = images("scan-results-one-per-file", None)?;
+    let files = scratch.join("files");
     let named = files.join("named");
     let tree = files.join("tree");
     std::fs::create_dir_all(tree.join("inner"))?;
@@ -347,8 +355,9 @@ fn debar_scan_writes_one_result_per_file_as_that_file_finishes() -> Checked<()> 
 fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and_the_settings()
 -> Checked<()> {
     const REQUIREMENT: &str = "A Result Names The File, Its Verdict, Its Detections, Its Findings, The Image And The Settings";
-    let (files, compiled) = images("scan-results-record", None)?;
-    let (_, other) = images("scan-results-record-other", Some(b"anything at all"))?;
+    let (scratch, compiled) = images("scan-results-record", None)?;
+    let files = scratch.join("files");
+    let (_scratch, other) = images("scan-results-record-other", Some(b"anything at all"))?;
     let detected = files.join("detected");
     write_file(&detected, &detected_contents())?;
 
@@ -432,7 +441,8 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
         contents.extend_from_slice(b" but listed as a false positive");
         contents
     };
-    let (files, compiled) = images("scan-results-verdicts", Some(&trusted_contents))?;
+    let (scratch, compiled) = images("scan-results-verdicts", Some(&trusted_contents))?;
+    let files = scratch.join("files");
     let clean = files.join("clean");
     let detected = files.join("detected");
     let trusted = files.join("trusted");
@@ -599,7 +609,8 @@ fn a_small_file_is_incomplete_only_over_the_file_size(
 fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Checked<()> {
     const REQUIREMENT: &str =
         "A File That Cannot Be Scanned Gets An Error Record, And Is Never Clean";
-    let (files, compiled) = images("scan-results-error-record", None)?;
+    let (scratch, compiled) = images("scan-results-error-record", None)?;
+    let files = scratch.join("files");
     let missing = files.join("missing");
     let detected = files.join("detected");
     let fifo = files.join("fifo");
@@ -638,7 +649,8 @@ fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Ch
 #[test]
 fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Exits With The Worst Outcome Of Its Files";
-    let (files, compiled) = images("scan-results-exit-codes", None)?;
+    let (scratch, compiled) = images("scan-results-exit-codes", None)?;
+    let files = scratch.join("files");
     let clean = files.join("clean");
     let detected = files.join("detected");
     let missing = files.join("missing");
@@ -725,7 +737,8 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
 #[test]
 fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() -> Checked<()> {
     const REQUIREMENT: &str = "A Name In A Result Cannot End It, Forge Another Or Reach A Terminal";
-    let (files, compiled) = images("scan-results-names", None)?;
+    let (scratch, compiled) = images("scan-results-names", None)?;
+    let files = scratch.join("files");
     let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}\u{2028}\u{2029}b");
     let missing = files.join("missing\nforged\x1b[31m\u{202e}\u{9b}\u{2028}");
     let byte_names =
@@ -814,9 +827,11 @@ fn a_detection_s_name_is_written_escaped() -> Checked<()> {
 }
 
 #[test]
-fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
-    const REQUIREMENT: &str = "A Walk Follows A Link Only When It Is Named";
-    let (files, compiled) = images("scan-results-links", None)?;
+fn a_walk_follows_a_link_named_and_a_link_inside_a_directory_only_as_the_follow_settings_allow()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Follows A Link Named, And A Link Inside A Directory Only As walk.follow-file-links And walk.follow-directory-links Allow";
+    let (scratch, compiled) = images("scan-results-links", None)?;
+    let files = scratch.join("files");
     let outside = files.join("outside");
     let tree = files.join("tree");
     std::fs::create_dir_all(outside.join("directory"))?;
@@ -830,10 +845,11 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
     std::os::unix::fs::symlink(outside.join("detected"), tree.join("file-link"))?;
     std::os::unix::fs::symlink(outside.join("directory"), tree.join("directory-link"))?;
     make_fifo(&tree.join("fifo"))?;
+    std::os::unix::fs::symlink(tree.join("fifo"), tree.join("fifo-link"))?;
 
     let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&tree))?;
     assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
-    assert_eq!(records.len(), 4, "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 5, "{REQUIREMENT}: {records:?}");
     assert_eq!(
         record_for(&records, &tree.join("clean"))?["verdict"],
         "clean",
@@ -842,6 +858,7 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
     for (entry, reason) in [
         ("file-link", "link"),
         ("directory-link", "link"),
+        ("fifo-link", "link"),
         ("fifo", "not-a-file"),
     ] {
         let skipped = record_for(&records, &tree.join(entry))?;
@@ -851,6 +868,45 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
         );
         assert_eq!(skipped["verdict"], Value::Null, "{REQUIREMENT}: {skipped}");
     }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-file-links=true")
+            .arg(&tree),
+    )?;
+    assert_eq!(
+        record_for(&records, &tree.join("file-link"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}: {records:?}"
+    );
+    for (entry, reason) in [("directory-link", "link"), ("fifo-link", "not-a-file")] {
+        assert_eq!(
+            record_for(&records, &tree.join(entry))?["skipped"]["reason"],
+            reason,
+            "{REQUIREMENT}: {records:?}"
+        );
+    }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-directory-links=true")
+            .arg(&tree),
+    )?;
+    assert_eq!(
+        record_for(&records, &tree.join("directory-link").join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}: {records:?}"
+    );
+    assert_eq!(
+        record_for(&records, &tree.join("file-link"))?["skipped"]["reason"],
+        "link",
+        "{REQUIREMENT}: {records:?}"
+    );
+
+    a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+        &compiled,
+        REQUIREMENT,
+    )?;
 
     let named_file = tree.join("file-link");
     let named_directory = tree.join("directory-link");
@@ -872,10 +928,326 @@ fn a_walk_follows_a_link_only_when_it_is_named() -> Checked<()> {
     Ok(())
 }
 
+fn a_link_out_of_the_paths_named_is_read_only_when_its_target_is_named_too(
+    compiled: &CompiledImage,
+    requirement: &str,
+) -> Checked<()> {
+    let linking = scratch_directory("scan-results-links-out")?;
+    let elsewhere = scratch_directory("scan-results-links-elsewhere")?;
+    write_file(&elsewhere.join("detected"), &detected_contents())?;
+    let file_link = linking.join("file-link");
+    let directory_link = linking.join("directory-link");
+    std::os::unix::fs::symlink(elsewhere.join("detected"), &file_link)?;
+    std::os::unix::fs::symlink(&*elsewhere, &directory_link)?;
+    let following = |named: &[&Path]| -> Checked<(Option<i32>, Vec<Value>)> {
+        scanned(
+            debar_scan(&compiled.image)?
+                .arg("--walk.follow-file-links=true")
+                .arg("--walk.follow-directory-links=true")
+                .args(named),
+        )
+    };
+
+    let (code, records) = following(&[&linking])?;
+    assert_eq!(code, Some(3), "{requirement}: {records:?}");
+    for (link, kind) in [
+        (&file_link, "unopenable"),
+        (&directory_link, "unreadable-directory"),
+    ] {
+        let refused = record_for(&records, link)?;
+        assert_eq!(
+            refused.pointer("/error/kind").and_then(Value::as_str),
+            Some(kind),
+            "{requirement}: {refused}"
+        );
+        assert!(refused.get("verdict").is_none(), "{requirement}: {refused}");
+    }
+
+    let (_, records) = following(&[&linking, &elsewhere])?;
+    for reached in [&file_link, &directory_link.join("detected")] {
+        assert_eq!(
+            record_for(&records, reached)?
+                .get("verdict")
+                .and_then(Value::as_str),
+            Some("detected"),
+            "{requirement}: {records:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_walk_never_enters_a_directory_it_is_already_inside() -> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Never Enters A Directory It Is Already Inside";
+    let (scratch, compiled) = images("scan-results-loop", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&inner)?;
+    write_file(&inner.join("detected"), &detected_contents())?;
+    std::os::unix::fs::symlink(&tree, inner.join("back-to-the-top"))?;
+    std::os::unix::fs::symlink(&inner, inner.join("back-to-itself"))?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.follow-directory-links=true")
+            .arg("--walk.depth=64")
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(1), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 3, "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &inner.join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+    for entry in ["back-to-the-top", "back-to-itself"] {
+        let skipped = record_for(&records, &inner.join(entry))?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "loop",
+            "{REQUIREMENT}: {skipped}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn walk_one_filesystem_keeps_a_walk_on_the_filesystem_of_the_path_named() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named";
+    let (_scratch, compiled) = images("scan-results-one-filesystem", None)?;
+    let named = Path::new("/dev");
+    let named_filesystem = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(named)?);
+    let mut mounted_inside = Vec::new();
+    for entry in std::fs::read_dir(named)? {
+        let path = entry?.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.is_dir() && std::os::unix::fs::MetadataExt::dev(&metadata) != named_filesystem {
+            mounted_inside.push(path);
+        }
+    }
+    assert!(
+        !mounted_inside.is_empty(),
+        "{REQUIREMENT}: the test needs a filesystem mounted on a directory inside /dev"
+    );
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.one-filesystem=true")
+            .arg("--walk.depth=1")
+            .arg(named),
+    )?;
+    for mount in &mounted_inside {
+        let skipped = record_for(&records, mount)?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "other-filesystem",
+            "{REQUIREMENT}: {skipped}"
+        );
+    }
+
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.depth=1")
+            .arg(named),
+    )?;
+    assert!(
+        records
+            .iter()
+            .all(|record| record["skipped"]["reason"] != "other-filesystem"),
+        "{REQUIREMENT}: {records:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
+    const REQUIREMENT: &str = "walk.exclude Keeps A Walk Out Of The Paths It Matches";
+    let (scratch, compiled) = images("scan-results-exclude", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    std::fs::create_dir_all(tree.join("kept-out"))?;
+    write_file(
+        &tree.join("kept-out").join("detected"),
+        &detected_contents(),
+    )?;
+    write_file(&tree.join("skip-me.bin"), &detected_contents())?;
+    write_file(&tree.join("clean"), &clean_contents())?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=kept-out|\\.bin$")
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 3, "{REQUIREMENT}: {records:?}");
+    for entry in ["kept-out", "skip-me.bin"] {
+        let skipped = record_for(&records, &tree.join(entry))?;
+        assert_eq!(
+            skipped["skipped"]["reason"], "excluded",
+            "{REQUIREMENT}: {skipped}"
+        );
+        assert_eq!(skipped["verdict"], Value::Null, "{REQUIREMENT}: {skipped}");
+    }
+
+    let named = tree.join("skip-me.bin");
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=\\.bin$")
+            .arg(&named),
+    )?;
+    assert_eq!(
+        record_for(&records, &named)?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&tree))?;
+    assert_eq!(
+        record_for(&records, &tree.join("kept-out").join("detected"))?["verdict"],
+        "detected",
+        "{REQUIREMENT}"
+    );
+
+    let refused = output_within(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=(unclosed")
+            .arg(&tree),
+    )?;
+    assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn walk_entries_bounds_how_many_entries_a_walk_lists() -> Checked<()> {
+    const REQUIREMENT: &str = "walk.entries Bounds How Many Entries A Walk Lists";
+    let (scratch, compiled) = images("scan-results-walk-entries", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&inner)?;
+    for index in 0..4 {
+        write_file(&inner.join(format!("file-{index}")), &clean_contents())?;
+    }
+    let later = files.join("later");
+    write_file(&later, &clean_contents())?;
+
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--threads.scans=1")
+            .arg("--walk.entries=3")
+            .arg(&tree)
+            .arg(&later),
+    )?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    let scanned_files = records
+        .iter()
+        .filter(|record| record["verdict"] == "clean")
+        .count();
+    assert_eq!(scanned_files, 2, "{REQUIREMENT}: {records:?}");
+    for unwalked in [&inner, &tree, &later] {
+        let record = record_for(&records, unwalked)?;
+        assert!(
+            record["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("walk.entries")),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&tree).arg(&later))?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(records.len(), 5, "{REQUIREMENT}: {records:?}");
+    Ok(())
+}
+
+#[test]
+fn a_walk_judges_an_entry_by_its_rules_in_one_order_and_the_first_that_holds_names_the_result()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result";
+    let (scratch, compiled) = images("scan-results-walk-order", None)?;
+    let tree = scratch.join("files").join("tree");
+    let spill = tree.join("spill");
+    let inner = tree.join("inner");
+    std::fs::create_dir_all(&spill)?;
+    std::fs::create_dir(&inner)?;
+    std::os::unix::fs::symlink(&tree, inner.join("back"))?;
+    let spill_setting = format!("--spill.directory={}", spill.display());
+    let reason_of = |options: &[&str], name: &str| -> Checked<Value> {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(&spill_setting)
+                .args(options)
+                .arg(&tree),
+        )?;
+        records
+            .iter()
+            .find(|record| {
+                record["path"]
+                    .as_str()
+                    .is_some_and(|path| path.contains(name))
+            })
+            .map(|record| record["skipped"]["reason"].clone())
+            .ok_or_else(|| format!("{REQUIREMENT}: no {name}: {records:?}").into())
+    };
+    for (options, name, reason) in [
+        (
+            &["--walk.exclude=debar-spill-"][..],
+            "debar-spill-",
+            "excluded",
+        ),
+        (
+            &["--walk.one-filesystem=true"],
+            "debar-spill-",
+            "own-spill-directory",
+        ),
+        (&["--walk.exclude=back$"], "back", "excluded"),
+        (&["--walk.depth=1"], "back", "link"),
+        (
+            &["--walk.depth=1", "--walk.follow-directory-links=true"],
+            "back",
+            "loop",
+        ),
+    ] {
+        assert_eq!(
+            reason_of(options, name)?,
+            reason,
+            "{REQUIREMENT}: {options:?}"
+        );
+    }
+
+    let counted = scratch.join("files").join("counted");
+    std::fs::create_dir(&counted)?;
+    for index in 0..4 {
+        write_file(&counted.join(format!("file-{index}")), &clean_contents())?;
+    }
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--walk.exclude=file-")
+            .arg("--walk.entries=3")
+            .arg(&counted),
+    )?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["skipped"]["reason"] == "excluded")
+            .count(),
+        3,
+        "{REQUIREMENT}: {records:?}"
+    );
+    assert_eq!(
+        record_for(&records, &counted)?["error"]["kind"],
+        "more-than-walk-entries",
+        "{REQUIREMENT}: {records:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn walk_depth_bounds_how_deep_a_walk_goes() -> Checked<()> {
     const REQUIREMENT: &str = "walk.depth Bounds How Deep A Walk Goes";
-    let (files, compiled) = images("scan-results-walk-depth", None)?;
+    let (scratch, compiled) = images("scan-results-walk-depth", None)?;
+    let files = scratch.join("files");
     let first = files.join("first");
     let second = first.join("second");
     std::fs::create_dir_all(&second)?;
@@ -932,7 +1304,8 @@ fn walk_depth_bounds_how_deep_a_walk_goes() -> Checked<()> {
 #[test]
 fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<()> {
     const REQUIREMENT: &str = "debar scan Gives Each File The Same Result At Any threads.scans";
-    let (files, compiled) = images("scan-results-threads", None)?;
+    let (scratch, compiled) = images("scan-results-threads", None)?;
+    let files = scratch.join("files");
     for index in 0..12 {
         let contents = if index % 3 == 0 {
             detected_contents()
@@ -970,16 +1343,15 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
 const XZ_FILE_TYPE: &str = "0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
 const DECODED_PAST_A_MEBIBYTE: usize = 2 << 20;
 
-fn xz_images(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+fn xz_images(test: &str) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), XZ_FILE_TYPE.as_bytes())?;
     let compiled = compile(&databases, &directory, "xz")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    std::fs::create_dir(directory.join("files"))?;
+    Ok((directory, compiled))
 }
 
 const SPILL_REQUIREMENT: &str =
@@ -1066,7 +1438,8 @@ fn a_low_memory_lock_limit_scans_the_files_whose_keys_fit(
 fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_never_clean()
 -> Checked<()> {
     const REQUIREMENT: &str = SPILL_REQUIREMENT;
-    let (files, compiled) = xz_images("scan-results-spill")?;
+    let (scratch, compiled) = xz_images("scan-results-spill")?;
+    let files = scratch.join("files");
     let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
         .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
         .collect();
@@ -1258,12 +1631,65 @@ fn unopened_type_rules() -> Checked<String> {
     Ok(rules)
 }
 
-fn workbook_with_a_macro_sheet() -> Vec<u8> {
-    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0];
-    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x01, 0x01, 0x00]);
+const WORKSHEET: u8 = 0;
+const MACRO_SHEET: u8 = 1;
+
+fn workbook_with_a_sheet(kind: u8) -> Vec<u8> {
+    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x05, 0x05, 0x00, 0, 0, 0, 0];
+    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, kind, 0x01, b'S']);
     stream.extend_from_slice(&[0x0a, 0x00, 0x00, 0x00]);
-    stream.extend_from_slice(&clean_contents());
     stream
+}
+
+fn workbook_with_a_sheet_and_a_drawing_group(kind: u8) -> Vec<u8> {
+    let mut stream = workbook_with_a_sheet(kind);
+    stream.extend_from_slice(&[0xeb, 0x00, 0x08, 0x00, 0x0f, 0x00, 0x00, 0xf0, 0, 0, 0, 0]);
+    stream
+}
+
+fn macro_sheets_left_unlisted() -> Vec<LeftUnopened> {
+    let book = Node::stream("Book", &workbook_with_a_sheet(MACRO_SHEET));
+    [
+        ("macro-sheet-in-a-book", vec![book.clone()]),
+        (
+            "macro-sheet-in-a-book-in-capitals",
+            vec![Node::stream("BOOK", &workbook_with_a_sheet(MACRO_SHEET))],
+        ),
+        (
+            "macro-sheet-in-a-book-after-a-clean-workbook",
+            vec![
+                Node::stream("Workbook", &workbook_with_a_sheet(WORKSHEET)),
+                book.clone(),
+            ],
+        ),
+        (
+            "macro-sheet-in-a-book-before-a-clean-workbook",
+            vec![
+                book.clone(),
+                Node::stream("Workbook", &workbook_with_a_sheet(WORKSHEET)),
+            ],
+        ),
+        (
+            "macro-sheet-in-a-book-after-a-workbook-with-its-own-and-a-drawing-group",
+            vec![
+                Node::stream(
+                    "Workbook",
+                    &workbook_with_a_sheet_and_a_drawing_group(MACRO_SHEET),
+                ),
+                book,
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(name, streams)| {
+        left(
+            name,
+            ole2_document(&streams),
+            "excel-4-macro-sheet",
+            "not-built",
+        )
+    })
+    .collect()
 }
 
 struct LeftUnopened {
@@ -1419,52 +1845,14 @@ fn rtf_object_data() -> String {
     )
 }
 
-fn content_in_use_and_not_accounted_for() -> Checked<Vec<LeftUnopened>> {
-    let text = text_that_compresses_to_several_sectors();
-    let in_no_directory_entry = {
-        let (mut document, layout) = ole2_document_with_layout(&[
-            Node::stream("Kept", &clean_contents()),
-            Node::stream("Lost", &text),
-        ]);
-        let type_of_the_second = directory_entry_offset(layout, 2).saturating_add(OLE2_TYPE_AT);
-        put(&mut document, type_of_the_second, &[0])?;
-        document
-    };
-    let kept = Member::stored("kept", &clean_contents());
-    let lost = Member::deflated("lost", &text);
-    let record = kept.local_record();
-    let between_a_member_and_the_directory = {
-        let central = kept.central_record(0);
-        let compressed = lost.stored_data();
-        let central_at = record.len().saturating_add(compressed.len());
-        let end = end_record(1, &central, u32::try_from(central_at)?);
-        [record, compressed, central, end].concat()
-    };
-    let beside_a_declared_end = {
-        let mut document = ole2_document(&[Node::stream("Short", &text)]);
-        let size_at = directory_entry_offset(ole2_document_with_layout(&[]).1, 1)
-            .saturating_add(OLE2_SIZE_AT);
-        put(&mut document, size_at, &4_200u32.to_le_bytes())?;
-        document
-    };
-    let mut unlisted = Vec::new();
-    for (name, contents) in [
-        (
-            "ole2-stream-no-directory-entry-names",
-            in_no_directory_entry,
-        ),
-        (
-            "zip-with-compressed-data-no-record-names",
-            between_a_member_and_the_directory,
-        ),
-        ("ole2-stream-longer-than-it-declares", beside_a_declared_end),
-    ] {
-        unlisted.push(left(name, contents, "bytes-in-use", "not-accounted-for"));
-    }
-    Ok(unlisted)
-}
-
 fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
+    let mut sized_by_the_directory_alone =
+        zip_archive(&[Member::deflated("secret", &clean_contents()).flagged_encrypted()]);
+    put(
+        &mut sized_by_the_directory_alone,
+        ZIP_COMPRESSED_SIZE_AT,
+        &[0; 4],
+    )?;
     let dir = dir_stream(
         "Project",
         &[Module {
@@ -1486,11 +1874,88 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "vba-project-without-unicode-module-names",
             "not-built",
         ),
+        left(
+            "encrypted-zip-member-whose-header-gives-no-compressed-size",
+            sized_by_the_directory_alone,
+            "encrypted-archive-member",
+            "encrypted",
+        ),
+        left(
+            "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none",
+            zip_member_sized_by_a_zip64_field_of_the_directory()?,
+            "zip64-member-sizes",
+            "not-built",
+        ),
+        left(
+            "encrypted-zip-member-that-does-not-inflate",
+            zip_archive(&[Member::coded(
+                "secret",
+                ZIP_DEFLATED,
+                0,
+                &data_that_does_not_inflate(),
+                &clean_contents(),
+            )
+            .flagged_encrypted()]),
+            "encrypted-archive-member",
+            "encrypted",
+        ),
     ])
 }
 
+fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>> {
+    let text = text_that_compresses_to_several_sectors();
+    let in_no_directory_entry = {
+        let (mut document, layout) = ole2_document_with_layout(&[
+            Node::stream("Kept", &clean_contents()),
+            Node::stream("Lost", &text),
+        ]);
+        let entry = directory_entry_offset(layout, 2);
+        put(&mut document, entry.saturating_add(OLE2_TYPE_AT), &[0])?;
+        document
+    };
+    let longer_than_it_declares = {
+        let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Short", &text)]);
+        let entry = directory_entry_offset(layout, 1);
+        put(
+            &mut document,
+            entry.saturating_add(OLE2_SIZE_AT),
+            &OLE2_SIZE_BELOW_THE_TEXTS.to_le_bytes(),
+        )?;
+        document
+    };
+    let shorter_than_it_declares = {
+        let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Long", &text)]);
+        let entry = directory_entry_offset(layout, 1);
+        put(
+            &mut document,
+            entry.saturating_add(OLE2_SIZE_AT),
+            &OLE2_SIZE_ABOVE_THE_TEXTS.to_le_bytes(),
+        )?;
+        document
+    };
+    Ok([
+        (
+            "ole2-stream-shorter-than-it-declares",
+            shorter_than_it_declares,
+            "part-shorter-than-declared",
+        ),
+        (
+            "ole2-stream-no-directory-entry-names",
+            in_no_directory_entry,
+            "bytes-in-use",
+        ),
+        (
+            "ole2-stream-longer-than-it-declares",
+            longer_than_it_declares,
+            "bytes-in-use",
+        ),
+    ]
+    .map(|(name, contents, what)| left(name, contents, what, "not-accounted-for"))
+    .into())
+}
+
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
-    let mut files = Vec::new();
+    let mut files = ole2_documents_with_bytes_in_use_no_part_holds()?;
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
@@ -1537,7 +2002,6 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     if let Some(flags) = masked.get_mut(ZIP_FLAGS_AT + 1) {
         *flags |= ZIP_MASKED_HEADER;
     }
-    files.extend(content_in_use_and_not_accounted_for()?);
     files.push(left(
         "zip-member-whose-header-is-masked",
         masked,
@@ -1575,13 +2039,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         "encrypted-document",
         "encrypted",
     ));
-    files.push(left(
-        "excel-4-macro-sheet",
-        ole2_document(&[Node::stream("Workbook", &workbook_with_a_macro_sheet())]),
-        "excel-4-macro-sheet",
-        "not-built",
-    ));
     files.extend(ole2_documents_left_encrypted());
+    files.extend(macro_sheets_left_unlisted());
     files.extend(content_found_by_modules_and_at_offsets());
     Ok(files)
 }
@@ -2113,36 +2572,120 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
+    scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
+    naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
     Ok(())
 }
 
 const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
 const PAGE_WITHOUT_COMMENTS: &[u8] = b"<html><body>alpha <b>beta</b>gamma</body></html>";
 
+const PAGE_AND_ZIP_TYPES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
+const OLE2_AND_EMBEDDED_ZIP_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n1:*:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIPSFX\n";
+
+fn image_listing(
+    directory: &str,
+    trusted: &[u8],
+    types: &str,
+    signature: &str,
+) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
+    let directory = scratch_directory(directory)?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(&databases.join("types.ftm"), types.as_bytes())?;
+    write_file(&databases.join("local.ndb"), signature.as_bytes())?;
+    write_file(
+        &databases.join("local.fp"),
+        format!(
+            "{}:{}:Test.Listed\n",
+            lowercase_hex(&Md5::digest(trusted)),
+            trusted.len()
+        )
+        .as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    Ok((directory, compiled))
+}
+
+fn naming_zip64_sizes_costs_no_detection(requirement: &str) -> Checked<()> {
+    const HEADERS: usize = 28_000;
+    const LONGEST_EXTRA: usize = 65_535;
+    let (directory, compiled) = image_listing(
+        "scan-results-many-zip64-headers",
+        b"nothing listed",
+        PAGE_AND_ZIP_TYPES,
+        "Test.InAMember:0:*:616c706861206265746120616c7068612062657461\n",
+    )?;
+    let mut claiming = Member::stored("", b"").local_record();
+    put(&mut claiming, ZIP_COMPRESSED_SIZE_AT, &[0xff; 8])?;
+    put(&mut claiming, ZIP_EXTRA_LENGTH_AT, &[0xff; 2])?;
+    let mut archive = claiming.repeat(HEADERS);
+    archive.resize(archive.len().saturating_add(LONGEST_EXTRA), b'.');
+    archive.extend(Member::deflated("member", b"alpha beta alpha beta").local_record());
+    archive.extend_from_slice(&[0; 40]);
+    let path = directory.join("archive");
+    write_file(&path, &archive)?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(record["verdict"], "detected", "{requirement}: {record}");
+    Ok(())
+}
+
+const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
+
+fn scripts_trusted_as_a_page_leave_only_data_files_to_name(requirement: &str) -> Checked<()> {
+    let (directory, compiled) = image_listing(
+        "scan-results-trusted-scripts",
+        SCRIPT_AS_NORMALISED,
+        PAGE_AND_ZIP_TYPES,
+        "Test.ScriptsAsAPage:3:*:6e3030303d226162223b\nTest.ScriptsAsText:7:*:6e3030303d226162223b\n",
+    )?;
+    let script = "<script>var Payload = unescape('%41%42');</script>";
+    for (name, after_the_script, named) in [
+        ("scripts-alone", "", None),
+        (
+            "scripts-and-a-data-file",
+            "<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZSBhdCBhbGw=\">",
+            Some("web-page-views-after-a-trusted-view"),
+        ),
+    ] {
+        let page = directory.join(name);
+        write_file(
+            &page,
+            format!("<html>{script}{after_the_script}</html>").as_bytes(),
+        )?;
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg("--matching.every-match=true")
+                .arg(&page),
+        )?;
+        let record = record_for(&records, &page)?;
+        let expected: Vec<(String, String)> = named
+            .iter()
+            .map(|what| ((*what).to_owned(), "not-built".to_owned()))
+            .collect();
+        assert_eq!(
+            content_findings(record)?,
+            expected,
+            "{requirement}: {name}: {record}"
+        );
+        assert_eq!(
+            record["verdict"],
+            if named.is_some() {
+                "incomplete"
+            } else {
+                "clean"
+            },
+            "{requirement}: {name}: {record}"
+        );
+    }
+    Ok(())
+}
+
 fn a_page_whose_view_alone_is_trusted_names_the_views_after_it(requirement: &str) -> Checked<()> {
-    let trusting = |directory: &str, trusted: &[u8]| -> Checked<(PathBuf, CompiledImage)> {
-        let directory = scratch_directory(directory)?;
-        let databases = directory.join("databases");
-        std::fs::create_dir(&databases)?;
-        write_file(
-            &databases.join("types.ftm"),
-            b"0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n",
-        )?;
-        write_file(
-            &databases.join("local.ndb"),
-            b"Test.WithoutComments:3:*:616c706861203c623e62657461\n",
-        )?;
-        write_file(
-            &databases.join("local.fp"),
-            format!(
-                "{}:{}:Test.Listed\n",
-                lowercase_hex(&Md5::digest(trusted)),
-                trusted.len()
-            )
-            .as_bytes(),
-        )?;
-        let compiled = compile(&databases, &directory, "loose")?;
-        Ok((directory, compiled))
+    let signature = "Test.WithoutComments:3:*:616c706861203c623e62657461\n";
+    let trusting = |directory: &str, trusted: &[u8]| {
+        image_listing(directory, trusted, PAGE_AND_ZIP_TYPES, signature)
     };
 
     let (directory, compiled) = trusting("scan-results-trusted-view", PAGE_WITHOUT_COMMENTS)?;
@@ -2325,6 +2868,8 @@ const IMPLODED_SHAPE: ImplodeShape = ImplodeShape {
 };
 const ZIP_FLAGS_AT: usize = 6;
 const ZIP_COMPRESSED_SIZE_AT: usize = 18;
+const ZIP_CENTRAL_COMPRESSED_SIZE_AT: usize = 20;
+const CABINET_BYTES_BESIDE_TWO_NAMES: usize = 36 + 8 + 2 * 17;
 const ZIP_EXTRA_LENGTH_AT: usize = 28;
 const ZIP_FIXED_LOCAL_HEADER_BYTES: usize = 30;
 const ZIP_SIZES_IN_A_DATA_DESCRIPTOR: u8 = 0x08;
@@ -2334,18 +2879,9 @@ const DEFLATE_64_STORED_BLOCK_CUT_SHORT: &[u8] = b"\x01\x0a\x00\xf5\xffcut";
 const IMPLODE_TREES_CUT_SHORT: &[u8] = &[5];
 
 const OLE2_SECTOR_BYTES: usize = 512;
-const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
-const OLE2_TYPE_AT: usize = 66;
-const OLE2_SIZE_AT: usize = 120;
-const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
+const STREAM_SIZE_IN_AN_ENTRY: usize = 120;
+const OLE2_STREAM_OF_WHOLE_SECTORS: usize = 5120;
 const VBA_MODULE_NAME_UNICODE: &[u8] = &[0x47, 0x00];
-
-fn u32_at(bytes: &[u8], at: usize) -> Checked<u32> {
-    let field = bytes
-        .get(at..at.saturating_add(4))
-        .ok_or("a field past the end")?;
-    Ok(u32::from_le_bytes(field.try_into()?))
-}
 
 fn put(bytes: &mut [u8], at: usize, piece: &[u8]) -> Checked<()> {
     bytes
@@ -2355,44 +2891,17 @@ fn put(bytes: &mut [u8], at: usize, piece: &[u8]) -> Checked<()> {
     Ok(())
 }
 
-fn ole2_document_whose_only_stream_has_two_sectors_exchanged(
-    stream: &[u8],
-    exchanged: [usize; 2],
-) -> Checked<Vec<u8>> {
-    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", stream)]);
-    let fat_at = sector_offset(layout.first_fat_sector);
-    let next_at = |sector: u32| -> Checked<usize> {
-        Ok(fat_at.saturating_add(usize::try_from(sector)?.saturating_mul(4)))
-    };
-    let first = u32_at(
-        &document,
-        directory_entry_offset(layout, 1).saturating_add(STARTING_SECTOR_IN_AN_ENTRY),
-    )?;
-    let mut chain = vec![first];
-    while let Some(&last) = chain.last() {
-        let next = u32_at(&document, next_at(last)?)?;
-        if next == OLE2_END_OF_CHAIN {
-            break;
-        }
-        chain.push(next);
+fn data_that_does_not_inflate() -> Vec<u8> {
+    let mut data = deflate(&clean_contents());
+    if let Some(block) = data.first_mut() {
+        *block = DEFLATE_BLOCK_OF_NO_KIND;
     }
-    let whole = document.clone();
-    let mut placed = chain.clone();
-    let [one, other] = exchanged;
-    placed.swap(one, other);
-    for (at, (sector, held)) in placed.iter().zip(&chain).enumerate() {
-        let from = sector_offset(*held);
-        let bytes = whole
-            .get(from..from.saturating_add(OLE2_SECTOR_BYTES))
-            .ok_or("a sector past the end")?;
-        put(&mut document, sector_offset(*sector), bytes)?;
-        let next = placed
-            .get(at.saturating_add(1))
-            .copied()
-            .unwrap_or(OLE2_END_OF_CHAIN);
-        put(&mut document, next_at(*sector)?, &next.to_le_bytes())?;
-    }
-    Ok(document)
+    data
+}
+
+fn broken_zip() -> Vec<u8> {
+    let data = data_that_does_not_inflate();
+    Member::coded("lost", ZIP_DEFLATED, 0, &data, &clean_contents()).local_record()
 }
 
 fn text_that_compresses_to_several_sectors() -> Vec<u8> {
@@ -2404,33 +2913,508 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     text.into_bytes()
 }
 
-fn a_zip_in_the_raw_bytes_of_an_ole2_document() -> Checked<DamagedAndWhole> {
-    let member = Member::deflated("part.xml", &text_that_compresses_to_several_sectors());
-    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add(member.name.len());
-    let mut stream = vec![b' '; OLE2_SECTOR_BYTES.saturating_sub(header_bytes)];
-    stream.extend_from_slice(&zip_archive(&[member]));
-    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
-    let first_sector_of_its_data = 1;
-    let sector_no_deflate_data_starts_with = stream.len().div_ceil(OLE2_SECTOR_BYTES);
-    stream.extend_from_slice(&[0xff; OLE2_SECTOR_BYTES]);
-    let whole = ole2_document_whose_only_stream_has_two_sectors_exchanged(
-        &stream,
-        [first_sector_of_its_data, sector_no_deflate_data_starts_with],
-    )?;
-    let mut broken = deflate(&clean_contents());
-    if let Some(block) = broken.first_mut() {
-        *block = DEFLATE_BLOCK_OF_NO_KIND;
+struct ArchiveInAStream {
+    before_it: Vec<u8>,
+    archive: Vec<u8>,
+    last_sector: Vec<u8>,
+    a_sector_of_its_data: usize,
+}
+
+fn zip_whose_second_members_data_starts_a_sector(before_it: &[u8]) -> ArchiveInAStream {
+    let name = "n".repeat(OLE2_SECTOR_BYTES.saturating_sub(ZIP_FIXED_LOCAL_HEADER_BYTES));
+    let archive = zip_archive(&[
+        Member::stored(&name, &[b' '; OLE2_SECTOR_BYTES]),
+        Member::deflated(&name, &text_that_compresses_to_several_sectors()),
+    ]);
+    ArchiveInAStream {
+        before_it: before_it.to_vec(),
+        archive,
+        last_sector: NO_ARCHIVE_DATA.to_vec(),
+        a_sector_of_its_data: before_it
+            .len()
+            .div_euclid(OLE2_SECTOR_BYTES)
+            .saturating_add(3),
     }
-    let mut in_no_stream =
-        Member::coded("lost", ZIP_DEFLATED, 0, &broken, &clean_contents()).local_record();
-    in_no_stream.resize(OLE2_SECTOR_BYTES, 0);
-    let mut damaged = whole.clone();
-    damaged.extend_from_slice(&in_no_stream);
-    Ok(DamagedAndWhole {
-        name: "ole2-document-with-a-broken-zip-in-no-stream",
-        damaged,
-        whole,
+}
+
+fn cabinet_whose_data_starts_a_sector() -> Checked<ArchiveInAStream> {
+    let names_together = OLE2_SECTOR_BYTES.saturating_sub(CABINET_BYTES_BESIDE_TWO_NAMES);
+    let file = |letter: &str| {
+        CabFile::new(
+            &letter.repeat(names_together.div_euclid(2)),
+            &text_that_compresses_to_several_sectors(),
+        )
+    };
+    Ok(ArchiveInAStream {
+        before_it: vec![b' '; OLE2_SECTOR_BYTES],
+        archive: cabinet(&[CabFolder::of(
+            Compression::Mszip,
+            vec![file("a"), file("b")],
+        )])?,
+        last_sector: NO_ARCHIVE_DATA.to_vec(),
+        a_sector_of_its_data: 2,
     })
+}
+
+const NO_ARCHIVE_DATA: &[u8] = &[0xff; OLE2_SECTOR_BYTES];
+
+fn stored_deflate_block(contents: &[u8], is_the_last: bool) -> Checked<Vec<u8>> {
+    let length = u16::try_from(contents.len())?;
+    Ok([
+        [u8::from(is_the_last)].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        contents,
+    ]
+    .concat())
+}
+
+fn zip_member_with_another_end_in_the_last_sector() -> Checked<ArchiveInAStream> {
+    const BLOCK_HEADER_BYTES: usize = 5;
+    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len());
+    let first = vec![
+        b'.';
+        OLE2_SECTOR_BYTES
+            .saturating_sub(header_bytes)
+            .saturating_sub(BLOCK_HEADER_BYTES)
+    ];
+    let first_block = stored_deflate_block(&first, false)?;
+    let end_in_the_stream =
+        stored_deflate_block(&[b'.'; OLE2_SECTOR_BYTES - BLOCK_HEADER_BYTES], true)?;
+    let hidden = [broken_zip(), vec![b' '; OLE2_SECTOR_BYTES]].concat();
+    let mut end_in_the_last_sector = deflate(&hidden);
+    end_in_the_last_sector.resize(OLE2_SECTOR_BYTES, 0);
+    let member = Member::coded(
+        "m",
+        ZIP_DEFLATED,
+        0,
+        &[first_block, end_in_the_stream].concat(),
+        &[first, hidden].concat(),
+    );
+    let mut archive = member.local_record();
+    archive.extend_from_slice(&[b' '; 8 * OLE2_SECTOR_BYTES]);
+    Ok(ArchiveInAStream {
+        before_it: Vec::new(),
+        archive,
+        last_sector: end_in_the_last_sector,
+        a_sector_of_its_data: 1,
+    })
+}
+
+impl ArchiveInAStream {
+    fn stream(&self) -> Vec<u8> {
+        let mut stream = [self.before_it.as_slice(), &self.archive].concat();
+        stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
+        stream.extend_from_slice(&self.last_sector);
+        stream
+    }
+
+    fn in_a_document_across_exchanged_sectors(&self, beside: &[Node]) -> Checked<Vec<u8>> {
+        let stream = self.stream();
+        let the_last_sector = stream.len().div_euclid(OLE2_SECTOR_BYTES).saturating_sub(1);
+        let mut nodes = vec![Node::stream("Data", &stream)];
+        nodes.extend_from_slice(beside);
+        ole2_document_whose_first_stream_has_two_sectors_exchanged(
+            &nodes,
+            [self.a_sector_of_its_data, the_last_sector],
+        )
+        .ok_or_else(|| "a sector the stream does not have".into())
+    }
+}
+
+fn a_stream_holding(first: &[u8]) -> Vec<u8> {
+    let mut stream = first.to_vec();
+    stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
+    stream
+}
+
+fn long_stream_holding(first: &[u8]) -> Vec<u8> {
+    let mut stream = a_stream_holding(first);
+    stream.resize(stream.len().max(OLE2_STREAM_OF_WHOLE_SECTORS), 0);
+    stream
+}
+
+fn ole2_document_declaring_its_only_stream_as(stream: &[u8], declared: usize) -> Checked<Vec<u8>> {
+    let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Data", stream)]);
+    put(
+        &mut document,
+        directory_entry_offset(layout, 1).saturating_add(STREAM_SIZE_IN_AN_ENTRY),
+        &u32::try_from(declared)?.to_le_bytes(),
+    )?;
+    Ok(document)
+}
+
+fn broken_zips_no_stream_scanned_whole() -> Checked<Vec<DamagedAndWhole>> {
+    let text = vec![b' '; OLE2_STREAM_OF_WHOLE_SECTORS];
+    let broken = broken_zip();
+    let clean = Member::deflated("kept", &clean_contents()).local_record();
+    let after_zlib_data = |archive: &[u8]| -> Checked<Vec<u8>> {
+        let compressed = [
+            u32::try_from(clean_contents().len())?
+                .to_le_bytes()
+                .to_vec(),
+            zlib_stream(&clean_contents())?,
+        ]
+        .concat();
+        Ok(ole2_document(&[Node::stream(
+            "Compressed",
+            &long_stream_holding(&[a_stream_holding(&compressed), archive.to_vec()].concat()),
+        )]))
+    };
+    let nested = |archive: &[u8]| Member::deflated("inner.zip", archive).local_record();
+    let past_the_end_of_a_stream = |archive: &[u8], held: usize| {
+        ole2_document_declaring_its_only_stream_as(
+            &[text.as_slice(), archive].concat(),
+            text.len().saturating_add(held),
+        )
+    };
+    let after_a_tar = |archive: &[u8]| {
+        ole2_document(&[Node::stream(
+            "Data",
+            &long_stream_holding(
+                &[
+                    tar_archive(&[TarEntry::file("a.txt", &clean_contents())]),
+                    archive.to_vec(),
+                ]
+                .concat(),
+            ),
+        )])
+    };
+    let mut cases = vec![
+        DamagedAndWhole {
+            name: "ole2-broken-zip-after-the-zlib-data-of-a-stream",
+            damaged: after_zlib_data(&broken)?,
+            whole: after_zlib_data(&clean)?,
+        },
+        DamagedAndWhole {
+            name: "ole2-zip-holding-a-broken-one-after-the-zlib-data-of-a-stream",
+            damaged: after_zlib_data(&nested(&broken))?,
+            whole: after_zlib_data(&nested(&clean))?,
+        },
+        DamagedAndWhole {
+            name: "ole2-broken-zip-in-a-stream-too-small-to-be-scanned",
+            damaged: ole2_document_declaring_its_only_stream_as(&broken, 5)?,
+            whole: ole2_document(&[Node::stream("Data", &clean)]),
+        },
+        DamagedAndWhole {
+            name: "ole2-broken-zip-after-a-tar-archive-in-a-stream",
+            damaged: after_a_tar(&broken),
+            whole: after_a_tar(&clean),
+        },
+    ];
+    for (name, held) in [
+        ("ole2-broken-zip-whose-mark-ends-a-stream", 4),
+        ("ole2-broken-zip-whose-header-ends-a-stream", 34),
+        ("ole2-broken-zip-whose-data-goes-on-past-a-stream", 40),
+    ] {
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: past_the_end_of_a_stream(&broken, held)?,
+            whole: past_the_end_of_a_stream(&clean, clean.len())?,
+        });
+    }
+    Ok(cases)
+}
+
+fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> {
+    let broken_in_a_sector_no_stream_holds = |whole: &[u8]| {
+        let mut sector = broken_zip();
+        sector.resize(OLE2_SECTOR_BYTES, 0);
+        [whole, &sector].concat()
+    };
+    let project = Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &clean_contents()),
+            Node::stream("dir", b"\xcc not the records of a project"),
+        ],
+    );
+    let word_document = Node::stream("WordDocument", &word_header(false));
+    let text_first = vec![b' '; OLE2_SECTOR_BYTES];
+    let in_text = || zip_whose_second_members_data_starts_a_sector(&text_first);
+    let mut cases = Vec::new();
+    for (name, archive, beside) in [
+        (
+            "ole2-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            Vec::new(),
+        ),
+        (
+            "ole2-document-whose-stream-is-a-zip-with-a-broken-one-in-no-stream",
+            zip_whose_second_members_data_starts_a_sector(&[]),
+            Vec::new(),
+        ),
+        (
+            "ole2-macro-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            vec![project],
+        ),
+        (
+            "ole2-word-document-with-a-broken-zip-in-no-stream",
+            in_text(),
+            vec![word_document],
+        ),
+    ] {
+        let whole = archive.in_a_document_across_exchanged_sectors(&beside)?;
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: broken_in_a_sector_no_stream_holds(&whole),
+            whole,
+        });
+    }
+    for (name, archive) in [
+        (
+            "ole2-document-holding-a-cabinet-across-exchanged-sectors",
+            cabinet_whose_data_starts_a_sector()?,
+        ),
+        (
+            "ole2-document-whose-raw-bytes-give-a-zip-member-another-end",
+            zip_member_with_another_end_in_the_last_sector()?,
+        ),
+    ] {
+        cases.push(DamagedAndWhole {
+            name,
+            damaged: archive.in_a_document_across_exchanged_sectors(&[])?,
+            whole: ole2_document(&[Node::stream("Data", &archive.stream())]),
+        });
+    }
+    Ok(cases)
+}
+
+fn end_record(members: usize, directory_bytes: usize, directory_at: usize) -> Checked<Vec<u8>> {
+    let count = u16::try_from(members)?.to_le_bytes();
+    Ok([
+        b"PK\x05\x06\0\0\0\0".as_slice(),
+        &count,
+        &count,
+        &u32::try_from(directory_bytes)?.to_le_bytes(),
+        &u32::try_from(directory_at)?.to_le_bytes(),
+        &[0, 0],
+    ]
+    .concat())
+}
+
+fn zip_archive_whose_members_lie_inside_each_other(depth: usize) -> Checked<Vec<u8>> {
+    let mut members = vec![Member::stored("m", &clean_contents())];
+    for _ in 1..depth {
+        let inner = members.last().map_or_else(Vec::new, Member::local_record);
+        members.push(Member::stored("m", &inner));
+    }
+    let mut archive = members.last().map_or_else(Vec::new, Member::local_record);
+    let header_bytes = ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("m".len());
+    let mut directory = Vec::new();
+    for (level, member) in members.iter().rev().enumerate() {
+        directory.extend(member.central_record(u32::try_from(level.saturating_mul(header_bytes))?));
+    }
+    let end = end_record(depth, directory.len(), archive.len())?;
+    archive.extend(directory);
+    archive.extend(end);
+    Ok(archive)
+}
+
+fn zip_members_whose_headers_give_less_than_the_directory() -> Checked<Vec<DamagedAndWhole>> {
+    let contents = clean_contents();
+    let deflated = zip_archive(&[Member::deflated("member", &contents)]);
+    let stored = zip_archive(&[Member::stored("member", &contents)]);
+    let giving = |archive: &[u8], size: u32| -> Checked<Vec<u8>> {
+        let mut archive = archive.to_vec();
+        put(&mut archive, ZIP_COMPRESSED_SIZE_AT, &size.to_le_bytes())?;
+        Ok(archive)
+    };
+    Ok(vec![
+        DamagedAndWhole {
+            name: "zip-member-whose-header-gives-no-compressed-size",
+            damaged: giving(&deflated, 0)?,
+            whole: deflated,
+        },
+        DamagedAndWhole {
+            name: "zip-stored-member-whose-header-gives-a-smaller-size",
+            damaged: giving(&stored, 8)?,
+            whole: stored,
+        },
+        DamagedAndWhole {
+            name: "zip-archive-of-members-inside-each-other",
+            damaged: zip_archive_whose_members_lie_inside_each_other(3)?,
+            whole: zip_archive_whose_members_lie_inside_each_other(1)?,
+        },
+    ])
+}
+
+fn with_an_end_record_comment(mut archive: Vec<u8>, comment: &[u8]) -> Checked<Vec<u8>> {
+    let length_at = archive
+        .len()
+        .checked_sub(2)
+        .ok_or("an archive without an end record")?;
+    put(
+        &mut archive,
+        length_at,
+        &u16::try_from(comment.len())?.to_le_bytes(),
+    )?;
+    archive.extend_from_slice(comment);
+    Ok(archive)
+}
+
+fn zip_archives_whose_names_and_comments_hold_a_members_mark() -> Checked<Vec<(String, Vec<u8>)>> {
+    let mark = b"PK\x03\x04";
+    let as_a_whole_header = [mark.as_slice(), &[b'a'; 60]].concat();
+    let archive = || zip_archive(&[Member::stored("a.txt", &clean_contents())]);
+    let named_by_it = zip_archive(&[Member::stored("PK\u{3}\u{4}.txt", &clean_contents())]);
+    Ok(vec![
+        (
+            "zip-whose-comment-is-a-members-mark".to_owned(),
+            with_an_end_record_comment(archive(), mark)?,
+        ),
+        (
+            "zip-whose-comment-reads-as-a-members-header".to_owned(),
+            with_an_end_record_comment(archive(), &as_a_whole_header)?,
+        ),
+        (
+            "zip-whose-member-is-named-by-a-members-mark".to_owned(),
+            named_by_it,
+        ),
+    ])
+}
+
+const LARGEST_FILE: usize = 8_500;
+
+fn deflated_without_a_final_block(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut deflater = flate2::Compress::new(GzipCompression::default(), false);
+    let mut data = Vec::with_capacity(contents.len());
+    deflater.compress_vec(contents, &mut data, flate2::FlushCompress::Sync)?;
+    Ok(data)
+}
+
+fn a_whole_member_past_the_file_size_names_only_that_limit(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let contents = text_that_compresses_to_several_sectors();
+    let without_a_final_block = deflated_without_a_final_block(&contents)?;
+    let cut_short = cut_short_by(without_a_final_block.clone(), 8);
+    let holding =
+        |data: &[u8]| zip_archive(&[Member::coded("member", ZIP_DEFLATED, 0, data, &contents)]);
+    for (name, archive, limits) in [
+        (
+            "member-past-the-file-size",
+            holding(&deflate(&contents)),
+            ["file-size"].as_slice(),
+        ),
+        (
+            "member-past-the-file-size-without-a-final-block",
+            holding(&without_a_final_block),
+            &["file-size"],
+        ),
+        (
+            "member-past-the-file-size-cut-short",
+            holding(&cut_short),
+            &["damaged-structure", "file-size"],
+        ),
+    ] {
+        let path = files.join(name);
+        write_file(&path, &archive)?;
+        let (_, records) = scanned(
+            debar_scan(image)?
+                .arg(format!("--limits.file-size={LARGEST_FILE}B"))
+                .arg(&path),
+        )?;
+        let record = record_for(&records, &path)?;
+        let mut named: Vec<String> = findings(record)?
+            .into_iter()
+            .map(|(limit, _)| limit)
+            .collect();
+        named.sort_unstable();
+        assert_eq!(named, limits, "{requirement}: {name}: {record}");
+    }
+    Ok(())
+}
+
+fn zip_archive_whose_found_members_overlap_the_listed_ones() -> Checked<Vec<u8>> {
+    const MEMBERS: usize = 7;
+    let listed = Member::stored("listed", &clean_contents());
+    let mut found = Member::stored("found", &clean_contents()).local_record();
+    found.truncate(ZIP_FIXED_LOCAL_HEADER_BYTES.saturating_add("found".len()));
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for _ in 0..MEMBERS {
+        archive.extend_from_slice(&found);
+        directory.extend(listed.central_record(u32::try_from(archive.len())?));
+        archive.extend(listed.local_record());
+    }
+    let end = end_record(MEMBERS, directory.len(), archive.len())?;
+    archive.extend(directory);
+    archive.extend(end);
+    Ok(archive)
+}
+
+fn members_left_out_for_their_overlaps_are_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-archive-whose-found-members-overlap-the-listed-ones");
+    write_file(
+        &path,
+        &zip_archive_whose_found_members_overlap_the_listed_ones()?,
+    )?;
+    let (_, records) = scanned(
+        debar_scan(image)?
+            .arg("--matching.every-match=true")
+            .arg(&path),
+    )?;
+    let record = record_for(&records, &path)?;
+    let named: Vec<String> = findings(record)?
+        .into_iter()
+        .map(|(limit, _)| limit)
+        .collect();
+    assert_eq!(named, ["damaged-structure"], "{requirement}: {record}");
+    assert_eq!(
+        record["detections"],
+        serde_json::json!([{"name": "Heuristics.Zip.OverlappingFiles"}]),
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
+fn a_fragment_of_a_trusted_stream_names_no_damage(requirement: &str) -> Checked<()> {
+    let archive = zip_whose_second_members_data_starts_a_sector(&[b' '; OLE2_SECTOR_BYTES]);
+    let document = archive.in_a_document_across_exchanged_sectors(&[])?;
+    let stream = archive.stream();
+    let (directory, compiled) = image_listing(
+        "scan-results-trusted-stream",
+        &stream,
+        OLE2_AND_EMBEDDED_ZIP_TYPES,
+        "Test.EndRecord:0:*:504b05060000\n",
+    )?;
+    let path = directory.join("document");
+    write_file(&path, &document)?;
+    let (_, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg("--matching.every-match=true")
+            .arg(&path),
+    )?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
+fn zip_member_of_all_its_bytes_and_no_final_block() -> Checked<Vec<u8>> {
+    let contents = clean_contents();
+    let length = u16::try_from(contents.len())?;
+    let block = [
+        [0x00].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        &contents,
+    ]
+    .concat();
+    Ok(zip_archive(&[Member::coded(
+        "member",
+        ZIP_DEFLATED,
+        0,
+        &block,
+        &contents,
+    )]))
 }
 
 fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
@@ -2453,6 +3437,21 @@ fn zip_member_with_zip64_sizes(contents: &[u8]) -> Checked<Vec<u8>> {
     Ok([member, field, data].concat())
 }
 
+fn zip_member_sized_by_a_zip64_field_of_the_directory() -> Checked<Vec<u8>> {
+    let mut archive = zip_archive(&[Member::stored("m", &clean_contents())]);
+    put(&mut archive, ZIP_COMPRESSED_SIZE_AT, &[0; 4])?;
+    let central_at = archive
+        .windows(4)
+        .position(|window| window == b"PK\x01\x02")
+        .ok_or("no central record")?;
+    put(
+        &mut archive,
+        central_at.saturating_add(ZIP_CENTRAL_COMPRESSED_SIZE_AT),
+        &[0xff; 4],
+    )?;
+    Ok(archive)
+}
+
 fn dir_records_without_unicode_module_names(dir: &[u8]) -> Checked<Vec<u8>> {
     let name = "ThisModule";
     let mut record = VBA_MODULE_NAME_UNICODE.to_vec();
@@ -2464,6 +3463,16 @@ fn dir_records_without_unicode_module_names(dir: &[u8]) -> Checked<Vec<u8>> {
         .ok_or("no Unicode module name")?;
     let (before, rest) = dir.split_at(at);
     Ok([before, rest.get(record.len()..).unwrap_or_default()].concat())
+}
+
+fn dir_records_cut_short_after_a_module_name(dir: &[u8]) -> Checked<Vec<u8>> {
+    let mut records = dir_records_without_unicode_module_names(dir)?;
+    let next_record_at = dir
+        .windows(VBA_MODULE_NAME_UNICODE.len())
+        .position(|window| window == VBA_MODULE_NAME_UNICODE)
+        .ok_or("no Unicode module name")?;
+    records.truncate(next_record_at.saturating_add(3));
+    Ok(records)
 }
 
 fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
@@ -2480,10 +3489,7 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
         *flags |= ZIP_SIZES_IN_A_DATA_DESCRIPTOR;
     }
     let deflated = deflate(&contents);
-    let mut corrupt = deflated.clone();
-    if let Some(block) = corrupt.first_mut() {
-        *block = DEFLATE_BLOCK_OF_NO_KIND;
-    }
+    let corrupt = data_that_does_not_inflate();
     let holding =
         |code: u16, data: &[u8]| zip_archive(&[Member::coded("member", code, 0, data, &contents)]);
     let imploded_member = |data: &[u8]| {
@@ -2513,6 +3519,10 @@ fn damaged_and_whole_zip_archives() -> Vec<DamagedAndWhole> {
         (
             "zip-member-of-sizes-no-directory-gives",
             sizes_after_the_data,
+        ),
+        (
+            "zip-archive-with-a-header-cut-short-after-its-end",
+            [whole.as_slice(), b"PK\x03\x04\x14\x00"].concat(),
         ),
         (
             "zip-member-that-does-not-inflate",
@@ -2581,7 +3591,7 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         }],
     );
     let whole_project = ole2_document_holding_a_project(&compressed(&dir));
-    Ok(vec![
+    let mut documents = vec![
         DamagedAndWhole {
             name: "ole2-compressed-stream-that-does-not-inflate",
             damaged: ole2_document_holding_compressed(b"\x78\x9cnot zlib data")?,
@@ -2594,7 +3604,14 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         },
         DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-records-are-cut-short",
-            damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir, 3))),
+            damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir.clone(), 3))),
+            whole: whole_project.clone(),
+        },
+        DamagedAndWhole {
+            name: "ole2-vba-project-cut-short-after-a-name-without-its-unicode-form",
+            damaged: ole2_document_holding_a_project(&compressed(
+                &dir_records_cut_short_after_a_module_name(&dir)?,
+            )),
             whole: whole_project.clone(),
         },
         DamagedAndWhole {
@@ -2607,8 +3624,10 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             damaged: ole2_document_holding_a_project(b"\x01 not the records of a project"),
             whole: ole2_document_holding_a_project(b"\xcc not the records of a project"),
         },
-        a_zip_in_the_raw_bytes_of_an_ole2_document()?,
-    ])
+    ];
+    documents.extend(zips_in_the_raw_bytes_of_an_ole2_document()?);
+    documents.extend(broken_zips_no_stream_scanned_whole()?);
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -2749,6 +3768,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     for file in damaged_and_whole_files()?
         .into_iter()
         .chain(damaged_and_whole_zip_archives())
+        .chain(zip_members_whose_headers_give_less_than_the_directory()?)
         .chain(damaged_and_whole_ole2_documents()?)
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
@@ -2757,6 +3777,11 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             &file.whole,
         ));
     }
+    whole.extend(alone_and_inside_a_zip(
+        "zip-member-of-all-its-bytes-and-no-final-block",
+        &zip_member_of_all_its_bytes_and_no_final_block()?,
+    ));
+    whole.extend(zip_archives_whose_names_and_comments_hold_a_members_mark()?);
     for (name, contents) in files_carrying_a_bare_7z_signature() {
         whole.extend(alone_and_inside_a_zip(name, &contents));
     }
@@ -2811,6 +3836,12 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             record["verdict"], "clean",
             "{REQUIREMENT}: {name}: {record}"
         );
+        let reference = acceptance::comparison_report(&official.image, &files.join(name), &files)?;
+        assert_eq!(
+            reference["limits"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {name}: {reference}"
+        );
     }
     let (name, _) = &past_the_decoder_history;
     let record = record_for(&records, &files.join(name))?;
@@ -2824,6 +3855,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             .any(|(limit, _)| limit == "decoder"),
         "{REQUIREMENT}: {name}: {record}"
     );
+    a_whole_member_past_the_file_size_names_only_that_limit(REQUIREMENT, &official.image, &files)?;
+    a_fragment_of_a_trusted_stream_names_no_damage(REQUIREMENT)?;
+    members_left_out_for_their_overlaps_are_named(REQUIREMENT, &official.image, &files)?;
     Ok(())
 }
 

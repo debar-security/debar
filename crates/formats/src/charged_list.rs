@@ -21,12 +21,6 @@ impl<T> ChargedList<T> {
         }
     }
 
-    pub fn of_one(item: T, memory: &BoundedMemory) -> Self {
-        let mut list = Self::within(memory);
-        list.items.push(item);
-        list
-    }
-
     #[must_use]
     pub fn pushed(&mut self, item: T) -> bool {
         if !self.room_for_one_more() {
@@ -70,6 +64,18 @@ impl<T> ChargedList<T> {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.items.len() == self.items.capacity()
+    }
+
+    pub fn for_each_mut(&mut self, each: impl FnMut(&mut T)) {
+        self.items.iter_mut().for_each(each);
+    }
+
+    pub fn join_neighbours(&mut self, mut joined: impl FnMut(&mut T, &T) -> bool) {
+        self.items.dedup_by(|next, before| joined(before, next));
     }
 
     pub fn clear(&mut self) {

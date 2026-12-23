@@ -5,8 +5,8 @@ use xtask::board_items::{
     BoardError, BoardField, FieldType, FieldUpdate, FieldValue, SelectOption,
 };
 use xtask::work_classification::{
-    Classification, NEW_AREA_COLOR, area_options_adding, classification_options,
-    classification_updates,
+    Classification, ClassificationPlan, NEW_AREA_COLOR, area_options_adding,
+    classification_options, classification_plan, classification_updates,
 };
 
 fn option(field: &str, name: &str, description: &str) -> SelectOption {
@@ -239,5 +239,33 @@ fn adding_an_area_refuses_a_name_that_already_exists_whatever_its_case() {
             .unwrap_err()
             .to_string(),
         "Area \"Scan core\" already exists on \"Debar\""
+    );
+}
+
+#[test]
+fn a_goal_only_classification_still_puts_the_item_on_the_board_without_writing_fields() {
+    assert_eq!(
+        classification_plan(&Classification::default(), true),
+        ClassificationPlan {
+            put_on_board: true,
+            write_board_fields: false,
+            set_goal_label: true,
+        }
+    );
+}
+
+#[test]
+fn a_board_field_classification_writes_fields_and_sets_no_goal_label() {
+    let classification = Classification {
+        area: Some("Matching".to_owned()),
+        ..Classification::default()
+    };
+    assert_eq!(
+        classification_plan(&classification, false),
+        ClassificationPlan {
+            put_on_board: true,
+            write_board_fields: true,
+            set_goal_label: false,
+        }
     );
 }

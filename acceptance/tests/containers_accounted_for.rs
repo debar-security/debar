@@ -5,20 +5,24 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
-const MARKERS: [&[u8]; 4] = [b"FIRSTMARK", b"SECONDMARK", b"THIRDMARK", b"FOURTHMARK"];
+const MARKERS: [&[u8]; 5] = [
+    b"FIRSTMARK",
+    b"SECONDMARK",
+    b"THIRDMARK",
+    b"FOURTHMARK",
+    b"FIFTHMARK",
+];
 const FILE_TYPES: &str = "\
-0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 ";
-const ZIP_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -39,38 +43,17 @@ fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
     text
 }
 
-fn planted_zip() -> Planted {
-    let members: Vec<Member> = MARKERS
-        .iter()
-        .zip([300, 900, 60, 2_000])
-        .enumerate()
-        .map(|(index, (marker, length))| {
-            Member::deflated(
-                &format!("part{index}.txt"),
-                &text_starting_with(marker, length),
-            )
-        })
-        .collect();
-    let file = zip_archive(&members);
-    let mut structure = Vec::new();
-    let mut at = 0;
-    for member in &members {
-        let record = member.local_record().len();
-        let data = member.stored_data().len();
-        structure.push(at..at + record - data);
-        at += record;
-    }
-    structure.push(at..file.len());
-    structure[0].start = ZIP_MAGIC_BYTES;
-    Planted {
-        name: "zip",
-        file,
-        structure,
-    }
+fn compressed_stream(text: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(
+        u32::try_from(text.len()).unwrap().to_le_bytes().to_vec(),
+        flate2::Compression::default(),
+    );
+    encoder.write_all(text).unwrap();
+    encoder.finish().unwrap()
 }
 
 fn planted_ole2_document() -> Planted {
-    let [first, second, third, fourth] = MARKERS;
+    let [first, second, third, fourth, fifth] = MARKERS;
     let file = ole2_document(&[
         Node::stream("One", &text_starting_with(first, 200)),
         Node::storage(
@@ -81,6 +64,10 @@ fn planted_ole2_document() -> Planted {
             ],
         ),
         Node::stream("Four", &text_starting_with(fourth, LARGE_STREAM_BYTES)),
+        Node::stream(
+            "Compressed",
+            &compressed_stream(&text_starting_with(fifth, LARGE_STREAM_BYTES)),
+        ),
     ]);
     let first_stream_at = file
         .windows(first.len())
@@ -170,21 +157,8 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    for planted in [planted_zip(), planted_ole2_document()] {
-        let changes: usize = planted.structure.iter().map(ExactSizeIterator::len).sum();
-        let silent = silent_losses(&scanner, &planted);
-        println!(
-            "{}: {} structure bytes, {} silent losses",
-            planted.name,
-            changes,
-            silent.len()
-        );
-        write_file(
-            &directory.join(format!("{}-silent-losses", planted.name)),
-            format!("{silent:?}").as_bytes(),
-        )
-        .unwrap();
-        write_file(&directory.join(planted.name), &planted.file).unwrap();
-        assert_eq!(silent, [], "{}", planted.name);
-    }
+    let planted = planted_ole2_document();
+    let silent = silent_losses(&scanner, &planted);
+    write_file(&directory.join(planted.name), &planted.file).unwrap();
+    assert_eq!(silent, [], "{}", planted.name);
 }

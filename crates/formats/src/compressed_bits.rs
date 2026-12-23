@@ -91,12 +91,6 @@ impl<'o> LowBitsFirst<'o> {
         Ok(self.bits(1)?.map(|bit| bit == 1))
     }
 
-    pub fn bytes_consumed(&self) -> u64 {
-        self.bytes
-            .taken()
-            .saturating_sub(u64::from(self.held_count / 8))
-    }
-
     pub fn skip_to_byte_boundary(&mut self) {
         let partial = self.held_count % 8;
         self.drop_bits(partial);
@@ -139,12 +133,6 @@ impl<'o> HighBitsFirst<'o> {
             held: 0,
             held_count: 0,
         }
-    }
-
-    pub fn bytes_consumed(&self) -> u64 {
-        self.bytes
-            .taken()
-            .saturating_sub(u64::from(self.held_count / 8))
     }
 
     pub fn bytes_taken(&self) -> u64 {

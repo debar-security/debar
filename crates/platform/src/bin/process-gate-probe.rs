@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::num::NonZeroUsize;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -12,10 +12,10 @@ use debar_platform::mapped_file::{
     SharedFolder,
 };
 use debar_platform::process::{
-    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
-    confinement_in_force, hide_the_confinement_filters_from_this_process,
-    limit_each_file_this_process_writes, limit_this_process_memory,
-    refuse_the_system_call_filter_to_this_process,
+    InheritedDescriptors, Program, ScannerReach, close_the_inherited_descriptors,
+    confine_this_process, confine_this_scanner, confinement_in_force,
+    hide_the_confinement_filters_from_this_process, limit_each_file_this_process_writes,
+    limit_this_process_memory, refuse_the_system_call_filter_to_this_process, run_to_end,
 };
 use debar_platform::spill::Spill;
 
@@ -23,6 +23,7 @@ const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
 const SHELL: &str = "/bin/sh";
 const REFUSED_AS_NOT_PERMITTED: &str = "Operation not permitted";
+const IMAGE_IN_USE: &[u8] = b"an image";
 
 enum ProbeError {
     NotUnderstood,
@@ -51,6 +52,18 @@ fn main() -> ExitCode {
 
 fn number<T: std::str::FromStr>(word: &str) -> Result<T, ProbeError> {
     word.parse().map_err(|_| ProbeError::NotUnderstood)
+}
+
+fn start_a_child_and_wait() -> Result<ExitCode, ProbeError> {
+    let this_program = std::env::current_exe().map_err(setup("find this program"))?;
+    let this_program = Program::at(&this_program).map_err(setup("name this program"))?;
+    run_to_end(
+        &this_program,
+        &["wait-forever".into()],
+        Duration::from_secs(600),
+    )
+    .map_err(setup("run a child"))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
@@ -97,6 +110,7 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ["start-a-child-and-wait"] => start_a_child_and_wait(),
         ["wait-forever"] => loop {
             std::thread::sleep(Duration::from_secs(60));
         },
@@ -146,8 +160,47 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
     }
 }
 
+fn after_closing_the_inherited_descriptors() -> Result<ExitCode, ProbeError> {
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    report(&format!(
+        "descriptors {}",
+        match inherited {
+            InheritedDescriptors::Closed(_) => "closed".to_owned(),
+            InheritedDescriptors::LeftOpen { reason } => format!("left open: {reason}"),
+        }
+    ));
+    report(&format!(
+        "program name {}",
+        std::env::args_os()
+            .next()
+            .unwrap_or_default()
+            .to_string_lossy()
+    ));
+    let described = std::fs::read_to_string("/proc/self/fdinfo/0")
+        .map_err(setup("read standard input's flags"))?;
+    let read_only = described
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok())
+        .is_some_and(|flags| flags & libc::O_ACCMODE == libc::O_RDONLY);
+    report(&format!(
+        "standard input {}",
+        if read_only {
+            "opened for reading only"
+        } else {
+            "opened for writing"
+        }
+    ));
+    let mut rest = String::new();
+    let _ = std::io::stdin().read_to_string(&mut rest);
+    report(&format!("standard input reads {rest:?}"));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
     match words {
+        ["after-closing-the-inherited-descriptors"] => after_closing_the_inherited_descriptors(),
         ["confined-scanner", image, copies, spill, named, outside] => confined_scanner(
             Path::new(image),
             Path::new(copies),
@@ -274,6 +327,7 @@ fn confined_scanner(
         .map_err(setup("make the private spill directory"))?;
     let image_place =
         MappingPlace::hold(&image.join("image")).map_err(setup("hold the image's place"))?;
+    let in_use = image_in_use(&image_place)?;
     let confinement = confine_this_scanner(&ScannerReach {
         image_place: &image_place,
         private_spill_directory: Some(&private),
@@ -306,6 +360,14 @@ fn confined_scanner(
     report(&format!(
         "copy the image: {}",
         copied_while_confined(&the_image, copies)
+    ));
+    report(&format!(
+        "read the image in use after its copy was refused: {}",
+        if in_use.bytes() == IMAGE_IN_USE {
+            "done"
+        } else {
+            "changed"
+        }
     ));
     let spilled = private.path().join("spilled");
     attempt(
@@ -541,6 +603,23 @@ fn confined_as_a_scanner_after_a_compile(directory: &Path) -> Result<ExitCode, P
     });
     report(&format!("in force {:?}", confinement_in_force()));
     Ok(ExitCode::SUCCESS)
+}
+
+fn image_in_use(place: &MappingPlace) -> Result<MappedFile, ProbeError> {
+    MappedFile::open_in(
+        place,
+        &MappingRules {
+            copy_directory: &std::env::temp_dir(),
+            largest_copied: u64::MAX,
+            declared_length: DeclaredLength {
+                prefix_bytes: 0,
+                of: |_| u64::try_from(IMAGE_IN_USE.len()).ok(),
+            },
+            overlay: Overlay::MappedInPlace,
+            shared_folder: SharedFolder::NotDeclared,
+        },
+    )
+    .map_err(setup("map the image in use"))
 }
 
 fn copied_while_confined(image: &Path, copies: &Path) -> String {

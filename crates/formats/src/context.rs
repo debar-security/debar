@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::{Accounts, ContentOwed};
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -52,11 +53,13 @@ pub struct ModuleContext<'s> {
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    reading_beyond_the_reference: Option<BoundedMemory>,
     no_place_beyond_the_reference: Option<Limit>,
-    unproved_extra_content: UnprovedExtraContent,
+    scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
+    accounts: Option<Accounts>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +143,31 @@ pub enum UnprovedExtraContent {
     #[default]
     LeftOut,
     Scanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScannedFor {
+    #[default]
+    NativeMode,
+    AComparisonReport(UnprovedExtraContent),
+}
+
+impl ScannedFor {
+    #[must_use]
+    pub const fn unproved_extra_content(self) -> UnprovedExtraContent {
+        match self {
+            Self::NativeMode => UnprovedExtraContent::LeftOut,
+            Self::AComparisonReport(unproved) => unproved,
+        }
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(self) -> bool {
+        match self {
+            Self::NativeMode | Self::AComparisonReport(UnprovedExtraContent::Scanned) => true,
+            Self::AComparisonReport(UnprovedExtraContent::LeftOut) => false,
+        }
+    }
 }
 
 pub trait WorkBeyondTheReference {
@@ -252,12 +280,31 @@ impl<'s> ModuleContext<'s> {
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
+            reading_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
-            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            accounts: None,
         }
+    }
+
+    #[must_use]
+    pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    #[must_use]
+    pub const fn accounts(&self) -> Option<&Accounts> {
+        self.accounts.as_ref()
+    }
+
+    pub fn content_owed(&self) -> ContentOwed {
+        self.accounts
+            .as_ref()
+            .map_or_else(ContentOwed::to_no_one, Accounts::content_owed)
     }
 
     #[must_use]
@@ -298,17 +345,20 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn treating_unproved_extra_content(
-        mut self,
-        unproved_extra_content: UnprovedExtraContent,
-    ) -> Self {
-        self.unproved_extra_content = unproved_extra_content;
+    pub const fn scanned_for(mut self, scanned_for: ScannedFor) -> Self {
+        self.scanned_for = scanned_for;
         self
     }
 
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
-        self.unproved_extra_content
+        self.scanned_for.unproved_extra_content()
+    }
+
+    #[must_use]
+    pub const fn content_the_reference_passes_over_is_scanned(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
     }
 
     #[must_use]
@@ -376,6 +426,16 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store_beyond_the_reference = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.reading_beyond_the_reference = Some(memory);
+        self
+    }
+
+    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
+        self.reading_beyond_the_reference.as_ref()
     }
 
     #[must_use]

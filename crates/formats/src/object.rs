@@ -3,12 +3,35 @@ use std::rc::{Rc, Weak};
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
 
     fn most_reading_state_bytes(&self) -> u64;
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
+        let _ = (sorted_starts, apart);
+        Ok(Vec::new())
+    }
+
+    fn waits_holding_only_its_place(&self) -> bool {
+        false
+    }
+
+    fn where_it_lies(&self) -> Option<WhereItLies> {
+        None
+    }
+}
+
+pub struct ReadApart {
+    pub work: WorkMeter,
+    pub memory: BoundedMemory,
 }
 
 #[derive(Clone)]
@@ -183,8 +206,20 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn lies_in_the_scanned_input(&self) -> bool {
+    pub fn is_read_from_the_scanned_input(&self) -> bool {
         self.source == Source::ScannedInput
+    }
+
+    #[must_use]
+    pub fn waits_holding_only_its_place(&self) -> bool {
+        match self.source {
+            Source::ScannedInput => true,
+            Source::Regenerated => self
+                .its_own_producer
+                .as_ref()
+                .is_some_and(|producer| producer.waits_holding_only_its_place()),
+            Source::Positional | Source::Kept => false,
+        }
     }
 
     #[must_use]
@@ -286,6 +321,18 @@ impl Regenerable for Object<'_> {
         self.its_own_producer
             .as_ref()
             .map_or(0, |producer| producer.most_reading_state_bytes())
+    }
+
+    fn fragments_in_its_container(
+        &self,
+        sorted_starts: &[u64],
+        apart: &ReadApart,
+    ) -> Result<Vec<u64>, InputError> {
+        self.its_own_producer
+            .as_ref()
+            .map_or(Ok(Vec::new()), |producer| {
+                producer.fragments_in_its_container(sorted_starts, apart)
+            })
     }
 }
 
@@ -412,6 +459,43 @@ mod tests {
         fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
             self.0.read_again_at(offset, into)
         }
+    }
+
+    struct WaitsInPlace(Vec<u8>);
+
+    impl ObjectBytes for WaitsInPlace {
+        fn length(&self) -> u64 {
+            self.0.as_slice().length()
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.as_slice().read_at(offset, into)
+        }
+    }
+
+    impl Regenerable for WaitsInPlace {
+        fn release_reading_state(&self) {}
+
+        fn most_reading_state_bytes(&self) -> u64 {
+            0
+        }
+
+        fn waits_holding_only_its_place(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_window_of_a_regenerated_object_never_waits_in_place() {
+        let whole = Object::regenerable(
+            Box::new(WaitsInPlace(vec![7; 64])),
+            WorkMeter::unlimited(),
+            ReadingCharged::of_nothing(),
+        );
+
+        assert!(whole.waits_holding_only_its_place());
+        assert!(!whole.window(8, 8).unwrap().waits_holding_only_its_place());
+        assert!(!whole.onward_from(0).unwrap().waits_holding_only_its_place());
     }
 
     #[test]

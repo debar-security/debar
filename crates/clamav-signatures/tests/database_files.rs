@@ -16,7 +16,7 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     Category, DigestAlgorithm, HashPurpose, Image, ImageBuilder, Indicator, PartitionKey,
-    Provenance,
+    Provenance, SignatureGroup,
 };
 use md5::{Digest as _, Md5};
 use sha2::Sha256;
@@ -418,22 +418,33 @@ fn container_signed_with(
     index_signature: &str,
     header_signature: &str,
 ) -> Vec<u8> {
-    let fields = |md5: &str| {
-        format!(
-            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
-        )
-    };
-    let mut info = format!("{}\n", fields("X"));
+    let mut listed = String::new();
     for (name, contents) in members {
-        info.push_str(&format!(
+        listed.push_str(&format!(
             "{name}:{}:{}\n",
             contents.len(),
             sha256_hex(contents)
         ));
     }
     if index_signature.is_empty() {
-        info.push_str("DSIG:unverified\n");
+        listed.push_str("DSIG:unverified\n");
     }
+    container_listing(&listed, stem, members, compress, header_signature)
+}
+
+fn container_listing(
+    listed: &str,
+    stem: &str,
+    members: &[(&str, Vec<u8>)],
+    compress: bool,
+    header_signature: &str,
+) -> Vec<u8> {
+    let fields = |md5: &str| {
+        format!(
+            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
+        )
+    };
+    let info = format!("{}\n{listed}", fields("X"));
     let mut tar = tar_member("COPYING", b"licence text\nsecond line\n");
     tar.extend(tar_member(&format!("{stem}.info"), info.as_bytes()));
     for (name, contents) in members {
@@ -537,6 +548,28 @@ fn a_container_whose_payload_or_member_was_changed_is_refused() {
 }
 
 #[test]
+fn a_member_s_size_in_the_index_is_its_lowest_32_bits_as_every_whole_number_is() {
+    let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
+    let length = u64::try_from(line.len()).unwrap();
+    let listing = |size: u64| {
+        let listed = format!("daily.hdb:{size}:{}\n", sha256_hex(&line));
+        let members = [("daily.hdb", line.clone())];
+        let cud = container_listing(&listed, "daily", &members, false, "sig");
+        compile_files(&[("daily.cud", &cud)])
+    };
+
+    assert!(listing(length).is_ok());
+    assert!(listing(length + (1 << 32)).is_ok());
+    assert!(matches!(
+        listing(length + 1),
+        Err(DatabaseError::Container {
+            reason: ContainerError::MemberDisagreesWithIndex { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_signed_container_whose_signatures_do_not_verify_is_refused() {
     let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
     let members = [("daily.hdb", line)];
@@ -608,4 +641,144 @@ fn an_ignore_list_inside_a_container_applies_to_containers_loaded_after_it() {
         .find(|file| file.member.as_deref() == Some("main.hdb"))
         .unwrap();
     assert_eq!(hashes.lines, [LineOutcome::Ignored, LineOutcome::Compiled]);
+}
+
+#[test]
+fn a_false_positive_whose_name_is_not_text_still_trusts() {
+    let line = [
+        format!("{}:19:Fine.N", md5_hex(SAMPLE)).as_bytes(),
+        b"\xe4me\n",
+    ]
+    .concat();
+    let compiled = compile_files(&[("local.fp", &line)]).unwrap();
+
+    assert_eq!(compiled.account.files[0].lines, [LineOutcome::Compiled]);
+    assert!(
+        found(
+            &compiled.image,
+            key(HashPurpose::WholeObjectTrust, DigestAlgorithm::Md5),
+            19,
+            &md5_hex(SAMPLE)
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn a_malformed_container_line_fails_the_compile_even_when_its_name_is_not_text() {
+    for field in [
+        &b"Own.N\xe4me:CL_TYPE_NOTHING:*:a.txt:*:*:*:*:*:*\n"[..],
+        b"Own.N\xe4me:CL_TYPE_ZIP:*:a.txt:*:*:2:*:*:*\n",
+        b"Own.N\xe4me:CL_TYPE_ZIP:x:a.txt:*:*:*:*:*:*\n",
+        b"Own.N\xe4me:CL_TYPE_ZIP:*:(a:*:*:*:*:*:*\n",
+    ] {
+        assert!(
+            matches!(
+                compile_files(&[("local.cdb", field)]),
+                Err(DatabaseError::MalformedContainerLine { line: 1, .. })
+            ),
+            "{}",
+            field.escape_ascii()
+        );
+    }
+}
+
+fn window_overlap(files: &[(&str, &[u8])]) -> u32 {
+    let compiled = compile_files(files).unwrap();
+    Image::open(&compiled.image)
+        .unwrap()
+        .pattern_group(SignatureGroup(0))
+        .unwrap()
+        .unwrap()
+        .report_windows()
+        .unwrap()
+        .overlap
+}
+
+#[test]
+fn a_signature_that_never_reports_still_lengthens_the_overlap_of_the_windows() {
+    let short = ("short.ndb", &b"Own.Short:0:*:4142434445\n"[..]);
+    let long = "41".repeat(300);
+    let extended = [b"Own.N\xe4me:0:*:", long.as_bytes(), b"\n"].concat();
+    let logical = [
+        b"Own.N\xe4me;Engine:81-255,Target:0;0;",
+        long.as_bytes(),
+        b"\n",
+    ]
+    .concat();
+    let alone = window_overlap(&[short]);
+
+    for (file, contents) in [("long.ndb", &extended), ("long.ldb", &logical)] {
+        assert!(
+            window_overlap(&[short, (file, contents)]) >= alone + 200,
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn rules_that_hold_only_comments_leave_nothing_out() {
+    for (rules, left_out) in [
+        (&b""[..], false),
+        (b"\n  \n", false),
+        (b"// nothing here", false),
+        (b"/* one\n * rule { } */ // two\n\n/**/\n", false),
+        (b"/* rule One { condition: true }\n", true),
+        (b"// one\nrule One { condition: true }\n", true),
+        (b"/* one */ rule One { condition: true }\n", true),
+        (b"/", true),
+        (b"import \"pe\"\n", true),
+    ] {
+        let compiled = compile_files(&[("own.yara", rules)]).unwrap();
+        assert_eq!(
+            !compiled.account.signatures_left_out().is_empty(),
+            left_out,
+            "{}",
+            rules.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn hashes_a_false_positive_cancels_are_no_signature_and_any_other_is() {
+    let digest = md5_hex(SAMPLE);
+    let sized = format!("{digest}:19:Own.Hash\n");
+    let any_size = format!("{digest}:*:Own.Hash:73\n");
+    let another = format!("{}:19:Own.Other\n", md5_hex(b"another"));
+    let section = format!("19:{digest}:Own.Section\n");
+    let trusted_at_any_size = format!("{digest}:*:Fine:73\n");
+    for (file, hashes, trusted, holds) in [
+        ("own.hdb", &sized, &sized, false),
+        ("own.hdu", &sized, &sized, false),
+        ("own.hdb", &sized, &trusted_at_any_size, false),
+        ("own.hdb", &any_size, &trusted_at_any_size, false),
+        ("own.hdb", &any_size, &sized, true),
+        ("own.hdb", &another, &sized, true),
+        ("own.mdb", &section, &sized, true),
+    ] {
+        let compiled =
+            compile_files(&[(file, hashes.as_bytes()), ("own.fp", trusted.as_bytes())]).unwrap();
+        assert_eq!(
+            Image::open(&compiled.image)
+                .unwrap()
+                .holds_a_signature()
+                .unwrap(),
+            holds,
+            "{file}, holding a signature: {holds}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
+    for extension in ["hdb", "mdb", "fp", "ndb", "ndu", "ldb", "ldu", "cdb"] {
+        let file = format!("own.{extension}");
+        assert!(
+            matches!(
+                compile_files(&[(&file, b"")]),
+                Err(DatabaseError::EmptyDatabaseFile { .. } | DatabaseError::EmptyHashFile { .. })
+            ),
+            "{file}"
+        );
+    }
 }

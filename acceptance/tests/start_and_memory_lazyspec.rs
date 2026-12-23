@@ -22,15 +22,20 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+#[path = "builders/encrypted_pdf.rs"]
+#[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod encrypted_pdf;
+
 use acceptance::image_swap_cost::{
-    memory_held, memory_held_writing_a_reservation, served_from_the_temporary_directory, swap_cost,
+    ImagePlacement, memory_held, memory_held_writing_a_reservation, swap_cost,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, ScanHoldingProducedBytes, compile, instructions_to_scan_one_small_file,
-    lowercase_hex, median_seconds_to_scan_one_small_file, memory_once_ready,
-    native_scan_under_massif, official_image, peak_heap_bytes_to_scan, scan_holding_produced_bytes,
-    scan_holding_produced_bytes_reading_ahead, scratch_directory, write_file,
+    lowercase_hex, median_seconds_to_scan_one_small_file, memory_backed_directory,
+    memory_once_ready, native_scan_under_massif, official_image, peak_heap_bytes_to_scan,
+    scan_holding_produced_bytes, scan_holding_produced_bytes_reading_ahead, scratch_directory,
+    temporary_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -94,19 +99,28 @@ fn debar_holds_at_most_64_mib_of_private_memory_once_ready() {
 fn opening_a_newer_image_takes_at_most_600_000_instructions() {
     const REQUIREMENT: &str = "Opening A Newer Image Takes At Most 600,000 Instructions";
     let official = official_image().unwrap();
-    let measured: Vec<(PathBuf, u64)> = served_from_each_placement("open-a-newer-image")
-        .into_iter()
-        .map(|served_from| {
-            let cost = swap_cost(&official.image, &served_from).unwrap();
-            println!(
-                "instructions to open a newer image served from {}: {}",
-                served_from.display(),
-                cost.instructions_to_open_the_newer
-            );
-            (served_from, cost.instructions_to_open_the_newer)
-        })
-        .collect();
-    for (served_from, instructions) in measured {
+    let measured: Vec<(acceptance::ScratchDirectory, ImagePlacement, u64)> =
+        served_from_each_placement("open-a-newer-image")
+            .into_iter()
+            .map(|served_from| {
+                let cost = swap_cost(&official.image, &served_from).unwrap();
+                println!(
+                    "instructions to open a newer image served from {}: {}",
+                    served_from.display(),
+                    cost.instructions_to_open_the_newer
+                );
+                (
+                    served_from,
+                    cost.memory.image_placement,
+                    cost.instructions_to_open_the_newer,
+                )
+            })
+            .collect();
+    assert_the_placements_differ(
+        REQUIREMENT,
+        measured.iter().map(|(_, placement, _)| *placement),
+    );
+    for (served_from, _, instructions) in measured {
         assert!(
             instructions <= OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS,
             "{REQUIREMENT}: {instructions} instructions from {}",
@@ -133,6 +147,10 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
             (served_from, memory)
         })
         .collect();
+    assert_the_placements_differ(
+        REQUIREMENT,
+        measured.iter().map(|(_, memory)| memory.image_placement),
+    );
     for (served_from, memory) in measured {
         let mapped = memory.mapped_bytes_the_second_image_adds().unwrap();
         let committed = memory.committed_bytes_the_second_image_adds().unwrap();
@@ -272,13 +290,23 @@ fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
     );
 }
 
-fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
-    let temporary = served_from_the_temporary_directory(&format!("debar-{name}"));
-    if temporary.exists() {
-        std::fs::remove_dir_all(&temporary).unwrap();
-    }
-    std::fs::create_dir_all(&temporary).unwrap();
-    [scratch_directory(name).unwrap(), temporary]
+fn served_from_each_placement(name: &str) -> [acceptance::ScratchDirectory; 2] {
+    [
+        memory_backed_directory(name).unwrap(),
+        temporary_directory(&format!("debar-{name}")).unwrap(),
+    ]
+}
+
+fn assert_the_placements_differ(
+    requirement: &str,
+    placements: impl Iterator<Item = ImagePlacement>,
+) {
+    let placements: Vec<ImagePlacement> = placements.collect();
+    assert!(
+        placements.contains(&ImagePlacement::MappedInPlace)
+            && placements.contains(&ImagePlacement::Copied),
+        "{requirement}: the two folders must place the image one mapped in place and one copied, but placed it {placements:?}"
+    );
 }
 
 #[test]
@@ -395,7 +423,7 @@ struct SpilledMember {
     image: PathBuf,
     input: PathBuf,
     unscanned: PathBuf,
-    directory: PathBuf,
+    directory: acceptance::ScratchDirectory,
 }
 
 fn a_bzip2_tar_member_of_22_mib(scratch: &str) -> SpilledMember {
@@ -712,7 +740,10 @@ fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
 
 const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
 const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
-const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const REPEATED_TYPE_MARK_TYPE: &str = "\
+0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
+1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX
+";
 const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
 
 fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
@@ -733,6 +764,7 @@ const INTERLEAVED_TYPE_MARKS: &[u8] = &[
     0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
 ];
 const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
+0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
 1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
@@ -1175,7 +1207,7 @@ struct MeasuredFile {
     image: PathBuf,
     input: PathBuf,
     unscanned: PathBuf,
-    directory: PathBuf,
+    directory: std::sync::Arc<acceptance::ScratchDirectory>,
 }
 
 fn computed_peak(settings: &[(&str, &str)], requirement: &str) -> u64 {
@@ -1229,6 +1261,7 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     let waiting_directory = scratch_directory("peak-from-settings-waiting").unwrap();
     let waiting_image = part_waiting_for_the_end_databases(&waiting_directory).image;
     let waits = file_whose_part_waits_for_the_end(&waiting_directory);
+    let member_directory = std::sync::Arc::new(member.directory);
     let unscanned_beside = |directory: &Path| {
         let unscanned = directory.join("unscanned");
         write_file(&unscanned, b"MARK").unwrap();
@@ -1240,30 +1273,43 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
             image: member.image.clone(),
             input: member.input.clone(),
             unscanned: member.unscanned.clone(),
-            directory: member.directory.clone(),
+            directory: member_directory.clone(),
         },
         MeasuredFile {
             name: "that file compressed with bzip2 again",
             image: member.image,
             input: nested_input,
             unscanned: member.unscanned,
-            directory: member.directory,
+            directory: member_directory,
         },
         MeasuredFile {
             name: "a PDF stream whose second Flate filter retries after 15 MiB",
             image: pdf_image,
             input: retrying,
             unscanned: unscanned_beside(&pdf_directory),
-            directory: pdf_directory,
+            directory: std::sync::Arc::new(pdf_directory),
         },
         MeasuredFile {
             name: "a file of 4 MiB in which a signature waits for its end",
             image: waiting_image,
             input: waits,
             unscanned: unscanned_beside(&waiting_directory),
-            directory: waiting_directory,
+            directory: std::sync::Arc::new(waiting_directory),
         },
     ]
+}
+
+const PEAK_AT_THE_DEFAULTS: u64 = 2_819_186_820;
+
+#[test]
+fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
+    const REQUIREMENT: &str =
+        "One Scan's Peak Memory At The Default Settings Is At Most 2,819,186,820 Bytes";
+    let peak = computed_peak(&[], REQUIREMENT);
+    assert!(
+        peak <= PEAK_AT_THE_DEFAULTS,
+        "{REQUIREMENT}: the defaults give a peak of {peak} bytes"
+    );
 }
 
 #[test]
@@ -1457,6 +1503,68 @@ fn pdf_of_objects_each_naming_filters() -> Vec<u8> {
     pdf
 }
 
+fn run_length_encoded(data: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for run in data.chunks(128) {
+        encoded.push(u8::try_from(run.len().saturating_sub(1)).unwrap());
+        encoded.extend_from_slice(run);
+    }
+    encoded.push(128);
+    encoded
+}
+
+const OBJECT_STREAM_DECODED_AGAIN: &str = "/Type/ObjStm/N 1/First 4";
+
+fn filters_of_an_object_stream_decoded_again() -> String {
+    format!("/Filter[/AHx{}/JPXDecode]", "/RL".repeat(62))
+}
+
+fn object_stream_behind_those_filters() -> Vec<u8> {
+    let mut stream = b"1 0 <<>>".to_vec();
+    for _ in 0..62 {
+        stream = run_length_encoded(&stream);
+    }
+    let mut stream: Vec<u8> = stream
+        .iter()
+        .flat_map(|byte| format!("{byte:02X}").into_bytes())
+        .collect();
+    stream.push(b'>');
+    stream
+}
+
+fn pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let stream = object_stream_behind_those_filters();
+    let filters = filters_of_an_object_stream_decoded_again();
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=streams {
+        writeln!(
+            pdf,
+            "{number} 0 obj<<{OBJECT_STREAM_DECODED_AGAIN}/Length {}{filters}>>stream",
+            stream.len()
+        )
+        .unwrap();
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream endobj\n");
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+fn encrypted_pdf_of_object_streams_decoded_again(streams: usize) -> Vec<u8> {
+    let stream = object_stream_behind_those_filters();
+    let dictionary = format!(
+        "{OBJECT_STREAM_DECODED_AGAIN}{}",
+        filters_of_an_object_stream_decoded_again()
+    );
+    let parts: Vec<encrypted_pdf::Part<'_>> = (0..streams)
+        .map(|_| encrypted_pdf::Part::Stream {
+            dictionary: &dictionary,
+            data: &stream,
+        })
+        .collect();
+    encrypted_pdf::encrypted_pdf(encrypted_pdf::Handler::AesOfRevision6, b"", &parts)
+}
+
 fn pdf_stream_behind_flate_filters() -> Vec<u8> {
     let mut state = 7u32;
     let mut stream: Vec<u8> = (0..1 << 20)
@@ -1573,7 +1681,8 @@ fn mailbox_of_messages(messages: usize, parts: usize) -> Vec<u8> {
 }
 
 fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
-    let directory = scratch_directory("peak-from-settings-worst-cases").unwrap();
+    let directory =
+        std::sync::Arc::new(scratch_directory("peak-from-settings-worst-cases").unwrap());
     let image = worst_case_databases(&directory);
     let unscanned = directory.join("unscanned");
     write_file(&unscanned, b"MARK").unwrap();
@@ -1587,6 +1696,16 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "a PDF stream behind 64 Flate filters",
             "filters.pdf",
             pdf_stream_behind_flate_filters(),
+        ),
+        (
+            "a PDF of 10,000 object streams through 64 filters, decoded again",
+            "streams.pdf",
+            pdf_of_object_streams_decoded_again(10_000),
+        ),
+        (
+            "those 10,000 object streams enciphered with AES-256",
+            "enciphered-streams.pdf",
+            encrypted_pdf_of_object_streams_decoded_again(10_000),
         ),
         (
             "a CAB of 65,535 folders and files",
@@ -1656,7 +1775,8 @@ fn first_part(family: u32, index: u32) -> [u8; 4] {
 }
 
 fn held_positions_measured_against_their_peak() -> Vec<MeasuredFile> {
-    let directory = scratch_directory("peak-from-settings-held-positions").unwrap();
+    let directory =
+        std::sync::Arc::new(scratch_directory("peak-from-settings-held-positions").unwrap());
     let databases = directory.join("databases");
     std::fs::create_dir_all(&databases).unwrap();
     let mut second_pass = String::new();

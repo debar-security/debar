@@ -44,7 +44,7 @@ const JUST_PAST_THE_STREAM_HOLD: usize = (16 << 20) + 1;
 const PAST_THE_STREAM_HOLD: usize = 20 << 20;
 const PAST_A_FILE_SIZE_PAST_THE_HOLD: usize = 21 << 20;
 
-fn image(test: &str) -> Checked<(PathBuf, CompiledImage)> {
+fn image(test: &str) -> Checked<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
@@ -52,9 +52,8 @@ fn image(test: &str) -> Checked<(PathBuf, CompiledImage)> {
     write_file(&databases.join("local.ndu"), UNWANTED_DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
     let compiled = compile(&databases, &directory, "library")?;
-    let files = directory.join("files");
-    std::fs::create_dir(&files)?;
-    Ok((files, compiled))
+    std::fs::create_dir(directory.join("files"))?;
+    Ok((directory, compiled))
 }
 
 fn settings(command_line: &[(&str, &str)]) -> Checked<EffectiveSettings> {
@@ -135,7 +134,8 @@ fn past_the_stream_hold() -> Vec<u8> {
 fn paths_handed_to_the_library_get_the_records_debar_scan_writes_for_them() -> Checked<()> {
     const REQUIREMENT: &str =
         "Paths Handed To The Library Get The Records debar scan Writes For Them";
-    let (files, compiled) = image("library-paths")?;
+    let (scratch, compiled) = image("library-paths")?;
+    let files = scratch.join("files");
     let walked = files.join("walked");
     std::fs::create_dir(&walked)?;
     let detected = walked.join("detected");
@@ -258,7 +258,8 @@ fn nothing_a_link_met_in_a_walk_points_to_is_read(
 #[test]
 fn an_opened_file_gets_the_result_its_path_gets() -> Checked<()> {
     const REQUIREMENT: &str = "An Opened File Gets The Result Its Path Gets";
-    let (files, compiled) = image("library-opened-file")?;
+    let (scratch, compiled) = image("library-opened-file")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
@@ -308,7 +309,8 @@ fn assert_digests_debar_scan_writes(
 fn a_stream_gets_the_result_its_bytes_get_as_a_file_held_whole_up_to_16_mib() -> Checked<()> {
     const REQUIREMENT: &str =
         "A Stream Gets The Result Its Bytes Get As A File, Held Whole Up To 16 MiB";
-    let (files, compiled) = image("library-stream")?;
+    let (scratch, compiled) = image("library-stream")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
@@ -396,7 +398,8 @@ fn a_stream_gets_the_result_its_bytes_get_as_a_file_held_whole_up_to_16_mib() ->
 fn an_opened_file_that_is_not_a_regular_file_gets_an_error_record_before_any_read() -> Checked<()> {
     const REQUIREMENT: &str =
         "An Opened File That Is Not A Regular File Gets An Error Record Before Any Read";
-    let (files, compiled) = image("library-opened-not-a-file")?;
+    let (scratch, compiled) = image("library-opened-not-a-file")?;
+    let files = scratch.join("files");
     let fifo = files.join("fifo");
     if !Command::new("mkfifo").arg(&fifo).status()?.success() {
         return Err(format!("mkfifo {} failed", fifo.display()).into());
@@ -472,7 +475,8 @@ fn one_more(setting: &Setting, value: &Value) -> Checked<String> {
 fn settings_per_scan_tighten_a_bound_and_never_lift_one_past_the_processs_own() -> Checked<()> {
     const REQUIREMENT: &str =
         "Settings Per Scan Tighten A Bound And Never Lift One Past The Process's Own";
-    let (files, compiled) = image("library-per-scan-settings")?;
+    let (scratch, compiled) = image("library-per-scan-settings")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
@@ -540,7 +544,8 @@ fn settings_per_scan_tighten_a_bound_and_never_lift_one_past_the_processs_own() 
 #[test]
 fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Checked<()> {
     const REQUIREMENT: &str = "The Library Reports Each Detection As Made, Beside The Set Of Names";
-    let (files, compiled) = image("library-detections-as-made")?;
+    let (scratch, compiled) = image("library-detections-as-made")?;
+    let files = scratch.join("files");
     let archive = files.join("three.zip");
     write_file(
         &archive,
@@ -615,7 +620,8 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
 #[test]
 fn a_result_reaches_its_caller_only_after_its_files_scan_has_ended() -> Checked<()> {
     const REQUIREMENT: &str = "A Result Reaches Its Caller Only After Its File's Scan Has Ended";
-    let (files, compiled) = image("library-callbacks")?;
+    let (scratch, compiled) = image("library-callbacks")?;
+    let files = scratch.join("files");
     let mut contents: Vec<u8> = (0..DECODED_PAST_A_MEBIBYTE)
         .map(|at| b'a' + u8::try_from(at % 23).unwrap_or(0))
         .collect();
@@ -1028,7 +1034,8 @@ fn names_ended(ends: &mpsc::Receiver<Ended>, count: usize) -> Checked<Vec<&'stat
 fn a_scanner_admits_every_way_in_in_arrival_order_reading_no_stream_and_opening_no_walked_file_while_a_scan_waits()
 -> Checked<()> {
     const REQUIREMENT: &str = "A Scanner Admits Every Way In In Arrival Order, Reading No Stream And Opening No Walked File While A Scan Waits";
-    let (files, compiled) = image("library-admission-order")?;
+    let (scratch, compiled) = image("library-admission-order")?;
+    let files = scratch.join("files");
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
     let scanner = Scanner::new(&opened_image, settings(&[("threads.scans", "1")])?)?;
     let per_scan = scanner.per_scan_settings(&[])?;
@@ -1220,7 +1227,8 @@ fn until_running(scanner: &Scanner, requirement: &str) -> Checked<()> {
 #[test]
 fn a_library_scan_stops_when_its_caller_asks_waiting_or_running() -> Checked<()> {
     const REQUIREMENT: &str = "A Library Scan Stops When Its Caller Asks, Waiting Or Running";
-    let (files, compiled) = image("library-stop")?;
+    let (scratch, compiled) = image("library-stop")?;
+    let files = scratch.join("files");
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
     let scanner = Scanner::new(&opened_image, settings(&NOTHING_BOUNDS_ITS_SCAN)?)?;
     streams_stopped_as_they_are_read_and_once_read(&scanner, REQUIREMENT)?;
@@ -1630,7 +1638,8 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
 -> Checked<()> {
     const REQUIREMENT: &str =
         "A Program Walks A Directory Through The Library's Directory Gate Without Following A Link";
-    let (files, compiled) = image("library-directory-gate")?;
+    let (scratch, compiled) = image("library-directory-gate")?;
+    let files = scratch.join("files");
     let walked = files.join("walked");
     std::fs::create_dir(&walked)?;
     write_file(&walked.join("detected"), DETECTED)?;
@@ -1658,6 +1667,7 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
         ],
         "{REQUIREMENT}"
     );
+    names_the_filesystem_of_each_entry(&directory, &entries, REQUIREMENT)?;
     let identities: Vec<FileIdentity> = entries.iter().map(|(_, entry)| entry.identity()).collect();
     assert!(
         identities
@@ -1717,6 +1727,28 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     assert_eq!(through_the_gate["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(through_the_gate, handed_in, "{REQUIREMENT}");
     refuses_what_stands_in_for_a_listed_entry(REQUIREMENT)?;
+    Ok(())
+}
+
+fn names_the_filesystem_of_each_entry(
+    directory: &Directory,
+    entries: &[(String, Entry)],
+    requirement: &str,
+) -> Checked<()> {
+    let started_on = directory.identity()?.filesystem();
+    assert!(
+        entries
+            .iter()
+            .all(|(_, entry)| entry.identity().filesystem() == started_on),
+        "{requirement}: every entry is on the filesystem of its directory"
+    );
+    assert_ne!(
+        Directory::open(Path::new("/proc"))?
+            .identity()?
+            .filesystem(),
+        started_on,
+        "{requirement}: another filesystem has another name"
+    );
     Ok(())
 }
 
@@ -1873,7 +1905,7 @@ fn every_debar_command_is_built_on_the_library_alone() -> Checked<()> {
 fn a_scanner_admits_a_scan_only_while_its_peak_fits_what_memory_budget_leaves() -> Checked<()> {
     const REQUIREMENT: &str =
         "A Scanner Admits A Scan Only While Its Peak Fits What memory.budget Leaves";
-    let (_, compiled) = image("library-memory-budget")?;
+    let (_scratch, compiled) = image("library-memory-budget")?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
     let PeakMemory::Bounded(peak) = settings(&[])?.one_scans_peak_memory() else {
         return Err(Failure(format!(

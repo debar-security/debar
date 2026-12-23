@@ -33,7 +33,7 @@ const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\n";
 const DEFAULT_LARGEST_FILE: usize = 100 * 1024 * 1024;
 
-fn loose_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn loose_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -115,7 +115,7 @@ const MOST_WORK_THE_TRIGGERS_ADD: u64 = 17 * 1024 * 1024;
 const LAST_BYTES: &[u8] = b"LASTBYTE";
 const LAST_BYTES_BODY: &str = "Test.Last:0:EOF-8:4c41535442595445\n";
 
-fn triggered_only_in_mail(test: &str) -> (PathBuf, CompiledImage) {
+fn triggered_only_in_mail(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -266,7 +266,7 @@ const TOP_LEVEL_BODY: &str = "Test.Top:0:0:706c61696e2074657874\n";
 const INSIDE_BODY: &str =
     "Test.Inside;Engine:51-255,Target:0,Container:CL_TYPE_TEXT_ASCII;0;415243484956454d41524b\n";
 
-fn nested_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn nested_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -504,7 +504,7 @@ fn at_most_one_limit_alert_is_reported_and_only_when_asked_for() {
 
 const OLE2_FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n";
 
-fn ole2_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn ole2_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -537,7 +537,7 @@ const MARKED_LENGTH: usize = 16 * 1024 * 1024;
 const SCAN_TIME_REACHED_IN_THE_MIDDLE: &str = "100";
 const BUSY_THREADS: usize = 8;
 
-fn marked_at_both_ends(test: &str) -> (PathBuf, CompiledImage, PathBuf) {
+fn marked_at_both_ends(test: &str) -> (acceptance::ScratchDirectory, CompiledImage, PathBuf) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -807,7 +807,7 @@ const MOST_CONTENT_HEADERS: usize = 1024;
 const MOST_CONTENT_TYPE_ARGUMENTS: usize = 255;
 const MOST_MIME_PARTS_KEPT: usize = 1024;
 
-fn every_kind_databases(test: &str) -> (PathBuf, CompiledImage) {
+fn every_kind_databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1247,7 +1247,10 @@ const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_READ_FOR_A_WORK_UNIT: u64 = 1024;
 const ONE_MILLISECOND_OF_WORK: &str = "1";
 
-fn gzip_databases(test: &str, hashes: Option<String>) -> (PathBuf, CompiledImage) {
+fn gzip_databases(
+    test: &str,
+    hashes: Option<String>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1270,7 +1273,10 @@ fn empty_stored_blocks(length: usize) -> Vec<u8> {
     data
 }
 
-fn pdf_with_one_flate_stream(test: &str, data: &[u8]) -> (PathBuf, CompiledImage) {
+fn pdf_with_one_flate_stream(
+    test: &str,
+    data: &[u8],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1284,9 +1290,8 @@ fn pdf_with_one_flate_stream(test: &str, data: &[u8]) -> (PathBuf, CompiledImage
     .into_bytes();
     document.extend_from_slice(data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let input = directory.join("input.pdf");
-    write_file(&input, &document).unwrap();
-    (input, compiled)
+    write_file(&directory.join("input.pdf"), &document).unwrap();
+    (directory, compiled)
 }
 
 fn gzip_of(contents: &[u8]) -> Vec<u8> {
@@ -1393,7 +1398,7 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
         "every-stage-counts-digests",
         Some(digest_line(decoded.len())),
     );
-    let (_, not_hashing) = gzip_databases(
+    let (_scratch, not_hashing) = gzip_databases(
         "every-stage-counts-no-digests",
         Some(digest_line(decoded.len() + 1)),
     );
@@ -1409,8 +1414,9 @@ fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit(
     );
 
     let decodes_to_nothing = empty_stored_blocks(READ_TO_DECODE_NOTHING);
-    let (input, pdf) =
+    let (pdf_directory, pdf) =
         pdf_with_one_flate_stream("every-stage-counts-pdf-filters", &decodes_to_nothing);
+    let input = pdf_directory.join("input.pdf");
     let read_by_the_filter = bytes_as_u64(decodes_to_nothing.len());
     let filter_work = work_units_to_scan(&pdf.image, &input);
     assert!(
@@ -2245,5 +2251,139 @@ mod pdf_object_cost {
             }
         }
         assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+}
+
+mod pdf_script_cost {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::path::Path;
+
+    use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
+
+    use super::work_units_to_scan;
+
+    const REQUIREMENT: &str =
+        "Finding A PDF's Scripts And References Takes Work In Proportion To The Document";
+    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+    const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+    const PATTERN: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
+    const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";
+    const NAMES: usize = 10_000;
+    const NAMES_WHOSE_TEXT_IS_ADMITTED: usize = 2_000;
+    const ROUNDED_BY_AT_MOST_ONE_PART_IN: u64 = 50;
+
+    type Shape = (&'static str, fn(usize) -> String);
+
+    const A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE: fn(usize) -> String =
+        |names| "/JavaScript/JS<41>%".repeat(names) + "\n1";
+
+    const SHAPES: [Shape; 13] = [
+        ("names with no script", |names| "/JavaScript ".repeat(names)),
+        ("names before one script", |names| {
+            "/JavaScript ".repeat(names) + "/JS (1)"
+        }),
+        ("literal strings that never close", |names| {
+            "/JavaScript/JS(".repeat(names)
+        }),
+        ("hexadecimal strings that never close", |names| {
+            "/JavaScript/JS<41 ".repeat(names)
+        }),
+        ("scripts with nothing closing after them", |names| {
+            "/JavaScript/JS<41>".repeat(names)
+        }),
+        ("names on one line of comment", |names| {
+            "/JavaScript/JS%".repeat(names) + "\n1"
+        }),
+        ("references on one line of comment", |names| {
+            "/Contents %".repeat(names) + "\n1 0 R"
+        }),
+        ("references sharing a long number", |names| {
+            "/Contents %".repeat(names) + "\n" + &"0".repeat(12 * names) + " 0 R"
+        }),
+        ("references sharing a long generation", |names| {
+            "/Contents 1%".repeat(names) + "\n" + &"0".repeat(12 * names) + " R"
+        }),
+        (
+            "references sharing the spaces after a generation",
+            |names| "/Contents 1%".repeat(names) + "\n0" + &" ".repeat(12 * names) + "R",
+        ),
+        ("references sharing a token after a generation", |names| {
+            "/Contents 1%".repeat(names) + "\n0 " + &"x".repeat(12 * names)
+        }),
+        (
+            "scripts whose text would be refused",
+            A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE,
+        ),
+        ("scripts of one character", |names| {
+            "/JavaScript/JS(1)".repeat(names)
+        }),
+    ];
+
+    fn pdf_of(shape: fn(usize) -> String, names: usize) -> Vec<u8> {
+        format!(
+            "%PDF-1.5\n1 0 obj\n<</S/JavaScript {}>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n",
+            shape(names)
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn finding_a_pdfs_scripts_and_references_takes_work_in_proportion_to_the_document() {
+        let directory = scratch_directory("pdf-script-cost").unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+        write_file(&databases.join("local.ndb"), PATTERN.as_bytes()).unwrap();
+        let image = compile(&databases, &directory, "pdf-script-cost")
+            .unwrap()
+            .image;
+        let input = directory.join("cost-input");
+        let spent_and_charged = |file: &[u8]| -> (u64, u64) {
+            write_file(&input, file).unwrap();
+            let instructions = instructions_to_measure_scan(
+                &image,
+                std::slice::from_ref(&input.clone()),
+                Path::new(&*directory),
+            )
+            .unwrap();
+            (instructions, work_units_to_scan(&image, &input))
+        };
+        let (small_spent, small_charged) = spent_and_charged(SMALL_CLEAN_FILE);
+        let mut failures = Vec::new();
+        for (name, shape) in SHAPES {
+            let [half, whole] = [NAMES / 2, NAMES].map(|names| {
+                let (spent, charged) = spent_and_charged(&pdf_of(shape, names));
+                (
+                    spent.saturating_sub(small_spent),
+                    charged.saturating_sub(small_charged),
+                )
+            });
+            println!("{name}: {half:?} then {whole:?} (instructions, units)");
+            if whole.0 > whole.1 * INSTRUCTIONS_A_UNIT_STANDS_FOR {
+                failures.push(format!(
+                    "{name}: {whole:?} instructions spent and units charged"
+                ));
+            }
+            if whole.1 > 2 * half.1 + half.1 / ROUNDED_BY_AT_MOST_ONE_PART_IN {
+                failures.push(format!(
+                    "{name}: {} units charged, {} for half as many",
+                    whole.1, half.1
+                ));
+            }
+        }
+        let (spent, charged) = spent_and_charged(&pdf_of(
+            A_SCRIPT_BEFORE_THE_REST_OF_ITS_LINE,
+            NAMES_WHOSE_TEXT_IS_ADMITTED,
+        ));
+        println!("scripts whose text is admitted: ({spent}, {charged}) (instructions, units)");
+        if spent.saturating_sub(small_spent)
+            > charged.saturating_sub(small_charged) * INSTRUCTIONS_A_UNIT_STANDS_FOR
+        {
+            failures.push(format!(
+                "scripts whose text is admitted: {spent} instructions spent, {charged} units charged"
+            ));
+        }
+        assert_eq!(failures, Vec::<String>::new(), "{REQUIREMENT}");
     }
 }

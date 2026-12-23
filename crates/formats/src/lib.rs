@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod accounting;
+mod accounts;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -13,7 +13,6 @@ mod bzip2;
 mod bzip2_stream;
 mod cabinet;
 mod charged_list;
-pub use accounting::AccountedAs;
 pub use charged_list::ChargedItems;
 mod compressed_bits;
 mod context;
@@ -76,13 +75,17 @@ mod xz;
 mod yc_packed_executables;
 mod zip;
 
+pub use accounts::{
+    Accounts, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, Holds, Named, WhereItLies,
+    Windows, everything_in,
+};
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, Residence, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    ViewSizeBound, WorkBeyondTheReference,
+    PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -95,8 +98,7 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
-    bytes_held_by,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
@@ -111,7 +113,7 @@ pub use module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, ReadingCharged, Regenerable, ReleasedLater};
+pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
@@ -127,7 +129,9 @@ pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
-pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
+pub use pdf::{
+    PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
+};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
     BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,

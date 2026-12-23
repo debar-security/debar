@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod accounted_bytes;
+mod account_of_an_object;
 mod archives_ending_the_object;
 mod byte_store;
 mod carried_bytes;

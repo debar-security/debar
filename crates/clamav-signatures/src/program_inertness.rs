@@ -7,7 +7,7 @@ use crate::parsed_program::{
 };
 use crate::program_interface::INTERFACE_TYPES;
 use crate::program_lowering::{
-    FrameLayout, LITTLE_ENDIAN_ANSWER, Types, fixed_answer, interface_function, width_class,
+    FrameLayout, LITTLE_ENDIAN_ANSWER, Types, answer_in_every_mode, interface_function, width_class,
 };
 use crate::program_text::ParsedProgram;
 
@@ -138,7 +138,7 @@ impl ProofBounds {
             .iter()
             .flat_map(|function| &function.blocks)
             .map(Vec::len)
-            .fold(1usize, usize::saturating_add);
+            .fold(0usize, usize::saturating_add);
         let steps_allowed = instructions
             .saturating_mul(as_count(bounds.steps_per_instruction))
             .min(database_remaining);
@@ -262,10 +262,12 @@ impl<'p> FunctionProof<'p> {
             if let Some(waiting) = queued.get_mut(block) {
                 *waiting = false;
             }
-            let mut knowledge = entries
+            let on_arrival = entries
                 .get(block)
-                .and_then(Option::clone)
+                .and_then(Option::as_ref)
                 .ok_or(NotProven::Unproven)?;
+            bounds.hold(stored.saturating_add(on_arrival.len()))?;
+            let mut knowledge = on_arrival.clone();
             bounds.take(knowledge.len())?;
             let instructions = self.function.blocks.get(block).ok_or(NotProven::Unproven)?;
             let successors = self.through(instructions, &mut knowledge, stored, bounds, callees)?;
@@ -275,7 +277,7 @@ impl<'p> FunctionProof<'p> {
                 let changed = match entry {
                     None => {
                         stored = stored.saturating_add(knowledge.len());
-                        bounds.hold(stored)?;
+                        bounds.hold(stored.saturating_add(knowledge.len()))?;
                         *entry = Some(knowledge.clone());
                         true
                     }
@@ -472,7 +474,7 @@ impl<'p> FunctionProof<'p> {
             knowledge,
             instruction.destination,
             result_bytes,
-            fixed_answer(name).map(u64::from),
+            answer_in_every_mode(name).map(u64::from),
         )
     }
 
@@ -1030,6 +1032,18 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_returning_an_answer_the_reference_changes_with_its_debug_output_is_not_inert() {
+        for (call, arguments) in [("debug_print_uint", 1), ("debug_print_str_nonl", 2)] {
+            let program = acting_unconditionally(|entry, block| {
+                let operands = (0..arguments).map(|_| entry.constant(7)).collect();
+                let answer = entry.call_api(block, call, operands);
+                entry.returns(block, ProgramOperand::Value(answer));
+            });
+            assert!(!inert(&program), "{call}");
+        }
+    }
+
+    #[test]
     fn a_hook_calling_a_host_call_outside_the_pure_observations_is_not_inert() {
         for call in [
             "engine_scan_options",
@@ -1204,6 +1218,28 @@ mod tests {
             Err(NotProven::PastAProofBound)
         );
         assert!(!inert(&program));
+    }
+
+    #[test]
+    fn a_program_s_step_allowance_is_its_instructions_times_the_steps_for_each() {
+        let mut entry = Function::new();
+        entry.returns_constant(0, 0);
+        let program = hook(vec![entry.parsed()]);
+        let proven_with = |steps_per_instruction| {
+            let bounds = ProgramProofBounds {
+                steps_per_instruction,
+                ..ProgramProofBounds::DEFAULT
+            };
+            let proof_bounds = ProofBounds::for_program(&program, &bounds, usize::MAX);
+            let proven = proven_inert(
+                &program,
+                &bounds,
+                &mut DatabaseProofSteps::for_one_database(&bounds),
+            );
+            (proof_bounds.steps_allowed, proven)
+        };
+        assert_eq!(proven_with(1), (1, false));
+        assert_eq!(proven_with(2), (2, true));
     }
 
     #[test]

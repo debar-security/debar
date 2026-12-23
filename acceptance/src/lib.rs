@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -32,6 +33,8 @@ mod scan_time_stop;
 pub mod seven_zip_archive;
 pub mod signed_executable;
 pub mod small_object_cost;
+pub mod speed_records;
+pub mod swap_cost_corpus;
 pub mod tar_archive;
 pub mod vba_project;
 pub mod windows_executable;
@@ -145,56 +148,91 @@ fn pinned_databases_directory() -> Outcome<PathBuf> {
     Ok(PathBuf::from(common_directory.trim_end()).join("pinned-databases"))
 }
 
-pub fn scratch_directory(name: &str) -> Outcome<PathBuf> {
-    fresh_directory(target_directory().join("acceptance").join(name))
+pub struct ScratchDirectory {
+    path: PathBuf,
 }
 
-pub fn scratch_directory_on_a_linux_filesystem(name: &str) -> Outcome<PathBuf> {
-    fresh_directory(std::env::temp_dir().join("debar-acceptance").join(name))
-}
-
-fn fresh_directory(directory: PathBuf) -> Outcome<PathBuf> {
-    claim_for_this_test(&directory)?;
-    if directory.exists() {
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(&directory)
-            .output();
-        fs::remove_dir_all(&directory)?;
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let removed =
+            made_writable_by_this_user(&self.path).and_then(|()| fs::remove_dir_all(&self.path));
+        if let Err(error) = removed {
+            let reason = format!(
+                "cannot remove the scratch directory {}: {error}",
+                self.path.display()
+            );
+            eprintln!("{reason}");
+            assert!(
+                std::thread::panicking(),
+                "a test that leaves its scratch directory behind fails: {reason}"
+            );
+        }
     }
-    fs::create_dir_all(&directory)?;
-    Ok(directory)
 }
 
-fn claim_for_this_test(directory: &Path) -> Outcome<()> {
-    static CLAIMED: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
-    let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
-    if claimed.iter().any(|(held, _)| held == directory) {
+fn made_writable_by_this_user(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
         return Ok(());
     }
-    let locks = target_directory().join("acceptance-locks");
-    fs::create_dir_all(&locks)?;
-    let key = lowercase_hex(
-        Sha256::digest(directory.as_os_str().as_encoded_bytes())
-            .get(..8)
-            .unwrap_or_default(),
-    );
-    let lock = File::options()
-        .create(true)
-        .append(true)
-        .open(locks.join(format!("scratch-{key}.lock")))?;
-    match lock.try_lock() {
-        Ok(()) => {
-            claimed.push((directory.to_path_buf(), lock));
-            Ok(())
-        }
-        Err(TryLockError::WouldBlock) => Err(Failure(format!(
-            "{} is in use by another running test; no two tests may share a scratch directory name",
-            directory.display()
-        ))),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+    let mode = metadata.permissions().mode();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
+    for entry in fs::read_dir(path)? {
+        made_writable_by_this_user(&entry?.path())?;
     }
+    Ok(())
+}
+
+impl std::ops::Deref for ScratchDirectory {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for ScratchDirectory {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for ScratchDirectory {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+pub fn scratch_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&target_directory().join("acceptance"), name)
+}
+
+pub fn memory_backed_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(Path::new("/dev/shm"), name)
+}
+
+pub fn temporary_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&std::env::temp_dir(), name)
+}
+
+pub fn scratch_directory_on_a_linux_filesystem(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&std::env::temp_dir().join("debar-acceptance"), name)
+}
+
+fn unique_directory_in(parent: &Path, name: &str) -> Outcome<ScratchDirectory> {
+    static CREATED: AtomicU64 = AtomicU64::new(0);
+    let path = parent.join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        CREATED.fetch_add(1, Ordering::Relaxed)
+    ));
+    if path.exists() {
+        fs::remove_dir_all(&path)?;
+    }
+    fs::create_dir_all(&path)?;
+    Ok(ScratchDirectory { path })
 }
 
 pub struct CompiledImage {
@@ -595,15 +633,27 @@ pub struct NativeVerdict {
     pub not_scanned: Vec<Value>,
 }
 
-pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+pub fn native_scan(image: &Path, settings: &[&str], input: &Path) -> Outcome<Value> {
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()
         .arg("scan")
         .arg("--image")
         .arg(image)
+        .args(settings)
         .arg(input)
         .output()?;
-    let record: Value = serde_json::from_slice(&output.stdout)?;
+    if output.stdout.is_empty() {
+        return Err(Failure(format!(
+            "debar scan gave no result: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+    let record = native_scan(image, &[], input)?;
     let not_scanned = record
         .get("findings")
         .and_then(Value::as_array)

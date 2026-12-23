@@ -406,7 +406,8 @@ impl<'s> ScanSettings<'s> {
             .checked_mul(CHUNK_LENGTH)
     }
 
-    pub(crate) fn kept_bound(&self) -> Option<u64> {
+    #[must_use]
+    pub fn kept_bound(&self) -> Option<u64> {
         let limits = &self.limits;
         let levels = u64::from(limits.deepest_level.level()).checked_add(1)?;
         let views_alive_at_once = u64::from(limits.deepest_level.level())

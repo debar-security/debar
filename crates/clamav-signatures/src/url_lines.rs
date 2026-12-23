@@ -2,8 +2,8 @@ use std::fmt;
 
 use debar_image::{UrlList, UrlPattern, UrlRule, UrlVerdict};
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::hex_value;
+use crate::numbers::{outside_the_functionality_level, whole_number};
 use crate::posix_expression_syntax::{MalformedPosixExpression, translate_posix};
 
 const COMMENT_MARK: u8 = b'#';
@@ -128,28 +128,16 @@ fn within_functionality_level(line: &[u8]) -> Option<&[u8]> {
     };
     let lowest = level.get(..dash).unwrap_or_default();
     let highest = level.get(dash.saturating_add(1)..).unwrap_or_default();
-    if !lowest.iter().all(u8::is_ascii_digit) || !highest.iter().all(u8::is_ascii_digit) {
+    let (Some(lowest), Some(highest)) = (
+        whole_number(lowest),
+        whole_number(highest).map(|number| if highest.is_empty() { u32::MAX } else { number }),
+    ) else {
         return Some(line);
-    }
-    let engine = i64::from(u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX));
-    let lowest = decimal(lowest);
-    let highest = if highest.is_empty() {
-        i64::MAX
-    } else {
-        decimal(highest)
     };
-    if lowest > engine || highest < engine {
+    if outside_the_functionality_level(Some(lowest), Some(highest)) {
         return None;
     }
     line.get(..last)
-}
-
-fn decimal(text: &[u8]) -> i64 {
-    text.iter().fold(0i64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(i64::from(digit.saturating_sub(b'0')))
-    })
 }
 
 fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, MalformedUrlLine> {

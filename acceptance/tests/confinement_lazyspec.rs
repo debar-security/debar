@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::{Seek as _, SeekFrom};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use acceptance::xz_files::{Check, xz_file};
@@ -30,16 +31,15 @@ const DYNAMIC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 #[cfg(target_arch = "aarch64")]
 const DYNAMIC_LOADER: &str = "/lib/ld-linux-aarch64.so.1";
 
-fn image(test: &str) -> Outcome<(PathBuf, CompiledImage)> {
+fn image(test: &str) -> Outcome<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
-    let files = directory.join("files");
-    fs::create_dir(&files)?;
+    fs::create_dir(directory.join("files"))?;
     let compiled = compile(&databases, &directory, "confinement")?;
-    Ok((files, compiled))
+    Ok((directory, compiled))
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -143,6 +143,7 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
             "make a file in the image's directory: refused",
             "make a file in the copy directory: refused",
             "copy the image: refused while confined",
+            "read the image in use after its copy was refused: done",
             "make a file in the private spill directory: done",
             "replace a file in the private spill directory: refused by the system call filter",
             "remove a file in the private spill directory: done",
@@ -176,6 +177,8 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     the_image_s_directory_is_the_one_its_image_was_mapped_from()?;
     a_tree_holding_the_spill_is_read_and_never_written()?;
     nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped()?;
+    starting_again_leaves_the_name_and_reopens_standard_input_for_reading_only()?;
+    starting_again_writes_no_warning_twice()?;
     assert_eq!(
         fs::read(&outside)?,
         b"not given to the scan",
@@ -186,7 +189,8 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
 
 fn nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-standard-streams")?;
+    let (scratch, compiled) = image("confinement-standard-streams")?;
+    let files = scratch.join("files");
     let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}");
     write_file(&hostile, DETECTED)?;
     for asked in [
@@ -206,6 +210,110 @@ fn nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped() -> Out
             }
         }
     }
+    Ok(())
+}
+
+fn after_closing_inherited_descriptors(
+    inheriting_seven: bool,
+    standard_input: fs::File,
+) -> Outcome<Output> {
+    let opening = if inheriting_seven {
+        "exec 7</dev/null; exec \"$@\""
+    } else {
+        "exec \"$@\""
+    };
+    Ok(Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg(opening)
+        .arg("sh")
+        .arg(&release_binaries()?.process_gate_probe)
+        .arg("after-closing-the-inherited-descriptors")
+        .stdin(Stdio::from(standard_input))
+        .output()?)
+}
+
+fn starting_again_leaves_the_name_and_reopens_standard_input_for_reading_only() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let directory = scratch_directory("confinement-standard-input")?;
+    let input = directory.join("input");
+    write_file(&input, b"0123456789")?;
+    let probe = &release_binaries()?.process_gate_probe;
+    for inheriting_seven in [false, true] {
+        let mut opened_at_four = fs::OpenOptions::new().read(true).write(true).open(&input)?;
+        opened_at_four.seek(SeekFrom::Start(4))?;
+        let output = after_closing_inherited_descriptors(inheriting_seven, opened_at_four)?;
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        let reported = text(&output.stderr);
+        assert_eq!(
+            reported.lines().collect::<Vec<_>>(),
+            [
+                "descriptors closed".to_owned(),
+                format!("program name {}", probe.display()),
+                "standard input opened for reading only".to_owned(),
+                "standard input reads \"456789\"".to_owned(),
+            ],
+            "{REQUIREMENT}: inheriting descriptor 7: {inheriting_seven}"
+        );
+    }
+    assert_eq!(fs::read(&input)?, b"0123456789", "{REQUIREMENT}");
+
+    let never_readable = directory.join("never-readable");
+    write_file(&never_readable, b"written only")?;
+    fs::set_permissions(&never_readable, fs::Permissions::from_mode(0o200))?;
+    for (inheriting_seven, opened) in [(false, &input), (true, &never_readable)] {
+        let write_only = fs::OpenOptions::new().write(true).open(opened)?;
+        let output = after_closing_inherited_descriptors(inheriting_seven, write_only)?;
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        let reported = text(&output.stderr);
+        assert_eq!(
+            reported.lines().collect::<Vec<_>>(),
+            [
+                "descriptors closed".to_owned(),
+                format!("program name {}", probe.display()),
+                "standard input opened for reading only".to_owned(),
+                "standard input reads \"\"".to_owned(),
+            ],
+            "{REQUIREMENT}: a write-only standard input is replaced by an empty one: {}",
+            opened.display()
+        );
+    }
+    assert_eq!(fs::read(&input)?, b"0123456789", "{REQUIREMENT}");
+    Ok(())
+}
+
+fn starting_again_writes_no_warning_twice() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let (files, compiled) = image("confinement-warned-once")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+    let missing = format!("--spill.directory={}", files.join("missing").display());
+    let scan = debar_scan(&compiled.image, &[&missing], &[&detected])?;
+    let output = Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg("exec 7<\"$1\"; shift; exec \"$@\"")
+        .arg("sh")
+        .arg(&detected)
+        .arg(scan.get_program())
+        .args(scan.get_args())
+        .output()?;
+    assert_eq!(
+        output.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {output:?}"
+    );
+    let written = text(&output.stderr);
+    let warnings: Vec<&str> = written
+        .lines()
+        .filter(|line| line.starts_with("debar: warning:"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{REQUIREMENT}: {written}");
+    let mut lines: Vec<&str> = written.lines().collect();
+    let count = lines.len();
+    lines.sort_unstable();
+    lines.dedup();
+    assert_eq!(lines.len(), count, "{REQUIREMENT}: {written}");
     Ok(())
 }
 
@@ -244,9 +352,40 @@ fn the_image_s_directory_is_the_one_its_image_was_mapped_from() -> Outcome<()> {
     Ok(())
 }
 
+fn the_own_spill_directory_is_skipped_and_says_so(
+    records: &[Value],
+    output: &Output,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let own: Vec<&Value> = records
+        .iter()
+        .filter(|record| {
+            record
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| path.contains("debar-spill-"))
+        })
+        .collect();
+    let [own] = own.as_slice() else {
+        return Err(
+            format!("{REQUIREMENT}: one record for the own spill directory: {output:?}").into(),
+        );
+    };
+    assert_eq!(
+        own.get("skipped")
+            .and_then(|skipped| skipped.get("reason"))
+            .and_then(Value::as_str),
+        Some("own-spill-directory"),
+        "{REQUIREMENT}: {own}"
+    );
+    assert!(own.get("verdict").is_none(), "{REQUIREMENT}: {own}");
+    Ok(())
+}
+
 fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-over-the-spill")?;
+    let (scratch, compiled) = image("confinement-over-the-spill")?;
+    let files = scratch.join("files");
     let tree = files.join("tree");
     let spill = tree.join("spill");
     fs::create_dir_all(&spill)?;
@@ -303,13 +442,40 @@ fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
         Some(SOMETHING_DETECTED),
         "{REQUIREMENT}: {scanned:?}"
     );
-    for record in results(&scanned)? {
-        assert_eq!(
-            record.get("confinement").and_then(Value::as_str),
-            Some("confined"),
-            "{REQUIREMENT}: {record}"
-        );
+    let records = results(&scanned)?;
+    for record in &records {
+        if record.get("skipped").is_none() {
+            assert_eq!(
+                record.get("confinement").and_then(Value::as_str),
+                Some("confined"),
+                "{REQUIREMENT}: {record}"
+            );
+        }
     }
+    the_own_spill_directory_is_skipped_and_says_so(&records, &scanned)?;
+    let named_at_depth_zero = debar_scan(
+        &compiled.image,
+        &[&spill_setting, "--walk.depth=0"],
+        &[&spill],
+    )?
+    .output()?;
+    assert_eq!(
+        named_at_depth_zero.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {named_at_depth_zero:?}"
+    );
+    let records = results(&named_at_depth_zero)?;
+    the_own_spill_directory_is_skipped_and_says_so(&records, &named_at_depth_zero)?;
+    let scanned_at_depth_zero: Vec<&str> = records
+        .iter()
+        .filter(|record| record.get("skipped").is_none())
+        .filter_map(|record| record.get("path").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        scanned_at_depth_zero,
+        [spill.join("sibling").to_str().unwrap_or_default()],
+        "{REQUIREMENT}: {named_at_depth_zero:?}"
+    );
     assert_eq!(
         fs::read(spill.join("sibling"))?,
         b"another process's spill",
@@ -479,9 +645,66 @@ fn scanned_through_descriptor_seven(
         .output()?)
 }
 
+fn set_through_descriptor_eight(
+    image: &Path,
+    opening: &str,
+    settings: &Path,
+    scanned: &Path,
+) -> Outcome<Output> {
+    Ok(Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!("exec 8{opening}\"$1\"; shift; exec \"$@\""))
+        .arg("sh")
+        .arg(settings)
+        .arg(&release_binaries()?.debar)
+        .args(["scan", "--settings-file", "/dev/fd/8", "--image"])
+        .arg(image)
+        .arg("--")
+        .arg(scanned)
+        .output()?)
+}
+
+fn descriptors_are_named_however_their_slashes_are_written(
+    image: &Path,
+    detected: &Path,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let debar = &release_binaries()?.debar;
+    for asked in [
+        "exec 7<\"$1\"; exec \"$3\" scan --image \"$2\" -- /dev/fd//7",
+        "exec 7<\"$1\"; exec \"$3\" scan --image \"$2\" -- /proc/self/fd//7",
+        "exec 9<\"$2\"; exec \"$3\" scan --image /dev/fd/9 -- \"$1\"",
+    ] {
+        let output = Command::new("/bin/sh")
+            .env_clear()
+            .arg("-c")
+            .arg(asked)
+            .arg("sh")
+            .arg(detected)
+            .arg(image)
+            .arg(debar)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(SOMETHING_DETECTED),
+            "{REQUIREMENT}: {asked:?}: {output:?}"
+        );
+        for record in results(&output)? {
+            assert_eq!(
+                record.get("confinement").and_then(Value::as_str),
+                Some("confined"),
+                "{REQUIREMENT}: {record}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-named-descriptors")?;
+    let (scratch, compiled) = image("confinement-named-descriptors")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
 
@@ -497,6 +720,30 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
         return Err(format!("{REQUIREMENT}: one result expected: {read_only:?}").into());
     };
     assert_eq!(record["confinement"], "confined", "{REQUIREMENT}: {record}");
+
+    descriptors_are_named_however_their_slashes_are_written(&compiled.image, &detected)?;
+
+    let settings = files.join("settings");
+    write_file(&settings, b"[output]\nformat = \"text\"\n")?;
+    let readable_settings =
+        set_through_descriptor_eight(&compiled.image, "<", &settings, &detected)?;
+    assert_eq!(
+        readable_settings.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {readable_settings:?}"
+    );
+    let written = text(&readable_settings.stdout);
+    assert!(
+        written.contains(DETECTION) && !written.starts_with('{'),
+        "{REQUIREMENT}: the settings read through descriptor 8 hold: {written}"
+    );
+    let writable_settings =
+        set_through_descriptor_eight(&compiled.image, "<>", &settings, &detected)?;
+    assert_eq!(
+        writable_settings.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {writable_settings:?}"
+    );
 
     let writable =
         scanned_through_descriptor_seven(&compiled.image, "<>\"$1\"", &detected, Stdio::null())?;
@@ -538,7 +785,8 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
 #[test]
 fn debar_scan_runs_confined_where_the_system_can_confine_it() -> Outcome<()> {
     const REQUIREMENT: &str = "debar scan Runs Confined Where The System Can Confine It";
-    let (files, compiled) = image("confinement-confined")?;
+    let (scratch, compiled) = image("confinement-confined")?;
+    let files = scratch.join("files");
     let mut contents: Vec<u8> = (0..DECODED_PAST_TWO_MEBIBYTES)
         .map(|at| b'a'.saturating_add(u8::try_from(at % 23).unwrap_or(0)))
         .collect();
@@ -582,10 +830,47 @@ fn debar_scan_runs_confined_where_the_system_can_confine_it() -> Outcome<()> {
         .into_iter()
         .find(|record| record["path"].as_str() == packed.to_str())
         .ok_or_else(|| format!("{REQUIREMENT}: {without_a_spill:?}"))?;
-    assert_ne!(
-        packed_without_a_spill["verdict"], "detected",
+    assert_eq!(
+        packed_without_a_spill["error"]["kind"], "spill-write-failed",
         "{REQUIREMENT}: the file needs the spill: {packed_without_a_spill}"
     );
+    assert!(
+        packed_without_a_spill.get("verdict").is_none(),
+        "{REQUIREMENT}: {packed_without_a_spill}"
+    );
+
+    let shared = std::env::temp_dir().join(format!(
+        "debar-confinement-spill-and-copies-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&shared);
+    fs::create_dir(&shared)?;
+    let copies_setting = format!("--image.copy-directory={}", shared.display());
+    let spill_setting = format!("--spill.directory={}", shared.display());
+    let sharing = debar_scan(
+        &compiled.image,
+        &[
+            "--memory.produced-bytes=0B",
+            &spill_setting,
+            &copies_setting,
+        ],
+        &[&packed],
+    )?
+    .output()?;
+    let records = results(&sharing)?;
+    let [record] = records.as_slice() else {
+        return Err(format!("{REQUIREMENT}: one result expected: {sharing:?}").into());
+    };
+    assert_eq!(record["confinement"], "confined", "{REQUIREMENT}: {record}");
+    assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
+    for entry in fs::read_dir(&shared)? {
+        let name = entry?.file_name();
+        assert!(
+            name.to_string_lossy().starts_with("debar-spill-"),
+            "{REQUIREMENT}: only the scan's private directory is made: {name:?}"
+        );
+    }
+    fs::remove_dir_all(&shared)?;
     Ok(())
 }
 
@@ -607,7 +892,8 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
         "{REQUIREMENT}: {required}"
     );
 
-    let (files, compiled) = image("confinement-missing-filters")?;
+    let (scratch, compiled) = image("confinement-missing-filters")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
 

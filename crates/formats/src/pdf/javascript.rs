@@ -1,49 +1,172 @@
-use crate::byte_store::{Production, StoreError, write_within};
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::InputError;
+
+use crate::byte_store::{Production, write_within};
+use crate::module::ModuleError;
+use crate::pdf::ciphers::{DecipheredSource, Deciphering};
+use crate::pdf::script_walk::ScriptWalk;
 use crate::pdf::searchable::Searchable;
-use crate::pdf::tokens::{dictionary_value, hex_pair, next_object};
+use crate::pdf::string_values::unescaped_into;
+use crate::pdf::tokens::hex_pair;
+use crate::pulled::Pull;
 
-const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
-const SCRIPT_KEY: &[u8] = b"/JS";
-const SHORTEST_HEX_STRING: i64 = 3;
 const SCRIPT_BYTES_PER_WRITE: u64 = 64 * 1024;
+const DECIPHERED_BYTES_BEYOND_WHAT_IS_WRITTEN: u64 = 32;
 
-pub fn scripts_written<T: Searchable + ?Sized>(
-    text: &T,
-    start: u64,
-    size: u64,
-    admitted: &mut dyn FnMut(u64) -> bool,
-    production: &mut dyn Production,
-    most_written: u64,
-) -> Result<u64, StoreError> {
-    let mut walk = ScriptWalk::new(start, size);
-    let mut length = 0u64;
-    let mut admitting = true;
-    let mut piece_bytes = Vec::new();
-    while let Some(piece) = walk.next_piece(text) {
-        admitting = admitted(length) && admitting;
-        if !admitting {
-            continue;
+pub enum ScriptStrings {
+    AsStored,
+    Decrypted(Deciphering),
+}
+
+pub struct ScriptsWriter<'w> {
+    pub admitted: &'w mut dyn FnMut(u64) -> bool,
+    pub production: &'w mut dyn Production,
+    pub most_written: u64,
+    pub strings: &'w ScriptStrings,
+    pub work: &'w WorkMeter,
+}
+
+impl ScriptsWriter<'_> {
+    pub fn write_from<T: Searchable + ?Sized>(
+        &mut self,
+        text: &T,
+        start: u64,
+        size: u64,
+    ) -> Result<u64, ModuleError> {
+        let mut walk = ScriptWalk::new(text, start, size, self.strings.are_decrypted());
+        let mut length = 0u64;
+        let mut whole_length_known = false;
+        let mut fresh = Vec::new();
+        while let Some(piece) = walk.next_piece() {
+            if !(self.admitted)(length) {
+                break;
+            }
+            if length > size && !whole_length_known {
+                let whole = self.length_of_the_scripts(text, start, size)?;
+                if whole > self.most_written {
+                    return Ok(whole);
+                }
+                whole_length_known = true;
+            }
+            let strings = self.strings;
+            let (most_written, work) = (self.most_written, self.work);
+            strings.pulled_from(piece, text, most_written, work, &mut fresh, &mut |bytes| {
+                length = length.saturating_add(bytes.length());
+                self.write(bytes)
+            })?;
         }
-        let mut written = 0u64;
-        while written < piece.length() && production.length() < most_written {
-            let most = piece
-                .length()
-                .saturating_sub(written)
-                .min(SCRIPT_BYTES_PER_WRITE);
-            piece_bytes.clear();
-            piece.write(text, written, most, &mut piece_bytes);
-            write_within(production, &piece_bytes, most_written)?;
-            written = written.saturating_add(most);
-        }
-        length = length.saturating_add(piece.length());
+        Ok(length)
     }
-    Ok(length)
+
+    fn length_of_the_scripts<T: Searchable + ?Sized>(
+        &self,
+        text: &T,
+        start: u64,
+        size: u64,
+    ) -> Result<u64, ModuleError> {
+        let mut walk = ScriptWalk::new(text, start, size, self.strings.are_decrypted());
+        let mut length = 0u64;
+        while length <= self.most_written
+            && let Some(piece) = walk.next_piece()
+        {
+            length = length.saturating_add(self.strings.length_of(
+                piece,
+                text,
+                self.most_written,
+                self.work,
+            )?);
+        }
+        Ok(length)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ModuleError> {
+        let room = self.most_written.saturating_sub(self.production.length());
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Decoded, room.min(bytes.length()))?;
+        write_within(self.production, bytes, self.most_written)?;
+        Ok(())
+    }
+}
+
+fn every_pull(
+    source: &mut dyn Pull,
+    fresh: &mut Vec<u8>,
+    taken: &mut dyn FnMut(&[u8]) -> Result<(), ModuleError>,
+) -> Result<(), ModuleError> {
+    fresh.clear();
+    while source.pull(fresh)? {
+        taken(fresh)?;
+        fresh.clear();
+    }
+    Ok(())
+}
+
+impl ScriptStrings {
+    const fn are_decrypted(&self) -> bool {
+        matches!(self, Self::Decrypted(_))
+    }
+
+    fn pulled_from<T: Searchable + ?Sized>(
+        &self,
+        piece: ScriptPiece,
+        text: &T,
+        most_written: u64,
+        work: &WorkMeter,
+        fresh: &mut Vec<u8>,
+        taken: &mut dyn FnMut(&[u8]) -> Result<(), ModuleError>,
+    ) -> Result<(), ModuleError> {
+        let decrypted_string = self.are_decrypted() && piece.is_a_string();
+        let mut stored = PieceBytes {
+            text,
+            piece,
+            read: 0,
+            most: if decrypted_string {
+                most_written.saturating_add(DECIPHERED_BYTES_BEYOND_WHAT_IS_WRITTEN)
+            } else {
+                u64::MAX
+            },
+            ended: false,
+        };
+        match self {
+            Self::Decrypted(Deciphering::Deciphered(cipher)) if decrypted_string => {
+                let mut deciphered = DecipheredSource::new(Box::new(stored), cipher, work.clone());
+                every_pull(&mut deciphered, fresh, taken)
+            }
+            Self::Decrypted(_) | Self::AsStored => every_pull(&mut stored, fresh, taken),
+        }
+    }
+
+    fn length_of<T: Searchable + ?Sized>(
+        &self,
+        piece: ScriptPiece,
+        text: &T,
+        most_written: u64,
+        work: &WorkMeter,
+    ) -> Result<u64, ModuleError> {
+        if !(self.are_decrypted() && piece.is_a_string()) {
+            return Ok(piece.length());
+        }
+        let mut length = 0u64;
+        self.pulled_from(
+            piece,
+            text,
+            most_written,
+            work,
+            &mut Vec::new(),
+            &mut |bytes| {
+                length = length.saturating_add(bytes.length());
+                Ok(())
+            },
+        )?;
+        Ok(length)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptPiece {
     Copied { from: u64, length: u64 },
     HexDecoded { from: u64, pairs: u64 },
+    Unescaped { from: u64, end: u64 },
 }
 
 impl ScriptPiece {
@@ -51,7 +174,12 @@ impl ScriptPiece {
         match self {
             Self::Copied { length, .. } => length,
             Self::HexDecoded { pairs, .. } => pairs,
+            Self::Unescaped { from, end } => end.saturating_sub(from),
         }
+    }
+
+    pub const fn is_a_string(self) -> bool {
+        matches!(self, Self::HexDecoded { .. } | Self::Unescaped { .. })
     }
 
     pub fn write<T: Searchable + ?Sized>(
@@ -63,7 +191,9 @@ impl ScriptPiece {
     ) {
         let wanted = self.length().saturating_sub(offset).min(most);
         match self {
-            Self::Copied { from, .. } => text.copy(from.saturating_add(offset), wanted, into),
+            Self::Copied { from, .. } | Self::Unescaped { from, .. } => {
+                text.copy(from.saturating_add(offset), wanted, into);
+            }
             Self::HexDecoded { from, .. } => {
                 for pair in offset..offset.saturating_add(wanted) {
                     let at = from.saturating_add(pair.saturating_mul(2));
@@ -76,179 +206,165 @@ impl ScriptPiece {
     }
 }
 
-pub struct ScriptWalk {
-    at: u64,
-    left: i64,
-    trailing: Option<ScriptPiece>,
+struct PieceBytes<'t, T: ?Sized> {
+    text: &'t T,
+    piece: ScriptPiece,
+    read: u64,
+    most: u64,
     ended: bool,
 }
 
-impl ScriptWalk {
-    pub fn new(start: u64, size: u64) -> Self {
-        Self {
-            at: start,
-            left: i64::try_from(size).unwrap_or(i64::MAX),
-            trailing: None,
-            ended: false,
+impl<T: Searchable + ?Sized> Pull for PieceBytes<'_, T> {
+    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        let wanted = self
+            .piece
+            .length()
+            .min(self.most)
+            .saturating_sub(self.read)
+            .min(SCRIPT_BYTES_PER_WRITE);
+        if self.ended || wanted == 0 {
+            return Ok(false);
+        }
+        let ScriptPiece::Unescaped { from, end } = self.piece else {
+            self.piece.write(self.text, self.read, wanted, into);
+            self.read = self.read.saturating_add(wanted);
+            return Ok(true);
+        };
+        let at = from.saturating_add(self.read);
+        let mut escaped = Vec::new();
+        self.text.copy(at, wanted, &mut escaped);
+        let last = escaped.as_slice().length() < wanted
+            || at.saturating_add(wanted) >= end.min(from.saturating_add(self.most));
+        let held = into.len();
+        let consumed = unescaped_into(&escaped, last, into);
+        self.read = self
+            .read
+            .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
+        self.ended = last;
+        let before_a_nul = into
+            .get(held..)
+            .and_then(|fresh| fresh.iter().position(|byte| *byte == 0));
+        if let Some(before_a_nul) = before_a_nul {
+            into.truncate(held.saturating_add(before_a_nul));
+            self.ended = true;
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use super::{ScriptStrings, ScriptsWriter};
+    use crate::byte_store::{ByteStore, StoreInMemory};
+    use crate::pdf::drawn_texts::CountedBytes;
+    use crate::pdf::searchable::Searchable;
+    use debar_matching::WorkMeter;
+
+    const BYTES_WRITTEN_FOR_A_WORK_UNIT: u64 = 256;
+
+    struct Written {
+        length: u64,
+        kept: u64,
+        work_spent: u64,
+        sizes_asked_about: Vec<u64>,
+    }
+
+    fn written<T: Searchable + ?Sized>(object: &T, most_written: u64) -> Written {
+        let mut production = StoreInMemory.produce().unwrap();
+        let work = WorkMeter::unlimited();
+        let mut sizes_asked_about = Vec::new();
+        let length = ScriptsWriter {
+            admitted: &mut |so_far| {
+                sizes_asked_about.push(so_far);
+                so_far <= most_written
+            },
+            production: production.as_mut(),
+            most_written,
+            strings: &ScriptStrings::AsStored,
+            work: &work,
+        }
+        .write_from(object, 0, object.length())
+        .unwrap();
+        Written {
+            length,
+            kept: production.length(),
+            work_spent: work.spent(),
+            sizes_asked_about,
         }
     }
 
-    pub fn next_piece<T: Searchable + ?Sized>(&mut self, text: &T) -> Option<ScriptPiece> {
-        if let Some(trailing) = self.trailing.take() {
-            return Some(trailing);
-        }
-        while !self.ended {
-            let name = text.find(
-                JAVASCRIPT_NAME,
-                self.at,
-                self.at.saturating_add(self.left.unsigned_abs()),
+    fn scripts_each_followed_by_the_rest_of_their_line(scripts: usize) -> Vec<u8> {
+        format!("{}\n1", "/JavaScript/JS<41>%".repeat(scripts)).into_bytes()
+    }
+
+    #[test]
+    fn text_that_would_be_refused_is_written_no_further_than_the_object_is_long() {
+        let object = scripts_each_followed_by_the_rest_of_their_line(1_000);
+        let whole = written(object.as_slice(), u64::MAX);
+        let longest_piece = object.as_slice().length();
+
+        let refused = written(object.as_slice(), whole.length - 1);
+
+        assert_eq!(refused.length, whole.length);
+        assert!(whole.kept > 100 * longest_piece);
+        assert!(
+            refused.kept <= 2 * longest_piece,
+            "{} bytes written of an object of {longest_piece}",
+            refused.kept
+        );
+        assert!(refused.work_spent < whole.work_spent / 50);
+    }
+
+    #[test]
+    fn text_refused_part_way_has_the_length_it_reached_when_it_no_longer_fits() {
+        let object = scripts_each_followed_by_the_rest_of_their_line(200);
+        let whole = written(object.as_slice(), u64::MAX);
+        for most_written in (5_000..whole.length).step_by(7_001) {
+            let first_that_does_not_fit = whole
+                .sizes_asked_about
+                .iter()
+                .copied()
+                .find(|so_far| *so_far > most_written)
+                .unwrap_or(whole.length);
+            assert_eq!(
+                written(object.as_slice(), most_written).length,
+                first_that_does_not_fit,
+                "within {most_written}"
             );
-            let Some(name) = name else {
-                self.ended = true;
-                break;
-            };
-            self.left = self
-                .left
-                .saturating_sub(distance(self.at, name).saturating_add(11));
-            self.at = name.saturating_add(11);
-            let (script, ended_at) = script_string(text, self.at, self.left);
-            self.left = self.left.saturating_sub(distance(self.at, ended_at));
-            self.at = ended_at;
-            if script.is_some() && self.left > 0 {
-                self.trailing = trailing(text, self.at, self.left);
-            }
-            if self.left <= 0 {
-                self.ended = true;
-            }
-            if script.is_some() {
-                return script;
-            }
         }
-        None
     }
-}
 
-fn trailing<T: Searchable + ?Sized>(text: &T, at: u64, left: i64) -> Option<ScriptPiece> {
-    let span = left.unsigned_abs();
-    let mut end =
-        next_object(text, at, span).unwrap_or_else(|| at.saturating_add(span).saturating_sub(1));
-    if let Some(close) = text.find_byte(b')', at, at.saturating_add(span))
-        && close < end
-    {
-        end = close;
-    }
-    while end > at && text.byte(end.saturating_sub(1)) == Some(b' ') {
-        end = end.saturating_sub(1);
-    }
-    (end > at).then(|| {
-        let from = at.saturating_sub(1);
-        copied(text, from, end)
-    })
-}
+    #[test]
+    fn every_byte_written_is_charged() {
+        let object = scripts_each_followed_by_the_rest_of_their_line(1_000);
 
-fn copied<T: Searchable + ?Sized>(text: &T, from: u64, end: u64) -> ScriptPiece {
-    ScriptPiece::Copied {
-        from,
-        length: end.min(text.length()).saturating_sub(from),
-    }
-}
+        let whole = written(object.as_slice(), u64::MAX);
 
-fn distance(from: u64, to: u64) -> i64 {
-    i64::try_from(to.saturating_sub(from)).unwrap_or(i64::MAX)
-}
+        assert_eq!(whole.kept, whole.length);
+        assert!(
+            whole.work_spent >= whole.kept / BYTES_WRITTEN_FOR_A_WORK_UNIT,
+            "{} work units for {} bytes",
+            whole.work_spent,
+            whole.kept
+        );
+    }
 
-fn script_string<T: Searchable + ?Sized>(
-    text: &T,
-    from: u64,
-    length: i64,
-) -> (Option<ScriptPiece>, u64) {
-    let Some(value) = dictionary_value(text, from, length, SCRIPT_KEY) else {
-        return (None, from);
-    };
-    if value.left <= 0 {
-        return (None, from);
-    }
-    match text.byte(value.at) {
-        Some(b'(') => literal_string(text, value.at, value.left)
-            .map_or((None, from), |(script, end)| (Some(script), end)),
-        Some(b'<') if value.left >= SHORTEST_HEX_STRING => {
-            match hex_string_close(text, value.at, value.left) {
-                Some((start, close)) => (hex_script(text, start, close), close),
-                None => (None, from),
-            }
-        }
-        _ => (None, from),
-    }
-}
+    #[test]
+    fn text_that_is_admitted_reads_the_object_a_few_times_beside_what_it_copies() {
+        const MOST_READS_OF_A_BYTE: u64 = 24;
+        let object = scripts_each_followed_by_the_rest_of_their_line(1_000);
+        let counted = CountedBytes::of(&object);
 
-fn literal_string<T: Searchable + ?Sized>(
-    text: &T,
-    open: u64,
-    length: i64,
-) -> Option<(ScriptPiece, u64)> {
-    let start = open.checked_add(1)?;
-    let mut at = start;
-    let mut left = length.checked_sub(1)?;
-    let mut depth = 1u64;
-    while depth > 0 && left > 0 {
-        match text.byte_or_nul(at) {
-            b'(' => depth = depth.saturating_add(1),
-            b')' => depth = depth.saturating_sub(1),
-            b'\\' => {
-                at = at.saturating_add(1);
-                left = left.saturating_sub(1);
-            }
-            _ => {}
-        }
-        at = at.saturating_add(1);
-        left = left.saturating_sub(1);
-    }
-    if left <= 0 {
-        return None;
-    }
-    let end = at;
-    let content_end = at.checked_sub(1)?;
-    let before_a_nul = text
-        .find_byte(0, start, content_end)
-        .unwrap_or(content_end)
-        .max(start);
-    Some((copied(text, start, before_a_nul), end))
-}
+        let whole = written(&counted, u64::MAX);
 
-fn hex_string_close<T: Searchable + ?Sized>(
-    text: &T,
-    open: u64,
-    length: i64,
-) -> Option<(u64, u64)> {
-    let mut start = open.checked_add(1)?;
-    let mut left = length.checked_sub(1)?;
-    while left > 0 && text.byte(start) == Some(b'\n') {
-        start = start.checked_add(1)?;
-        left = left.checked_sub(1)?;
+        let length = object.as_slice().length();
+        assert!(
+            counted.read() <= whole.length + MOST_READS_OF_A_BYTE * length,
+            "{} bytes read of {length} to copy {}",
+            counted.read(),
+            whole.length
+        );
     }
-    if left <= 0 {
-        return None;
-    }
-    let search_from = start.checked_add(1)?;
-    let search_length = u64::try_from(left.checked_sub(1)?).ok()?;
-    let close = text.find_byte(b'>', search_from, search_from.saturating_add(search_length))?;
-    Some((start, close))
-}
-
-fn hex_script<T: Searchable + ?Sized>(text: &T, start: u64, close: u64) -> Option<ScriptPiece> {
-    let mut pairs_before_a_nul = None;
-    let mut pairs = 0u64;
-    let mut at = start;
-    while at < close {
-        let value = hex_pair(text.byte_or_nul(at), text.byte_or_nul(at.saturating_add(1)))?;
-        if value == 0 && pairs_before_a_nul.is_none() {
-            pairs_before_a_nul = Some(pairs);
-        }
-        pairs = pairs.saturating_add(1);
-        at = at.saturating_add(2);
-    }
-    Some(ScriptPiece::HexDecoded {
-        from: start,
-        pairs: pairs_before_a_nul.unwrap_or(pairs),
-    })
 }

@@ -3,8 +3,11 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, ScriptLanguage};
+use crate::held_bytes::BoundedMemory;
+use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
@@ -13,6 +16,7 @@ use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Mark, ObjectTable, find_objects};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
 
 const HEADER: &[u8] = b"%PDF-";
@@ -32,8 +36,10 @@ pub struct OpenDocument<'o> {
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
     encrypted: bool,
+    decryption: Option<Decryption>,
     next: usize,
     waiting: Waiting<'o>,
+    refused_walk_state_named: bool,
 }
 
 enum Waiting<'o> {
@@ -51,8 +57,9 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
-                    if let Some(open) = open(&object, encryption_wanted)? {
-                        let encrypted = open.encrypted;
+                    let walk_memory = context.regenerated_reading().clone();
+                    if let Some(open) = open(&object, encryption_wanted, &walk_memory)? {
+                        let encrypted = open.encrypted && open.decryption.is_none();
                         *self = Self::Open(Box::new(open));
                         if encrypted {
                             return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
@@ -92,6 +99,7 @@ enum Next<'o> {
 fn open<'o>(
     object: &Object<'o>,
     encryption_wanted: bool,
+    walk_memory: &BoundedMemory,
 ) -> Result<Option<OpenDocument<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
@@ -110,7 +118,7 @@ fn open<'o>(
     } else {
         DocumentBytes::new(from_the_header)
     };
-    let mut table = ObjectTable::default();
+    let mut table = ObjectTable::within(walk_memory);
     let mut signs = DocumentSigns::default();
     find_objects(&document, &mut table);
     let mut length_value_walk = LengthValueWalk::new(&document);
@@ -131,21 +139,25 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
+    let decryption = decryption(&document, &table, &object.work())?;
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
         header,
         table,
-        streams: ObjectStreams::default(),
+        streams: ObjectStreams::within(walk_memory),
         signs,
         encrypted,
+        decryption,
         next: 0,
         waiting: Waiting::Nothing,
+        refused_walk_state_named: false,
     }))
 }
 
 impl<'o> OpenDocument<'o> {
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
+        self.name_refused_walk_state(context);
         match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
             Waiting::Nothing => {}
             Waiting::ForTheObject(page_text) => {
@@ -176,8 +188,10 @@ impl<'o> OpenDocument<'o> {
                 table: &mut self.table,
                 streams: &mut self.streams,
                 signs: &mut self.signs,
+                decryption: self.decryption.as_ref(),
             }
             .extract(index, context);
+            self.name_refused_walk_state(context);
             self.document.take_failure()?;
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
@@ -189,6 +203,15 @@ impl<'o> OpenDocument<'o> {
             }
         }
         Ok(Next::Ended)
+    }
+
+    fn name_refused_walk_state(&mut self, context: &mut ModuleContext) {
+        if (self.table.refused_for_memory() || self.streams.refused_for_memory())
+            && !self.refused_walk_state_named
+        {
+            self.refused_walk_state_named = true;
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+        }
     }
 
     fn ending(&self, context: &ModuleContext) -> Vec<Fact> {
@@ -240,7 +263,7 @@ mod tests {
     use std::io::Write as _;
 
     use debar_image::ObjectKind;
-    use debar_matching::{SetupWork, WorkMeter};
+    use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes;
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
@@ -362,7 +385,9 @@ mod tests {
                     bytes.read_at(0, &mut all).unwrap();
                     all
                 }
-                PartBytes::Kept(bytes) | PartBytes::KeptCopy { kept: bytes, .. } => {
+                PartBytes::Kept(bytes)
+                | PartBytes::KeptCopy { kept: bytes, .. }
+                | PartBytes::Decoded { kept: bytes, .. } => {
                     let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
                     bytes.read_at(0, &mut all).unwrap();
                     all
@@ -418,40 +443,43 @@ mod tests {
             line = line.saturating_add(1);
         }
         content.truncate(CONTENT_BYTES);
-        let work = WorkMeter::unlimited();
-        let held = ProducedBytesHeld::default();
-        let mut parts =
-            DocumentParts::Unopened(Object::held(page_of_content(&content), work.clone()));
-        let mut kept = 0usize;
+        let kept_and_work_spent = |content: &[u8]| {
+            let work = WorkMeter::unlimited();
+            let held = ProducedBytesHeld::default();
+            let mut parts =
+                DocumentParts::Unopened(Object::held(page_of_content(content), work.clone()));
+            let mut kept = 0usize;
 
-        while let Some(output) = parts
-            .next(&mut context_within(
-                &held,
-                Some(ROOM_FOR_A_PART),
-                ROOM_TO_PRODUCE,
-                work.clone(),
-            ))
-            .unwrap()
-        {
-            if let ModuleOutput::Part(part) = output
-                && matches!(part.bytes, PartBytes::Kept(_))
+            while let Some(output) = parts
+                .next(&mut context_within(
+                    &held,
+                    Some(ROOM_FOR_A_PART),
+                    ROOM_TO_PRODUCE,
+                    work.clone(),
+                ))
+                .unwrap()
             {
-                kept = kept.saturating_add(1);
+                if let ModuleOutput::Part(part) = output
+                    && matches!(part.bytes, PartBytes::Kept(_))
+                {
+                    kept = kept.saturating_add(1);
+                }
             }
-        }
 
-        let one_block = WorkMeter::unlimited();
-        one_block.charge_setup(SetupWork::InflatedBlock);
-        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
-            + one_block.spent();
+            (kept, work.spent())
+        };
+
+        let (kept, spent) = kept_and_work_spent(&content);
+        let (_, spent_with_one_line) = kept_and_work_spent(b"BT (one line) Tj ET\n");
+        let spent_on_the_content = spent - spent_with_one_line;
+        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
         assert_eq!(
             kept, 2,
             "the content and its page text are both kept and handed on"
         );
         assert!(
-            work.spent() < 2 * one_decoding,
-            "{} work units charged, for {one_decoding} a decoding of the content and its one block",
-            work.spent()
+            spent_on_the_content < 2 * one_decoding,
+            "{spent_on_the_content} work units charged, beyond a page of one line, for {one_decoding} a decoding of the content"
         );
     }
 }

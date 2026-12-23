@@ -12,6 +12,7 @@ use crate::board::{
     OpenBoard, board_issues, find_board, read_issue_item, read_item, record_claim, release_claim,
 };
 use crate::board_items::{Board, IssueItem};
+use crate::claim_label::{clear_claim_mark, mark_claimed};
 use crate::claims::BoardStatus;
 use crate::github::{
     Repository, add_issue_label, assign_only_claimant, create_branch, current_branch,
@@ -186,6 +187,7 @@ fn finish_claim(
         return Ok(ClaimAttempt::Lost);
     }
     assign_only_claimant(repository, item.number)?;
+    mark_claimed(repository, item.number, branch)?;
     if let Some(draft) = &start.resumes_draft {
         delete_remote_branch(repository, draft)?;
     }
@@ -200,6 +202,19 @@ fn finish_claim(
     Ok(ClaimAttempt::Claimed {
         resumes_draft: start.resumes_draft.clone(),
     })
+}
+
+fn clear_mark_when_released(
+    repository: &Repository,
+    board: &Board,
+    item: &IssueItem,
+    released_branch: &str,
+) -> Result<(), TaskError> {
+    let now = read_item(board, item.number, item.item_id)?;
+    if now.branch.is_some() {
+        return Ok(());
+    }
+    clear_claim_mark(repository, item.number, released_branch)
 }
 
 fn undo_claim(
@@ -223,6 +238,7 @@ fn undo_claim(
     };
     if claimed_item_must_be_released(&held, branch) {
         release_claim(board, item.item_id)?;
+        clear_mark_when_released(repository, board, item, branch)?;
     }
     Ok(())
 }
@@ -331,6 +347,7 @@ pub fn hand_back(arguments: &[String]) -> Result<TaskReport, TaskError> {
         git(&["branch", "--quiet", "--delete", "--force", &branch])?;
     }
     release_claim(&board, item.item_id)?;
+    clear_mark_when_released(&repository, &board, &item, &branch)?;
     Ok(TaskReport::json(
         TaskExit::Done,
         &json!({

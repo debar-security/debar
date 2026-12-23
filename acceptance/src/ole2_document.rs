@@ -14,6 +14,7 @@ const STORAGE: u8 = 1;
 const STREAM: u8 = 2;
 const ROOT: u8 = 5;
 const BLACK: u8 = 1;
+const STARTING_SECTOR_IN_AN_ENTRY: usize = 116;
 const ROOT_NAME: &str = "Root Entry";
 
 #[derive(Debug, Clone)]
@@ -151,6 +152,53 @@ pub fn sector_offset(sector: u32) -> usize {
 pub fn directory_entry_offset(layout: Layout, index: usize) -> usize {
     sector_offset(layout.first_directory_sector)
         .saturating_add(index.saturating_mul(DIRECTORY_ENTRY_BYTES))
+}
+
+#[must_use]
+pub fn ole2_document_whose_first_stream_has_two_sectors_exchanged(
+    children: &[Node],
+    exchanged: [usize; 2],
+) -> Option<Vec<u8>> {
+    let (whole, layout) = ole2_document_with_layout(children);
+    let fat_at = sector_offset(layout.first_fat_sector);
+    let next_at = |sector: u32| {
+        let entry = usize::try_from(sector).ok()?.checked_mul(4)?;
+        fat_at.checked_add(entry)
+    };
+    let number_at = |at: usize| {
+        let bytes = whole.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let first = directory_entry_offset(layout, 1).checked_add(STARTING_SECTOR_IN_AN_ENTRY)?;
+    let mut chain = vec![number_at(first)?];
+    while let Some(next) = number_at(next_at(*chain.last()?)?)
+        && next != END_OF_CHAIN
+    {
+        chain.push(next);
+    }
+    let mut placed = chain.clone();
+    let [one, other] = exchanged;
+    if one.max(other) >= placed.len() {
+        return None;
+    }
+    placed.swap(one, other);
+    let mut document = whole.clone();
+    let mut put = |at: usize, piece: &[u8]| {
+        document
+            .get_mut(at..at.checked_add(piece.len())?)?
+            .copy_from_slice(piece);
+        Some(())
+    };
+    for (at, (sector, held)) in placed.iter().zip(&chain).enumerate() {
+        let from = sector_offset(*held);
+        put(
+            sector_offset(*sector),
+            whole.get(from..from.checked_add(SECTOR_BYTES)?)?,
+        )?;
+        let next = placed.get(at.checked_add(1)?).unwrap_or(&END_OF_CHAIN);
+        put(next_at(*sector)?, &next.to_le_bytes())?;
+    }
+    Some(document)
 }
 
 struct Entry {

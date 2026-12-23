@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -599,6 +601,22 @@ impl<'m> LogicalGroup<'m> {
         self.holding_with_no_matches
             .iter()
             .map(|id| LogicalSignatureId(id.get()))
+    }
+
+    pub fn each_detection(
+        &self,
+        mut visit: impl FnMut(Category) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, LogicalGroupMalformed> {
+        for index in 0..self.signatures.len() {
+            let id = LogicalSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            let signature = self.signature(id)?;
+            if signature.outcome == LogicalOutcome::Detection
+                && visit(signature.category).is_break()
+            {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     pub fn signature(

@@ -1,129 +1,211 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Accounts, AfterTheWindow, BytesInUse, everything_in};
 use crate::charged_list::ChargedList;
-use crate::held_bytes::BoundedMemory;
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::little_endian::Fields;
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::ole2::header::Geometry;
+use crate::ole2::header::{Geometry, Header, header_of};
 
 const HIGHEST_SECTOR: u32 = 0xffff_fffa;
 const END_OF_CHAIN: u32 = 0xffff_fffe;
-const ENTRY_BYTES: u64 = 4;
 const MINI_STREAM_CUTOFF: u32 = 4096;
-const ROOT_START_AT: u64 = 116;
 const DIRECTORY_ENTRY_BYTES: usize = 128;
 const ENTRY_START_AT: usize = 116;
+const TABLE_ENTRY_BYTES: u64 = 4;
+const SECTORS_IN_A_WORD: u32 = 64;
+const UNITS_FOR_A_TABLE_ENTRY_LOOKED_UP: u64 = 1;
+const UNITS_FOR_A_SECTOR_READ: u64 = 128;
 
-pub enum Tables {
-    Read(ChargedList<ObjectWindow>),
-    BeyondTheMemory,
-}
+type Each<'e> = &'e mut dyn FnMut(ObjectWindow) -> AfterTheWindow;
 
 pub fn bytes_in_use(
     document: &Object<'_>,
-    geometry: &Geometry,
-    memory: &BoundedMemory,
-) -> Result<Tables, InputError> {
-    let book = Book {
-        document,
-        geometry,
-        memory,
+    accounts: &Accounts,
+    each: Each<'_>,
+) -> Result<BytesInUse, InputError> {
+    let Header::Holds(geometry) = header_of(document)? else {
+        each(everything_in(document));
+        return Ok(BytesInUse::Stated);
     };
-    Ok(book.in_use()?.map_or(Tables::BeyondTheMemory, Tables::Read))
+    let mut book = Tables {
+        document,
+        geometry: &geometry,
+        memory: accounts.memory(),
+        fat_sectors: ChargedList::within(accounts.memory()),
+        read: None,
+    };
+    book.told_to(each)
+        .map(|told| told.map_or(BytesInUse::NotLearnedForWantOfRoom, |()| BytesInUse::Stated))
 }
 
-struct Book<'b, 'o> {
-    document: &'b Object<'o>,
-    geometry: &'b Geometry,
-    memory: &'b BoundedMemory,
+struct Tables<'t, 'o> {
+    document: &'t Object<'o>,
+    geometry: &'t Geometry,
+    memory: &'t BoundedMemory,
+    fat_sectors: ChargedList<u32>,
+    read: Option<TableRead>,
 }
 
-impl Book<'_, '_> {
-    fn in_use(&self) -> Result<Option<ChargedList<ObjectWindow>>, InputError> {
-        let Some(fat_sectors) = self.fat_sectors()? else {
+struct TableRead {
+    sector: u32,
+    bytes: Vec<u8>,
+}
+
+struct SectorSet {
+    words: Vec<u64>,
+    _room: ChargedRoom,
+}
+
+impl SectorSet {
+    fn of(sectors: u32, memory: &BoundedMemory) -> Option<Self> {
+        let words = sectors.div_ceil(SECTORS_IN_A_WORD).max(1);
+        let room = memory.room_for(u64::from(words).saturating_mul(8))?;
+        Some(Self {
+            words: vec![0; usize::try_from(words).ok()?],
+            _room: room,
+        })
+    }
+
+    fn place_of(sector: u32) -> (usize, u64) {
+        let word = usize::try_from(sector / SECTORS_IN_A_WORD).unwrap_or(usize::MAX);
+        (word, 1u64 << (sector % SECTORS_IN_A_WORD))
+    }
+
+    fn holds(&self, sector: u32) -> bool {
+        let (word, bit) = Self::place_of(sector);
+        self.words.get(word).is_some_and(|word| word & bit != 0)
+    }
+
+    fn newly_holds(&mut self, sector: u32) -> bool {
+        let (word, bit) = Self::place_of(sector);
+        self.words.get_mut(word).is_some_and(|word| {
+            let new = *word & bit == 0;
+            *word |= bit;
+            new
+        })
+    }
+}
+
+struct TablesLeftBehind<'s> {
+    sectors: u32,
+    found: &'s mut SectorSet,
+    judged: &'s mut SectorSet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LedTo {
+    ByNothing,
+    ByAChainOrTheDirectory,
+}
+
+impl Tables<'_, '_> {
+    fn told_to(&mut self, each: Each<'_>) -> Result<Option<()>, InputError> {
+        let Some(()) = self.find_the_fat_sectors()? else {
             return Ok(None);
         };
-        if !self.states_what_is_in_use(fat_sectors.as_slice()) {
-            return Ok(Some(ChargedList::of_one(
-                self.everything_after_the_header(),
-                self.memory,
-            )));
+        if !self.can_be_believed() {
+            each(self.everything_after_the_header());
+            return Ok(Some(()));
         }
-        let Some(fat) = self.entries_of(fat_sectors.as_slice())? else {
-            return Ok(None);
-        };
-        let fat = fat.as_slice();
-        let directory = u32::from_ne_bytes(self.geometry.first_directory_sector.0.to_ne_bytes());
-        let mini_fat = u32::from_ne_bytes(self.geometry.first_mini_fat_sector.0.to_ne_bytes());
-        let mini_stream = self
-            .field_of_sector(directory, ROOT_START_AT)?
-            .unwrap_or(END_OF_CHAIN);
-        let (Some(directory), Some(mini_fat), Some(mini_stream)) = (
-            self.chain(fat, directory),
-            self.chain(fat, mini_fat),
-            self.chain(fat, mini_stream),
+        let sectors = self.sectors_with_an_entry();
+        let (Some(mut structure), Some(mut led_to), Some(mut judged)) = (
+            SectorSet::of(sectors, self.memory),
+            SectorSet::of(sectors, self.memory),
+            SectorSet::of(sectors, self.memory),
         ) else {
             return Ok(None);
         };
-        let mut structure = ChargedList::within(self.memory);
-        for sector in [&directory, &mini_fat, &mini_stream]
-            .into_iter()
-            .flat_map(ChargedList::as_slice)
-        {
-            if !structure.pushed(*sector) {
-                return Ok(None);
+        let directory = as_stored(self.geometry.first_directory_sector.0);
+        let mini_fat = as_stored(self.geometry.first_mini_fat_sector.0);
+        let mini_stream = self.start_of_the_mini_stream(directory)?;
+        for start in [directory, mini_fat, mini_stream] {
+            self.each_in_a_chain(start, &mut |_, sector| Ok(structure.newly_holds(sector)))?;
+        }
+        self.note_what_leads_to_each(directory, sectors, &mut led_to)?;
+        let mut joined = Joined::told_to(each);
+        for sector in 0..sectors {
+            if !is_used(self.next_after(sector)?) || structure.holds(sector) {
+                continue;
             }
-        }
-        structure.sort_by_key(|sector| *sector);
-        if !self.tables_left_behind_added(&mut structure, fat, directory.as_slice())? {
-            return Ok(None);
-        }
-        structure.sort_by_key(|sector| *sector);
-        let mut in_use = ChargedList::within(self.memory);
-        for (sector, next) in (0u32..).zip(fat) {
-            if is_used(*next)
-                && structure.as_slice().binary_search(&sector).is_err()
-                && !self.joined(&mut in_use, sector, 0, self.geometry.sector_bytes())
-            {
-                return Ok(None);
-            }
-        }
-        let Some(mini_entries) = self.entries_of(mini_fat.as_slice())? else {
-            return Ok(None);
-        };
-        let mini_bytes = self.geometry.mini_sector_bytes();
-        let minis_in_a_sector = usize::try_from(
-            self.geometry
-                .sector_bytes()
-                .checked_div(mini_bytes)
-                .unwrap_or(1),
-        )
-        .unwrap_or(1);
-        let in_their_sectors = mini_entries
-            .as_slice()
-            .chunks(minis_in_a_sector.max(1))
-            .zip(mini_stream.as_slice());
-        for (minis, sector) in in_their_sectors {
-            for (within, next) in (0u64..).zip(minis) {
-                let into = within.saturating_mul(mini_bytes);
-                if is_used(*next) && !self.joined(&mut in_use, *sector, into, mini_bytes) {
-                    return Ok(None);
+            let led = if led_to.holds(sector) {
+                LedTo::ByAChainOrTheDirectory
+            } else {
+                LedTo::ByNothing
+            };
+            if led == LedTo::ByNothing {
+                let left_behind = TablesLeftBehind {
+                    sectors,
+                    found: &mut structure,
+                    judged: &mut judged,
+                };
+                if self.is_a_table_left_behind(sector, left_behind)? {
+                    continue;
                 }
             }
+            if joined.add(self.window(sector, 0, self.geometry.sector_bytes()))
+                == AfterTheWindow::Stop
+            {
+                return Ok(Some(()));
+            }
         }
-        Ok(Some(in_use))
+        self.mini_sectors_told_to(mini_fat, mini_stream, &mut joined)?;
+        joined.end();
+        Ok(Some(()))
     }
 
-    fn states_what_is_in_use(&self, fat_sectors: &[u32]) -> bool {
+    fn mini_sectors_told_to(
+        &mut self,
+        mini_fat: u32,
+        mini_stream: u32,
+        joined: &mut Joined<'_>,
+    ) -> Result<(), InputError> {
+        let mini_bytes = self.geometry.mini_sector_bytes();
+        let minis_in_a_sector = self
+            .geometry
+            .sector_bytes()
+            .checked_div(mini_bytes)
+            .unwrap_or(1)
+            .max(1);
+        let mut minis = 0u64;
+        let mut table = Walked::from(mini_fat);
+        let mut holding = Walked::from(mini_stream);
+        let most = self
+            .entries_in_a_sector()
+            .saturating_mul(u64::from(self.sectors_present()));
+        while minis < most {
+            let within = minis.checked_rem(self.entries_in_a_sector()).unwrap_or(0);
+            if within == 0 && minis > 0 {
+                table = self.stepped(table)?;
+            }
+            let inside = minis.checked_rem(minis_in_a_sector).unwrap_or(0);
+            if inside == 0 && minis > 0 {
+                holding = self.stepped(holding)?;
+            }
+            let (Some(in_table), Some(sector)) = (table.sector(), holding.sector()) else {
+                return Ok(());
+            };
+            minis = minis.saturating_add(1);
+            if !is_used(self.entry_in(in_table, within)?) {
+                continue;
+            }
+            let into = inside.saturating_mul(mini_bytes);
+            if joined.add(self.window(sector, into, mini_bytes)) == AfterTheWindow::Stop {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn can_be_believed(&self) -> bool {
         let sector_bytes = self.geometry.sector_bytes();
-        let every_table_is_there = fat_sectors.iter().all(|sector| {
-            self.window(*sector, 0, sector_bytes)
-                .is_some_and(|window| window.length == sector_bytes)
-        });
         self.geometry.mini_stream_cutoff == MINI_STREAM_CUTOFF
-            && u32::try_from(fat_sectors.len()).ok() == Some(self.geometry.fat_sector_count)
-            && every_table_is_there
+            && u32::try_from(self.fat_sectors.len()).ok() == Some(self.geometry.fat_sector_count)
+            && self.fat_sectors.as_slice().iter().all(|sector| {
+                self.window(*sector, 0, sector_bytes)
+                    .is_some_and(|window| window.length == sector_bytes)
+            })
     }
 
     const fn everything_after_the_header(&self) -> ObjectWindow {
@@ -134,139 +216,185 @@ impl Book<'_, '_> {
         }
     }
 
-    fn tables_left_behind_added(
-        &self,
-        structure: &mut ChargedList<u32>,
-        fat: &[u32],
-        directory: &[u32],
-    ) -> Result<bool, InputError> {
-        let mut led_to = ChargedList::within(self.memory);
-        for next in fat {
-            if *next < HIGHEST_SECTOR && !led_to.pushed(*next) {
-                return Ok(false);
-            }
-        }
-        for sector in directory {
-            let bytes = self.sector(*sector)?;
-            let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
-            for entry in entries {
-                if !led_to.pushed(Fields::of(entry).u32_at(ENTRY_START_AT)) {
-                    return Ok(false);
-                }
-            }
-        }
-        led_to.sort_by_key(|sector| *sector);
-        for (sector, next) in (0u32..).zip(fat) {
-            let nothing_leads_to_it = is_used(*next)
-                && led_to.as_slice().binary_search(&sector).is_err()
-                && structure.as_slice().binary_search(&sector).is_err();
-            if !nothing_leads_to_it {
-                continue;
-            }
-            let Some(chain) = self.chain(fat, sector) else {
-                return Ok(false);
-            };
-            if self.reads_as_a_table(chain.as_slice(), fat.len())? {
-                for left_behind in chain.as_slice() {
-                    if !structure.pushed(*left_behind) {
-                        return Ok(false);
-                    }
-                }
-                structure.sort_by_key(|sector| *sector);
-            }
-        }
-        Ok(true)
-    }
-
-    fn reads_as_a_table(&self, chain: &[u32], entries: usize) -> Result<bool, InputError> {
-        for sector in chain {
-            let bytes = self.sector(*sector)?;
-            let (words, _) = bytes.as_chunks::<4>();
-            let is_a_table = words.iter().all(|word| {
-                let next = u32::from_le_bytes(*word);
-                next >= HIGHEST_SECTOR || usize::try_from(next).is_ok_and(|next| next < entries)
-            });
-            if !is_a_table {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn fat_sectors(&self) -> Result<Option<ChargedList<u32>>, InputError> {
-        let mut found = ChargedList::within(self.memory);
+    fn find_the_fat_sectors(&mut self) -> Result<Option<()>, InputError> {
         let most = self.geometry.fat_sector_count.min(self.sectors_present());
-        let named = |found: &ChargedList<u32>| u32::try_from(found.len()).unwrap_or(u32::MAX);
         for sector in self.geometry.header_fat_sectors {
-            if named(&found) < most && !found.pushed(u32::from_ne_bytes(sector.0.to_ne_bytes())) {
+            if self.found(most) && !self.fat_sectors.pushed(as_stored(sector.0)) {
                 return Ok(None);
             }
         }
-        let mut table = u32::from_ne_bytes(self.geometry.first_difat_sector.0.to_ne_bytes());
-        while named(&found) < most && table <= HIGHEST_SECTOR {
-            let mut entries = ChargedList::within(self.memory);
-            if !self.entries_added(&mut entries, table)? {
-                return Ok(None);
-            }
-            let Some((next, listed)) = entries.as_slice().split_last() else {
-                break;
-            };
-            for sector in listed {
-                if named(&found) < most && !found.pushed(*sector) {
+        let last = self.entries_in_a_sector().saturating_sub(1);
+        let mut table = as_stored(self.geometry.first_difat_sector.0);
+        while self.found(most) && table <= HIGHEST_SECTOR {
+            for at in 0..last {
+                let sector = self.entry_in(table, at)?;
+                if self.found(most) && !self.fat_sectors.pushed(sector) {
                     return Ok(None);
                 }
             }
-            table = *next;
+            table = self.entry_in(table, last)?;
         }
-        Ok(Some(found))
+        Ok(Some(()))
     }
 
-    fn entries_of(&self, sectors: &[u32]) -> Result<Option<ChargedList<u32>>, InputError> {
-        let mut entries = ChargedList::within(self.memory);
-        for sector in sectors {
-            if !self.entries_added(&mut entries, *sector)? {
-                return Ok(None);
+    fn found(&self, most: u32) -> bool {
+        u32::try_from(self.fat_sectors.len()).is_ok_and(|found| found < most)
+    }
+
+    fn start_of_the_mini_stream(&mut self, directory: u32) -> Result<u32, InputError> {
+        let bytes = self.sector_bytes(directory)?;
+        let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
+        Ok(entries
+            .first()
+            .map_or(END_OF_CHAIN, |root| Fields::of(root).u32_at(ENTRY_START_AT)))
+    }
+
+    fn note_what_leads_to_each(
+        &mut self,
+        directory: u32,
+        sectors: u32,
+        led_to: &mut SectorSet,
+    ) -> Result<(), InputError> {
+        for sector in 0..sectors {
+            let next = self.next_after(sector)?;
+            if next < HIGHEST_SECTOR {
+                led_to.newly_holds(next);
             }
         }
-        Ok(Some(entries))
+        self.each_in_a_chain(directory, &mut |tables, sector| {
+            let bytes = tables.sector_bytes(sector)?;
+            let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
+            for entry in entries {
+                led_to.newly_holds(Fields::of(entry).u32_at(ENTRY_START_AT));
+            }
+            Ok(true)
+        })
     }
 
-    fn entries_added(
-        &self,
-        entries: &mut ChargedList<u32>,
-        sector: u32,
+    fn is_a_table_left_behind(
+        &mut self,
+        first: u32,
+        left_behind: TablesLeftBehind<'_>,
     ) -> Result<bool, InputError> {
-        let bytes = self.sector(sector)?;
-        let (words, _) = bytes.as_chunks::<4>();
-        Ok(words
-            .iter()
-            .all(|word| entries.pushed(u32::from_le_bytes(*word))))
+        let TablesLeftBehind {
+            sectors,
+            found,
+            judged,
+        } = left_behind;
+        let mut is_a_table = true;
+        self.each_in_a_chain(first, &mut |tables, sector| {
+            if !judged.newly_holds(sector) {
+                is_a_table = found.holds(sector);
+                return Ok(false);
+            }
+            let bytes = tables.sector_bytes(sector)?;
+            let (words, _) = bytes.as_chunks::<4>();
+            is_a_table = words.iter().all(|word| {
+                let next = u32::from_le_bytes(*word);
+                next >= HIGHEST_SECTOR || next < sectors
+            });
+            Ok(is_a_table)
+        })?;
+        if is_a_table {
+            self.each_in_a_chain(first, &mut |_, sector| Ok(found.newly_holds(sector)))?;
+        }
+        Ok(is_a_table)
     }
 
-    fn chain(&self, fat: &[u32], start: u32) -> Option<ChargedList<u32>> {
-        let mut chain = ChargedList::within(self.memory);
+    fn each_in_a_chain(
+        &mut self,
+        start: u32,
+        visit: &mut dyn FnMut(&mut Self, u32) -> Result<bool, InputError>,
+    ) -> Result<(), InputError> {
         let mut at = start;
-        while at <= HIGHEST_SECTOR && chain.len() < fat.len() {
-            if !chain.pushed(at) {
-                return None;
+        let mut left = self.sectors_present();
+        while at <= HIGHEST_SECTOR && left > 0 {
+            if !visit(self, at)? {
+                break;
             }
-            at = usize::try_from(at)
-                .ok()
-                .and_then(|at| fat.get(at))
-                .copied()
-                .unwrap_or(END_OF_CHAIN);
+            at = self.next_after(at)?;
+            left = left.saturating_sub(1);
         }
-        Some(chain)
+        Ok(())
+    }
+
+    fn stepped(&mut self, walked: Walked) -> Result<Walked, InputError> {
+        let Some(sector) = walked.sector() else {
+            return Ok(walked);
+        };
+        Ok(Walked::from(self.next_after(sector)?))
+    }
+
+    fn next_after(&mut self, sector: u32) -> Result<u32, InputError> {
+        let entries = self.entries_in_a_sector();
+        let table = u64::from(sector).checked_div(entries).unwrap_or(0);
+        let at = u64::from(sector).checked_rem(entries).unwrap_or(0);
+        let listed = usize::try_from(table)
+            .ok()
+            .and_then(|table| self.fat_sectors.as_slice().get(table))
+            .copied();
+        match listed {
+            Some(holding) => self.entry_in(holding, at),
+            None => Ok(END_OF_CHAIN),
+        }
+    }
+
+    fn entry_in(&mut self, table: u32, at: u64) -> Result<u32, InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_TABLE_ENTRY_LOOKED_UP)?;
+        if self.read.as_ref().is_none_or(|read| read.sector != table) {
+            let bytes = self.sector_bytes(table)?;
+            self.read = Some(TableRead {
+                sector: table,
+                bytes,
+            });
+        }
+        let at = usize::try_from(at.saturating_mul(TABLE_ENTRY_BYTES)).unwrap_or(usize::MAX);
+        let entry = self
+            .read
+            .as_ref()
+            .and_then(|read| read.bytes.get(at..)?.first_chunk::<4>());
+        Ok(entry.map_or(END_OF_CHAIN, |entry| u32::from_le_bytes(*entry)))
+    }
+
+    fn sector_bytes(&self, sector: u32) -> Result<Vec<u8>, InputError> {
+        let sector_bytes = self.geometry.sector_bytes();
+        let Some(window) = self.window(sector, 0, sector_bytes) else {
+            return Ok(Vec::new());
+        };
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_SECTOR_READ)?;
+        let mut bytes = vec![0u8; usize::try_from(window.length).unwrap_or(0)];
+        self.document.read_at(window.offset, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn entries_in_a_sector(&self) -> u64 {
+        self.geometry
+            .sector_bytes()
+            .checked_div(TABLE_ENTRY_BYTES)
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    fn sectors_with_an_entry(&self) -> u32 {
+        let entries = self
+            .entries_in_a_sector()
+            .saturating_mul(u64::try_from(self.fat_sectors.len()).unwrap_or(u64::MAX));
+        u32::try_from(entries)
+            .unwrap_or(u32::MAX)
+            .min(self.sectors_present())
     }
 
     fn sectors_present(&self) -> u32 {
-        let sectors = self
+        let after_the_header = self
             .geometry
             .document_length
-            .checked_shr(self.geometry.sector_shift)
-            .unwrap_or(0)
-            .saturating_add(1);
-        u32::try_from(sectors).unwrap_or(u32::MAX)
+            .saturating_sub(self.geometry.data_start());
+        u32::try_from(after_the_header.div_ceil(self.geometry.sector_bytes().max(1)))
+            .unwrap_or(u32::MAX)
     }
 
     fn window(&self, sector: u32, into: u64, length: u64) -> Option<ObjectWindow> {
@@ -280,47 +408,60 @@ impl Book<'_, '_> {
             length: length.min(present),
         })
     }
+}
 
-    fn sector(&self, sector: u32) -> Result<Vec<u8>, InputError> {
-        let Some(window) = self.window(sector, 0, self.geometry.sector_bytes()) else {
-            return Ok(Vec::new());
-        };
-        self.document.work().charge_within_the_budget(1)?;
-        let mut bytes = vec![0u8; usize::try_from(window.length).unwrap_or(0)];
-        self.document.read_again_at(window.offset, &mut bytes)?;
-        Ok(bytes)
+#[derive(Debug, Clone, Copy)]
+struct Walked(u32);
+
+impl Walked {
+    const fn from(sector: u32) -> Self {
+        Self(sector)
     }
 
-    fn field_of_sector(&self, sector: u32, at: u64) -> Result<Option<u32>, InputError> {
-        let Some(window) = self
-            .window(sector, at, ENTRY_BYTES)
-            .filter(|window| window.length == ENTRY_BYTES)
-        else {
-            return Ok(None);
-        };
-        let mut field = [0u8; 4];
-        self.document.read_again_at(window.offset, &mut field)?;
-        Ok(Some(Fields::of(&field).u32_at(0)))
+    const fn sector(self) -> Option<u32> {
+        if self.0 <= HIGHEST_SECTOR {
+            Some(self.0)
+        } else {
+            None
+        }
+    }
+}
+
+struct Joined<'e> {
+    each: Each<'e>,
+    last: Option<ObjectWindow>,
+}
+
+impl<'e> Joined<'e> {
+    fn told_to(each: Each<'e>) -> Self {
+        Self { each, last: None }
     }
 
-    fn joined(
-        &self,
-        in_use: &mut ChargedList<ObjectWindow>,
-        sector: u32,
-        into: u64,
-        length: u64,
-    ) -> bool {
-        let Some(window) = self.window(sector, into, length) else {
-            return true;
+    fn add(&mut self, window: Option<ObjectWindow>) -> AfterTheWindow {
+        let Some(window) = window else {
+            return AfterTheWindow::GoOn;
         };
-        if let Some(last) = in_use.last_mut()
+        if let Some(last) = &mut self.last
             && last.offset.saturating_add(last.length) == window.offset
         {
             last.length = last.length.saturating_add(window.length);
-            return true;
+            return AfterTheWindow::GoOn;
         }
-        in_use.pushed(window)
+        match self.last.replace(window) {
+            Some(before) => (self.each)(before),
+            None => AfterTheWindow::GoOn,
+        }
     }
+
+    fn end(self) {
+        if let Some(last) = self.last {
+            (self.each)(last);
+        }
+    }
+}
+
+const fn as_stored(sector: i32) -> u32 {
+    u32::from_ne_bytes(sector.to_ne_bytes())
 }
 
 const fn is_used(next: u32) -> bool {

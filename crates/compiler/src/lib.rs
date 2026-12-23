@@ -5,22 +5,38 @@ mod account_report;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_clamav_signatures::{Account, DatabaseError, DatabaseFile, compile_within};
-use debar_image::{BuildError, Image, ImageBuilder, ImageError, ProgramProofBounds};
-use debar_platform::filesystem::{FilesystemError, PreparedFile, read_file, regular_files_in};
+use debar_clamav_signatures::{
+    Account, DatabaseError, DatabaseFile, NamedAs, compile_within, named_as,
+};
+use debar_image::{
+    BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, ProgramProofBounds,
+    SignaturesLeftOut, first_and_how_many_more,
+};
+use debar_platform::filesystem::{
+    FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
+};
 
 pub use account_report::account_report;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
+pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
+pub const MOST_FILES_NAMED: usize = 10;
 
 #[derive(Debug)]
 pub enum CompileError {
     Filesystem(FilesystemError),
+    Databases(FolderOfFilesError),
     FileNameNotText(PathBuf),
     SameNameTwice(String),
+    MisnamedDatabases(Vec<String>),
     Database(DatabaseError),
     Build(BuildError),
     BuiltImageUnreadable(ImageError),
+    NoSignature {
+        folders: Vec<PathBuf>,
+        found: Vec<String>,
+    },
+    UnsupportedSignatures(Vec<SignaturesLeftOut>),
     LargerThanAllowed {
         path: PathBuf,
         bytes: u64,
@@ -40,6 +56,10 @@ impl fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filesystem(error) => write!(formatter, "{error}"),
+            Self::Databases(error) => write!(
+                formatter,
+                "{error}; give a folder that holds the database files themselves"
+            ),
             Self::FileNameNotText(path) => {
                 write!(formatter, "{} has a name that is not UTF-8", path.display())
             }
@@ -50,6 +70,38 @@ impl fmt::Display for CompileError {
             Self::Build(error) => write!(formatter, "cannot build the image: {error}"),
             Self::BuiltImageUnreadable(error) => {
                 write!(formatter, "the image just built does not open: {error}")
+            }
+            Self::MisnamedDatabases(names) => write!(
+                formatter,
+                "a database is read by the extension its name ends with, so these would be left out of every scan: {}; rename each, or move it out of the folder",
+                first_and_how_many_more(names, MOST_FILES_NAMED)
+            ),
+            Self::NoSignature { folders, found } => {
+                let folders: Vec<String> = folders
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                write!(
+                    formatter,
+                    "{} holds no signature, so every file would scan clean: ",
+                    folders.join(" and ")
+                )?;
+                if found.is_empty() {
+                    write!(formatter, "it holds no file")
+                } else {
+                    write!(
+                        formatter,
+                        "it holds {}",
+                        first_and_how_many_more(found, MOST_FILES_NAMED)
+                    )
+                }
+            }
+            Self::UnsupportedSignatures(left_out) => {
+                write!(
+                    formatter,
+                    "Debar does not support some of these signatures, and compiling without them would leave them out of every scan: {}; remove them, or accept that they are never matched with --skip-unsupported-signatures (update.skip-unsupported-signatures for debar update)",
+                    first_and_how_many_more(left_out, MOST_FILES_NAMED)
+                )
             }
             Self::LargerThanAllowed {
                 path,
@@ -66,7 +118,7 @@ impl fmt::Display for CompileError {
             ),
             Self::OutputsLeft { error, left } => write!(
                 formatter,
-                "{error}; its unfinished outputs are left for whoever ran it to remove: {}",
+                "{error}; {OUTPUTS_LEFT}{}",
                 unfinished_list(left)
             ),
         }
@@ -84,31 +136,44 @@ impl CompileError {
                 error.is_larger_than_allowed()
             }
             Self::Filesystem(_)
+            | Self::Databases(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
+            | Self::MisnamedDatabases(_)
             | Self::Database(_)
             | Self::Build(_)
-            | Self::BuiltImageUnreadable(_) => false,
+            | Self::BuiltImageUnreadable(_)
+            | Self::NoSignature { .. }
+            | Self::UnsupportedSignatures(_) => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedSignatures {
+    Refuse,
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompileRules {
+    pub proof_bounds: ProgramProofBounds,
+    pub unsupported: UnsupportedSignatures,
 }
 
 pub struct Compilation {
     pub image: Vec<u8>,
     pub account: Account,
-}
-
-pub fn compile_directory(directory: &Path) -> Result<Compilation, CompileError> {
-    compile_directories(&[directory], ProgramProofBounds::DEFAULT)
+    pub settings_every_signature_needs: Vec<&'static str>,
 }
 
 pub fn compile_directories(
     directories: &[&Path],
-    proof_bounds: ProgramProofBounds,
+    rules: CompileRules,
 ) -> Result<Compilation, CompileError> {
     let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for directory in directories {
-        for path in regular_files_in(directory).map_err(CompileError::Filesystem)? {
+        for path in regular_files_in(directory).map_err(CompileError::Databases)? {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -120,16 +185,94 @@ pub fn compile_directories(
             contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
         }
     }
+    refuse_misnamed_databases(contents.iter().map(|(name, _)| name.as_str()))?;
     let files: Vec<DatabaseFile<'_>> = contents
         .iter()
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
     let account =
-        compile_within(&files, &mut builder, proof_bounds).map_err(CompileError::Database)?;
+        compile_within(&files, &mut builder, rules.proof_bounds).map_err(CompileError::Database)?;
+    if rules.unsupported == UnsupportedSignatures::Refuse {
+        refuse_the_operators_unsupported_signatures(&account)?;
+    }
     let image = builder.finish().map_err(CompileError::Build)?;
-    Image::open(&image).map_err(CompileError::BuiltImageUnreadable)?;
-    Ok(Compilation { image, account })
+    let (detects, needed) = Image::open(&image)
+        .and_then(|image| {
+            Ok((
+                image.holds_a_signature()?,
+                image.needed_by_every_signature()?,
+            ))
+        })
+        .map_err(CompileError::BuiltImageUnreadable)?;
+    if !detects {
+        return Err(CompileError::NoSignature {
+            folders: directories
+                .iter()
+                .map(|folder| folder.to_path_buf())
+                .collect(),
+            found: what_was_found(&account),
+        });
+    }
+    Ok(Compilation {
+        image,
+        account,
+        settings_every_signature_needs: needed.into_iter().map(setting_for).collect(),
+    })
+}
+
+fn refuse_misnamed_databases<'n>(names: impl Iterator<Item = &'n str>) -> Result<(), CompileError> {
+    let misnamed: Vec<String> = names
+        .filter(|name| named_as(name) == NamedAs::AMisnamedDatabase)
+        .map(|name| format!("{name:?}"))
+        .collect();
+    if misnamed.is_empty() {
+        Ok(())
+    } else {
+        Err(CompileError::MisnamedDatabases(misnamed))
+    }
+}
+
+#[must_use]
+pub fn files_not_read(account: &Account) -> Vec<&str> {
+    account
+        .not_databases
+        .iter()
+        .map(String::as_str)
+        .filter(|name| named_as(name) != NamedAs::ADetachedSignature)
+        .collect()
+}
+
+fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), CompileError> {
+    let left_out: Vec<SignaturesLeftOut> = account
+        .signatures_left_out()
+        .into_iter()
+        .filter(|left_out| !left_out.signed_by_the_publisher)
+        .collect();
+    if left_out.is_empty() {
+        Ok(())
+    } else {
+        Err(CompileError::UnsupportedSignatures(left_out))
+    }
+}
+
+const fn setting_for(needed: DetectsOnlyWith) -> &'static str {
+    match needed {
+        DetectsOnlyWith::PotentiallyUnwantedSignatures => "matching.potentially-unwanted",
+        DetectsOnlyWith::UnsignedPrograms => "matching.unsigned-programs",
+    }
+}
+
+fn what_was_found(account: &Account) -> Vec<String> {
+    let databases = account
+        .files
+        .iter()
+        .map(|file| format!("{} ({}, none that detects)", file.file, file.kind));
+    let others = account
+        .not_databases
+        .iter()
+        .map(|name| format!("{name} (not a database)"));
+    databases.chain(others).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,12 +315,12 @@ impl Outputs {
 
 pub fn compile_to_files(
     databases: &[&Path],
-    proof_bounds: ProgramProofBounds,
+    rules: CompileRules,
     outputs: Outputs,
     most_file_bytes: Option<u64>,
     when: WhenUnfinished,
 ) -> Result<Compilation, CompileError> {
-    let compiled = compiled_within(databases, proof_bounds, &outputs, most_file_bytes);
+    let compiled = compiled_within(databases, rules, &outputs, most_file_bytes);
     let (compilation, report) = match compiled {
         Ok(compiled) => compiled,
         Err(error) => return Err(outputs.end_unfinished(when, error)),
@@ -203,11 +346,11 @@ pub fn compile_to_files(
 
 fn compiled_within(
     databases: &[&Path],
-    proof_bounds: ProgramProofBounds,
+    rules: CompileRules,
     outputs: &Outputs,
     most_file_bytes: Option<u64>,
 ) -> Result<(Compilation, String), CompileError> {
-    let compilation = compile_directories(databases, proof_bounds)?;
+    let compilation = compile_directories(databases, rules)?;
     let report = account_report(&compilation.account, &compilation.image)
         .map_err(CompileError::BuiltImageUnreadable)?
         .to_string();
@@ -256,7 +399,8 @@ fn ending_unfinished(
     }
 }
 
-fn unfinished_list(left: &[PathBuf]) -> String {
+#[must_use]
+pub fn unfinished_list(left: &[PathBuf]) -> String {
     left.iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<String>>()
@@ -283,4 +427,50 @@ fn refuse_past(path: &Path, contents: &[u8], most_bytes: u64) -> Result<(), Comp
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_clamav_signatures::{FileAccount, LineOutcome};
+
+    use super::*;
+
+    fn account_leaving_out_a_line(signed: bool) -> Account {
+        Account {
+            files: vec![FileAccount {
+                file: "daily.cvd".to_owned(),
+                member: Some("daily.ldb".to_owned()),
+                kind: "logical signatures",
+                lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
+                signed,
+                matched_by_scans: true,
+            }],
+            ..Account::default()
+        }
+    }
+
+    #[test]
+    fn a_signature_its_publisher_signed_never_refuses_the_compile_and_is_accounted_as_theirs() {
+        let account = account_leaving_out_a_line(true);
+
+        assert!(refuse_the_operators_unsupported_signatures(&account).is_ok());
+        let left_out = account.signatures_left_out();
+        assert!(left_out[0].signed_by_the_publisher);
+        assert_eq!(
+            left_out[0].to_string(),
+            "daily.ldb in daily.cvd (logical signatures, 1 line)"
+        );
+    }
+
+    #[test]
+    fn a_signature_in_an_unsigned_container_refuses_the_compile() {
+        let account = account_leaving_out_a_line(false);
+
+        assert!(matches!(
+            refuse_the_operators_unsupported_signatures(&account),
+            Err(CompileError::UnsupportedSignatures(left_out)) if left_out.len() == 1
+        ));
+    }
 }

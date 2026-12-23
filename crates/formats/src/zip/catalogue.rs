@@ -8,10 +8,7 @@ use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
-use crate::module::{ContainerEntry, ObjectWindow};
-use crate::zip::archive_structure::{
-    end_record_length, signing_block_before, split_marker_at_the_start, zip64_records_from,
-};
+use crate::module::ContainerEntry;
 use crate::zip::headers::{
     CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
     local_record_at,
@@ -21,8 +18,8 @@ use crate::zip::members_left_out::named_as_left_out;
 const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
 const END_RECORD_LENGTH: u64 = 22;
 const END_RECORD_READ: u64 = 20;
+const COMMENT_LENGTH_BYTES: usize = 2;
 const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
-const COMMENT_LENGTH_AT: u64 = 20;
 const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
@@ -31,7 +28,6 @@ const LARGEST_RECORD_END: u64 = 1 << 32;
 
 pub enum Indexed {
     Entry(ContainerEntry),
-    Structure(ObjectWindow),
     Fact(Fact),
     Records(ChargedItems<Record>),
 }
@@ -44,7 +40,32 @@ pub struct Catalogue {
     memory: BoundedMemory,
     listed: usize,
     central_records_cut: bool,
+    beside_the_members: BesideTheMembers,
     retained: Option<Retained>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BesideTheMembers {
+    central_records: Span,
+    end_record_comment: Span,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Span {
+    start: u64,
+    end: u64,
+}
+
+impl Span {
+    const fn holds(self, at: u64) -> bool {
+        self.start <= at && at < self.end
+    }
+}
+
+impl BesideTheMembers {
+    const fn hold(self, at: u64) -> bool {
+        self.central_records.holds(at) || self.end_record_comment.holds(at)
+    }
 }
 
 struct Retained {
@@ -84,6 +105,7 @@ impl Catalogue {
             memory: memory.clone(),
             listed: 0,
             central_records_cut: false,
+            beside_the_members: BesideTheMembers::default(),
             retained: None,
         }
     }
@@ -99,17 +121,13 @@ impl Catalogue {
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
-                    self.pending
-                        .extend(split_marker_at_the_start(object)?.map(Indexed::Structure));
-                    self.phase = match end_record_at(object)? {
+                    self.phase = match end_record(object)? {
                         Some(end_record) => {
-                            let at = end_record.central_directory_at;
-                            self.pending.push_back(Indexed::Structure(ObjectWindow {
-                                offset: end_record.at,
-                                length: end_record.length,
-                            }));
-                            self.pending
-                                .extend(signing_block_before(object, at)?.map(Indexed::Structure));
+                            let at = end_record.central_directory_offset;
+                            self.beside_the_members = BesideTheMembers {
+                                central_records: Span { start: at, end: at },
+                                end_record_comment: end_record.comment,
+                            };
                             Phase::WalkingTheCentralDirectory { at }
                         }
                         None => Phase::SearchingGaps(Gaps::FIRST),
@@ -141,8 +159,6 @@ impl Catalogue {
         let (entry, local_header_offset, sizes, length) =
             match central_record_at(object, at, position)? {
                 CentralParse::EndOfDirectory => {
-                    self.pending
-                        .extend(zip64_records_from(object, at)?.map(Indexed::Structure));
                     self.phase = Phase::OrderingTheCentralRecords;
                     return Ok(());
                 }
@@ -158,9 +174,8 @@ impl Catalogue {
                     length,
                 } => (entry, local_header_offset, sizes, length),
             };
+        self.beside_the_members.central_records.end = at.saturating_add(length);
         self.pending.push_back(Indexed::Entry(entry));
-        self.pending
-            .push_back(Indexed::Structure(ObjectWindow { offset: at, length }));
         let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
             LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
             LocalParse::Rejected { entry, because } => {
@@ -171,6 +186,12 @@ impl Catalogue {
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
+                self.pending.extend(
+                    record
+                        .leaves_out_what_is_past_it(sizes)
+                        .and_then(|because| named_as_left_out(because, context))
+                        .map(Indexed::Fact),
+                );
                 record
             }
         };
@@ -283,16 +304,21 @@ impl Catalogue {
         };
         let position = self.counted.saturating_add(1);
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
+        let a_mark_in_names_and_comments = self.beside_the_members.hold(candidate);
         let resume_at = match local_record_at(object, candidate, lent, position)? {
             LocalParse::NoHeader => candidate.saturating_add(1),
             LocalParse::HeaderCutShort => {
-                context.reached_silently(Limit::DamagedStructure);
+                if !a_mark_in_names_and_comments {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
                 candidate.saturating_add(1)
             }
             LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
-                self.pending
-                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                if !a_mark_in_names_and_comments {
+                    self.pending
+                        .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                }
                 candidate.saturating_add(1)
             }
             LocalParse::Accepted { entry, record } => {
@@ -385,18 +411,16 @@ fn ordering_of(records: &[Record]) -> Ordered {
     Ordered::Kept
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EndRecord {
-    pub at: u64,
-    pub length: u64,
-    pub central_directory_at: u64,
-}
-
 pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
-    Ok(end_record_at(object)?.map(|end_record| end_record.central_directory_at))
+    Ok(end_record(object)?.map(|end_record| end_record.central_directory_offset))
 }
 
-pub fn end_record_at(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
+struct EndRecord {
+    central_directory_offset: u64,
+    comment: Span,
+}
+
+fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
     let length = object.length();
     let Some(last_start) = length.checked_sub(END_RECORD_LENGTH) else {
         return Ok(None);
@@ -422,13 +446,9 @@ pub fn end_record_at(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, Inpu
             };
             let offset = u64::from(Fields::of(&fixed).u32_at(CENTRAL_DIRECTORY_OFFSET_AT));
             if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
-                let comment_length =
-                    read_within(object, start.saturating_add(COMMENT_LENGTH_AT), 2)?
-                        .map_or(0, |bytes| u64::from(Fields::of(&bytes).u16_at(0)));
                 return Ok(Some(EndRecord {
-                    at: start,
-                    length: end_record_length(comment_length),
-                    central_directory_at: offset,
+                    central_directory_offset: offset,
+                    comment: comment_after(start, chunk_start, &chunk),
                 }));
             }
         }
@@ -441,6 +461,22 @@ pub fn end_record_at(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, Inpu
         }
     }
     Ok(None)
+}
+
+fn comment_after(end_record: u64, chunk_start: u64, chunk: &[u8]) -> Span {
+    let start = end_record.saturating_add(END_RECORD_LENGTH);
+    let length = usize::try_from(
+        end_record
+            .saturating_add(END_RECORD_READ)
+            .saturating_sub(chunk_start),
+    )
+    .ok()
+    .and_then(|at| chunk.get(at..at.checked_add(COMMENT_LENGTH_BYTES)?))
+    .map_or(0, |field| Fields::of(field).u16_at(0));
+    Span {
+        start,
+        end: start.saturating_add(u64::from(length)),
+    }
 }
 
 fn next_local_magic(

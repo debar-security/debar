@@ -13,6 +13,10 @@ pub enum Continue {
 pub enum SkipReason {
     Link,
     NotAFile,
+    Excluded,
+    OtherFilesystem,
+    Loop,
+    TheScansOwnSpillDirectory,
 }
 
 #[derive(Debug)]
@@ -32,6 +36,10 @@ impl SkipReason {
         match reason {
             walk::SkipReason::Link => Self::Link,
             walk::SkipReason::NotAFile => Self::NotAFile,
+            walk::SkipReason::Excluded => Self::Excluded,
+            walk::SkipReason::OtherFilesystem => Self::OtherFilesystem,
+            walk::SkipReason::Loop => Self::Loop,
+            walk::SkipReason::TheScansOwnSpillDirectory => Self::TheScansOwnSpillDirectory,
         }
     }
 }

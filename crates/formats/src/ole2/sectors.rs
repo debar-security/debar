@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
@@ -23,6 +24,7 @@ const SHARED_TABLE_BYTES: u64 = TABLE_SECTOR_BYTES + 16;
 const SECTOR_BYTES_KEPT: u64 = 4;
 const FIRST_CHAIN_CAPACITY: usize = 4;
 const UNITS_FOR_A_CHAIN_STEP: u64 = 4;
+const UNITS_FOR_A_UNIT_WALKED: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
@@ -89,6 +91,12 @@ impl Chains {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TablesKept {
+    WhileTheDocumentIsRead,
+    WhileAStreamIsRead,
+}
+
 pub struct Sectors<'o> {
     document: Object<'o>,
     geometry: Box<Geometry>,
@@ -100,6 +108,8 @@ pub struct Sectors<'o> {
     remembered: RefCell<GrowingRoom>,
     memory: BoundedMemory,
     reading_refused: Cell<bool>,
+    tables_kept: TablesKept,
+    _held_while_streams_wait: Option<ChargedRoom>,
 }
 
 impl<'o> Sectors<'o> {
@@ -115,7 +125,47 @@ impl<'o> Sectors<'o> {
             remembered: RefCell::new(memory.growing_room()),
             memory: memory.clone(),
             reading_refused: Cell::new(false),
+            tables_kept: TablesKept::WhileTheDocumentIsRead,
+            _held_while_streams_wait: None,
         }
+    }
+
+    pub fn read_beyond_the_reference(
+        &self,
+        work: WorkMeter,
+        memory: &BoundedMemory,
+    ) -> Option<Self> {
+        let its_own_bytes =
+            u64::try_from(size_of::<Self>().saturating_add(size_of::<Geometry>())).ok()?;
+        let held = memory.room_for(its_own_bytes)?;
+        Some(Self {
+            mini_stream_start: self.mini_stream_start.clone(),
+            tables_kept: TablesKept::WhileAStreamIsRead,
+            _held_while_streams_wait: Some(held),
+            ..Self::new(
+                self.document.clone().read_again_and_metered_by(work),
+                self.geometry.clone(),
+                memory,
+            )
+        })
+    }
+
+    pub fn a_stream_is_no_longer_read(&self) {
+        match self.tables_kept {
+            TablesKept::WhileTheDocumentIsRead => {}
+            TablesKept::WhileAStreamIsRead => self.forget_what_is_remembered(),
+        }
+    }
+
+    pub fn a_waiting_stream_holds_only_its_place(&self) -> bool {
+        self.tables_kept == TablesKept::WhileAStreamIsRead
+            && self.document.is_read_from_the_scanned_input()
+    }
+
+    pub fn charge_a_unit_walked(&self) -> Result<(), InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_UNIT_WALKED)
     }
 
     pub const fn geometry(&self) -> &Geometry {
@@ -129,10 +179,6 @@ impl<'o> Sectors<'o> {
     pub fn visited_charge(&self, held_beside: u64) -> Option<VisitedCharge> {
         let highest = self.geometry.highest_unit_number;
         self.required(|| VisitedCharge::within(&self.memory, highest, held_beside))
-    }
-
-    pub fn list_within_its_memory<T>(&self) -> ChargedList<T> {
-        ChargedList::within(&self.memory)
     }
 
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
