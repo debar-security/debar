@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -231,6 +233,20 @@ impl PlacedByAnchorEntry {
 
 const ANCHOR_CASE_EXACT: u8 = 0;
 const ANCHOR_CASE_FOLDED: u8 = 1;
+
+fn leading_run<T>(entries: &[T], in_run: impl Fn(&T) -> bool) -> usize {
+    let mut beyond = 1usize;
+    while entries.get(beyond).is_some_and(&in_run) {
+        beyond = beyond.saturating_mul(2);
+    }
+    let within = beyond / 2;
+    let end = beyond.min(entries.len());
+    within.saturating_add(
+        entries
+            .get(within..end)
+            .map_or(0, |candidates| candidates.partition_point(&in_run)),
+    )
+}
 
 const fn anchor_case_code(case: AnchorCase) -> u8 {
     match case {
@@ -1325,6 +1341,13 @@ impl<'m> PatternGroup<'m> {
             .map(|signature| PatternSignatureId(signature.get()))
     }
 
+    #[must_use]
+    pub fn placed_anchors_end(&self) -> u64 {
+        self.placed_by_anchor.last().map_or(0, |last| {
+            u64::from(last.anchor_position.get()).saturating_add(u64::from(last.anchor_length))
+        })
+    }
+
     pub fn placed_by_anchor_that_may_match(
         &self,
         object_start: &[u8],
@@ -1338,7 +1361,7 @@ impl<'m> PatternGroup<'m> {
                 return;
             }
             let class = first.anchor_class();
-            let in_class = rest.partition_point(|entry| {
+            let in_class = leading_run(rest, |entry| {
                 entry.anchor_position.get() == anchor_position && entry.anchor_class() == class
             });
             let (entries, after) = rest.split_at(in_class);
@@ -1411,6 +1434,22 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn all_signature_count(&self) -> usize {
         self.signatures.len()
+    }
+
+    pub fn each_detection(
+        &self,
+        mut visit: impl FnMut(Category) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, GroupMalformed> {
+        for index in 0..self.signatures.len() {
+            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            let signature = self.signature(id)?;
+            if matches!(signature.outcome, RecordedOutcome::Detection(_))
+                && visit(signature.category).is_break()
+            {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     pub fn signature_finds_a_type(&self, id: PatternSignatureId) -> Result<bool, GroupMalformed> {

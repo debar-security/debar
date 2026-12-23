@@ -125,6 +125,13 @@ pub enum ModuleOutput<'o> {
     EveryEmbeddedCertificateRead {
         trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
     },
+    EmbeddedCertificatesUnreadable {
+        at: u64,
+    },
+    MemberHandedOnFrom {
+        starts_at: u64,
+    },
+    TextWithLinks(Vec<u8>),
 }
 
 pub trait TrustJudgement<'o> {

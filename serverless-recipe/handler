@@ -1,4 +1,20 @@
 #!/bin/sh
 set -eu
-cat > /tmp/object
-exec /var/task/debar scan --settings-file /var/task/debar.toml "$@" /tmp/object
+
+object=/tmp/object
+longest_stream=16777216
+
+debar_scan() {
+    /var/task/debar scan --settings-file /var/task/debar.toml "$@"
+}
+
+rm -f "$object"
+outcome=0
+if [ "$LENGTH" -le "$longest_stream" ]; then
+    debar_scan "$@" --stdin-length "$LENGTH" - || outcome=$?
+else
+    cat > "$object"
+    debar_scan "$@" "$object" || outcome=$?
+    rm -f "$object"
+fi
+exit "$outcome"

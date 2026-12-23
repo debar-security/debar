@@ -48,6 +48,19 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
             (outcome_name(*outcome).to_owned(), json!(count))
         })
         .collect();
+    let left_out: Vec<Value> = account
+        .signatures_left_out()
+        .iter()
+        .map(|left_out| {
+            json!({
+                "file": left_out.file,
+                "member": left_out.member,
+                "holds": left_out.holds,
+                "lines": left_out.lines,
+                "signed_by_the_publisher": left_out.signed_by_the_publisher,
+            })
+        })
+        .collect();
     Ok(json!({
         "signature_programs": programs_report(
             &account.programs,
@@ -61,6 +74,11 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         "databases": databases,
         "line_totals": totals,
         "files": files,
+        "default_file_types": {
+            "used": account.uses_the_default_file_types(),
+            "types": account.default_file_types.len(),
+        },
+        "signatures_left_out": left_out,
         "not_databases": account.not_databases,
     }))
 }
@@ -341,6 +359,8 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::UrlRules => "URL rules",
         SectionKind::SignaturePrograms => "signature programs",
         SectionKind::EngineAlerts => "names of the alerts the engine raises",
+        SectionKind::SignaturesLeftOut => "files whose signatures are left out",
+        SectionKind::TopLevelDomains => "top-level domains",
     }
 }
 

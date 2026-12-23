@@ -4,6 +4,8 @@ pub struct RecordMalformed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordTooLarge;
 
+const LENGTH_BYTES: usize = size_of::<u32>();
+
 #[derive(Default)]
 pub struct RecordWriter {
     bytes: Vec<u8>,
@@ -17,6 +19,13 @@ impl RecordWriter {
         self.bytes.extend_from_slice(&fields.bytes);
         self.count = self.count.checked_add(1).ok_or(RecordTooLarge)?;
         Ok(())
+    }
+
+    #[must_use]
+    pub fn next_fields_start_at(&self) -> usize {
+        size_of_val(&self.count)
+            .saturating_add(self.bytes.len())
+            .saturating_add(LENGTH_BYTES)
     }
 
     #[must_use]
@@ -69,6 +78,27 @@ impl RecordFields {
         Ok(self)
     }
 
+    pub fn bytes_aligned_to(
+        &mut self,
+        alignment: u8,
+        fields_start_at: usize,
+        value: &[u8],
+    ) -> Result<&mut Self, RecordTooLarge> {
+        let unpadded = fields_start_at
+            .saturating_add(self.bytes.len())
+            .saturating_add(size_of_val(&alignment))
+            .saturating_add(LENGTH_BYTES);
+        let padding = unpadded
+            .checked_next_multiple_of(usize::from(alignment))
+            .and_then(|aligned| u8::try_from(aligned.saturating_sub(unpadded)).ok())
+            .ok_or(RecordTooLarge)?;
+        self.byte(padding);
+        for _ in 0..padding {
+            self.byte(0);
+        }
+        self.bytes(value)
+    }
+
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes
@@ -110,6 +140,23 @@ impl<'m> Records<'m> {
     pub fn each(self) -> impl Iterator<Item = Result<FieldReader<'m>, RecordMalformed>> {
         let mut records = self;
         std::iter::from_fn(move || records.next_record())
+    }
+
+    pub fn all<T>(
+        mut self,
+        read: impl Fn(&mut FieldReader<'m>) -> Result<T, RecordMalformed>,
+    ) -> Result<Vec<T>, RecordMalformed> {
+        let mut all = Vec::new();
+        while let Some(record) = self.next_record() {
+            let mut fields = record?;
+            all.push(read(&mut fields)?);
+            fields.finish()?;
+        }
+        if self.rest.is_empty() {
+            Ok(all)
+        } else {
+            Err(RecordMalformed)
+        }
     }
 
     fn next_record(&mut self) -> Option<Result<FieldReader<'m>, RecordMalformed>> {
@@ -193,6 +240,13 @@ impl<'m> FieldReader<'m> {
         let (value, rest) = self.rest.split_at_checked(length).ok_or(RecordMalformed)?;
         self.rest = rest;
         Ok(value)
+    }
+
+    pub fn aligned_bytes(&mut self) -> Result<&'m [u8], RecordMalformed> {
+        for _ in 0..self.byte()? {
+            self.byte()?;
+        }
+        self.bytes()
     }
 
     pub fn text(&mut self) -> Result<&'m str, RecordMalformed> {

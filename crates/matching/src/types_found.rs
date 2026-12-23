@@ -15,6 +15,7 @@ pub(crate) struct TypesFound {
     left_out: bool,
     beyond_the_reference: HeldBeyondTheReference,
     kinds: Vec<FoundOfOneKind>,
+    awaiting_earlier_starts: BTreeMap<PlaceInOrder, AwaitingEarlierStarts>,
     recorded_in_the_host: Option<RecordedInTheHost>,
     may_be_taken: BTreeMap<Place, (ObjectKind, u64)>,
     past_the_count: BTreeMap<Place, (ObjectKind, u64)>,
@@ -34,15 +35,37 @@ pub(crate) struct TypesFound {
 pub type AdmitsBeyondTheReference<'a> = dyn FnMut(ObjectKind, u64) -> bool + 'a;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum MarkStarts<'s> {
+pub(crate) struct MarkFound {
+    pub group: SignatureGroup,
+    pub signature: u32,
+    pub kind: ObjectKind,
+    pub no_later_mark_starts_before: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PlaceInOrder {
+    start: u64,
+    signature: u32,
+    arrival: u64,
+}
+
+struct AwaitingEarlierStarts {
+    kind: ObjectKind,
+    starts: MarkStarts,
+    recognised: Place,
+    most_recorded: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum MarkStarts {
     OnePart(u64),
     EachHeld {
-        starts: &'s [u64],
+        starts: Vec<u64>,
         recognised_at: u64,
     },
 }
 
-impl MarkStarts<'_> {
+impl MarkStarts {
     const fn recognised_at(&self) -> u64 {
         match self {
             Self::OnePart(offset) => *offset,
@@ -174,6 +197,7 @@ impl TypesFound {
                 extra_files_reached: false,
             },
             kinds: Vec::new(),
+            awaiting_earlier_starts: BTreeMap::new(),
             recorded_in_the_host: None,
             may_be_taken: BTreeMap::new(),
             past_the_count: BTreeMap::new(),
@@ -217,10 +241,15 @@ impl TypesFound {
         offset: u64,
         reorder_reach: impl Fn() -> u64,
     ) -> Result<(), PatternScanError> {
+        let mark = MarkFound {
+            group,
+            signature: 0,
+            kind,
+            no_later_mark_starts_before: u64::MAX,
+        };
         self.found_where_admitted(
             image,
-            group,
-            kind,
+            mark,
             MarkStarts::OnePart(offset),
             reorder_reach,
             None,
@@ -230,9 +259,8 @@ impl TypesFound {
     pub(crate) fn found_where_admitted(
         &mut self,
         image: &Image<'_>,
-        group: SignatureGroup,
-        kind: ObjectKind,
-        starts: MarkStarts<'_>,
+        mark: MarkFound,
+        starts: MarkStarts,
         reorder_reach: impl Fn() -> u64,
         admits_beyond_the_reference: Option<&mut AdmitsBeyondTheReference<'_>>,
     ) -> Result<(), PatternScanError> {
@@ -246,10 +274,11 @@ impl TypesFound {
         else {
             return Ok(());
         };
-        if recognition != Some(group) && beyond_the_reference != Some(group) {
+        if recognition != Some(mark.group) && beyond_the_reference != Some(mark.group) {
             self.left_out = true;
             return Ok(());
         }
+        let kind = mark.kind;
         let recognised_at = starts.recognised_at();
         let recognised = self.next_place(recognised_at);
         let index = self.index_of(image, kind, recognised)?;
@@ -270,9 +299,40 @@ impl TypesFound {
             }
             KindFinds::NotActedOnAtAnOffset { .. } => Ok(()),
             KindFinds::ActedOnAtAnOffset { most_recorded, .. } => {
-                self.recorded(kind, (starts, recognised), most_recorded, &reorder_reach);
+                self.awaiting_earlier_starts.insert(
+                    PlaceInOrder {
+                        start: recognised_at,
+                        signature: mark.signature,
+                        arrival: recognised.order,
+                    },
+                    AwaitingEarlierStarts {
+                        kind,
+                        starts,
+                        recognised,
+                        most_recorded,
+                    },
+                );
+                self.record_those_starting_before(mark.no_later_mark_starts_before, &reorder_reach);
                 Ok(())
             }
+        }
+    }
+
+    pub(crate) fn record_all_waiting(&mut self, reorder_reach: impl Fn() -> u64) {
+        self.record_those_starting_before(u64::MAX, &reorder_reach);
+    }
+
+    fn record_those_starting_before(&mut self, bound: u64, reorder_reach: &impl Fn() -> u64) {
+        while let Some(first) = self.awaiting_earlier_starts.first_entry()
+            && first.key().start < bound
+        {
+            let found = first.remove();
+            self.recorded(
+                found.kind,
+                (&found.starts, found.recognised),
+                found.most_recorded,
+                reorder_reach,
+            );
         }
     }
 
@@ -285,7 +345,7 @@ impl TypesFound {
         place
     }
 
-    fn place_of(&mut self, start: u64, (starts, recognised): (MarkStarts<'_>, Place)) -> Place {
+    fn place_of(&mut self, start: u64, (starts, recognised): (&MarkStarts, Place)) -> Place {
         match starts {
             MarkStarts::OnePart(_) => recognised,
             MarkStarts::EachHeld { .. } => self.next_place(start),
@@ -295,7 +355,7 @@ impl TypesFound {
     fn recorded(
         &mut self,
         kind: ObjectKind,
-        (starts, recognised): (MarkStarts<'_>, Place),
+        (starts, recognised): (&MarkStarts, Place),
         most_recorded: usize,
         reorder_reach: &impl Fn() -> u64,
     ) {

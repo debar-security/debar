@@ -13,15 +13,18 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A page larger than it is not matched through its page without comments or its page without tags.
 - A page of exactly it is matched through its page without comments, and through its page without tags when `limits.page-without-tags-size` also allows it.
 - `unbounded` normalises a page of any size.
+- A page it leaves unnormalised names the limit `normalised-page-size`, so the scan is not wholly scanned.
 
 ## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
 
 - A page larger than it is not matched through its page without tags, and is matched through its page without comments when `limits.normalised-page-size` allows it.
 - A page of exactly it is matched through both when `limits.normalised-page-size` allows it, and through neither when it does not.
+- A page it leaves unmatched through its page without tags names the limit `page-without-tags-size`, so the scan is not wholly scanned.
 
 ## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
 
 - Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
+- Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
 ## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
 
@@ -152,7 +155,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - One object's matching holds at most this many finds of types acted on at an offset beyond those recorded within the count of found objects acted on; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
 - A detection found in that object, before or after the bound is reached, is still reported.
 - A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
-- Finds recorded within that count never count against it while `limits.files` is bounded; with `limits.files` unbounded they count against it too.
+- Finds recorded within that count never count against it while `limits.files` is bounded, which then bounds how many of them are held; with `limits.files` unbounded, at most this many of them are held, counted apart from those past the count, and the first beyond it names `type-finds`.
 - At every bound, `0` included, the last find of each kind is held, even past the count.
 - The type an object is recognised as is the same whatever this bound holds.
 - Allowed more, the same file names no limit and the scan is complete.
@@ -227,6 +230,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - A mail message's plan of its parts is held within `memory.regenerated-reading` until its parts are scanned.
 - A multipart mail message whose plan does not fit scans the parts that fit, and `regenerated-reading` is named among the limits reached.
+- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.regenerated-reading` for as long as the document is scanned.
+- A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

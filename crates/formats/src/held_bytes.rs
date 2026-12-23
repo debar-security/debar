@@ -60,6 +60,14 @@ impl BoundedMemory {
     }
 
     #[must_use]
+    pub fn sharing(held: &ProducedBytesHeld, most: u64) -> Self {
+        Self {
+            held: held.clone(),
+            most: Some(most),
+        }
+    }
+
+    #[must_use]
     pub fn held(&self) -> u64 {
         self.held.bytes()
     }

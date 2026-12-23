@@ -30,13 +30,17 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A file with no detection and a part not scanned is `incomplete`, never `clean`.
 - A file larger than `limits.file-size` is `incomplete`, naming `limits.file-size`, whatever its size; a file of 5 bytes or fewer within it is `clean`.
 - A file whose regular-expression signatures are not matched because it is larger than `limits.regular-expression-object-size` is `incomplete`, naming that setting.
+- A web page or text not matched through one of its views because it is larger than `limits.normalised-page-size`, `limits.page-without-tags-size` or `limits.normalised-text-size` is `incomplete`, naming that setting.
 - A file whose hash is listed as a false positive is `clean`.
 
 ## A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content
 
 - A file with no detection that holds content Debar recognises but does not unpack or decode is `incomplete`, never `clean`, whether that content is the file itself or found inside it.
 - Its result names that content in a `not-scanned` finding, with `what` naming the kind of content and `cause` saying why: `not-built` for content Debar does not open yet, `encrypted` for content that needs a password, `damage` for a picture too damaged to decode, `unsupported` for a picture of a size or variant whose hash the signatures' scanner does not make, and `limit` for an object found inside the file past the count of found objects acted on.
-- This holds for an ARJ, LHA, ALZ, EGG, XAR, CHM, SZDD, TNEF, BinHex or SIS file; an ISO 9660, UDF or DMG image, an HFS+ partition and a GPT, Apple or MBR partition table; an NSIS, AutoIt or InstallShield installer; an ARJ self-extractor found inside an executable; a Word or Excel 2003 XML document, an XDP package, an HWP document, including one in an OLE2 file, or a OneNote file; an RTF document holding a picture or data outside its object data; a UTF-16 web page; a web page whose normalising stops at a `</style>`, or whose style holds a `data:` after data that is not decoded; a uuencoded file, an encoded script or a CryptFF file; an encrypted ZIP member, stored or compressed; an encrypted 7z folder, or a 7z archive whose header is encrypted; an encrypted OLE2 document, wherever its marks of encryption lie among its streams; a PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any page of it Debar reads, in whatever order the pages are read; a ZIP member compressed by a method Debar does not read; and an Excel 4 macro sheet.
+- This holds for an ARJ, LHA, ALZ, EGG, XAR, CHM, SZDD, TNEF, BinHex or SIS file; an ISO 9660, UDF or DMG image, an HFS+, APFS, exFAT, NTFS or FAT volume that is the whole file, and a GPT, Apple or MBR partition table; an NSIS, AutoIt or InstallShield installer; an ARJ self-extractor found inside an executable; a Word or Excel 2003 XML document, an XDP package, an HWP document, including one in an OLE2 file, or a OneNote file; an RTF document holding a picture or data outside its object data; a UTF-16 web page; a web page whose normalising stops at a `</style>`, or whose style holds a `data:` after data that is not decoded; a uuencoded file, an encoded script or a CryptFF file; an encrypted ZIP member, stored or compressed, or one whose local header is masked; a ZIP member whose size, in its local header or larger in the central directory, is the one that stands for a ZIP64 field; a VBA project whose modules have no Unicode names, whose text is not written out; an encrypted 7z folder, or a 7z archive whose header is encrypted; an encrypted OLE2 document, wherever its marks of encryption lie among its streams; a PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any page of it Debar reads, in whatever order the pages are read, and does not open with an empty password; a ZIP member compressed by a method Debar does not read; and an Excel 4 macro sheet in an OLE2 `Book` stream, the stream of an Excel 5 or 95 workbook, whether or not a `Workbook` stream sits beside it.
+- A disk image is named wherever its format puts its mark: an ISO 9660 or UDF image's 32,768 bytes into the file, a DMG image's in its last 512, and an HFS+ volume's at 1,024. A volume's mark without the volume's own block size or boot signature leaves no finding.
+- A web page whose own hash is not listed as a false positive, matched only up to a view whose hash is, is `incomplete`, naming `web-page-views-after-a-trusted-view`, when views of other bytes or `data:` files are left after it. The scripts matched again as text are the same bytes, so a hash that trusts them as a page trusts them as text.
+- Content left for one cause is named once: encrypted content that does not decode names its encryption and no damage.
 - An executable carrying a RAR 1.5 to 4.x self-extractor is opened, and is `incomplete`, never `clean`, when its archive cannot be read whole.
 - A file that also has a detection is `detected` and still names that content, both when every detection is asked for and when the scan stops at its first, for content it met before that detection.
 - A limit that stops the scan of the file's other content leaves that content named beside the limit.
@@ -51,6 +55,11 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A file with no detection holding an object whose structure is damaged where Debar reads it, whether Debar stops reading the object there or reads on past it, is `incomplete`, never `clean`, and names `damaged-structure` among the limits reached.
 - This holds for a 7z archive whose header fails its check, a gzip or bzip2 file cut short, an xz file whose block fails its check, a POSIX tar archive with a later header lacking its magic, an OLE2 document whose header is refused, and a compressed Flash file whose stream is damaged, whether the file is scanned alone or inside a ZIP.
+- So does a ZIP archive cut short inside a member or its local header, or holding a member cut short, a member whose data does not decode or ends early, a member whose local header gives fewer compressed bytes than the central directory, or a member whose sizes neither its local header nor a central directory gives, and one whose members are left unscanned because a record is listed twice or overlaps another.
+- So does an OLE2 document holding a compressed stream that does not inflate or ends early, or a VBA project whose `dir` stream, starting as a compressed container, does not decompress or holds records that cannot be read.
+- A ZIP member found in an OLE2 document's raw bytes names no damage of its own when the scan of one of its streams, trusted by its hash or not, scanned the same member, starting at the same byte, and that stream goes on elsewhere in the document after it: what is broken there is the order of the sectors. Everything else names its damage: a member in bytes no stream holds, one a stream's end cuts, one its stream's scan did not reach, such as one after the end of compressed data or of a TAR archive, or in a stream too small to be scanned, anything inside such a member, and an archive of any other kind.
+- A ZIP member that decodes to exactly its declared size names nothing, though its compressed data lacks its closing mark. One larger than `limits.file-size` names that limit and no damage.
+- A local header's mark in a ZIP archive's comment, or in a name or comment of its central directory, names nothing when no member can be read there.
 - So does a 7z archive found inside an executable or in text whose start header holds its check and whose header fails its check.
 - A 7z signature found inside another file whose start header does not hold its check is no 7z archive, and names nothing, unless its next header lies within the file and is larger than `memory.decoder`: that names `decoder`.
 - Zero bytes after a gzip file's last whole member are padding and name nothing; other bytes after that padding name `damaged-structure`.
@@ -86,12 +95,46 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - In text, the path is written in double quotes, with quotes and backslashes escaped.
 - A path that is not UTF-8 text is written with its bytes as `path_bytes`, in hexadecimal, beside the readable `path`.
 
-## A Walk Follows A Link Only When It Is Named
+## A Walk Follows A Link Named, And A Link Inside A Directory Only As walk.follow-file-links And walk.follow-directory-links Allow
 
 - A symbolic link named on the command line is followed.
-- A symbolic link met inside a directory is never followed, to a file or to a directory, and gets a record with its `path` and `skipped` holding the `reason` `link`.
-- An entry inside a directory that is neither a regular file nor a directory is not opened, and gets a `skipped` record with the `reason` `not-a-file`.
+- A symbolic link met inside a directory is followed to a file only with `walk.follow-file-links` true, and to a directory only with `walk.follow-directory-links` true; both are false by default.
+- A confined scan reads what a followed link reaches only where that lies in what it may read, such as beneath a path named; anything else gets an error record, never a verdict.
+- A link not followed gets a record with its `path` and `skipped` holding the `reason` `link`.
+- An entry inside a directory that is neither a regular file nor a directory, or a followed link that reaches one, is not opened, and gets a `skipped` record with the `reason` `not-a-file`.
 - A skipped record has no `verdict`.
+
+## A Walk Never Enters A Directory It Is Already Inside
+
+- A directory with the file identity of a directory the walk is inside, reached through a followed link or a bind mount, is not entered again, and gets a `skipped` record with the `reason` `loop`.
+
+## walk.one-filesystem Keeps A Walk On The Filesystem Of The Path Named
+
+- With `walk.one-filesystem` true, an entry on another filesystem than the path named is neither opened nor entered, and gets a `skipped` record with the `reason` `other-filesystem`.
+- `walk.one-filesystem` is false by default, and a walk then enters every filesystem it reaches.
+
+## walk.exclude Keeps A Walk Out Of The Paths It Matches
+
+- An entry inside a directory whose path the regular expression `walk.exclude` matches anywhere is neither opened nor entered, and gets a `skipped` record with the `reason` `excluded`.
+- A path named on the command line is walked whatever `walk.exclude` matches.
+- A `walk.exclude` that is not a regular expression is refused, and `debar scan` exits 4.
+- `walk.exclude` is none by default, and excludes nothing.
+
+## walk.entries Bounds How Many Entries A Walk Lists
+
+- A walk lists at most `walk.entries` directory entries in all, 10,000,000 by default.
+- Once it has, each directory it is inside and each path named and not yet walked gets an error record naming `walk.entries`, the walk ends, and `debar scan` exits 3.
+
+## A Walk Judges An Entry By Its Rules In One Order, And The First That Holds Names The Result
+
+- An entry met inside a directory is judged in this order: `walk.entries`; `walk.exclude`; a link not followed; the scan's own private directory in `spill.directory`; `walk.one-filesystem`; an entry that is neither a file nor a directory; a directory the walk is already inside; `walk.depth`.
+- `walk.exclude` is matched against the entry's own path; every rule after the link's judges what a followed link reaches.
+- Every entry a directory lists counts towards `walk.entries`, whether it is scanned, skipped or refused; a path named on the command line does not.
+
+## A Walk Lists A Directory Without /proc <!-- no-test: needs a process without /proc mounted, which the test environment cannot make -->
+
+- A directory is listed through its open descriptor, so a walk lists every directory with `/proc` absent.
+- Without `/proc`, a file reached gets an error record saying it cannot be opened, never a result.
 
 ## walk.depth Bounds How Deep A Walk Goes
 

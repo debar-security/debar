@@ -6,6 +6,7 @@ use std::alloc::System;
 use cap::Cap;
 use debar_formats::executable_icons;
 use debar_matching::{MeasuredIcon, MeasuredPoint, WorkMeter};
+use debar_platform::input::InputError;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -68,9 +69,13 @@ fn set_memory_limit(bytes: usize) {
     ALLOCATOR.set_limit(bytes).unwrap();
 }
 
-#[expect(clippy::unwrap_used)]
+#[expect(clippy::panic)]
 fn icons_of(object: &[u8], work: &WorkMeter, most_entries: u64) -> Vec<MeasuredIcon> {
-    executable_icons(&object, work, most_entries).unwrap().icons
+    match executable_icons(&object, work, most_entries) {
+        Ok(measured) => measured.icons,
+        Err(InputError::WorkSpent) if work.ran_out() => Vec::new(),
+        Err(error) => panic!("{error}"),
+    }
 }
 
 fn lies_inside(icon: &MeasuredIcon) -> bool {

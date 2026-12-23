@@ -3,9 +3,9 @@ use std::fmt;
 use debar_image::{Indicator, KindCondition, SizeCondition};
 use regex_syntax::hir::Hir;
 
-use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::IgnoreList;
 use crate::name_classes::indicator_named;
+use crate::numbers::{outside_the_functionality_level, scanned_range, whole_number};
 use crate::posix_expression_syntax::{MalformedPosixExpression, translate_posix};
 use crate::type_names::{NamedType, type_named};
 
@@ -15,13 +15,13 @@ const FEWEST_FIELDS: usize = 10;
 const MOST_FIELDS: usize = 12;
 const ANY: &[u8] = b"*";
 const RANGE_SEPARATOR: u8 = b'-';
+const SIZE_STANDING_FOR_ANY: u32 = u32::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MalformedContainerLine {
     FieldCount { found: usize },
     LevelNotDigits,
     EmptyName,
-    NameNotText,
     UnknownContainerType,
     EntryName(MalformedPosixExpression),
     Size,
@@ -39,7 +39,6 @@ impl fmt::Display for MalformedContainerLine {
                 formatter.write_str("a functionality level is not a decimal number")
             }
             Self::EmptyName => formatter.write_str("the signature name is empty"),
-            Self::NameNotText => formatter.write_str("the signature name is not UTF-8 text"),
             Self::UnknownContainerType => formatter.write_str("the container type is unknown"),
             Self::EntryName(reason) => write!(formatter, "the entry name expression: {reason}"),
             Self::Size => formatter.write_str("a size or position is malformed"),
@@ -66,6 +65,7 @@ pub enum ReadContainerLine<'a> {
     Comment,
     OutsideFunctionalityLevel,
     Ignored,
+    NameNotText,
     Signature(ContainerLine<'a>),
 }
 
@@ -82,14 +82,14 @@ pub fn read_line<'a>(
             found: fields.len(),
         });
     }
-    let level = u64::try_from(FUNCTIONALITY_LEVEL).unwrap_or(0);
-    if let Some(lowest) = fields.get(10)
-        && digits(lowest)? > level
-    {
-        return Ok(ReadContainerLine::OutsideFunctionalityLevel);
-    }
-    if let Some(highest) = fields.get(11)
-        && digits(highest)? < level
+    let level = |index: usize| {
+        fields
+            .get(index)
+            .map(|field| whole_number(field).ok_or(MalformedContainerLine::LevelNotDigits))
+            .transpose()
+    };
+    if outside_the_functionality_level(level(10)?, None)
+        || outside_the_functionality_level(None, level(11)?)
     {
         return Ok(ReadContainerLine::OutsideFunctionalityLevel);
     }
@@ -100,7 +100,7 @@ pub fn read_line<'a>(
     if field(0).is_empty() {
         return Err(MalformedContainerLine::EmptyName);
     }
-    let name = std::str::from_utf8(field(0)).map_err(|_| MalformedContainerLine::NameNotText)?;
+    let name = std::str::from_utf8(field(0)).ok();
     let container = if field(1) == ANY {
         KindCondition::AnyKind
     } else {
@@ -122,63 +122,70 @@ pub fn read_line<'a>(
         b"1" => Some(true),
         _ => return Err(MalformedContainerLine::Encrypted),
     };
+    let container_size = size_condition(field(2))?;
+    let compressed_size = size_condition(field(4))?;
+    let real_size = size_condition(field(5))?;
+    let position = size_condition(field(7))?;
+    let Some(name) = name else {
+        return Ok(ReadContainerLine::NameNotText);
+    };
     Ok(ReadContainerLine::Signature(ContainerLine {
         name,
         indicator: indicator_named(name),
         container,
-        container_size: size_condition(field(2))?,
+        container_size,
         entry_name,
-        compressed_size: size_condition(field(4))?,
-        real_size: size_condition(field(5))?,
+        compressed_size,
+        real_size,
         encrypted,
-        position: size_condition(field(7))?,
+        position,
     }))
-}
-
-fn digits(text: &[u8]) -> Result<u64, MalformedContainerLine> {
-    if !text.iter().all(u8::is_ascii_digit) {
-        return Err(MalformedContainerLine::LevelNotDigits);
-    }
-    Ok(text.iter().fold(0u64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit.saturating_sub(b'0')))
-    }))
-}
-
-fn unsigned(text: &[u8]) -> Option<u32> {
-    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let value = text.iter().fold(0u64, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit.saturating_sub(b'0')))
-    });
-    Some(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(u32::MAX))
 }
 
 fn size_condition(text: &[u8]) -> Result<SizeCondition, MalformedContainerLine> {
     if text == ANY {
         return Ok(SizeCondition::Any);
     }
-    let Some(separator) = text.iter().position(|byte| *byte == RANGE_SEPARATOR) else {
-        if text.is_empty() {
-            return Ok(SizeCondition::Exactly(0));
+    if text.contains(&RANGE_SEPARATOR) {
+        let (lowest, highest) = scanned_range(text).ok_or(MalformedContainerLine::Size)?;
+        let bound = |value: u32| (value != 0).then_some(value);
+        return Ok(match lowest {
+            SIZE_STANDING_FOR_ANY => SizeCondition::Any,
+            lowest => SizeCondition::Between {
+                lowest: bound(lowest),
+                highest: bound(highest),
+            },
+        });
+    }
+    match whole_number(text).ok_or(MalformedContainerLine::Size)? {
+        SIZE_STANDING_FOR_ANY => Ok(SizeCondition::Any),
+        size => Ok(SizeCondition::Exactly(size)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_a_number_or_a_range_and_the_largest_number_stands_for_any() {
+        let between = |lowest, highest| Ok(SizeCondition::Between { lowest, highest });
+        for (field, condition) in [
+            (&b"*"[..], Ok(SizeCondition::Any)),
+            (b"4294967295", Ok(SizeCondition::Any)),
+            (b"4294967295-9", Ok(SizeCondition::Any)),
+            (b"4294967294", Ok(SizeCondition::Exactly(4_294_967_294))),
+            (b"4294967296", Ok(SizeCondition::Exactly(0))),
+            (b"", Ok(SizeCondition::Exactly(0))),
+            (b"7", Ok(SizeCondition::Exactly(7))),
+            (b"2-9", between(Some(2), Some(9))),
+            (b"2- +9x", between(Some(2), Some(9))),
+            (b"0-9", between(None, Some(9))),
+            (b"2-0", between(Some(2), None)),
+            (b"+7", Err(MalformedContainerLine::Size)),
+            (b"2-", Err(MalformedContainerLine::Size)),
+        ] {
+            assert_eq!(size_condition(field), condition, "{}", field.escape_ascii());
         }
-        return unsigned(text)
-            .map(SizeCondition::Exactly)
-            .ok_or(MalformedContainerLine::Size);
-    };
-    let low =
-        unsigned(text.get(..separator).unwrap_or_default()).ok_or(MalformedContainerLine::Size)?;
-    let rest = text.get(separator.saturating_add(1)..).unwrap_or_default();
-    let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    let high =
-        unsigned(rest.get(..digits).unwrap_or_default()).ok_or(MalformedContainerLine::Size)?;
-    let bound = |value: u32| (value != 0).then_some(value);
-    Ok(SizeCondition::Between {
-        lowest: bound(low),
-        highest: bound(high),
-    })
+    }
 }

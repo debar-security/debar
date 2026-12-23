@@ -13,7 +13,11 @@ pub struct UnsafeModule {
     pub blocks: usize,
 }
 
-pub const UNSAFE_BLOCKS: [UnsafeModule; 20] = [
+pub const UNSAFE_BLOCKS: [UnsafeModule; 22] = [
+    UnsafeModule {
+        path: "crates/platform/src/processor_work.rs",
+        blocks: 5,
+    },
     UnsafeModule {
         path: "crates/platform/src/checked_automata.rs",
         blocks: 1,
@@ -60,7 +64,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 20] = [
     },
     UnsafeModule {
         path: "crates/platform/src/process/process_group.rs",
-        blocks: 8,
+        blocks: 9,
     },
     UnsafeModule {
         path: "crates/platform/src/process/readable_pipe.rs",
@@ -73,6 +77,10 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 20] = [
     UnsafeModule {
         path: "crates/platform/src/directory_descriptor.rs",
         blocks: 5,
+    },
+    UnsafeModule {
+        path: "crates/platform/src/directory_listing.rs",
+        blocks: 1,
     },
     UnsafeModule {
         path: "crates/platform/src/spill/held_on_page.rs",

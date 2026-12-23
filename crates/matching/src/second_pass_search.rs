@@ -5,6 +5,7 @@ use debar_image::{
 };
 
 use crate::pattern_scan::{PatternScanError, TABLE_HITS_HELD_PER_PASS, positions_within_the_pass};
+use crate::settled_bytes::SettledPositions;
 
 pub const DEFAULT_SECOND_PASS_PROGRAMS: u64 = 8_192;
 const BUCKET_BITS_A_U32_INDEX_HOLDS: u32 = u32::BITS - 1;
@@ -300,11 +301,11 @@ impl SecondPassSearch {
     #[inline(never)]
     pub(crate) fn search(
         &self,
-        bytes: &[u8],
-        first_position: u64,
-        positions: usize,
+        settled: &SettledPositions<'_>,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
     ) -> (SearchWork, usize) {
+        let bytes = settled.anchors();
+        let positions = settled.count();
         let mut work = SearchWork::default();
         let mut searched_positions = positions;
         if !self.anchors.is_empty() {
@@ -317,7 +318,7 @@ impl SecondPassSearch {
                     .and_then(<[u8]>::first_chunk::<BLOCK_BYTES>);
                 if block_end > searched || block.is_none_or(|block| self.block_may_hold(block)) {
                     for at in offset..block_end.min(searched) {
-                        if self.search_at(bytes, at, first_position, hits, &mut work) {
+                        if self.search_at(bytes, at, settled.position(at), hits, &mut work) {
                             searched_positions = at.saturating_add(1);
                             break 'blocks;
                         }
@@ -330,8 +331,7 @@ impl SecondPassSearch {
             searched_positions = searched_positions
                 .min(positions_within_the_pass(hits.len(), self.everywhere.len()));
             for offset in 0..searched_positions {
-                let position =
-                    first_position.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
+                let position = settled.position(offset);
                 hits.extend(self.everywhere.iter().map(|entry| entry.hit_at(position)));
             }
         }
@@ -359,7 +359,7 @@ impl SecondPassSearch {
         &self,
         bytes: &[u8],
         offset: usize,
-        first_position: u64,
+        position: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
         work: &mut SearchWork,
     ) -> bool {
@@ -370,7 +370,6 @@ impl SecondPassSearch {
             .first_chunk::<SHORT_ANCHOR_LENGTH>()
             .is_some_and(|prefix| self.word_shifted_to(u16::from_le_bytes(*prefix)) & 1 != 0);
         if held {
-            let position = first_position.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
             let compared = self.anchored_at(window, position, hits);
             work.lookups = work.lookups.saturating_add(1);
             work.anchors_compared = work.anchors_compared.saturating_add(compared);

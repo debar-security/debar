@@ -97,16 +97,16 @@ The board's own workflows give every issue added to it the status **Open**, and 
 
 ### Classify what you claimed
 
-Once claimed, record on the board what kind of value each claimed issue adds, so anyone can see where the work goes without reading it. Read the options and their definitions from the board, and choose by the rules in [work-classification.md](./work-classification.md):
+Once claimed, record what kind of value each claimed issue adds, so anyone can see where the work goes without reading it. Read the options and their definitions, and choose by the rules in [work-classification.md](./work-classification.md). Every claimed issue names the release goal it serves (**Goal**, a `goal: <name>` label); work that serves no release goal says so explicitly with "Tooling and process" or "After the first release", never left blank:
 
 ```bash
 ./in-toolchain cargo xtask classify-work --options
-./in-toolchain cargo xtask classify-work <issue> --theme "<theme>" --kind "<kind>" --area "<area>"
+./in-toolchain cargo xtask classify-work <issue> --theme "<theme>" --kind "<kind>" --area "<area>" --goal "<goal>"
 ```
 
 An Area is a part of Debar a user or contributor would name. When the work creates a new one (a new signature-format part, a new compatibility interface, a new layer) and no Area fits, add it first with `classify-work --add-area "<name>" --area-description "<one sentence>"`. Never add one for an internal sub-part of an existing Area.
 
-Only the fields given are written; run it again with a different value to change one. A value that is not one of the board's options is refused with the list of options (exit 1): pick one of those, never a new one. A field missing from the board also fails with its name: report it, the board needs the field. Impact and why the work matters are set when the work is handed in (`pr` skill).
+Only the fields given are written; run it again with a different value to change one. A value that is not one of the board's options (or, for the goal, one of the goals in `goals/release-goals.json`) is refused with the list of options (exit 1): pick one of those, never a new one. A field missing from the board also fails with its name: report it, the board needs the field. Impact and why the work matters are set when the work is handed in (`pr` skill).
 
 ## 4. Held: stop
 

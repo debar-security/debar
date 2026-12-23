@@ -48,6 +48,8 @@ use crate::plug_in_subsignatures::{
 };
 use crate::selection_filters::{self, GroupAnchors};
 use crate::signature_programs::{self, ProgramRules, ProgramsNotBuilt, SignatureProgram};
+use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::top_level_domains::{self, TopLevelDomain};
 use crate::type_magic::{self, MagicTable, PendingMagic};
 use crate::unwanted_categories;
 use crate::url_rules::{self, UrlRule, UrlRulesNotBuilt};
@@ -92,6 +94,7 @@ pub enum BuildError {
     UrlRules(UrlRulesNotBuilt),
     ObjectKinds(KindsNotBuilt),
     TypeMagicTooLarge,
+    SignaturesLeftOutTooLarge,
     UnwantedCategories,
     SelectionFilters,
     GroupUnreadAfterBuilding(SignatureGroup),
@@ -168,6 +171,10 @@ impl fmt::Display for BuildError {
             Self::ObjectKinds(reason) => {
                 write!(formatter, "cannot build the object kinds: {reason:?}")
             }
+            Self::SignaturesLeftOutTooLarge => write!(
+                formatter,
+                "the record of the signatures left out is larger than the image can hold"
+            ),
             Self::TypeMagicTooLarge => {
                 write!(
                     formatter,
@@ -244,9 +251,11 @@ pub struct ImageBuilder {
     certificate_rules: Vec<CertificateRule>,
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
+    top_level_domains: Vec<Section>,
     programs: Vec<SignatureProgram>,
     program_rules: Option<ProgramRules>,
     normalised_text_groups: BTreeSet<SignatureGroup>,
+    signatures_left_out: Vec<SignaturesLeftOut>,
 }
 
 struct PendingContainer {
@@ -545,6 +554,10 @@ impl ImageBuilder {
         Ok(())
     }
 
+    pub fn record_signatures_left_out(&mut self, left_out: Vec<SignaturesLeftOut>) {
+        self.signatures_left_out = left_out;
+    }
+
     pub fn add_certificate_rule(&mut self, rule: CertificateRule) {
         self.certificate_rules.push(rule);
     }
@@ -555,6 +568,17 @@ impl ImageBuilder {
 
     pub fn add_url_rule(&mut self, rule: UrlRule) {
         self.url_rules.push(rule);
+    }
+
+    pub fn set_top_level_domains(
+        &mut self,
+        domains: &[TopLevelDomain<'_>],
+    ) -> Result<(), BuildError> {
+        let kind = SectionKind::TopLevelDomains;
+        let entries =
+            top_level_domains::build(domains).map_err(|_| BuildError::CarriedSection(kind))?;
+        self.top_level_domains = vec![carried_section(kind, domains.len(), entries)?];
+        Ok(())
     }
 
     pub fn set_program_rules(&mut self, rules: ProgramRules) {
@@ -768,9 +792,11 @@ impl ImageBuilder {
             certificate_rules,
             icon_groups,
             url_rules,
+            top_level_domains,
             programs,
             program_rules,
             normalised_text_groups,
+            signatures_left_out,
         } = self;
         kinds_found_have_distinct_priorities(&kinds, &groups)?;
         types_found_only_in_recognition(typing, &kinds, &groups)?;
@@ -817,6 +843,7 @@ impl ImageBuilder {
             program_rules.as_ref(),
             &programs,
         )?);
+        sections.extend(top_level_domains);
         if !engine_alerts.is_empty() {
             let named = engine_alerts
                 .iter()
@@ -826,6 +853,14 @@ impl ImageBuilder {
                 SectionKind::EngineAlerts,
                 named.len(),
                 engine_alerts::build(&named),
+            )?);
+        }
+        if !signatures_left_out.is_empty() {
+            sections.push(carried_section(
+                SectionKind::SignaturesLeftOut,
+                signatures_left_out.len(),
+                signatures_left_out::build(&signatures_left_out)
+                    .map_err(|_| BuildError::SignaturesLeftOutTooLarge)?,
             )?);
         }
         sections.extend(categories_section);

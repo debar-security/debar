@@ -72,6 +72,18 @@ How each setting is named and set, and what `debar settings` shows.
 - The output, with or without `--describe`, is itself a settings file, which read back gives the same values.
 - A settings file's path is shown with its control characters escaped, so a path holding a line break cannot add a setting.
 
+## debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space
+
+- `debar settings --describe` ends with three comment lines for the effective settings: one scan's peak memory, the content one scan may keep in memory and its spill together, and the temporary space one scan's spill may take.
+- Each is given in bytes, or as `unbounded`.
+- Peak memory and kept content are `unbounded` when a setting they count is.
+- Temporary space is `spill.space` as the settings make it, whatever the limits are: a size, or `unbounded` when `spill.space` is `unbounded`.
+- At `spill.space` `auto`, that size is what `auto` resolved to: one scan's worst case in whole steps of 16,842,752 bytes where `spill.directory`'s free space holds it for each scan at once, and the share it does hold otherwise, even with a limit `unbounded`.
+- Temporary space is 0 bytes when `memory.produced-bytes` is `unbounded`, and at `auto` when `memory.produced-bytes` holds all of kept content, since nothing then spills.
+- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture` once in peak memory, `limits.solid-blocks-kept` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
+- At `auto`, where the free space holds one scan's worst case, a lowering that stays within a whole step leaves temporary space as it was, and a larger one lowers it by whole steps.
+- The three figures are one scan's, whatever `threads.scans` is: each scan running at once has its own spill and `spill.space`, and none is shared between scans.
+
 ## spill.mode Is temp-file, And memory-only Is Refused
 
 - `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
@@ -82,14 +94,15 @@ How each setting is named and set, and what `debar settings` shows.
 - When `spill.space` keeps fewer spill steps than one scan's produced content can need beyond `memory.produced-bytes` at the effective limits, `debar settings` and `debar scan` print a warning on standard error naming `spill.space`, the steps it keeps and the steps needed.
 - `debar settings` still lists every setting and exits 0.
 - With `limits.scan-size` or `limits.file-size` unbounded, one scan's worst case is unbounded, so every bounded `spill.space` is warned of.
-- At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
+- At `auto` resolved below one scan's worst case, the warning names `auto` and `spill.directory`, whose free space it is a share of.
+- At `auto` resolved to one scan's worst case, at `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
 
 ## debar scan And debar settings Warn When spill.directory Has Less Free Space Than spill.space
 
 - When the free space `spill.directory` offers this user is below `spill.space`, `debar settings` and `debar scan` print a warning on standard error naming `spill.directory`, its free bytes and `spill.space` in bytes.
-- At `auto`, `spill.space` is one scan's worst case in whole steps.
-- When the free space of `spill.directory` cannot be read, the warning names `spill.directory` and why.
-- At `unbounded`, at `auto` with one scan's worst case unbounded, or with `memory.produced-bytes` unbounded, nothing is spilled past a bound, so nothing is compared and nothing is warned.
+- When the free space of `spill.directory` cannot be read and `spill.space` is a size, the warning names `spill.directory` and why.
+- At `auto`, `spill.space` is resolved within that free space as the process starts, so nothing is warned.
+- At `unbounded`, or with `memory.produced-bytes` unbounded, nothing is spilled past a bound, so nothing is compared and nothing is warned.
 
 ## debar scan And debar settings Refuse A memory.budget Below One Scan's Peak, And Any While That Peak Is Unbounded
 

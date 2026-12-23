@@ -7,10 +7,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use acceptance::{Outcome, compile, scratch_directory, write_file};
+use acceptance::database_container::unsigned_container;
+use acceptance::{Outcome, compile, scratch_directory, temporary_directory, write_file};
+use debar::for_the_crates_own_tests::scan_stream_holding_its_image_while_the_stream_is_read;
 use debar::{
-    Amount, EffectiveSettings, FileResult, GivenSettings, Image, ImageCheck, Kind, Provenance,
-    Scanner, Scope, settings_table,
+    Amount, EffectiveSettings, FileResult, GivenSettings, Image, ImageCheck, Kind, NewerImageDelay,
+    Provenance, Scanner, Scope, settings_table,
 };
 
 type Checked<T> = Outcome<T>;
@@ -21,10 +23,11 @@ const GAMMA: &str = "Test.Gamma.UNOFFICIAL";
 const EVERY_SIGNATURE: &[u8] = b"a file holding ALPH and BETA and GAMM among other bytes";
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
 const NEVER_DUE: (&str, &str) = ("image.check-interval", "unbounded");
+const ONE_SCAN_WHILE_ANOTHER_HOLDS_ITS_IMAGE: (&str, &str) = ("threads.scans", "2");
 const ALWAYS_DUE: (&str, &str) = ("image.check-interval", "0s");
 
 struct Images {
-    directory: PathBuf,
+    directory: acceptance::ScratchDirectory,
     alpha: PathBuf,
     beta: PathBuf,
     gamma: PathBuf,
@@ -46,6 +49,18 @@ fn images(test: &str) -> Checked<Images> {
     })
 }
 
+fn mapped_where_it_was_opened(at: &Path) -> Checked<bool> {
+    let at = std::fs::canonicalize(at)?;
+    let at = at.to_string_lossy();
+    Ok(std::fs::read_to_string("/proc/self/maps")?
+        .lines()
+        .any(|mapping| {
+            mapping
+                .split_once('/')
+                .is_some_and(|(_, path)| format!("/{path}") == at)
+        }))
+}
+
 fn publish(image: &Path, at: &Path) -> Checked<()> {
     let next = at.with_extension("next");
     std::fs::copy(image, &next)?;
@@ -58,8 +73,9 @@ fn settings(command_line: &[(&str, &str)]) -> Checked<EffectiveSettings> {
     Ok(EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
-        command_line: command_line
+        command_line: [ONE_SCAN_WHILE_ANOTHER_HOLDS_ITS_IMAGE]
             .iter()
+            .chain(command_line)
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect(),
     })?)
@@ -185,14 +201,16 @@ fn a_running_scanner_takes_a_newly_published_image_without_restarting() -> Check
 fn a_running_scanner_compares_a_copied_image_by_the_file_it_was_copied_from() -> Checked<()> {
     const REQUIREMENT: &str = "A Running Scanner Takes A Newly Published Image Without Restarting";
     let images = images("image-swap-copied-image")?;
-    let off_a_local_filesystem =
-        std::env::temp_dir().join(format!("debar-image-swap-copied-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&off_a_local_filesystem);
-    std::fs::create_dir_all(&off_a_local_filesystem)?;
+    let off_a_local_filesystem = temporary_directory("debar-image-swap-copied")?;
     let at = off_a_local_filesystem.join("served.image");
     publish(&images.alpha, &at)?;
     let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
     let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
+    assert!(
+        !mapped_where_it_was_opened(&at)?,
+        "{REQUIREMENT}: the image was mapped in place from {}, not copied, so this test does not exercise a copied image",
+        at.display()
+    );
 
     assert!(
         matches!(image.check_now(), ImageCheck::Unchanged),
@@ -210,9 +228,6 @@ fn a_running_scanner_compares_a_copied_image_by_the_file_it_was_copied_from() ->
     );
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [BETA], "{REQUIREMENT}");
-    drop(scanner);
-    drop(image);
-    std::fs::remove_dir_all(&off_a_local_filesystem)?;
     Ok(())
 }
 
@@ -272,8 +287,13 @@ fn every_result_names_the_one_image_its_scan_used() -> Checked<()> {
     let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
         let (mut held, has_started, release) = held_open();
-        let started_on_alpha =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("started on alpha")));
+        let started_on_alpha = scope.spawn(move || {
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
+                &mut held,
+                PathBuf::from("started on alpha"),
+            )
+        });
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -351,8 +371,13 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
     let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
         let (mut held, has_started, release) = held_open();
-        let holding_alpha =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("holding alpha")));
+        let holding_alpha = scope.spawn(move || {
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
+                &mut held,
+                PathBuf::from("holding alpha"),
+            )
+        });
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -363,6 +388,13 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
         assert!(
             matches!(image.check_now(), ImageCheck::WaitingForScans),
             "{REQUIREMENT}: no third image while a scan holds the oldest"
+        );
+        assert!(
+            matches!(
+                image.newer_image_delay(),
+                Some(NewerImageDelay::WaitingForScansOnTheOlderImage { .. })
+            ),
+            "{REQUIREMENT}: the scanner says a newer image waits for scans"
         );
         let (found, _) = scanned(&scanner)?;
         assert_eq!(found, [BETA], "{REQUIREMENT}");
@@ -375,43 +407,93 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
         matches!(image.check_now(), ImageCheck::Switched),
         "{REQUIREMENT}"
     );
+    assert_eq!(image.newer_image_delay(), None, "{REQUIREMENT}");
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [GAMMA], "{REQUIREMENT}");
     Ok(())
 }
 
 #[test]
-fn in_a_declared_shared_folder_a_stream_scan_takes_its_image_once_the_stream_is_held() -> Checked<()>
-{
-    const DECLARED: [(&str, &str); 2] = [
+fn a_scan_takes_its_image_only_once_it_holds_the_file_it_scans() -> Checked<()> {
+    const REQUIREMENT: &str = "A Scan Takes Its Image Only Once It Holds The File It Scans";
+    const IN_ANY_FOLDER: [(&str, &str); 1] = [NEVER_DUE];
+    const IN_A_DECLARED_SHARED_FOLDER: [(&str, &str); 2] = [
         ("image.shared-folder-written-only-by-updater", "true"),
         ("image.check-interval", "30min"),
     ];
-    let images = images("image-swap-shared-stream")?;
+    for (folder, declared) in [
+        ("any", &IN_ANY_FOLDER[..]),
+        ("shared", &IN_A_DECLARED_SHARED_FOLDER[..]),
+    ] {
+        let images = images(&format!("image-swap-stream-in-{folder}-folder"))?;
+        let at = images.directory.join("served.image");
+        publish(&images.alpha, &at)?;
+        let gamma = digest_of(&images.gamma)?;
+        let image = Image::open(&at, &settings(declared)?)?;
+        let scanner = Scanner::new(&image, settings(declared)?)?;
+
+        let per_scan = scanner.per_scan_settings(&[])?;
+        let per_scan = &per_scan;
+        thread::scope(|scope| -> Checked<()> {
+            let (mut held, has_started, release) = held_open();
+            let streaming = scope
+                .spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("still streaming")));
+            has_started.recv_timeout(LONGEST_WAIT)?;
+            for newer in [&images.beta, &images.gamma] {
+                publish(newer, &at)?;
+                let check = image.check_now();
+                assert!(
+                    matches!(check, ImageCheck::Switched),
+                    "{REQUIREMENT}: in the {folder} folder, a stream still being sent holds no image: {check:?}"
+                );
+            }
+            release.release()?;
+            let (result, provenance) = streaming.join().map_err(|_| "the scan panicked")?;
+            assert_eq!(
+                (detections(&result), provenance.image),
+                (vec![GAMMA.to_owned()], gamma.clone()),
+                "{REQUIREMENT}: in the {folder} folder, the image current once the stream is held is the one its scan takes"
+            );
+            Ok(())
+        })?;
+
+        publish(&images.alpha, &at)?;
+        let check = image.check_now();
+        assert!(
+            matches!(check, ImageCheck::Switched),
+            "{REQUIREMENT}: in the {folder} folder, a scan that gave its result holds no image: {check:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_check_that_finds_the_current_images_file_published_again_keeps_it() -> Checked<()> {
+    const REQUIREMENT: &str = "A Running Scanner Takes A Newly Published Image Without Restarting";
+    let images = images("image-swap-rolled-back")?;
     let at = images.directory.join("served.image");
     publish(&images.alpha, &at)?;
-    let beta = digest_of(&images.beta)?;
-    let image = Image::open(&at, &settings(&DECLARED)?)?;
-    let scanner = Scanner::new(&image, settings(&DECLARED)?)?;
+    let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
+    let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
+    let current_kept_aside = images.directory.join("current-kept-aside");
+    std::fs::hard_link(&at, &current_kept_aside)?;
 
-    let per_scan = scanner.per_scan_settings(&[])?;
-    let per_scan = &per_scan;
-    thread::scope(|scope| -> Checked<()> {
-        let (mut held, has_started, release) = held_open();
-        let streaming =
-            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("still streaming")));
-        has_started.recv_timeout(LONGEST_WAIT)?;
-        publish(&images.beta, &at)?;
-        assert!(matches!(image.check_now(), ImageCheck::Switched));
-        release.release()?;
-        let (result, provenance) = streaming.join().map_err(|_| "the scan panicked")?;
-        assert_eq!(
-            (detections(&result), provenance.image),
-            (vec![BETA.to_owned()], beta),
-            "an image published while the stream was read is the one its scan takes"
-        );
-        Ok(())
-    })
+    publish(&images.beta, &at)?;
+    std::fs::rename(&current_kept_aside, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Unchanged),
+        "{REQUIREMENT}: the current image rolled back before the check"
+    );
+    let (found, _) = scanned(&scanner)?;
+    assert_eq!(found, [ALPHA], "{REQUIREMENT}");
+    assert_eq!(image.newer_image_delay(), None, "{REQUIREMENT}");
+
+    publish(&images.beta, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}: no second image was held"
+    );
+    Ok(())
 }
 
 #[test]
@@ -443,6 +525,16 @@ fn a_newer_image_that_will_not_open_leaves_the_current_one_in_use() -> Checked<(
     );
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [ALPHA], "{REQUIREMENT}");
+
+    std::fs::remove_file(&at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Unchanged),
+        "{REQUIREMENT}"
+    );
+    assert!(
+        image.refusal().is_some(),
+        "{REQUIREMENT}: a check that finds no file at the image path leaves the refusal"
+    );
 
     std::fs::rename(&current_kept_aside, &at)?;
     assert!(
@@ -574,5 +666,113 @@ fn a_named_pipe_at_the_image_path_is_refused_without_waiting_and_a_later_image_i
     );
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [BETA], "{REQUIREMENT}");
+    Ok(())
+}
+
+fn compiled_at_versions(
+    directory: &Path,
+    name: &str,
+    signature: &str,
+    versions: &[(&str, u32)],
+) -> Checked<PathBuf> {
+    const BUILT: u64 = 1_767_225_600;
+    let databases = directory.join(format!("{name}-databases"));
+    std::fs::create_dir(&databases)?;
+    for (stem, version) in versions {
+        let member = format!("{stem}.ndb");
+        let container = unsigned_container(
+            stem,
+            *version,
+            &[(member.as_str(), signature.as_bytes())],
+            BUILT,
+        );
+        write_file(&databases.join(format!("{stem}.cud")), &container)?;
+    }
+    Ok(compile(&databases, directory, name)?.image)
+}
+
+#[test]
+fn a_running_scanner_never_takes_an_image_whose_databases_are_older_than_those_of_the_image_it_holds()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Running Scanner Never Takes An Image Whose Databases Are Older Than Those Of The Image It Holds";
+    let directory = scratch_directory("image-swap-older-databases")?;
+    let compiled = |name: &str, signature: &str, versions: &[(&str, u32)]| {
+        compiled_at_versions(&directory, name, signature, versions)
+    };
+    let held = compiled(
+        "held",
+        "Test.Alpha:0:*:414c5048\n",
+        &[("daily", 5), ("main", 3)],
+    )?;
+    let older = compiled(
+        "older",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 4), ("main", 3)],
+    )?;
+    let mixed = compiled(
+        "mixed",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 6), ("main", 2)],
+    )?;
+    let same = compiled(
+        "same",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 5), ("main", 3)],
+    )?;
+    let dropped = compiled("dropped", "Test.Gamma:0:*:47414d4d\n", &[("daily", 6)])?;
+    let newer = compiled(
+        "newer",
+        "Test.Gamma:0:*:47414d4d\n",
+        &[("daily", 6), ("main", 3), ("extra", 1)],
+    )?;
+    let at = directory.join("served.image");
+    publish(&held, &at)?;
+    let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
+    let held_digest = image.digest();
+
+    for (refused, database) in [
+        (&older, "daily at version 4, older than version 5"),
+        (&mixed, "main at version 2, older than version 3"),
+        (
+            &dropped,
+            "no version of the database main, which the image in use records at version 3",
+        ),
+    ] {
+        publish(refused, &at)?;
+        match image.check_now() {
+            ImageCheck::Refused(refusal) => {
+                let refusal = refusal.to_string();
+                assert!(
+                    refusal.contains(&at.display().to_string()) && refusal.contains(database),
+                    "{REQUIREMENT}: {refusal}"
+                );
+            }
+            other => return Err(format!("{REQUIREMENT}: {other:?}").into()),
+        }
+        assert!(
+            image
+                .refusal()
+                .is_some_and(|refusal| refusal.contains(database)),
+            "{REQUIREMENT}: the refusal is reported"
+        );
+        assert_eq!(image.digest(), held_digest, "{REQUIREMENT}");
+    }
+
+    publish(&same, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}: the same versions are taken"
+    );
+    assert_eq!(image.refusal(), None, "{REQUIREMENT}");
+    publish(&newer, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}: higher versions are taken, whatever databases the image adds"
+    );
+    publish(&held, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Refused(_)),
+        "{REQUIREMENT}: the image taken first is now older than the one in use"
+    );
     Ok(())
 }

@@ -2,6 +2,7 @@ mod data_uri_files;
 mod data_uris;
 mod entities;
 mod kept_text;
+mod links;
 mod output;
 mod page_chunks;
 mod page_normaliser;
@@ -23,7 +24,7 @@ use debar_image::ObjectKind;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
@@ -36,6 +37,8 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+
+pub use crate::html::links::links_in;
 
 pub struct HtmlPages;
 
@@ -57,10 +60,22 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if exceeds(object.length(), context.largest_page_normalised()) {
+        if context
+            .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
+            .is_err()
+        {
             return Ok(Box::new(PageViews::Finished));
         }
-        Ok(Box::new(PageViews::WithoutCommentsNext(object)))
+        let without_tags = match context
+            .admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, object.length())
+        {
+            Ok(()) => WithoutTags::Matched,
+            Err(_) => WithoutTags::BeyondItsBound,
+        };
+        Ok(Box::new(PageViews::WithoutCommentsNext(
+            object,
+            without_tags,
+        )))
     }
 }
 
@@ -90,12 +105,14 @@ fn next_style_image<'o>(
     })
 }
 
-fn exceeds(length: u64, largest: Option<u64>) -> bool {
-    largest.is_some_and(|largest| length > largest)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WithoutTags {
+    Matched,
+    BeyondItsBound,
 }
 
 enum PageViews<'o> {
-    WithoutCommentsNext(Object<'o>),
+    WithoutCommentsNext(Object<'o>, WithoutTags),
     StyleImagesNext(
         Object<'o>,
         Rc<dyn ObjectBytes>,
@@ -111,7 +128,7 @@ enum PageViews<'o> {
 }
 
 struct LaterViews {
-    without_tags: LaterView,
+    without_tags: Option<LaterView>,
     scripts: LaterView,
     data_uris: DataUrisFound,
 }
@@ -143,8 +160,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
-            PageViews::WithoutCommentsNext(page) => {
-                let FirstView { kept, later, style } = kept_first_view(&page, context)?;
+            PageViews::WithoutCommentsNext(page, without_tags) => {
+                let FirstView { kept, later, style } =
+                    kept_first_view(&page, without_tags, context)?;
                 let Some(kept) = kept else {
                     return Ok(None);
                 };
@@ -173,18 +191,18 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::WithoutTagsNext(page, later) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
+                    return Ok(ended.record());
                 }
                 let LaterViews {
                     without_tags,
                     scripts,
                     data_uris,
                 } = later;
-                if exceeds(page.length(), context.largest_page_without_tags()) {
+                let Some(without_tags) = without_tags else {
                     *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
                     return self.next(context);
-                }
+                };
                 let scripts = if without_tags.held.is_none() {
                     LaterView {
                         length: scripts.length,
@@ -201,8 +219,9 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                let content_left = scripts.length > 0 || data_uris == DataUrisFound::Some;
+                if let Some(ended) = ended_by_the_last_view(context, content_left) {
+                    return Ok(ended.record());
                 }
                 if scripts.length == 0 {
                     *self = data_uris_next(page, data_uris, context);
@@ -215,8 +234,11 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
-                    return Ok(None);
+                let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
+                if let Some(ended) =
+                    ended_by_the_last_view(context, left_beside_the_same_bytes_as_text)
+                {
+                    return Ok(ended.record());
                 }
                 *self = data_uris_next(page, data_uris, context);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
@@ -230,6 +252,48 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             }
             PageViews::Finished => Ok(None),
         }
+    }
+}
+
+impl LaterViews {
+    fn hold_content(&self) -> bool {
+        self.without_tags
+            .as_ref()
+            .is_some_and(|without_tags| without_tags.length > 0)
+            || self.scripts.length > 0
+            || self.data_uris == DataUrisFound::Some
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndedByAView {
+    LeavingViewsOut,
+    WithNothingToName,
+}
+
+impl EndedByAView {
+    const fn record<'o>(self) -> Option<ModuleOutput<'o>> {
+        match self {
+            Self::LeavingViewsOut => Some(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::WebPageViewsAfterATrustedView,
+            ))),
+            Self::WithNothingToName => None,
+        }
+    }
+}
+
+fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option<EndedByAView> {
+    match context.last_part() {
+        Some(PartOutcome::Scanned) => None,
+        Some(PartOutcome::TrustedAlone) if content_left => Some(EndedByAView::LeavingViewsOut),
+        Some(
+            PartOutcome::TrustedAlone
+            | PartOutcome::TrustedWithItsObject
+            | PartOutcome::Refused(_)
+            | PartOutcome::Queued
+            | PartOutcome::FailedOnItsOwn,
+        )
+        | None => Some(EndedByAView::WithNothingToName),
     }
 }
 
@@ -269,25 +333,20 @@ enum StyleDataUris {
 
 fn kept_first_view(
     page: &Object<'_>,
+    without_tags_bound: WithoutTags,
     context: &mut ModuleContext,
 ) -> Result<FirstView, ModuleError> {
     let mut production = context.produce()?;
-    let without_tags_matched = !exceeds(page.length(), context.largest_page_without_tags());
     let produced = produce_a_view(
         page,
         View::WithoutComments,
         Normalising::First {
-            hold_without_tags: without_tags_matched,
+            hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
         context.most_decoded_script_bytes(),
         production.as_mut(),
         context.most_written_before_admission(),
-        &|growth: Growth| {
-            let room_beside_the_first_view = growth.bytes.saturating_add(growth.left_to_read);
-            (context.room_to_produce() >= room_beside_the_first_view)
-                .then(|| context.charge(growth.bytes))
-                .flatten()
-        },
+        &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
     )?;
     if produced.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);
@@ -303,7 +362,7 @@ fn kept_first_view(
     Ok(FirstView {
         kept,
         later: LaterViews {
-            without_tags,
+            without_tags: (without_tags_bound == WithoutTags::Matched).then_some(without_tags),
             scripts,
             data_uris: DataUrisFound::counted(produced.data_uris),
         },

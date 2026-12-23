@@ -1,3 +1,5 @@
+use debar_image::SignaturesLeftOut;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LineOutcome {
     Compiled,
@@ -33,9 +35,22 @@ pub struct FileAccount {
     pub member: Option<String>,
     pub kind: &'static str,
     pub lines: Vec<LineOutcome>,
+    pub signed: bool,
 }
 
 impl FileAccount {
+    #[must_use]
+    pub fn signatures_left_out(&self) -> Option<SignaturesLeftOut> {
+        let lines = self.count(LineOutcome::NotYetCompiled);
+        (lines > 0).then(|| SignaturesLeftOut {
+            file: self.file.clone(),
+            member: self.member.clone(),
+            holds: self.kind.to_owned(),
+            lines: u64::try_from(lines).unwrap_or(u64::MAX),
+            signed_by_the_publisher: self.signed,
+        })
+    }
+
     #[must_use]
     pub fn count(&self, outcome: LineOutcome) -> usize {
         self.lines.iter().filter(|line| **line == outcome).count()
@@ -46,7 +61,23 @@ impl FileAccount {
 pub struct Account {
     pub files: Vec<FileAccount>,
     pub not_databases: Vec<String>,
+    pub default_file_types: Vec<LineOutcome>,
     pub programs: Vec<ProgramAccount>,
+}
+
+impl Account {
+    #[must_use]
+    pub fn signatures_left_out(&self) -> Vec<SignaturesLeftOut> {
+        self.files
+            .iter()
+            .filter_map(FileAccount::signatures_left_out)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn uses_the_default_file_types(&self) -> bool {
+        !self.default_file_types.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

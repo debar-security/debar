@@ -26,12 +26,11 @@ concurrency:
 
 jobs:
   recipe:
-    name: the recipe's container under ${{ matrix.runtime }} (${{ matrix.runner }})
+    name: the recipe's container under runc and gVisor (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        runtime: [runc, runsc]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -40,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Install gVisor
-        if: ${{ matrix.runtime == 'runsc' }}
         env:
           GVISOR_RELEASE: "20261130.0"
           GVISOR_SHA512_X86_64: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55
@@ -59,7 +57,5 @@ jobs:
           sudo /usr/local/bin/runsc install
           sudo systemctl reload docker
           docker info --format '{{json .Runtimes}}'
-      - name: Start the recipe's container and scan through it
-        env:
-          RUNTIME: ${{ matrix.runtime }}
-        run: serverless-recipe/check "$RUNTIME"
+      - name: Start the recipe's container under each and scan through it
+        run: serverless-recipe/check runc runsc

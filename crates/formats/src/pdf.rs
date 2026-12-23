@@ -1,7 +1,12 @@
+mod ciphers;
+mod closed_literals;
 mod document;
 mod document_parts;
+#[cfg(test)]
+mod drawn_texts;
 mod encryption;
 mod extraction;
+mod file_key;
 mod filter_chain;
 mod filters;
 mod javascript;
@@ -10,9 +15,14 @@ mod object_dictionary;
 mod object_streams;
 mod objects;
 mod page_text;
+mod script_walk;
 mod searchable;
+mod security_handler;
 mod stream_length;
+mod string_values;
+mod token_walk;
 mod tokens;
+mod two_way_search;
 
 use debar_image::ObjectKind;
 
@@ -45,5 +55,5 @@ impl FormatModule for PdfDocuments {
     }
 }
 
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    objects::OBJECT_TABLE_HELD_BYTES + filters::FILTER_CHAIN_HELD_BYTES;
+pub const STREAM_DECODING_HELD_BYTES: usize =
+    object_streams::READING_THROUGH_EVERY_FILTER_HELD_BYTES;

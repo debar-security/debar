@@ -3,6 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use debar_clamav_update_rules::{NamedAs, named_as};
+use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
     make_folder_read_only, make_private_folder, publish_read_only_file, read_file_of_at_most,
@@ -408,6 +410,15 @@ impl OwnDatabases {
         Ok(Self { files })
     }
 
+    pub(crate) fn not_read(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| named_as(name) == NamedAs::NoDatabase)
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         self.files
             .iter()
@@ -421,9 +432,14 @@ pub(crate) struct BuildingGeneration<'a> {
     folder: PathBuf,
 }
 
+struct Compiled {
+    confinement: CompileConfinement,
+    signatures_left_out: Vec<SignaturesLeftOut>,
+}
+
 pub(crate) struct FinishedGeneration {
     generation: Generation,
-    confinement: CompileConfinement,
+    compiled: Compiled,
 }
 
 impl FinishedGeneration {
@@ -436,7 +452,11 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn confinement(&self) -> &CompileConfinement {
-        &self.confinement
+        &self.compiled.confinement
+    }
+
+    pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
+        &self.compiled.signatures_left_out
     }
 
     pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
@@ -471,8 +491,8 @@ impl<'a> BuildingGeneration<'a> {
             test_object,
             check_image_as_a_scanner_would,
         );
-        let (confinement, name) =
-            match filled.and_then(|confinement| Ok((confinement, self.generations.next_name()?))) {
+        let (compiled, name) =
+            match filled.and_then(|compiled| Ok((compiled, self.generations.next_name()?))) {
                 Ok(filled) => filled,
                 Err(error) => return Err(discarding(&self.folder, error)),
             };
@@ -488,7 +508,7 @@ impl<'a> BuildingGeneration<'a> {
                 folder: finished,
                 name,
             },
-            confinement,
+            compiled,
         })
     }
 
@@ -500,7 +520,7 @@ impl<'a> BuildingGeneration<'a> {
         settings: &UpdateSettings,
         test_object: &[u8],
         check_image_as_a_scanner_would: ImageCheck<'_>,
-    ) -> Result<CompileConfinement, UpdateError> {
+    ) -> Result<Compiled, UpdateError> {
         let databases = self.folder.join(DATABASES_FOLDER);
         let own = self.folder.join(OWN_DATABASES_FOLDER);
         let compiled = self.folder.join(COMPILED_FOLDER);
@@ -533,13 +553,16 @@ impl<'a> BuildingGeneration<'a> {
                 },
             ));
         }
-        check_image_as_a_scanner_would(&image, test_object)
+        let signatures_left_out = check_image_as_a_scanner_would(&image, test_object)
             .map_err(|reason| UpdateError::ImageRefused { reason })?;
         for folder in [&databases, &own, &compiled] {
             seal(folder)?;
         }
         seal(&self.folder)?;
-        Ok(confinement)
+        Ok(Compiled {
+            confinement,
+            signatures_left_out,
+        })
     }
 }
 
@@ -654,6 +677,7 @@ mod tests {
             shared_image_folder: true,
             keep_replaced_images_for: Some(keep_replaced_images_for),
             confinement_required: false,
+            skip_unsupported_signatures: false,
             program_proof_values: 1,
             program_proof_steps: 1,
             program_proof_database_steps: 1,

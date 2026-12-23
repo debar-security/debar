@@ -99,3 +99,19 @@ pub fn area_options_adding(
     });
     Ok(options)
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClassificationPlan {
+    pub put_on_board: bool,
+    pub write_board_fields: bool,
+    pub set_goal_label: bool,
+}
+
+#[must_use]
+pub fn classification_plan(classification: &Classification, goal: bool) -> ClassificationPlan {
+    ClassificationPlan {
+        put_on_board: true,
+        write_board_fields: !classification.is_empty(),
+        set_goal_label: goal,
+    }
+}

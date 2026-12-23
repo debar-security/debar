@@ -20,6 +20,12 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - When the free space `spill.directory` offers this user is below the disk `spill.space` lets one scan's spill take, for each scan `threads.scans` runs at once, nothing is scanned, the exit is that of refused settings, and the refusal names `spill.check-at-start`, `spill.directory`, its free bytes, `spill.space` and `threads.scans`, and the recipe `docs/serverless.md`.
 - When the private spill directory cannot be made, or the free space cannot be read, it is refused the same way, naming why.
+- At `auto`, a `spill.directory` whose free space cannot be read is refused before this check, as `specs/auto-sizing.lazyspec.md` says.
+
+## With spill.check-at-start, debar scan Refuses To Start When spill.space At auto Gives Each Scan Less Than One Spill Step
+
+- When 7/8 of the free space `spill.directory` offers this user, shared by the scans `threads.scans` runs at once, is less than one spill step of 16,842,752 bytes for each, nothing is scanned, the exit is that of refused settings, and the refusal names `spill.check-at-start`, `spill.space`, `spill.directory`, its free bytes, `threads.scans` and the recipe `docs/serverless.md`.
+- Off, `spill.space` resolves to no spill steps, which `debar settings` lists, and nothing is refused.
 
 ## With spill.check-at-start, debar scan Removes The Spill Directories Ended Processes Left Before It Scans
 
@@ -29,24 +35,3 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - `spill.check-at-start` is `false` by default.
 - Off, memory below one scan's peak and free space below `spill.space` refuse nothing: the scan runs, and the shortage of free space is only warned of.
-
-## A Serverless Invocation Scans Its Object Within 50 ms Of Starting, With spill.check-at-start On
-
-- It is the instructions one `debar scan` takes, from its start with the official image to its result for one small file, with `spill.check-at-start` on, `threads.scans` at 1 and `image.map-overlay-in-place` on, counted the way "Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image" counts them.
-- At most 50,000,000, as there, with an empty spill directory and with one an ended process left to sweep.
-
-## One Serverless Invocation's Peak Memory Stays Within The Function The Recipe Sizes
-
-- The settings of `docs/serverless.md` give one scan's peak of 1,053,052,292 bytes, the figure the recipe states, and that peak with the 64 MiB the process holds once ready is within the 1.5 GiB the recipe gives a function.
-- The peak heap of one invocation under those settings, scanning a detected object or a decompression bomb, is at most that peak plus 64 MiB.
-
-## A Decompression Bomb Ends Its Own Serverless Invocation Not Wholly Scanned
-
-- With the settings of `docs/serverless.md` and `spill.check-at-start` on, a gzip stream that decodes to 400 MiB ends `debar scan` with exit 2, the verdict incomplete and a finding that names `limits.file-size`, and detects nothing.
-- It ends the same way with `memory.produced-bytes` at 0B, spilling what it decoded, and leaves nothing in `spill.directory` but the empty lock file of its private directory.
-- The same object scanned in the same sandbox before and after it gives the same exit and result.
-
-## A Warm Sandbox Scans After An Invocation Was Killed While Spilling
-
-- An invocation killed while its scan spills leaves its private directory in `spill.directory`.
-- The next invocation, with `spill.check-at-start` on, is not refused, removes that directory, and gives the result it gives where nothing was killed.

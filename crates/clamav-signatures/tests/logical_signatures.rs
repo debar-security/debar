@@ -110,6 +110,71 @@ fn text_after_a_leaf_index_that_is_not_a_modifier_is_ignored() {
 }
 
 #[test]
+fn a_number_in_an_expression_ends_at_the_first_byte_that_is_no_digit_spaces_included() {
+    for (expression, subsignatures, counts, holding) in [
+        ("0 1&2", 3, &[1, 0, 1][..], true),
+        ("0 1&2", 3, &[0, 1, 1], false),
+        ("0 7", 1, &[1], true),
+        ("0 7>0", 1, &[1], true),
+        ("0 7>1", 1, &[1], false),
+        ("0>2 9", 1, &[3], true),
+        ("0> 2", 1, &[2], false),
+        ("0=+2x", 1, &[2], true),
+        (" 0 |\t1 ", 2, &[0, 1], true),
+        ("( 0 | 1 )", 2, &[0, 1], true),
+        ("(0|1)> 1", 2, &[1, 1], true),
+        ("(0|1)> 1", 2, &[1, 0], false),
+        ("((0 7|1)>1)", 2, &[1, 1], true),
+        ("4294967296", 1, &[1], true),
+    ] {
+        assert_eq!(
+            holds(expression, subsignatures, counts),
+            holding,
+            "{expression} over {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leaf_whose_last_mark_is_a_closing_parenthesis_before_a_number_never_holds() {
+    for expression in ["0()1", "0>0(3)1", "0(1)2"] {
+        for count in [0, 1, 3] {
+            assert!(!holds(expression, 1, &[count]), "{expression} over {count}");
+        }
+    }
+    assert!(holds("0(1)>0", 1, &[1]));
+}
+
+#[test]
+fn text_around_a_group_or_after_its_count_fails_the_compile() {
+    for expression in [
+        " (0|1)",
+        "(0|1) ",
+        "(0|1) &0",
+        "(0|1) >0",
+        "(0|1)>0 ",
+        "(0|1)>  0",
+        "(0|1)>0x",
+        "(0|1)>0, 1",
+        "(0|1)(0)",
+        "0(1|0)",
+        "(0) ",
+        "((0|1))>0",
+        "0)&1",
+        "(0&)",
+        "()",
+        "",
+        " ",
+    ] {
+        let line = format!("T;Target:0;{expression};41424344;45464748\n");
+        assert!(
+            matches!(malformed(&line), MalformedLogicalLine::Expression(_)),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn a_malformed_expression_or_count_fails_the_compile() {
     for (text, reason) in [
         (

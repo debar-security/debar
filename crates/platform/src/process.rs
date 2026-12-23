@@ -28,7 +28,7 @@ use crate::filesystem::PlainFileName;
 use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
-pub(crate) use confinement::any_restriction_installed;
+pub(crate) use confinement::making_directories_refused;
 pub use confinement::{
     Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
@@ -247,7 +247,8 @@ fn run_to_end_starting_the_reader_by(
         .stderr(Stdio::piped())
         .process_group(OWN_PROCESS_GROUP);
     inherited_descriptors::keep_only_the_standard_streams(&mut command);
-    process_group::keep_every_descendant_in_the_group(&mut command).map_err(start_failed)?;
+    process_group::bind_every_descendant_to_this_process_and_the_group(&mut command)
+        .map_err(start_failed)?;
     let mut group = ChildGroup::led_by(command.spawn().map_err(start_failed)?);
     let error_output = match group.leader().stderr.take() {
         Some(stream) => match ErrorOutput::read_aside(stream, start_reader) {

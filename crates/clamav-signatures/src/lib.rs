@@ -7,6 +7,7 @@ mod certificate_lines;
 mod container;
 mod container_lines;
 mod database_files;
+mod default_file_types;
 mod engine_alert_names;
 mod engine_switches;
 mod extended_lines;
@@ -29,6 +30,7 @@ mod program_text;
 mod regular_expression_classes;
 mod regular_expression_subsignatures;
 mod regular_expression_syntax;
+mod top_level_domains;
 mod type_names;
 mod url_lines;
 
@@ -41,7 +43,9 @@ pub use certificate_lines::MalformedCertificateLine;
 pub use container::ContainerError;
 pub use container_lines::MalformedContainerLine;
 pub use database_files::{DatabaseError, DatabaseFile, compile, compile_within};
-pub use debar_clamav_update_rules::{DetachedSignatureInvalid, FUNCTIONALITY_LEVEL};
+pub use debar_clamav_update_rules::{
+    DetachedSignatureInvalid, FUNCTIONALITY_LEVEL, NamedAs, named_as,
+};
 pub use engine_switches::MalformedSwitchLine;
 pub use extended_lines::MalformedExtendedLine;
 pub use file_type_lines::MalformedFileTypeLine;

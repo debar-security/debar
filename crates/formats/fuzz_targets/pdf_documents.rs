@@ -27,6 +27,13 @@ const DOCUMENT_START: &[u8] = b"%PDF-1.4\n";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const DOCUMENTS: SignatureGroup = SignatureGroup(10);
 const TEXT: SignatureGroup = SignatureGroup(7);
+const DOCUMENT_ID: &str =
+    "/ID [<62d0d1d2e3bfa0487ed425879477a8e4><62d0d1d2e3bfa0487ed425879477a8e4>]";
+const SECURITY_HANDLERS: [&str; 3] = [
+    "<< /Filter /Standard /Length 40 /O <c92422687facee686e373f10b5c7d04738053152f7e2ee30e11c69ec442576ab> /P -4 /R 2 /U <64b9966991e3651422aed66848edf9d378c13e20ea192796d2b5b4554d6b988c> /V 1 >>",
+    "<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /Filter /Standard /Length 128 /O <566fa873ee33c797cd3b904fdadf814afa34df9a38f6ed41b984e2c6da2aa6f5> /P -4 /R 4 /StmF /StdCF /StrF /StdCF /U <0c91f823bfd52a9cb6037c5cfdff5b450021446990b9e4114071a4d9104984c1> /V 4 >>",
+    "<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /Filter /Standard /Length 256 /O <4ff0ea2ff35b4f1171c9d1488bb44a19f0feab63ee0c2d0bce8620d01f2bd2be99333a56743de94cf6311364f5bca0cb> /OE <4ee68ad66d0112c4b22167685697a8fd4ed5689ba95c272af89716074e399c52> /P -4 /R 6 /StmF /StdCF /StrF /StdCF /U <aef169f7fffb89d8b6c8f16a95b7157dea1520d697dc8ab0a27efd7213976ee6535595213f4b35223e93ff230f49a7a7> /UE <3b4b1a8f6ad70c4f79ee7884842646e19d3b1631114678446d0bfa181e973aa9> /V 5 >>",
+];
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -155,7 +162,16 @@ fn fuzzed(input: &[u8]) {
         limits,
         ..ScanSettings::default()
     };
-    let document = [DOCUMENT_START, rest].concat();
+    let mut document = [DOCUMENT_START, rest].concat();
+    if let Some(handler) = usize::from(flags >> 6)
+        .checked_sub(1)
+        .and_then(|chosen| SECURITY_HANDLERS.get(chosen))
+    {
+        document.extend_from_slice(
+            format!("\n65000 0 obj\n{handler}\nendobj\ntrailer\n<< /Encrypt 65000 0 R {DOCUMENT_ID} >>\nstartxref\n0\n%%EOF\n")
+                .as_bytes(),
+        );
+    }
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),

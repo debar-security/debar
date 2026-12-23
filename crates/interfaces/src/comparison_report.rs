@@ -22,6 +22,7 @@ const HASHED_CHUNK_LENGTH: usize = 128 * 1024;
 pub enum ComparisonReportError {
     Mapping(MappingError),
     Image(ImageError),
+    NoSignature,
     Scan(ScanFailure),
     KindNotDescribed(ObjectKind),
     Input(InputError),
@@ -35,6 +36,11 @@ impl fmt::Display for ComparisonReportError {
         match self {
             Self::Mapping(error) => write!(formatter, "cannot map the image: {error}"),
             Self::Image(error) => write!(formatter, "cannot use the image: {error}"),
+            Self::NoSignature => write!(
+                formatter,
+                "cannot use the image: {}",
+                ReadyImageError::NoSignature
+            ),
             Self::Scan(error) => write!(formatter, "the scan could not finish: {error}"),
             Self::KindNotDescribed(kind) => {
                 write!(formatter, "the image does not describe the kind {kind:?}")
@@ -63,6 +69,7 @@ pub fn write_comparison_report(
     let image = ready_image(&mapped).map_err(|error| match error {
         ReadyImageError::Mapping(error) => ComparisonReportError::Mapping(error),
         ReadyImageError::Image(error) => ComparisonReportError::Image(error),
+        ReadyImageError::NoSignature => ComparisonReportError::NoSignature,
     })?;
     let file = ScannedFile::open(input, settings.read_allowance())
         .map_err(ComparisonReportError::Input)?;
@@ -89,6 +96,7 @@ pub fn write_comparison_report(
 pub enum ReadyImageError {
     Mapping(MappingError),
     Image(ImageError),
+    NoSignature,
 }
 
 impl fmt::Display for ReadyImageError {
@@ -96,6 +104,9 @@ impl fmt::Display for ReadyImageError {
         match self {
             Self::Mapping(error) => write!(formatter, "{error}"),
             Self::Image(error) => write!(formatter, "{error}"),
+            Self::NoSignature => formatter.write_str(
+                "it holds no signature, so every file would scan clean; compile a folder that holds one",
+            ),
         }
     }
 }
@@ -105,6 +116,7 @@ impl std::error::Error for ReadyImageError {
         match self {
             Self::Mapping(error) => Some(error),
             Self::Image(error) => Some(error),
+            Self::NoSignature => None,
         }
     }
 }
@@ -113,7 +125,12 @@ pub fn ready_image(mapped: &MappedFile) -> Result<Image<'_>, ReadyImageError> {
     mapped
         .advise(0..mapped.bytes().len(), ExpectedAccess::Random)
         .map_err(ReadyImageError::Mapping)?;
-    Image::open(mapped.bytes()).map_err(ReadyImageError::Image)
+    let image = Image::open(mapped.bytes()).map_err(ReadyImageError::Image)?;
+    if image.holds_a_signature().map_err(ReadyImageError::Image)? {
+        Ok(image)
+    } else {
+        Err(ReadyImageError::NoSignature)
+    }
 }
 
 struct ObjectRecord {
@@ -295,6 +312,9 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::DeepestLevel => "recursion",
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
+        Limit::LargestNormalisedPage => "normalised-page-size",
+        Limit::LargestPageWithoutTags => "page-without-tags-size",
+        Limit::LargestNormalisedText => "normalised-text-size",
         Limit::MostProducedBytesHeld => "held-bytes",
         Limit::SignatureTrustMemory => "signature-trust-memory",
         Limit::RegeneratedReadingMemory => "regenerated-reading-memory",

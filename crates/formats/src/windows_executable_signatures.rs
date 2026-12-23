@@ -151,7 +151,9 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                     trust_judgement,
                 }))
             }
-            ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
+            ListedCertificate::ListUnreadable { at } => {
+                Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at }))
+            }
         }
     }
 }

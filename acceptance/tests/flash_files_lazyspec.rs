@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[path = "builders/lzma_symbols.rs"]
@@ -46,6 +46,7 @@ const ZLIB: &str = "Test.Zlib.UNOFFICIAL";
 const LZMA: &str = "Test.Lzma.UNOFFICIAL";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const UNRELATED_SIGNATURE: &[u8] = b"Test.Unrelated:0:*:554e52454c415445445f424f4459\n";
 const FLASH_READING_OFF: &[u8] = b"DOCUMENT:0x7BF\n";
 const VERSION: u8 = 10;
 const HEADER_BYTES: usize = 8;
@@ -62,7 +63,7 @@ const FAR_MATCH_DICTIONARY: u32 = 2 << 20;
 const NEAR_MATCH_FROM: usize = 3000;
 const NEAR_MATCH_DISTANCE: usize = 2047;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -236,6 +237,7 @@ fn a_compressed_file_not_opened_is_named(requirement: &str, body: &[u8], declare
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("other.ndb"), UNRELATED_SIGNATURE).unwrap();
     write_file(&databases.join("daily.cfg"), FLASH_READING_OFF).unwrap();
     let compiled = compile(&databases, &directory, "loose").unwrap();
     let input = directory.join("input");

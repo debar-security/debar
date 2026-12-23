@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 use debar_formats::StoreFault;
 use debar_platform::spill::{PrivateSpillDirectory, Spill, SpillFile, SpillSetupError};
 use debar_platform::threads::{ThreadCount, cores_available};
+use debar_platform::walk::ScansOwnDirectory;
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = "/var/tmp";
 
@@ -29,6 +30,11 @@ impl ProcessSpill {
 
     pub fn make_the_private_directory(&self) -> Result<PrivateSpillDirectory, SpillSetupError> {
         self.spill.make_the_private_directory()
+    }
+
+    #[must_use]
+    pub fn private_directory_for_the_walk(&self) -> Option<ScansOwnDirectory> {
+        self.spill.private_directory_for_the_walk()
     }
 
     pub(crate) fn file_for_a_scan(&self) -> Result<SpillFile, StoreFault> {

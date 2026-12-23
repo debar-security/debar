@@ -16,6 +16,13 @@ const BIG_ENDIAN_MARK: [u8; 2] = [0xfe, 0xff];
 const NOT_A_CHARACTER: u16 = 0xfffe;
 const NARROW_CHARACTERS: u16 = 128;
 const WIDE_HIGH_BYTE_SHIFT: u32 = 4;
+const KINDS_READ_FOR_PATTERNS: [ObjectKind; 5] = [
+    ObjectKind::Text,
+    ObjectKind::TextUtf8,
+    ObjectKind::TextUtf16LittleEndian,
+    ObjectKind::TextUtf16BigEndian,
+    ObjectKind::BinaryData,
+];
 
 #[derive(Debug)]
 pub enum TypingError {
@@ -112,14 +119,17 @@ impl Recognition<'_, '_, '_> {
         let rules = kinds.typing_rules();
         let prefix_length = usize::try_from(rules.prefix_length).unwrap_or(usize::MAX);
         let first_bytes = object.get(..prefix_length).unwrap_or(object);
-        if let Some(magic) = self.image.type_magic()?
-            && let Some(kind) = magic
+        let magic_kind = match self.image.type_magic()? {
+            Some(magic) => magic
                 .first_match(MagicTable::Files, first_bytes)
-                .map_err(TypingError::Magic)?
-        {
-            return Ok(kind);
-        }
-        let text_kind = text_kind(first_bytes, &rules.text_bytes);
+                .map_err(TypingError::Magic)?,
+            None => None,
+        };
+        let text_kind = match magic_kind {
+            Some(kind) if !KINDS_READ_FOR_PATTERNS.contains(&kind) => return Ok(kind),
+            Some(kind) => kind,
+            None => text_kind(first_bytes, &rules.text_bytes),
+        };
         if text_kind == ObjectKind::BinaryData
             && let Some(kind) = kind_in_binary_data(first_bytes)
         {

@@ -95,9 +95,9 @@ pub fn fsg_attempt<'o>(
             let Some(pieces) = rebuilt_pieces(&headers, &sections, &decompressed) else {
                 return Ok(FsgAttempt::NotUnpacked);
             };
-            unpacked_child(&pieces, context)?
+            unpacked_child(object, &pieces, context)?
         }
-        None => unpacked_child(&[Piece::Bytes(&decompressed)], context)?,
+        None => unpacked_child(object, &[Piece::Bytes(&decompressed)], context)?,
     };
     Ok(FsgAttempt::Unpacked(child))
 }

@@ -18,6 +18,7 @@ mod lzma_symbols;
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document_with_layout, sector_offset,
 };
+use acceptance::produced_bytes::BYTES_NO_TEXT_HOLDS;
 use acceptance::xz_files::{Check, lzma2_block, xz_stream};
 use acceptance::{Failure, Outcome, official_image, processor_model, release_binaries};
 use acceptance::{target_directory, workspace_root};
@@ -145,7 +146,15 @@ fn far_matches_over_a_spilled_dictionary(
     };
     let matches = f64::from(u32::try_from(MATCHES)?);
     let held_read = (far_held - near_held) / matches * 1e9;
-    let pages = f64::from(u32::try_from(far_pages.saturating_sub(*near_pages))?);
+    let extra_pages = far_pages
+        .checked_sub(*near_pages)
+        .filter(|extra| *extra > 0)
+        .ok_or_else(|| {
+            Failure(format!(
+                "the far file opened {far_pages} pages from the spill and the near file {near_pages}, so there is no page cost to divide by"
+            ))
+        })?;
+    let pages = f64::from(u32::try_from(extra_pages)?);
     let spilled_page = ((far_spilled - near_spilled) - (far_held - near_held)) / pages * 1e9;
     println!(
         "a far match read back from held content costs {held_read:.0} ns more than a near one, against the {:.0} ns of its read's share; each page a far match opens from the spill costs {spilled_page:.0} ns more, against the {:.0} ns it is charged",
@@ -215,11 +224,15 @@ fn dense_with_branches(pre_filters: &[u8]) -> Vec<u8> {
 }
 
 fn xz_of_matches_over(reach: Reach, pre_filters: &[u8], content: Content) -> Vec<u8> {
-    let mut chunks = Lzma2Chunks::new();
-    chunks.stored(&match content {
+    let mut dictionary = match content {
         Content::Random => lcg(DICTIONARY_BYTES, 11),
         Content::DenseWithBranches => dense_with_branches(pre_filters),
-    });
+    };
+    if let Some(start) = dictionary.get_mut(..BYTES_NO_TEXT_HOLDS.len()) {
+        start.copy_from_slice(&BYTES_NO_TEXT_HOLDS);
+    }
+    let mut chunks = Lzma2Chunks::new();
+    chunks.stored(&dictionary);
     let mut state = FIRST_PICK;
     for _ in 0..MATCHES {
         if chunks.symbols.packed_so_far() > PACKED_PER_CHUNK
@@ -270,6 +283,15 @@ fn pages_opened_from_the_spill(debar: &Path, image: &Path, file: &Path) -> Outco
         .output()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let ending: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or("{}"))?;
+    let finished = output.status.success()
+        && ending.get("ending").and_then(serde_json::Value::as_str) == Some("complete");
+    if !finished {
+        return Err(Failure(format!(
+            "{} did not finish its scan ({}): {ending}",
+            file.display(),
+            output.status
+        )));
+    }
     ending
         .get("pages-opened-from-the-spill")
         .and_then(serde_json::Value::as_u64)

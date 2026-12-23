@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
-use crate::directory_descriptor::{DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault};
+use crate::directory_descriptor::{
+    DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault, reopened_for_reading,
+};
 use crate::effective_user::EffectiveUser;
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::process::{ConfinementInForce, confinement_in_force};
@@ -548,6 +550,16 @@ pub struct MappingPlace {
     folder: DirectoryDescriptor,
     name: OsString,
     path: PathBuf,
+    link_target_in_another_folder: Option<PathBuf>,
+}
+
+fn link_target_in_another_folder(path: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let target = std::fs::canonicalize(path).ok()?;
+    let folder = std::fs::canonicalize(folder_of(path)).ok()?;
+    (target.parent() != Some(folder.as_path())).then_some(target)
 }
 
 impl fmt::Debug for MappingPlace {
@@ -572,12 +584,18 @@ impl MappingPlace {
             folder: DirectoryDescriptor::open(folder_of(path)).map_err(failed)?,
             name: name.to_os_string(),
             path: path.to_path_buf(),
+            link_target_in_another_folder: link_target_in_another_folder(path),
         })
     }
 
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[must_use]
+    pub fn link_target_in_another_folder(&self) -> Option<&Path> {
+        self.link_target_in_another_folder.as_deref()
     }
 
     pub(crate) fn held_folder(&self) -> &File {
@@ -615,10 +633,17 @@ impl UnchangeableFile {
     }
 
     fn open_in(place: &MappingPlace) -> Result<Self, MappingError> {
-        Self::checked(
-            place.folder.open_child_without_waiting(&place.name),
-            &place.path,
-        )
+        let failed = |reason| MappingError::Open {
+            path: place.path.clone(),
+            reason,
+        };
+        let reached = place.folder.reach_child(&place.name).map_err(failed)?;
+        if !reached.metadata().map_err(failed)?.is_file() {
+            return Err(MappingError::NotARegularFile {
+                path: place.path.clone(),
+            });
+        }
+        Self::checked(reopened_for_reading(&reached), &place.path)
     }
 
     fn checked(opened: io::Result<File>, path: &Path) -> Result<Self, MappingError> {
@@ -971,6 +996,44 @@ mod tests {
         directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
     }
 
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a directory")]
+    fn a_place_knows_when_its_path_links_into_another_folder() {
+        let directory =
+            std::env::temp_dir().join(format!("debar-mapping-place-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(directory.join("published")).unwrap();
+        std::fs::create_dir_all(directory.join("elsewhere")).unwrap();
+        std::fs::write(directory.join("published/image-1"), b"image").unwrap();
+        std::fs::write(directory.join("elsewhere/image"), b"image").unwrap();
+        std::os::unix::fs::symlink("image-1", directory.join("published/beside")).unwrap();
+        std::os::unix::fs::symlink(
+            directory.join("elsewhere/image"),
+            directory.join("published/away"),
+        )
+        .unwrap();
+        let held = |name: &str| MappingPlace::hold(&directory.join("published").join(name));
+
+        let away = held("away").unwrap();
+        assert_eq!(
+            away.link_target_in_another_folder(),
+            Some(
+                std::fs::canonicalize(directory.join("elsewhere/image"))
+                    .unwrap()
+                    .as_path()
+            )
+        );
+        assert_eq!(
+            held("beside").unwrap().link_target_in_another_folder(),
+            None
+        );
+        assert_eq!(
+            held("image-1").unwrap().link_target_in_another_folder(),
+            None
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     fn declaring_its_length(length: u64) -> Vec<u8> {
         length
             .to_le_bytes()
@@ -1292,6 +1355,27 @@ mod tests {
         assert_eq!(
             left, 7,
             "three entries examined, the rest left for the next load"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open with O_PATH or bind a socket")]
+    fn a_file_at_the_image_path_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        let folder =
+            std::env::temp_dir().join(format!("debar-unopened-socket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let at = folder.join("served.image");
+        let socket = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let place = MappingPlace::hold(&at).unwrap();
+
+        let refused = UnchangeableFile::open_in(&place).err();
+
+        drop(socket);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            matches!(refused, Some(MappingError::NotARegularFile { .. })),
+            "a socket refuses to be opened, so a refusal after opening names the open: {refused:?}"
         );
     }
 }

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, ScannedFor, StoreError, StoreFault,
     UnprovedExtraContent,
 };
 
@@ -148,7 +148,7 @@ fn walked_in_room(
         context(&held, &history, largest_decoder_history, room)
             .keeping_produced_bytes_in(&InMemory)
             .keeping_bytes_beyond_the_reference_in(&InMemory)
-            .treating_unproved_extra_content(unproved)
+            .scanned_for(ScannedFor::AComparisonReport(unproved))
     };
     let mut opening = walking_context();
     let object = Object::held(archive, WorkMeter::unlimited());

@@ -105,7 +105,7 @@ pub fn pespin_attempt<'o>(
                 return Ok(PespinAttempt::RefusedAtALimit);
             }
         };
-    let Some(child) = rebuilt(&file, &child_sections, context)? else {
+    let Some(child) = rebuilt(object, &file, &child_sections, context)? else {
         return Ok(PespinAttempt::NotUnpacked);
     };
     drop(held);
@@ -264,22 +264,16 @@ fn decoded_into(
         return Ok(None);
     };
     let mut output = WorkingImage::zeroed(room, object);
-    if output
-        .charge(u64::try_from(kept).unwrap_or(u64::MAX))
-        .is_none()
-    {
+    if output.copied_from(prefix, 0).is_none() {
         return settled(output).map(|_| None);
     }
-    let Some(place) = output.bytes_mut().get_mut(..kept) else {
-        return Ok(None);
-    };
-    place.copy_from_slice(prefix);
     let made = decompressed(Input::Apart(input), &mut output, kept, output_room);
     let bytes = settled(output)?;
     Ok(made.map(|_| bytes))
 }
 
 fn rebuilt<'o>(
+    object: &Object<'_>,
     file: &[u8],
     child_sections: &[ChildSection],
     context: &mut ModuleContext,
@@ -317,5 +311,43 @@ fn rebuilt<'o>(
         pieces.push(Piece::Bytes(data));
         pieces.push(Piece::Zeros(padding));
     }
-    Ok(Some(unpacked_child(&pieces, context)?))
+    Ok(Some(unpacked_child(object, &pieces, context)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const KEPT_BYTES: u32 = 8 << 20;
+    const PACKED_BYTES: u32 = 16;
+    const ROOM_BYTES: u32 = KEPT_BYTES + 1024;
+    const ALLOWED_UNITS: u64 = 4_096;
+    const UNITS_FOR_A_PIECE: u64 = 256;
+
+    #[test]
+    fn copying_the_kept_start_stops_within_one_piece_of_its_allowance() {
+        let object = Object::held(Vec::new(), WorkMeter::allowing(ALLOWED_UNITS));
+        let file = vec![0u8; usize::try_from(KEPT_BYTES + PACKED_BYTES).unwrap()];
+        let section = PackingSection {
+            virtual_address: 0,
+            virtual_size: ROOM_BYTES,
+            start: 0,
+            length: KEPT_BYTES + PACKED_BYTES,
+            declared_start: 0,
+            declared_length: KEPT_BYTES + PACKED_BYTES,
+        };
+        assert!(
+            decoded_into(
+                &object,
+                &file,
+                &section,
+                usize::try_from(KEPT_BYTES).unwrap()
+            )
+            .is_err()
+        );
+        let unspent = ALLOWED_UNITS - object.work().spent();
+        assert!(unspent < UNITS_FOR_A_PIECE, "{unspent} units left unspent");
+    }
 }

@@ -8,7 +8,7 @@ mod signed_index;
 mod tar_header;
 mod whole_databases;
 
-pub use database_names::DATABASE_EXTENSIONS;
+pub use database_names::{DATABASE_EXTENSIONS, NamedAs, named_as};
 pub use header::{
     ContainerHeader, FUNCTIONALITY_LEVEL, HEADER_LENGTH, HeaderError, SignatureForm,
     SignatureRefused, read_header, verify_signature,

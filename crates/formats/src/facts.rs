@@ -53,6 +53,7 @@ pub enum DocumentAction {
 pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
+    MacroSheetInABookStream,
     RtfContentOutsideObjectData,
     RtfDocument,
     UpxPackedImage,
@@ -69,4 +70,7 @@ pub enum Unsupported {
     MachOUniversalBinary,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,
+    WebPageViewsAfterATrustedView,
+    Zip64MemberSizes,
+    VbaProjectWithoutUnicodeModuleNames,
 }

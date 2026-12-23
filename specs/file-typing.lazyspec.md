@@ -6,19 +6,33 @@
 
 # File typing
 
-The type a scan reports for a file, from the file-type database loaded with the other databases.
+The type a scan reports for a file, from the file-type databases loaded with the other databases, or from the types the signature format has by default.
 
 ## A File Is Typed From Its First Bytes As The File-Type Database Says
 
 - A file starting with a magic the database lists is reported as that magic's type; where two magics match, the one listed later wins.
 - A file with no listed magic is reported as text or as binary data, by the bytes it holds.
 - A pattern the database lists, found in the first 1,024 bytes of text or binary data, gives its type.
+- A file a listed magic types as binary data is read for those patterns too, and for the header of a tar archive.
 
 ## Every Mark In A File's First Bytes Is Weighed In The Order It Is Found
 
 - Each place in the first 1,024 bytes of text or binary data where a pattern the database lists is found counts again, so a type found again after another can take the type back.
 - A pattern in parts that has given the type counts again only from a new first part.
 
+## A Mark Looked For Over A Range Of Starts Types The File And Hides Nothing In It
+
+- A file whose UDF mark starts anywhere in its first 32,768 bytes, that one included, is typed as a UDF image; one whose mark starts later is not.
+- A ZIP, RAR, 7z or cabinet archive before the mark, ending or starting beside it, or after it is scanned as it is in the same file without the mark.
+- Marks count in the order they start, wherever in them they are recognised, and those that start at one byte in the order the databases list them. So an archive is scanned beside a mark that starts at the byte before its own mark or at the byte after, and beside one listed after it that starts at the same byte.
+
 ## A File Typed As Never Scanned Has No Detection
 
 - A file the database types as never scanned is reported with that type and no detection, even when a signature matches its bytes or hash.
+
+## Files Are Typed By The Signature Format's Default Types When No Database Lists A File Magic
+
+- With one signature alone in the folder, what it matches is detected inside a gzip, bzip2, xz, ZIP, 7z, tar, CPIO, cabinet, RAR, OLE2, RTF, PDF, mail and Flash file, as it is in a plain file.
+- A folder whose file-type databases list only patterns or partition magics is typed by those and the default types together.
+- A folder whose file-type databases list any file magic is typed by its databases alone.
+- The compiler says when the default types are used, and so does its account.

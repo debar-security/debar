@@ -22,9 +22,13 @@ disallowed-types = [
     { path = "memmap2::MmapOptions", reason = "memory maps are made only through the platform layer (Constitution §9)", allow-invalid = true },
     { path = "rand::rngs::ThreadRng", reason = "randomness is drawn only through the platform layer's randomness gate (Constitution §9)", allow-invalid = true },
     { path = "rand::rngs::OsRng", reason = "randomness is drawn only through the platform layer's randomness gate (Constitution §9)", allow-invalid = true },
+    { path = "std::collections::HashMap", reason = "its hasher is seeded at random on every run, outside the randomness gate, so the same scan does different work (Constitution §9, §16); use an ordered map" },
+    { path = "std::collections::HashSet", reason = "its hasher is seeded at random on every run, outside the randomness gate, so the same scan does different work (Constitution §9, §16); use an ordered set" },
+    { path = "std::hash::RandomState", reason = "it is seeded at random on every run, outside the randomness gate (Constitution §9, §16)" },
 ]
 
 disallowed-methods = [
+    { path = "std::io::stdin", reason = "standard input is scanned content, reached only through the platform layer's input gate (Constitution §9)" },
     { path = "std::fs::read", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::read_to_string", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::write", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },

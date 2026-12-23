@@ -1,15 +1,16 @@
-use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::collections::BTreeSet;
+use std::fmt::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use debar_image::Image;
+use debar_image::{Image, ImageError};
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
+use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::{WalkFailure, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -165,6 +166,7 @@ pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
     DeeperThanWalkDepth,
+    MoreThanWalkEntries,
     NotAFile,
     Unreadable,
     ChangedWhileScanned,
@@ -174,6 +176,8 @@ pub enum FileErrorKind {
     SpillUnreadable,
     StoreBoundExceeded,
     StreamTooLarge,
+    StreamCutShort,
+    StreamLongerThanAnnounced,
     ShuttingDown,
     ScanWallTime,
     ScanFailed,
@@ -185,6 +189,7 @@ impl FileErrorKind {
             Self::Unopenable => "unopenable",
             Self::UnreadableDirectory => "unreadable-directory",
             Self::DeeperThanWalkDepth => "deeper-than-walk-depth",
+            Self::MoreThanWalkEntries => "more-than-walk-entries",
             Self::NotAFile => "not-a-file",
             Self::Unreadable => "unreadable",
             Self::ChangedWhileScanned => "changed-while-scanned",
@@ -194,6 +199,8 @@ impl FileErrorKind {
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
             Self::StreamTooLarge => "stream-too-large",
+            Self::StreamCutShort => "stream-cut-short",
+            Self::StreamLongerThanAnnounced => "stream-longer-than-announced",
             Self::ShuttingDown => StopReason::ShuttingDown.name(),
             Self::ScanWallTime => StopReason::ScanWallTime.name(),
             Self::ScanFailed => "scan-failed",
@@ -266,11 +273,12 @@ impl FileResult {
 }
 
 pub(crate) struct PathsWalk<'scanner> {
-    pub(crate) deepest_level: u64,
+    pub(crate) walk_rules: WalkRules,
     pub(crate) scans_at_once: ThreadCount,
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
+    pub(crate) scans_own_directory: Option<ScansOwnDirectory>,
 }
 
 #[derive(Debug)]
@@ -298,13 +306,17 @@ impl std::error::Error for PathsScanError {}
 pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
-    paths_walk: &PathsWalk<'_>,
+    mut paths_walk: PathsWalk<'_>,
     scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), PathsScanError> {
-    let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
+    let paths = Mutex::new(walk(
+        paths,
+        paths_walk.walk_rules.clone(),
+        paths_walk.scans_own_directory.take(),
+    ));
     let walk_ended = AtomicBool::new(false);
     let a_located_file_met_the_stop = AtomicBool::new(false);
     let stop_requested = || paths_walk.stop.and_then(ScanStop::requested);
@@ -591,6 +603,8 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::Directory { .. }
         | InputError::NotARegularFile { .. }
         | InputError::StreamTooLarge { .. }
+        | InputError::StreamCutShort { .. }
+        | InputError::StreamLongerThanAnnounced { .. }
         | InputError::Unreadable { .. }
         | InputError::ChangedWhileScanned(_)
         | InputError::StateUnreadable { .. }
@@ -608,6 +622,9 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::DeepestLevel | Limit::ExtraDepth => SettingId::Depth,
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
+        Limit::LargestNormalisedPage => SettingId::NormalisedPageSize,
+        Limit::LargestPageWithoutTags => SettingId::PageWithoutTagsSize,
+        Limit::LargestNormalisedText => SettingId::NormalisedTextSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::SignatureTrustMemory => SettingId::SignatureTrust,
         Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
@@ -674,6 +691,8 @@ fn failed_by_input(
         InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
+        InputError::StreamCutShort { .. } => FileErrorKind::StreamCutShort,
+        InputError::StreamLongerThanAnnounced { .. } => FileErrorKind::StreamLongerThanAnnounced,
         InputError::Unreadable { .. }
         | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
@@ -734,6 +753,10 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
             FileErrorKind::DeeperThanWalkDepth,
             format!("{failure}; walk.depth bounds how deep a walk goes"),
         ),
+        WalkFailure::MoreEntriesThanAllowed { .. } => (
+            FileErrorKind::MoreThanWalkEntries,
+            format!("{failure}; walk.entries bounds how many entries a walk lists"),
+        ),
     };
     FileResult::Failed {
         path,
@@ -745,6 +768,97 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
     }
 }
 
+const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
+const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLeftOut {
+    pub file: String,
+    pub holds: String,
+    pub lines: u64,
+}
+
+impl fmt::Display for FileLeftOut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} ({})", self.file, self.holds)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignaturesLeftOut {
+    pub files: usize,
+    pub lines: u64,
+    pub first: Vec<FileLeftOut>,
+}
+
+impl SignaturesLeftOut {
+    pub(crate) fn recorded_in(image: &Image<'_>) -> Result<Option<Self>, ImageError> {
+        let recorded = image.signatures_left_out()?;
+        if recorded.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            files: recorded.len(),
+            lines: recorded
+                .iter()
+                .map(|left_out| left_out.lines)
+                .fold(0, u64::saturating_add),
+            first: recorded
+                .into_iter()
+                .take(MOST_FILES_LEFT_OUT_NAMED)
+                .map(|left_out| FileLeftOut {
+                    file: match left_out.member {
+                        Some(member) => format!("{}:{member}", left_out.file),
+                        None => left_out.file,
+                    },
+                    holds: left_out.holds,
+                    lines: left_out.lines,
+                })
+                .collect(),
+        }))
+    }
+
+    fn record(&self) -> Value {
+        let first: Vec<Value> = self
+            .first
+            .iter()
+            .map(|left_out| {
+                json!({
+                    "file": left_out.file,
+                    "holds": left_out.holds,
+                    "lines": left_out.lines,
+                })
+            })
+            .collect();
+        json!({
+            "files": self.files,
+            "lines": self.lines,
+            "first": first,
+            "every_file_is_listed_in": WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED,
+        })
+    }
+
+    fn text(&self) -> String {
+        let first: Vec<String> = self
+            .first
+            .iter()
+            .map(|left_out| escaped_for_text(&left_out.to_string()))
+            .collect();
+        let more = match self.files.saturating_sub(first.len()) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let files = if self.files == 1 { "file" } else { "files" };
+        let lines = if self.lines == 1 { "line" } else { "lines" };
+        format!(
+            "{}{more}; {} {files}, {} {lines}, listed in {WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED}",
+            first.join(", "),
+            self.files,
+            self.lines
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub image: String,
@@ -752,6 +866,7 @@ pub struct Provenance {
     pub settings: String,
     pub confinement: ConfinementInForce,
     pub newer_image_refused: Option<String>,
+    pub signatures_left_out: Option<SignaturesLeftOut>,
 }
 
 const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
@@ -825,11 +940,14 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     if let Some(refused) = &provenance.newer_image_refused {
         record.insert("newer_image_refused".to_owned(), json!(refused));
     }
+    if let Some(left_out) = &provenance.signatures_left_out {
+        record.insert("signatures_left_out".to_owned(), left_out.record());
+    }
     Value::Object(record)
         .to_string()
         .chars()
         .fold(String::new(), |mut line, character| {
-            if needs_escaping(character) {
+            if acted_on_by_a_terminal(character) {
                 let mut units = [0_u16; 2];
                 for unit in character.encode_utf16(&mut units) {
                     let _ = write!(line, "\\u{unit:04x}");
@@ -839,6 +957,11 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             }
             line
         })
+}
+
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    terminal::terminal_safe(text)
 }
 
 #[must_use]
@@ -902,6 +1025,9 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
             " [newer image refused: {}]",
             escaped_for_text(refused)
         );
+    }
+    if let Some(left_out) = &provenance.signatures_left_out {
+        let _ = write!(line, " [signatures left out: {}]", left_out.text());
     }
     line
 }
@@ -978,7 +1104,7 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
 }
 
 fn each_name_once(detections: &[String]) -> Vec<&str> {
-    let mut seen = HashSet::with_capacity(detections.len());
+    let mut seen = BTreeSet::new();
     detections
         .iter()
         .map(String::as_str)
@@ -1000,6 +1126,10 @@ const fn skip_reason_word(reason: SkipReason) -> &'static str {
     match reason {
         SkipReason::Link => "link",
         SkipReason::NotAFile => "not-a-file",
+        SkipReason::Excluded => "excluded",
+        SkipReason::OtherFilesystem => "other-filesystem",
+        SkipReason::Loop => "loop",
+        SkipReason::TheScansOwnSpillDirectory => "own-spill-directory",
     }
 }
 
@@ -1020,38 +1150,12 @@ fn detection_records(detections: &[String]) -> Value {
     )
 }
 
-#[must_use]
-pub fn terminal_safe(text: &str) -> String {
-    text.chars().fold(String::new(), |mut escaped, character| {
-        if needs_escaping(character) {
-            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
-        } else {
-            escaped.push(character);
-        }
-        escaped
-    })
-}
-
-fn needs_escaping(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
 fn escaped_for_text(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, character| {
         if character == '\\' || character == '"' {
             escaped.push('\\');
             escaped.push(character);
-        } else if needs_escaping(character) {
+        } else if acted_on_by_a_terminal(character) {
             let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
         } else {
             escaped.push(character);
@@ -1083,6 +1187,8 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use debar_platform::input::{FileChange, PartOfTheFileState};
     use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
@@ -1097,7 +1203,83 @@ mod tests {
             settings: String::new(),
             confinement: ConfinementInForce::Confined,
             newer_image_refused: None,
+            signatures_left_out: None,
         }
+    }
+
+    fn left_out_of(files: u64) -> SignaturesLeftOut {
+        let mut image = debar_image::ImageBuilder::new();
+        image.record_signatures_left_out(
+            (0..files)
+                .map(|file| debar_image::SignaturesLeftOut {
+                    file: format!("{file}\n.cud"),
+                    member: (file == 1).then(|| "own.ldb".to_owned()),
+                    holds: "YARA rules".to_owned(),
+                    lines: 2,
+                    signed_by_the_publisher: false,
+                })
+                .collect(),
+        );
+        let image = image.finish().unwrap();
+        SignaturesLeftOut::recorded_in(&Image::open(&image).unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn written(left_out: SignaturesLeftOut) -> (Value, String) {
+        let provenance = Provenance {
+            signatures_left_out: Some(left_out),
+            ..provenance()
+        };
+        let result = FileResult::Scanned {
+            path: PathBuf::from("a"),
+            verdict: FileVerdict::Clean,
+            detections: Vec::new(),
+            not_scanned: Vec::new(),
+        };
+        (
+            serde_json::from_str(&json_line(&result, &provenance)).unwrap(),
+            text_line(&result, &provenance),
+        )
+    }
+
+    #[test]
+    fn a_result_counts_every_file_left_out_and_names_the_first_three() {
+        let (record, text) = written(left_out_of(5_000));
+
+        let left_out = &record["signatures_left_out"];
+        assert_eq!(
+            (&left_out["files"], &left_out["lines"]),
+            (&json!(5_000), &json!(10_000))
+        );
+        assert_eq!(
+            left_out["first"],
+            json!([
+                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2 },
+                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2 },
+                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2 },
+            ])
+        );
+        assert!(record.to_string().len() < 1_000, "{record}");
+        assert!(
+            text.ends_with(
+                "[signatures left out: 0\\u{a}.cud (YARA rules), 1\\u{a}.cud:own.ldb (YARA rules), 2\\u{a}.cud (YARA rules) and 4997 more; 5000 files, 10000 lines, listed in the account written when the image was compiled]"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_result_names_every_file_left_out_when_there_are_few() {
+        let (record, text) = written(left_out_of(1));
+
+        assert_eq!(record["signatures_left_out"]["files"], 1);
+        assert!(
+            text.ends_with(
+                "[signatures left out: 0\\u{a}.cud (YARA rules); 1 file, 2 lines, listed in the account written when the image was compiled]"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1205,7 +1387,7 @@ mod tests {
             not_scanned: Vec::new(),
         };
         let line = json_line(&result, &provenance());
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
         let parsed: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["path"], HOSTILE);
         assert_eq!(parsed["error"]["message"], HOSTILE);
@@ -1227,7 +1409,7 @@ mod tests {
         assert!(
             !text_line(&result, &provenance())
                 .chars()
-                .any(needs_escaping)
+                .any(acted_on_by_a_terminal)
         );
     }
 
@@ -1259,7 +1441,7 @@ mod tests {
             ..provenance()
         };
         let line = text_line(&result, &hostile);
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
     }
 
     #[test]

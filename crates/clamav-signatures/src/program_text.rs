@@ -4,6 +4,7 @@ use debar_image::ProgramKind;
 
 use crate::FUNCTIONALITY_LEVEL;
 use crate::line_text::{lines, without_line_ending};
+use crate::numbers::scanned_wide_number;
 use crate::parsed_program::{
     ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
     ProgramOperation, ProgramType, ProgramValue,
@@ -275,18 +276,10 @@ fn read_header(line: &[u8]) -> Result<ReadHeader, MalformedProgram> {
         return Err(MalformedProgram::LineLength);
     }
     let rest = line.get(cursor.at.saturating_add(1)..).unwrap_or_default();
-    let digits = rest
-        .iter()
-        .position(|byte| *byte != b' ')
-        .and_then(|start| rest.get(start..))
-        .unwrap_or_default();
-    let digits = digits.strip_prefix(b"+").unwrap_or(digits);
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return Err(MalformedProgram::LineLength);
-    }
-    let longest_line = std::str::from_utf8(digits)
-        .ok()
-        .and_then(|digits| digits.parse::<usize>().ok())
+    let longest_line = scanned_wide_number(rest)
+        .filter(|(_, after)| after.is_empty())
+        .and_then(|(length, _)| i64::try_from(length).ok())
+        .and_then(|length| usize::try_from(length).ok())
         .ok_or(MalformedProgram::LineLength)?;
     if type_count < RESERVED_TYPE_SLOTS {
         return Err(MalformedProgram::TypeIdOutOfRange { line: 1 });

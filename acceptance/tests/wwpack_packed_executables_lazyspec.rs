@@ -42,6 +42,8 @@ const WWPACK_UNPACKING_OFF: &[u8] = b"PE:0xFF7FF\n";
 const SCAN_TIME_MILLISECONDS: &str = "100";
 const QUADRATIC_BLOCK_BYTES: u32 = 4 << 20;
 const QUADRATIC_BLOCKS: usize = 40;
+const LONG_REGION_BYTES: u32 = 24 << 20;
+const LONG_REGION_SCAN_TIME_MILLISECONDS: &str = "8";
 const STANDARD_IMAGE_BYTES: usize = 0x6000;
 const STANDARD_PACKER_BYTES: usize = 0x400;
 const PATCHED_HEADER_AT: usize = 0x80;
@@ -207,7 +209,7 @@ fn cases() -> BTreeMap<&'static str, Vec<u8>> {
     every_case().into_iter().collect()
 }
 
-fn databases(test: &str, switches: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+fn databases(test: &str, switches: Option<&[u8]>) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -562,4 +564,23 @@ fn a_wwpack32_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit
         json!([]),
         "{REQUIREMENT}: without unpacking the same file is scanned within the scan time"
     );
+}
+
+#[test]
+fn copying_overwriting_and_handing_out_a_long_block_region_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("wwpack-long-region-scan-time", None);
+    let contents = wwpack_packed::one_block_read_from_a_long_region(LONG_REGION_BYTES);
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    the_unpacked_image("within the scan time", "long region", &found);
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", LONG_REGION_SCAN_TIME_MILLISECONDS],
+    );
+    assert!(
+        found.iter().all(|object| object["depth"] != 1),
+        "no unpacked image past the scan time: {found:?}"
+    );
+    assert_eq!(found[0]["limits"], json!(["scan-time"]), "{found:?}");
 }

@@ -10,7 +10,35 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 146] = [
+pub const LEDGER: &[RecordedBound] = &[
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_SHOWN_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "MOST_GROUPED_HIGH_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/links.rs",
+        name: "LONGEST_ADDRESS_IN_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail.rs",
+        name: "LARGEST_TEXT_CHECKED_FOR_LINKS",
+        basis: Basis::Observed {
+            note: "knowledge/links-in-mail.md",
+        },
+    },
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -86,6 +114,20 @@ pub const LEDGER: [RecordedBound; 146] = [
         name: "LONGEST_LENGTH_SYMBOL",
         basis: Basis::Format {
             fact: "the implode length tree has 64 symbols, 0 to 63",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/ciphers.rs",
+        name: "MOST_OBJECT_KEY_BYTES",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler keys an object with the first n + 5 bytes of its digest, at most 16",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/security_handler.rs",
+        name: "MOST_RC4_KEY_BITS",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler's RC4 key is 40 to 128 bits long",
         },
     },
     RecordedBound {
@@ -203,6 +245,20 @@ pub const LEDGER: [RecordedBound; 146] = [
     RecordedBound {
         path: "crates/formats/src/ole2/project_text.rs",
         name: "LONGEST_HELP_FILE_PATH",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/biff_records.rs",
+        name: "LONGEST_RECORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/biff_records.rs",
+        name: "LARGEST_DRAWING_GROUP",
         basis: Basis::Observed {
             note: "knowledge/format-modules-vba-xlm.md",
         },
@@ -1042,7 +1098,7 @@ pub struct UnsettledBound {
 
 pub const UNSETTLED_HELD_BY: u32 = 190;
 
-pub const UNSETTLED: [UnsettledBound; 13] = [
+pub const UNSETTLED: &[UnsettledBound] = &[
     UnsettledBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LONGEST_RUN_WEIGHT",
