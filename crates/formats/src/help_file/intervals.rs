@@ -226,6 +226,7 @@ impl Intervals {
             return Ok(Ok(nothing));
         };
         let mut length = 0u64;
+        let mut used = 0;
         for _ in 0..section.interval_frames.get() {
             let Some(frame) = frames.next_frame()? else {
                 break;
@@ -240,14 +241,13 @@ impl Intervals {
                 Err(fault) => return Err(fault.into()),
             }
             length = length.saturating_add(bytes.length());
+            used = frames.compressed_bytes_used();
         }
         Ok(Ok(Decoded {
             length,
             compressed: Some(ObjectWindow {
                 offset: compressed_at,
-                length: frames
-                    .compressed_bytes_used()
-                    .min(file.length().saturating_sub(compressed_at)),
+                length: used.min(file.length().saturating_sub(compressed_at)),
             }),
             depends_on_where_it_started: frames.depends_on_where_it_started(),
             translates_calls: frames.translates_calls(),

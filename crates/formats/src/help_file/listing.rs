@@ -8,6 +8,8 @@ use crate::object::Object;
 pub const LISTING_CHUNK: &[u8] = b"PMGL";
 pub const LISTING_ENTRIES_AT: usize = 20;
 pub const ENTRY_COUNT_BYTES: usize = 2;
+const FREE_SPACE_AT: usize = 4;
+const INDEX_CHUNK: &[u8] = b"PMGI";
 const SYSTEM_NAME: &[u8] = b"::";
 const UNITS_FOR_AN_ENTRY: u64 = 4;
 const UNITS_FOR_A_CHUNK: u64 = 32;
@@ -33,6 +35,7 @@ pub enum Listed<'l> {
         listed_as: ListedAs,
     },
     RestOfTheChunkUnreadable,
+    ChunkNotAsItSays,
     ChunkCutShort,
     Ended,
 }
@@ -50,6 +53,7 @@ pub struct Listing {
     at: usize,
     entries_left: u16,
     a_number_was_unreadable: bool,
+    last_entry_read: bool,
     read_before: bool,
 }
 
@@ -65,6 +69,7 @@ impl Listing {
             at: 0,
             entries_left: 0,
             a_number_was_unreadable: false,
+            last_entry_read: false,
             read_before: false,
         }
     }
@@ -76,6 +81,10 @@ impl Listing {
 
     pub fn next(&mut self, file: &Object<'_>, header: &Header) -> Result<Listed<'_>, InputError> {
         while self.entries_left == 0 {
+            if std::mem::take(&mut self.last_entry_read) && !self.ends_where_the_free_space_starts()
+            {
+                return Ok(Listed::ChunkNotAsItSays);
+            }
             let Some(chunk) = self.chunk_after(header) else {
                 return Ok(Listed::Ended);
             };
@@ -96,6 +105,9 @@ impl Listing {
             if self.bytes.starts_with(LISTING_CHUNK) {
                 self.at = LISTING_ENTRIES_AT;
                 self.entries_left = Fields::of(&self.bytes).u16_at(self.entries_end());
+                self.last_entry_read = self.entries_left == 0;
+            } else if !self.bytes.starts_with(INDEX_CHUNK) {
+                return Ok(Listed::ChunkNotAsItSays);
             }
         }
         file.work().charge_within_the_budget(UNITS_FOR_AN_ENTRY)?;
@@ -109,11 +121,19 @@ impl Listing {
             return Ok(Listed::RestOfTheChunkUnreadable);
         };
         self.at = cursor.at();
+        self.last_entry_read = self.entries_left == 0;
         Ok(Listed::Entry {
             name,
             place,
             listed_as: listed_as(name, place, by_the_reference),
         })
+    }
+
+    fn ends_where_the_free_space_starts(&self) -> bool {
+        usize::try_from(Fields::of(&self.bytes).u32_at(FREE_SPACE_AT))
+            .ok()
+            .and_then(|free| self.bytes.len().checked_sub(free))
+            == Some(self.at)
     }
 
     fn entries_end(&self) -> usize {

@@ -34,12 +34,6 @@ impl HandedOn {
         if stretch.length == 0 || self.noted == Noted::NotEveryOne {
             return;
         }
-        if let Some(last) = self.stretches.last_mut()
-            && last.end() == stretch.offset
-        {
-            last.length = last.length.saturating_add(stretch.length);
-            return;
-        }
         if work.charge_within_the_budget(UNITS_FOR_A_STRETCH).is_err()
             || !self.stretches.pushed(stretch)
         {
@@ -51,20 +45,23 @@ impl HandedOn {
         self.noted == Noted::EveryOne
     }
 
-    pub fn put_in_order(&mut self, work: &WorkMeter) -> Result<(), InputError> {
+    pub fn put_in_order(&mut self, work: &WorkMeter) -> Result<Overlapping, InputError> {
         let stretches = u64::try_from(self.stretches.len()).unwrap_or(u64::MAX);
         let halvings = u64::from(stretches.checked_ilog2().unwrap_or(0)).saturating_add(1);
         work.charge_within_the_budget(stretches.saturating_mul(halvings))?;
-        self.stretches.sort_by_key(|stretch| stretch.offset);
-        self.stretches.join_neighbours(|before, next| {
-            if next.offset > before.end() {
-                return false;
-            }
-            before.length = before.end().max(next.end()).saturating_sub(before.offset);
-            true
-        });
+        self.stretches
+            .sort_by_key(|stretch| (stretch.offset, stretch.length));
         self.looked_up_to = 0;
-        Ok(())
+        let some_overlap = self
+            .stretches
+            .as_slice()
+            .array_windows()
+            .any(|[before, next]| before != next && next.offset < before.end());
+        Ok(if some_overlap {
+            Overlapping::Some
+        } else {
+            Overlapping::None
+        })
     }
 
     pub fn next_gap(
@@ -72,29 +69,71 @@ impl HandedOn {
         from: u64,
         end: u64,
         work: &WorkMeter,
-    ) -> Result<Option<ObjectWindow>, InputError> {
+    ) -> Result<Option<Gap>, InputError> {
         let mut at = from;
+        let mut before = None;
         while at < end {
             work.charge_within_the_budget(UNITS_FOR_A_STRETCH)?;
             let next = self.stretches.as_slice().get(self.looked_up_to).copied();
             let Some(next) = next else {
                 break;
             };
-            if next.end() <= at {
+            if next.offset <= at {
                 self.looked_up_to = self.looked_up_to.saturating_add(1);
-            } else if next.offset <= at {
-                at = next.end();
+                if next.end() >= at {
+                    before = Some(next);
+                    at = next.end();
+                }
             } else {
-                return Ok(Some(ObjectWindow {
-                    offset: at,
-                    length: next.offset.min(end).saturating_sub(at),
+                return Ok(Some(Gap {
+                    window: ObjectWindow {
+                        offset: at,
+                        length: next.offset.min(end).saturating_sub(at),
+                    },
+                    before,
+                    after: (next.offset < end).then_some(next),
                 }));
             }
         }
-        Ok((at < end).then(|| ObjectWindow {
-            offset: at,
-            length: end.saturating_sub(at),
+        Ok((at < end).then(|| Gap {
+            window: ObjectWindow {
+                offset: at,
+                length: end.saturating_sub(at),
+            },
+            before,
+            after: None,
         }))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlapping {
+    Some,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    pub window: ObjectWindow,
+    pub before: Option<ObjectWindow>,
+    pub after: Option<ObjectWindow>,
+}
+
+impl Gap {
+    pub fn with_the_entry_before(&self) -> Option<ObjectWindow> {
+        let before = self.before?;
+        Some(ObjectWindow {
+            offset: before.offset,
+            length: self.window.end().saturating_sub(before.offset),
+        })
+    }
+
+    pub fn as_long_as_the_entry_after(&self) -> Option<ObjectWindow> {
+        let length = self.after?.length;
+        (length > self.window.length).then_some(ObjectWindow {
+            offset: self.window.offset,
+            length,
+        })
     }
 }
 

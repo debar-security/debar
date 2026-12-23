@@ -1,0 +1,405 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "../../../acceptance/src/help_file.rs"]
+#[allow(dead_code)]
+mod help_file;
+#[path = "../../../acceptance/src/lzx_compression.rs"]
+#[allow(dead_code)]
+mod lzx_compression;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
+#[path = "../../../acceptance/src/repeated_strings.rs"]
+#[allow(dead_code)]
+mod repeated_strings;
+
+use debar_formats::{
+    AccountsForItself, FormatModule, HELP_FILES, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage,
+};
+use debar_image::{
+    ByteSet, FoundBy, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
+    RecognitionRank, SignatureGroup, TypingRules,
+};
+use debar_scan::{
+    FinishedObject, FormatModules, NotScannedCause, NotScannedRecords, ObjectObserver, ScanReport,
+    ScanSettings, ScanTime, Verdict, scan_with_modules,
+};
+use help_file::{CONTENT, HelpFile, RESET_TABLE, SECTION_LENGTH, Written};
+use lzx_compression::{FRAME_BYTES, LzxBlocks, LzxSettings};
+
+const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
+
+struct Forgetting {
+    the_parts: Vec<usize>,
+}
+
+struct Forgotten<'o> {
+    parts: Box<dyn PartSource<'o> + 'o>,
+    forgotten: Vec<usize>,
+    part: usize,
+}
+
+impl FormatModule for Forgetting {
+    fn kinds(&self) -> &[ObjectKind] {
+        HELP_FILES.kinds()
+    }
+
+    fn stage(&self) -> Stage {
+        HELP_FILES.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        HELP_FILES.accounts_for_itself()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(Forgotten {
+            parts: HELP_FILES.open(object, context)?,
+            forgotten: self.the_parts.clone(),
+            part: 0,
+        }))
+    }
+}
+
+impl<'o> PartSource<'o> for Forgotten<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            let output = self.parts.next(context)?;
+            if !output.as_ref().is_some_and(ModuleOutput::hands_a_part_on) {
+                return Ok(output);
+            }
+            let part = self.part;
+            self.part += 1;
+            if !self.forgotten.contains(&part) {
+                return Ok(output);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PartsScanned(Vec<(FoundBy, Vec<u8>)>);
+
+impl ObjectObserver for PartsScanned {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.depth == 1 {
+            let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+            object.bytes.read_again_at(0, &mut bytes).unwrap();
+            self.0.push((object.found_by, bytes));
+        }
+    }
+}
+
+impl PartsScanned {
+    fn found_by(&self, found_by: FoundBy) -> Vec<&[u8]> {
+        self.0
+            .iter()
+            .filter(|(by, _)| *by == found_by)
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect()
+    }
+
+    fn that_read_what_a_part_read(&self, part: usize) -> Vec<usize> {
+        let (_, bytes) = &self.0[part];
+        (0..self.0.len())
+            .filter(|other| {
+                let (_, others) = &self.0[*other];
+                others.starts_with(bytes) || others.ends_with(bytes)
+            })
+            .collect()
+    }
+
+    fn reads_a_gap_again(&self, part: usize) -> bool {
+        (0..self.0.len()).any(|gap| {
+            gap != part
+                && self.0[gap].0 == FoundBy::DebarAlone
+                && self.that_read_what_a_part_read(gap).contains(&part)
+        })
+    }
+
+    fn hold(&self, content: &[u8]) -> bool {
+        self.0
+            .iter()
+            .any(|(_, bytes)| bytes.windows(content.len()).any(|window| window == content))
+    }
+}
+
+fn image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, b"ITSF", ObjectKind::MicrosoftHelp);
+    for kind in [
+        ObjectKind::MicrosoftHelp,
+        ObjectKind::Text,
+        ObjectKind::Script,
+        ObjectKind::TextUtf8,
+        ObjectKind::TextUtf16LittleEndian,
+        ObjectKind::TextUtf16BigEndian,
+        ObjectKind::BinaryData,
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: "kind".to_owned(),
+                groups: vec![SignatureGroup(0)],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    builder.finish().unwrap()
+}
+
+fn scanned_with(
+    settings: &ScanSettings<'_>,
+    the_parts: Vec<usize>,
+    file: &[u8],
+) -> (ScanReport, PartsScanned) {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let mut parts = PartsScanned::default();
+    let report = scan_with_modules(
+        &image,
+        &file,
+        settings,
+        FormatModules::new(&[&Forgetting { the_parts }]),
+        &mut parts,
+    );
+    (report, parts)
+}
+
+fn scanned(the_parts: Vec<usize>, file: &[u8]) -> (ScanReport, PartsScanned) {
+    let settings = ScanSettings {
+        not_scanned: NotScannedRecords::Kept,
+        ..ScanSettings::default()
+    };
+    scanned_with(&settings, the_parts, file)
+}
+
+fn named(report: &ScanReport) -> Vec<String> {
+    let mut named: Vec<String> = report
+        .not_scanned
+        .iter()
+        .map(|left| format!("{:?}", left.what))
+        .chain(
+            report
+                .limits
+                .iter()
+                .map(|event| format!("{:?}", event.limit)),
+        )
+        .collect();
+    named.dedup();
+    named
+}
+
+fn text(name: &str, length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("line {line} of {name}\n").into_bytes())
+        .take(length)
+        .collect()
+}
+
+fn settings_of_each_kind() -> [LzxSettings; 4] {
+    [
+        (15, LzxBlocks::Verbatim, None),
+        (17, LzxBlocks::Aligned, None),
+        (16, LzxBlocks::Uncompressed, None),
+        (21, LzxBlocks::Verbatim, Some(12_000_000)),
+    ]
+    .map(|(window_bits, blocks, translation_size)| LzxSettings {
+        window_bits,
+        blocks,
+        translation_size,
+    })
+}
+
+fn an_ordinary_help_file() -> HelpFile {
+    HelpFile::of(&[
+        ("/first.htm", &text("the first page", 900)),
+        ("/second.htm", &text("the second page", 150_000)),
+        ("/third.htm", &text("the third page", 70)),
+        ("/fourth.htm", &text("the fourth page", 40_000)),
+    ])
+    .with_stored("/#SYSTEM", &text("the system file", 300))
+}
+
+fn bytes_of(help: &HelpFile) -> Vec<u8> {
+    help.written().unwrap().bytes
+}
+
+fn changed(written: &Written, file: &str, at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut changed = written.bytes.clone();
+    let start = written.system_files[file].start + at;
+    changed[start..start + bytes.len()].copy_from_slice(bytes);
+    changed
+}
+
+#[test]
+fn an_ordinary_help_file_names_nothing_however_its_section_is_compressed() {
+    for settings in settings_of_each_kind() {
+        let help = an_ordinary_help_file().compressed_by(settings);
+        let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+        assert_eq!(named(&report), Vec::<String>::new(), "{settings:?}");
+        assert_eq!(report.verdict, Verdict::NothingFound);
+        assert_eq!(
+            parts.found_by(FoundBy::TheReference),
+            [
+                &text("the system file", 300)[..],
+                &text("the first page", 900),
+                &text("the fourth page", 40_000),
+                &text("the second page", 150_000),
+                &text("the third page", 70),
+            ],
+            "{settings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_of_a_help_file_a_module_forgets_is_named_whichever_it_is() {
+    for settings in settings_of_each_kind() {
+        let help = an_ordinary_help_file()
+            .with_unlisted_compressed(&text("a page no entry lists", 5_000))
+            .with_unlisted_stored(&text("bytes no entry lists", 500))
+            .compressed_by(settings);
+        let file = bytes_of(&help);
+        let (whole, parts) = scanned(Vec::new(), &file);
+        assert_eq!(named(&whole), Vec::<String>::new());
+        for the_part in 0..parts.0.len() {
+            if parts.reads_a_gap_again(the_part) {
+                continue;
+            }
+            let (report, _) = scanned(parts.that_read_what_a_part_read(the_part), &file);
+            assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+            assert!(
+                report
+                    .not_scanned
+                    .iter()
+                    .all(|left| left.cause == NotScannedCause::NotAccountedFor)
+                    && !report.not_scanned.is_empty(),
+                "{the_part}: {:?}",
+                report.not_scanned
+            );
+        }
+    }
+}
+
+#[test]
+fn content_no_entry_lists_is_scanned_wherever_it_lies() {
+    let hidden = text("content the listing leaves out", 700);
+    let mut after_the_data = an_ordinary_help_file();
+    after_the_data.after_the_compressed_data = hidden.clone();
+    let mut after_the_file = an_ordinary_help_file();
+    after_the_file.after_the_file = hidden.clone();
+    let mut after_half_an_interval = HelpFile::of(&[("/page.htm", &text("a page", 900))]);
+    after_half_an_interval.after_the_compressed_data = hidden.clone();
+    let ordinary = an_ordinary_help_file();
+    let system_file_of_its_own = ordinary.clone().with_stored("::Another", &hidden);
+    let one_byte_named = ordinary.clone().with_stored("x", &hidden);
+    let a_name_of_a_zero = ordinary.clone().with_stored("/\0hidden", &hidden);
+    let between_pages = HelpFile::of(&[("/before.htm", &text("before", 900))])
+        .with_unlisted_compressed(&hidden)
+        .with_compressed("/later.htm", &text("later", 100_000));
+    for (place, help) in [
+        ("after the last page", {
+            ordinary.clone().with_unlisted_compressed(&hidden)
+        }),
+        ("an interval of its own", {
+            ordinary
+                .clone()
+                .with_unlisted_compressed(&vec![0; INTERVAL_BYTES])
+                .with_unlisted_compressed(&hidden)
+        }),
+        ("between two pages", between_pages),
+        ("stored", ordinary.clone().with_unlisted_stored(&hidden)),
+        ("after the compressed data", after_the_data),
+        ("after half an interval", after_half_an_interval),
+        ("after the file", after_the_file),
+        ("a system file", system_file_of_its_own),
+        ("a name of one byte", one_byte_named),
+        ("a name holding a zero", a_name_of_a_zero),
+    ] {
+        let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+        assert_eq!(named(&report), Vec::<String>::new(), "{place}");
+        assert!(parts.hold(&hidden), "{place}");
+    }
+}
+
+#[test]
+fn content_after_the_length_the_section_declares_is_scanned() {
+    let hidden = text("content past the declared end", 700);
+    let mut help = an_ordinary_help_file().with_unlisted_compressed(&hidden);
+    help.declared_length = Some(u64::try_from(help.compressed.len() - hidden.len()).unwrap());
+    let (report, parts) = scanned(Vec::new(), &bytes_of(&help));
+    assert_eq!(named(&report), Vec::<String>::new());
+    assert!(parts.hold(&hidden));
+}
+
+#[test]
+fn a_page_the_reference_reads_otherwise_is_scanned_both_ways() {
+    let page = text("a page", 150_000);
+    let help = HelpFile::of(&[("/page.htm", &page), ("/z.htm", &text("last", 90))]);
+    let written = help.written().unwrap();
+    let short_of_the_end = changed(&written, RESET_TABLE, 4, &1u32.to_le_bytes());
+    let (report, parts) = scanned(Vec::new(), &short_of_the_end);
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+    assert!(!parts.found_by(FoundBy::TheReference).is_empty());
+
+    let unlisted_table = changed(&written, SECTION_LENGTH, 0, &0u64.to_le_bytes());
+    let (report, parts) = scanned(Vec::new(), &unlisted_table);
+    assert_eq!(named(&report), Vec::<String>::new());
+    assert!(parts.hold(&page));
+}
+
+#[test]
+fn a_section_that_does_not_decode_is_named() {
+    let written = an_ordinary_help_file().written().unwrap();
+    let mut file = written.bytes.clone();
+    file[written.frames_at[0] + 40..written.frames_at[2]].fill(0xff);
+    let (report, parts) = scanned(Vec::new(), &file);
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+    assert!(named(&report).contains(&"DamagedStructure".to_owned()));
+    assert!(parts.hold(&text("the third page", 70)));
+    assert!(written.system_files.contains_key(CONTENT));
+}
+
+#[test]
+fn a_help_file_whose_added_scan_time_is_spent_is_named_and_keeps_its_pages() {
+    let help = an_ordinary_help_file().with_unlisted_compressed(&text("hidden", 90_000));
+    let mut settings = ScanSettings {
+        not_scanned: NotScannedRecords::Kept,
+        ..ScanSettings::default()
+    };
+    settings.limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(0);
+    let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+    assert_eq!(parts.found_by(FoundBy::TheReference).len(), 5);
+}

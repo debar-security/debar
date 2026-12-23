@@ -9,6 +9,7 @@ use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use acceptance::help_file::{CONTENT, HelpFile};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
@@ -22,7 +23,10 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
 ";
+const HELP_FILE_MAGIC_BYTES: usize = 4;
+const HELP_FILE_CHUNK_BYTES: usize = 512;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -77,6 +81,33 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+    }
+}
+
+fn planted_help_file() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let mut help = HelpFile::of(&[
+        ("/one.htm", &text_starting_with(first, 200)),
+        ("/two.htm", &text_starting_with(second, 70_000)),
+    ])
+    .with_unlisted_compressed(&text_starting_with(third, 900))
+    .with_compressed("/four.htm", &text_starting_with(fourth, 300))
+    .with_stored("/#five", &text_starting_with(fifth, 60));
+    help.chunk_bytes = HELP_FILE_CHUNK_BYTES;
+    let written = help.written().unwrap();
+    let structure = std::iter::once(HELP_FILE_MAGIC_BYTES..written.structure.end)
+        .chain(
+            written
+                .system_files
+                .into_iter()
+                .filter(|(name, _)| *name != CONTENT)
+                .map(|(_, at)| at),
+        )
+        .collect();
+    Planted {
+        name: "help file",
+        file: written.bytes,
+        structure,
     }
 }
 
@@ -153,12 +184,20 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     silent
 }
 
-#[test]
-fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    let directory = scratch_directory("containers-accounted-for").unwrap();
+fn is_never_lost_silently(directory: &str, planted: &Planted) {
+    let directory = scratch_directory(directory).unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
+    let silent = silent_losses(&scanner, planted);
     write_file(&directory.join(planted.name), &planted.file).unwrap();
     assert_eq!(silent, [], "{}", planted.name);
+}
+
+#[test]
+fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
+    is_never_lost_silently("containers-accounted-for", &planted_ole2_document());
+}
+
+#[test]
+fn a_help_file_damaged_in_one_byte_never_loses_a_part_silently() {
+    is_never_lost_silently("help-files-accounted-for", &planted_help_file());
 }

@@ -9,7 +9,7 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::help_file::chain::{MemberRead, ReadBy, SectionReading};
 use crate::help_file::header::{Header, HeaderRead, header_of};
 use crate::help_file::intervals::interval_of;
-use crate::help_file::left_out::{HandedOn, are_alike, is_one_byte_repeated};
+use crate::help_file::left_out::{HandedOn, Overlapping, are_alike, is_one_byte_repeated};
 use crate::help_file::listing::{Chunks, Listed, ListedAs, Listing, Place};
 use crate::help_file::section::{Section, SystemFiles};
 use crate::limits::Limit;
@@ -44,6 +44,7 @@ struct Walk<'o> {
     handed_on: Option<HandedOnOfBothSections>,
     next: LeftOut,
     read_again: Option<ReadAgain>,
+    beside_a_gap: Vec<BesideAGap>,
 }
 
 struct HandedOnOfBothSections {
@@ -64,6 +65,12 @@ enum ReadAgain {
         end: u64,
         the_references_reading: Option<Rc<dyn ObjectBytes>>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BesideAGap {
+    OfTheSection(ObjectWindow),
+    OfTheFile(ObjectWindow),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +180,7 @@ impl<'o> Walk<'o> {
                     ListedAs::PassedOver => {}
                 },
                 Listed::RestOfTheChunkUnreadable => unreadable = true,
+                Listed::ChunkNotAsItSays => {}
                 Listed::ChunkCutShort => return Ok(None),
                 Listed::Ended => break,
             }
@@ -201,6 +209,7 @@ impl<'o> Walk<'o> {
             handed_on,
             next: LeftOut::EntriesTheReferenceReads,
             read_again: None,
+            beside_a_gap: Vec::new(),
         }))
     }
 
@@ -240,7 +249,9 @@ impl<'o> Walk<'o> {
                     position,
                 }))
             }
-            Listed::Entry { .. } | Listed::RestOfTheChunkUnreadable => Step::On,
+            Listed::Entry { .. } | Listed::RestOfTheChunkUnreadable | Listed::ChunkNotAsItSays => {
+                Step::On
+            }
             Listed::ChunkCutShort | Listed::Ended => Step::Ended,
         })
     }
@@ -280,7 +291,9 @@ impl<'o> Walk<'o> {
                     listed_as: ListedAs::Member,
                     ..
                 } if place.length > 0 => return Ok(true),
-                Listed::Entry { .. } | Listed::RestOfTheChunkUnreadable => {}
+                Listed::Entry { .. }
+                | Listed::RestOfTheChunkUnreadable
+                | Listed::ChunkNotAsItSays => {}
                 Listed::ChunkCutShort | Listed::Ended => return Ok(false),
             }
         }
@@ -519,6 +532,21 @@ impl<'o> Walk<'o> {
             }) => return self.stretch(file, at, end, the_references_reading, beyond),
             None => {}
         }
+        match self.beside_a_gap.pop() {
+            Some(BesideAGap::OfTheSection(window)) => {
+                return self.beside_a_gap_of_the_section(file, window, beyond);
+            }
+            Some(BesideAGap::OfTheFile(window)) => {
+                return Ok(Step::Output(ModuleOutput::Part(child(
+                    PartBytes::Window {
+                        offset: window.offset,
+                        length: window.length,
+                    },
+                    FoundBy::DebarAlone,
+                ))));
+            }
+            None => {}
+        }
         match self.next {
             LeftOut::EntriesTheReferenceReads | LeftOut::EntriesBesideThem => {
                 self.next_entry_left_out(file, beyond)
@@ -542,7 +570,7 @@ impl<'o> Walk<'o> {
             Listed::Entry {
                 place, listed_as, ..
             } => (listed_as == ListedAs::Member, place),
-            Listed::RestOfTheChunkUnreadable => {
+            Listed::RestOfTheChunkUnreadable | Listed::ChunkNotAsItSays => {
                 beyond.reached_silently(Limit::DamagedStructure);
                 return Ok(Step::On);
             }
@@ -594,7 +622,9 @@ impl<'o> Walk<'o> {
             if handed_on.in_the_file.every_one_was_noted()
                 && handed_on.in_the_section.every_one_was_noted()
             {
-                handed_on.in_the_section.put_in_order(&beyond.work())?;
+                if handed_on.in_the_section.put_in_order(&beyond.work())? == Overlapping::Some {
+                    beyond.reached_silently(Limit::DamagedStructure);
+                }
             } else {
                 beyond.reached_silently(Limit::ExtraSize);
                 self.next = LeftOut::Nothing;
@@ -744,13 +774,65 @@ impl<'o> Walk<'o> {
             self.note_what_the_section_was_decoded_from(beyond)?;
             return Ok(Step::On);
         };
-        self.next = LeftOut::StretchesOfTheSection { from: gap.end() };
-        self.stretch(file, gap.offset, gap.end(), None, beyond)
+        self.next = LeftOut::StretchesOfTheSection {
+            from: gap.window.end(),
+        };
+        self.beside_a_gap.extend(
+            [
+                gap.as_long_as_the_entry_after(),
+                gap.with_the_entry_before(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(BesideAGap::OfTheSection),
+        );
+        let step = self.stretch(file, gap.window.offset, gap.window.end(), None, beyond)?;
+        if gap.after.is_none() && self.read_again.is_none() && matches!(step, Step::On) {
+            self.beside_a_gap.clear();
+        }
+        Ok(step)
+    }
+
+    fn beside_a_gap_of_the_section(
+        &mut self,
+        file: &Object<'o>,
+        window: ObjectWindow,
+        beyond: &mut ModuleContext,
+    ) -> Result<Step<'o>, ModuleError> {
+        let Some(reading) = self.section(file, beyond)? else {
+            return Ok(Step::On);
+        };
+        let interval_bytes = reading.section.interval_bytes();
+        let first = interval_of(window.offset, interval_bytes);
+        let last = interval_of(window.end().saturating_sub(1), interval_bytes);
+        if let Err(limit) =
+            reading
+                .intervals
+                .decoded_through(file, &reading.section, first, last, beyond)?
+        {
+            beyond.reached_silently(limit);
+            return Ok(Step::LimitReached);
+        }
+        let Some((bytes, _)) =
+            reading
+                .intervals
+                .whole_run_from(&reading.section, window.offset, window.end())
+        else {
+            return Ok(Step::On);
+        };
+        Ok(Step::Output(ModuleOutput::Part(child(
+            PartBytes::Decoded {
+                kept: bytes,
+                from: ReadFrom::BytesOtherPartsHold,
+                ended: DecodingEnd::WhereTheFormatEndsIt,
+            },
+            FoundBy::DebarAlone,
+        ))))
     }
 
     fn note_what_the_section_was_decoded_from(
         &mut self,
-        beyond: &ModuleContext,
+        beyond: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let mut lies = WhereItLies::noted_in(beyond.accounts());
         let work = beyond.work();
@@ -766,7 +848,9 @@ impl<'o> Walk<'o> {
             run.was_decoded_from(lies, DecodingEnd::WhereTheFormatEndsIt);
         }
         if let Some(handed_on) = &mut self.handed_on {
-            handed_on.in_the_file.put_in_order(&work)?;
+            if handed_on.in_the_file.put_in_order(&work)? == Overlapping::Some {
+                beyond.reached_silently(Limit::DamagedStructure);
+            }
         }
         Ok(())
     }
@@ -798,8 +882,26 @@ impl<'o> Walk<'o> {
             self.next = LeftOut::Nothing;
             return Ok(Step::On);
         };
-        self.next = LeftOut::StretchesOfTheFile { from: gap.end() };
+        self.next = LeftOut::StretchesOfTheFile {
+            from: gap.window.end(),
+        };
+        let beside = [
+            (gap.after, gap.as_long_as_the_entry_after()),
+            (gap.before, gap.with_the_entry_before()),
+        ];
+        for (entry, joined) in beside {
+            if let Some(joined) = joined
+                && !entry.is_none_or(|entry| self.lies_in_the_compressed_content(entry))
+            {
+                self.beside_a_gap.push(BesideAGap::OfTheFile(joined));
+            }
+        }
+        let nothing_follows = gap.after.is_none();
+        let gap = gap.window;
         if is_one_byte_repeated(file, gap, &work)? {
+            if nothing_follows {
+                self.beside_a_gap.clear();
+            }
             return Ok(Step::On);
         }
         if self.lies_in_the_compressed_content(gap) {
