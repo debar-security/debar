@@ -975,13 +975,7 @@ fn git_revision(root: &Path, revision: &str) -> Result<String, Failure> {
 fn check_workflow_advisories(root: &Path, must_audit: bool) -> Result<(), Failure> {
     let has_token = std::env::var_os("GH_TOKEN").is_some_and(|token| !token.is_empty());
     let workflows = root.join(WORKFLOWS);
-    match workflow_advisories::audit(
-        Path::new("zizmor"),
-        &workflows,
-        has_token,
-        must_audit,
-        &core_limit_is_used_up,
-    )? {
+    match workflow_advisories::audit(Path::new("zizmor"), &workflows, has_token, must_audit)? {
         Outcome::Audited => Ok(()),
         Outcome::NotAudited(reason) => {
             eprintln!("::warning title=Workflows not audited against advisories::{reason}");
@@ -1006,14 +1000,6 @@ fn check_workflows_offline(root: &Path) -> Result<(), Failure> {
             "`zizmor --offline {WORKFLOWS}` failed: {status}"
         )))
     }
-}
-
-fn core_limit_is_used_up() -> bool {
-    gh(
-        &["api", "rate_limit", "--jq", ".resources.core.remaining"],
-        None,
-    )
-    .map_or(true, |remaining| remaining.trim() == "0")
 }
 
 fn run_command(root: &Path, program: &str, arguments: &[&str]) -> Result<(), Failure> {
