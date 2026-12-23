@@ -20,17 +20,19 @@ const LZFSE_STATE_BYTES: u64 = 1024 * 1024;
 const ADC_STATE_BYTES: u64 = 0x1_0000;
 const LZMA_STATE_BESIDE_ITS_OUTPUT: u64 = 1024 * 1024;
 const LARGEST_RUN_KEPT: u64 = 1024 * 1024;
-const RUNS_KEPT: usize = 2;
+const MOST_RUNS_KEPT: usize = 2;
 const BYTES_OF_RUNS_KEPT: u64 = 2 * LARGEST_RUN_KEPT;
 const LARGEST_BZIP2_BLOCK: u64 = 900_000;
+const BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK: u64 = 4;
+const ZLIB_STATE_BYTES: u64 = 48 * 1024;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
 const BYTES_PASSED_OVER_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Placed {
-    run: Run,
-    starts_at: u64,
-    length: u64,
+pub struct Placed {
+    pub run: Run,
+    pub starts_at: u64,
+    pub length: u64,
 }
 
 impl Placed {
@@ -46,8 +48,27 @@ pub struct ImageOfRuns<'o> {
     reading: RefCell<Option<Reading<'o>>>,
     kept: RefCell<Vec<RunKept>>,
     lies: Cell<Option<Box<WhereItLies>>>,
-    most_state: u64,
-    largest_decoder: u64,
+    state: ReadingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadingState {
+    pub most: u64,
+    pub largest_decoder: u64,
+}
+
+impl ReadingState {
+    pub const OF_WHAT_THE_REFERENCE_READS: Self = Self {
+        most: LARGEST_BZIP2_BLOCK * BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK + BYTES_OF_RUNS_KEPT,
+        largest_decoder: 0,
+    };
+
+    pub fn that_holds_both(self, other: Self) -> Self {
+        Self {
+            most: self.most.max(other.most),
+            largest_decoder: self.largest_decoder.max(other.largest_decoder),
+        }
+    }
 }
 
 struct Reading<'o> {
@@ -77,16 +98,15 @@ pub fn image_of_the_runs<'o>(
 ) -> Result<Result<Measured<'o>, Limit>, InputError> {
     let mut lies = WhereItLies::noted_in(accounts);
     let mut measured = Measured {
-        image: ImageOfRuns {
-            image: image.clone(),
-            runs: ChargedList::within(beyond.regenerated_reading()),
-            length: 0,
-            reading: RefCell::new(None),
-            kept: RefCell::new(Vec::new()),
-            lies: Cell::new(None),
-            most_state: 0,
-            largest_decoder: beyond.decoder_memory().room_left(),
-        },
+        image: ImageOfRuns::of_runs(
+            image,
+            ChargedList::within(beyond.regenerated_reading()),
+            0,
+            ReadingState {
+                most: 0,
+                largest_decoder: beyond.decoder_memory().room_left(),
+            },
+        ),
         checksum: PartitionChecksum::of_nothing(),
         damaged: false,
         undecoded: false,
@@ -138,7 +158,7 @@ pub fn image_of_the_runs<'o>(
                 length: ending.taken,
             });
         }
-        measured.image.most_state = measured.image.most_state.max(
+        measured.image.state.most = measured.image.state.most.max(
             measured
                 .image
                 .state_of(&in_its_place.run)
@@ -210,19 +230,52 @@ fn length_decoded(
 }
 
 impl<'o> ImageOfRuns<'o> {
+    pub fn of_runs(
+        image: &Object<'o>,
+        runs: ChargedList<Placed>,
+        length: u64,
+        state: ReadingState,
+    ) -> Self {
+        Self {
+            image: image.clone(),
+            runs,
+            length,
+            reading: RefCell::new(None),
+            kept: RefCell::new(Vec::new()),
+            lies: Cell::new(None),
+            state,
+        }
+    }
+
+    pub fn lying_where_its_tables_do(self, accounts: Option<&Accounts>) -> Self {
+        self.lies
+            .set(Some(Box::new(WhereItLies::noted_in(accounts))));
+        self
+    }
+
+    pub const fn runs(&self) -> &ChargedList<Placed> {
+        &self.runs
+    }
+
+    pub const fn state(&self) -> ReadingState {
+        self.state
+    }
+
     fn state_of(&self, run: &Run) -> u64 {
         match run.holding {
             Holding::Adc => ADC_STATE_BYTES,
             Holding::Lzfse => LZFSE_STATE_BYTES,
+            Holding::Zlib => ZLIB_STATE_BYTES,
+            Holding::Bzip2 => LARGEST_BZIP2_BLOCK
+                .min(run.bytes_declared())
+                .saturating_mul(BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK),
             Holding::Lzma => run
                 .bytes_declared()
                 .saturating_add(LZMA_STATE_BESIDE_ITS_OUTPUT)
-                .min(self.largest_decoder),
+                .min(self.state.largest_decoder),
             Holding::Zeros
             | Holding::Ignored
             | Holding::Stored
-            | Holding::Zlib
-            | Holding::Bzip2
             | Holding::Nothing
             | Holding::Unknown => 0,
         }
@@ -323,7 +376,7 @@ impl ImageOfRuns<'_> {
         let run = if let Some(place) = kept.iter().position(|kept| kept.index == index) {
             kept.remove(place)
         } else {
-            kept.truncate(RUNS_KEPT.saturating_sub(1));
+            kept.truncate(MOST_RUNS_KEPT.saturating_sub(1));
             RunKept {
                 index,
                 bytes: self.decoded_whole(placed)?,
@@ -428,7 +481,7 @@ impl Regenerable for ImageOfRuns<'_> {
     }
 
     fn most_reading_state_bytes(&self) -> u64 {
-        self.most_state
+        self.state.most
     }
 
     fn waits_holding_only_its_place(&self) -> bool {
@@ -497,16 +550,11 @@ mod tests {
             file.extend(packed);
             starts_at += length;
         }
-        ImageOfRuns {
-            image: Object::held(file, work.clone()),
-            runs,
-            length: starts_at,
-            reading: RefCell::new(None),
-            kept: RefCell::new(Vec::new()),
-            lies: Cell::new(None),
-            most_state: 0,
+        let state = ReadingState {
+            most: BYTES_OF_RUNS_KEPT,
             largest_decoder: u64::MAX,
-        }
+        };
+        ImageOfRuns::of_runs(&Object::held(file, work.clone()), runs, starts_at, state)
     }
 
     #[test]
@@ -537,6 +585,55 @@ mod tests {
         let decoded_each_time = 300;
         let made_ready = ADC_STATE_BYTES / 256;
         assert!(work.spent() - before > 49 * (decoded_each_time + made_ready));
+    }
+
+    #[test]
+    fn the_runs_kept_are_the_last_two_and_none_once_released() {
+        let runs = (0..5)
+            .map(|_| (Holding::Zlib, 4 * SECTOR_BYTES, zlib(&contents(4))))
+            .collect();
+        let image = image_of(runs, &WorkMeter::unlimited());
+        for run in 0..5 {
+            image
+                .read_at(run * 4 * SECTOR_BYTES, &mut [0u8; 100])
+                .unwrap();
+        }
+        assert_eq!(image.kept.borrow().len(), MOST_RUNS_KEPT);
+        assert!(image.most_reading_state_bytes() >= 2 * LARGEST_RUN_KEPT);
+        image.release_reading_state();
+        assert!(image.kept.borrow().is_empty());
+        assert!(image.reading.borrow().is_none());
+    }
+
+    #[test]
+    fn the_memory_stated_is_that_of_the_largest_decoder_beside_the_runs_kept() {
+        let work = WorkMeter::unlimited();
+        let image = image_of(Vec::new(), &work);
+        for (holding, least) in [
+            (Holding::Zlib, 32 * 1024),
+            (Holding::Bzip2, 4 * LARGEST_BZIP2_BLOCK),
+            (Holding::Adc, 0x1_0000),
+        ] {
+            let run = Run {
+                holding,
+                first_sector: 0,
+                sectors: 4096,
+                offset: 0,
+                length: 0,
+            };
+            assert!(image.state_of(&run) >= least, "{holding:?}");
+            assert!(ReadingState::OF_WHAT_THE_REFERENCE_READS.most >= least + BYTES_OF_RUNS_KEPT);
+        }
+    }
+
+    #[test]
+    fn a_run_found_is_charged_even_when_it_holds_nothing() {
+        let work = WorkMeter::unlimited();
+        let runs = (0..100).map(|_| (Holding::Zeros, SECTOR_BYTES, Vec::new()));
+        let image = image_of(runs.collect(), &work);
+        let mut whole = vec![0u8; 100 * 512];
+        image.read_at(0, &mut whole).unwrap();
+        assert!(work.spent() >= 100 * UNITS_FOR_A_RUN_FOUND);
     }
 
     #[test]

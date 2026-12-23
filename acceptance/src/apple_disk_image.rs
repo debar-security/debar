@@ -59,6 +59,7 @@ pub struct Partition {
     pub name: String,
     pub runs: Vec<Run>,
     pub checksum: Option<u32>,
+    pub first_sector: Option<u64>,
 }
 
 impl Partition {
@@ -68,6 +69,7 @@ impl Partition {
             name: name.to_owned(),
             runs: Vec::new(),
             checksum: None,
+            first_sector: None,
         }
     }
 
@@ -135,6 +137,7 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
     let mut bytes = image.before_the_first_run.clone();
     let mut runs = Vec::new();
     let mut tables = Vec::new();
+    let mut next_sector = 0u64;
     for partition in &image.partitions {
         let mut places = Vec::new();
         for run in &partition.runs {
@@ -142,8 +145,17 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
             bytes.extend_from_slice(&run.packed);
             places.push(start..bytes.len());
         }
+        let first_sector = partition.first_sector.unwrap_or(next_sector);
+        next_sector = partition.runs.iter().fold(first_sector, |end, run| {
+            end.max(
+                first_sector
+                    .wrapping_add(run.first_sector)
+                    .wrapping_add(run.sectors),
+            )
+        });
         tables.push(block_table(
             partition,
+            first_sector,
             &places,
             image.data_in_every_table,
             image.data_fork_starts_at,
@@ -204,6 +216,7 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
 #[must_use]
 pub fn block_table(
     partition: &Partition,
+    first_sector: u64,
     places: &[Range<usize>],
     data_at: u64,
     fork_at: usize,
@@ -215,7 +228,7 @@ pub fn block_table(
     let mut table = Vec::new();
     table.extend_from_slice(b"mish");
     table.extend_from_slice(&1u32.to_be_bytes());
-    table.extend_from_slice(&0u64.to_be_bytes());
+    table.extend_from_slice(&first_sector.to_be_bytes());
     table.extend_from_slice(&sectors.to_be_bytes());
     table.extend_from_slice(&data_at.to_be_bytes());
     if let Some(checksum) = partition.checksum {

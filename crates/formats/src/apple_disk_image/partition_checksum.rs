@@ -106,6 +106,16 @@ mod tests {
     }
 
     #[test]
+    fn each_doubling_of_zeros_is_charged() {
+        let work = WorkMeter::unlimited();
+        let image = Object::held(Vec::new(), work.clone());
+        let mut sum = PartitionChecksum::of_nothing();
+        sum.zeros(&run_of(Holding::Zeros, u64::from(u32::MAX)), &image)
+            .unwrap();
+        assert!(work.spent() >= 32 * UNITS_TO_JOIN_TWO_SUMS);
+    }
+
+    #[test]
     fn sectors_said_to_be_ignored_are_not_summed() {
         let image = Object::held(Vec::new(), WorkMeter::unlimited());
         let mut sum = PartitionChecksum::of_nothing();

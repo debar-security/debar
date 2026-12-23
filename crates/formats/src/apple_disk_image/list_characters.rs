@@ -347,3 +347,19 @@ const fn following_bytes(byte: u8, before: FollowingBytes) -> FollowingBytes {
         _ => FollowingBytes::NONE,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use super::*;
+
+    #[test]
+    fn each_byte_of_a_list_is_charged() {
+        let work = WorkMeter::unlimited();
+        let list = Object::held(vec![b' '; 5000], work.clone());
+        let mut characters = ListCharacters::of(list).unwrap();
+        while characters.next().unwrap().is_some() {}
+        assert!(work.spent() >= 5000 * UNITS_FOR_A_BYTE);
+    }
+}

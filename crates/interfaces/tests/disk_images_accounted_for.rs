@@ -45,8 +45,17 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
         .enumerate()
         .map(|(name, how)| holding(name, how, 1 + name * 3))
         .collect();
-    let parts = partitions.len() + 1;
-    let file = written(&DiskImage::of(partitions));
+    let parts = partitions.len() + 3;
+    let mut front = vec![0u8; SECTOR];
+    front[450] = 0xaf;
+    front[454] = 3;
+    front[458] = 9;
+    front[510..].copy_from_slice(&[0x55, 0xaa]);
+    let front = Partition::named("a boot record")
+        .followed_by(Holding::Stored, 1, front)
+        .terminated();
+    let every = std::iter::once(front).chain(partitions).collect();
+    let file = written(&DiskImage::of(every));
 
     let nothing_forgotten = scanned(&file);
     assert_eq!(nothing_forgotten.report.verdict, Verdict::NothingFound);

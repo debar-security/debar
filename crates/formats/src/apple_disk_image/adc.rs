@@ -196,3 +196,28 @@ impl<'o> Adc<'o> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn each_phrase_is_charged_and_goes_back_over_what_was_written() {
+        let work = WorkMeter::unlimited();
+        let packed = [&[0x81, b'a', b'b'][..], &[0x00, 0x01].repeat(1000)].concat();
+        let mut decoder = Adc::new(
+            Object::held(packed, work.clone()),
+            &DecoderMemory::of_its_own(u64::MAX),
+        )
+        .unwrap();
+        let mut unpacked = vec![0u8; 4000];
+        let filled = decoder.fill(&mut unpacked).unwrap();
+        assert_eq!(filled.written, 3002);
+        assert!(unpacked.starts_with(&b"ab".repeat(1501)));
+        assert!(work.spent() >= 1001 * UNITS_FOR_A_PHRASE);
+    }
+}

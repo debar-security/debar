@@ -55,6 +55,13 @@ impl<'o> CodedText<'o> {
         matches!(self.read, Read::Refused)
     }
 
+    pub fn is_at_its_end(&mut self) -> Result<bool, InputError> {
+        while self.held_at >= self.held_count && !self.ended {
+            self.next_group()?;
+        }
+        Ok(self.held_at >= self.held_count)
+    }
+
     pub fn rest_is_read_alike(&mut self) -> Result<bool, InputError> {
         let mut passed_over = [0u8; BYTES_IN_A_GROUP];
         while self.fill(&mut passed_over)? > 0 {}

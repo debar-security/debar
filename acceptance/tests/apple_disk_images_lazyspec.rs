@@ -226,6 +226,34 @@ fn with_the_list(written: &[u8], list_at: usize, list: &[u8]) -> Vec<u8> {
     [&written[..list_at], list, &trailer].concat()
 }
 
+fn described_by(list: &str, rest: &str) -> String {
+    let (before, described) = list.split_once("<!DOCTYPE").unwrap();
+    let (_, behind) = described.split_once('>').unwrap();
+    format!("{before}<!DOCTYPE plist {rest}>{behind}")
+}
+
+fn lists_described_within(list: &str) -> [String; 2] {
+    [
+        "[<!ELEMENT plist ANY><!ATTLIST plist version CDATA \"1.0\">]",
+        "[<!--it's of one part--><?made by=\"hand\"?><!ENTITY name \"]>\">] ",
+    ]
+    .map(|within| described_by(list, within))
+}
+
+fn lists_with_a_fault_at_their_start(list: &str) -> [String; 9] {
+    [
+        list.replacen("version=\"1.0\"", "version=\"1<0\"", 1),
+        list.replacen("<?xml ", "<?xm? ", 1),
+        list.replacen("DOCTYPE plist", "DOCTYPE/plist", 1),
+        list.replacen("PUBLIC", "PUB IC", 1),
+        list.replacen("DTD PLIST", "DTD PL<ST", 1),
+        list.replacen("<string>", "<str\"ng>", 1),
+        described_by(list, "[<!ELEMENT plist>]"),
+        described_by(list, "[<!ENTITY name>]"),
+        list.replacen("<plist", "&amp;<plist", 1),
+    ]
+}
+
 #[test]
 fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_forks_blocks() {
     const REQUIREMENT: &str = "A DMG's Block Tables Are The Data Its Property List Holds Under Its Resource Fork's Blocks";
@@ -291,16 +319,11 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
     let declared = |name: &str| list.replacen("UTF-8", name, 1);
     let in_two_bytes =
         |name: &str| -> Vec<u8> { declared(name).bytes().flat_map(|byte| [byte, 0]).collect() };
-    let faults = [
-        list.replacen("version=\"1.0\"", "version=\"1<0\"", 1),
-        list.replacen("<?xml ", "<?xm? ", 1),
-        list.replacen("DOCTYPE plist", "DOCTYPE/plist", 1),
-        list.replacen("PUBLIC", "PUB IC", 1),
-        list.replacen("DTD PLIST", "DTD PL<ST", 1),
-        list.replacen("<string>", "<str\"ng>", 1),
-    ];
+    let faults = lists_with_a_fault_at_their_start(&list);
+    let described_within = lists_described_within(&list).map(|list| (list, every.clone()));
     let cases = cases
         .into_iter()
+        .chain(described_within)
         .map(|(list, expected)| (list.into_bytes(), expected))
         .chain([
             (declared("Windows-1251").into_bytes(), every.clone()),
@@ -374,6 +397,40 @@ fn partitions_that_only_look_unpackable_are_unpacked(
     );
 }
 
+fn a_block_cut_where_a_piece_ends_leaves_the_piece(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    const PIECE: usize = 8192;
+    let mut contents = text_of("piece", 16);
+    contents.truncate(PIECE - 40);
+    contents.extend_from_slice(&[b'a'; 250]);
+    let packed = zlib(&contents);
+    let cut = (1..packed.len())
+        .find(|cut| {
+            let mut unpacked = vec![0u8; contents.len()];
+            let mut decoder = flate2::Decompress::new(true);
+            let flush = flate2::FlushDecompress::None;
+            let _ = decoder.decompress(&packed[..*cut], &mut unpacked, flush);
+            decoder.total_out() > u64::try_from(PIECE).unwrap()
+        })
+        .unwrap();
+    let after = text_of("nothing either", 4);
+    let written = apple_disk_image(&DiskImage::of(vec![
+        Partition::named("cut")
+            .followed_by(Holding::Zlib, 17, packed[..cut].to_vec())
+            .terminated(),
+        one_run("after", Holding::Zlib, &after),
+    ]));
+    let found = first_level(&objects(directory, image, &written.bytes, &[]));
+    assert_eq!(
+        found[1..],
+        [partition(&contents[..PIECE]), partition(&after)],
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_dmg_ends_at_the_first_partition_that_cannot_be_unpacked() {
     const REQUIREMENT: &str = "A DMG Ends At The First Partition That Cannot Be Unpacked";
@@ -410,6 +467,7 @@ fn a_dmg_ends_at_the_first_partition_that_cannot_be_unpacked() {
         );
     }
     partitions_that_only_look_unpackable_are_unpacked(REQUIREMENT, &directory, &compiled.image);
+    a_block_cut_where_a_piece_ends_leaves_the_piece(REQUIREMENT, &directory, &compiled.image);
     let too_much = apple_disk_image(&DiskImage::of(vec![
         one_run("before", Holding::Zlib, &before),
         Partition::named("too much")
@@ -485,6 +543,22 @@ fn a_dmg_ends_at_the_first_partition_a_scan_limit_refuses() {
         "{REQUIREMENT}"
     );
     assert_eq!(first_level(&limited(&exactly)).len(), 4, "{REQUIREMENT}");
+    let packed = |contents: &[u8]| bzip2_file(contents);
+    let (one, other) = large[..40 * SECTOR].split_at(20 * SECTOR);
+    let whole =
+        Partition::named("whole").followed_by(Holding::Bzip2, 40, packed(&large[..40 * SECTOR]));
+    let halves = Partition::named("halves")
+        .followed_by(Holding::Bzip2, 20, packed(one))
+        .followed_by(Holding::Bzip2, 20, packed(other));
+    for (partition, expected) in [(whole, 1), (halves, 3)] {
+        let written = apple_disk_image(&DiskImage::of(vec![
+            partition.terminated(),
+            one_run("small", Holding::Zlib, &small),
+        ]));
+        let limits = ["--max-file-size", "24000"];
+        let found = objects(&directory, &compiled.image, &written.bytes, &limits);
+        assert_eq!(first_level(&found).len(), expected, "{REQUIREMENT}");
+    }
 }
 
 #[test]
@@ -521,6 +595,18 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
         .extend_from_slice(&gzip);
     let mut behind_the_list = DiskImage::of(vec![ordinary.clone()]);
     behind_the_list.after_the_list.clone_from(&gzip);
+    let across = |disk: &[u8]| {
+        let (front, back) = disk.split_at(SECTOR);
+        DiskImage::of(vec![
+            one_run("front", Holding::Zlib, front),
+            one_run("back", Holding::Zlib, back),
+        ])
+    };
+    let cut_body = [&[b' '; SECTOR - 4][..], &first].concat();
+    let mut volume_across = [&cut_body[..], &[0; 4 * SECTOR + 4]].concat();
+    volume_across.truncate(8 * SECTOR);
+    volume_across[2 * SECTOR + 40..2 * SECTOR + 44].copy_from_slice(&4096u32.to_be_bytes());
+    volume_across[2 * SECTOR..2 * SECTOR + 4].copy_from_slice(b"H+\0\x04");
     for (case, image) in [
         (
             "LZFSE",
@@ -532,6 +618,7 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
             DiskImage::of(vec![broken, one_run("first", Holding::Zlib, &first)]),
         ),
         ("a licence", with_a_licence),
+        ("a volume across two partitions", across(&volume_across)),
         ("behind a block's data", behind_a_block),
         ("behind the list", behind_the_list),
         ("a resource fork", only_a_resource_fork),

@@ -5,17 +5,31 @@ use crate::apple_disk_image::property_list::{
     PropertyList, goes_on_a_name, is_in_a_public_name, is_space, starts_a_name,
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DocumentType {
+    lies_elsewhere_too: bool,
+    holds_declarations: bool,
+    declares_a_part: bool,
+}
+
 impl PropertyList<'_> {
+    pub(super) fn entities_may_be_declared(&self) -> bool {
+        self.document_type
+            .is_some_and(|read| read.lies_elsewhere_too || read.holds_declarations)
+    }
+
     pub(super) fn document_type(&mut self, starts_at: u64) -> Result<(), InputError> {
-        let is_the_first = !self.a_document_type_was_read && !self.a_root_was_read;
-        self.a_document_type_was_read = true;
+        let is_the_first = self.document_type.is_none() && !self.a_root_was_read;
         let starts_well = self.passes_word(b"DOCTYPE")? && self.names_what_it_describes()?;
         self.fault_in_this_token |= !starts_well || !is_the_first;
+        self.document_type.get_or_insert_default();
         while let Some(next) = self.characters.next()? {
             match next.ascii {
                 b'>' => return Ok(()),
                 b'[' => {
-                    self.entities_may_be_declared = true;
+                    self.document_type
+                        .get_or_insert_default()
+                        .holds_declarations = true;
                     self.declarations_within(starts_at)?;
                     self.skip_spaces()?;
                     self.fault_in_this_token |= !self.next_starts_a_word_with(b'>')?;
@@ -33,8 +47,9 @@ impl PropertyList<'_> {
         }
         self.skip_spaces()?;
         if self.next_starts_a_word_with(b'P')? || self.next_starts_a_word_with(b'S')? {
-            self.entities_may_be_declared = true;
-            self.is_described_elsewhere_too = true;
+            self.document_type
+                .get_or_insert_default()
+                .lies_elsewhere_too = true;
             if !self.passes_where_it_lies()? {
                 return Ok(false);
             }
@@ -71,8 +86,10 @@ impl PropertyList<'_> {
                 }
                 b'%' => {
                     let is_whole = self.passes_a_name()? && self.next_is(b';')?;
-                    self.fault_in_this_token |=
-                        !is_whole || self.a_part_was_declared || !self.is_described_elsewhere_too;
+                    let is_left_to_what_lies_elsewhere = self
+                        .document_type
+                        .is_some_and(|read| read.lies_elsewhere_too && !read.declares_a_part);
+                    self.fault_in_this_token |= !is_whole || !is_left_to_what_lies_elsewhere;
                 }
                 b'<' => self.a_declaration_within(starts_at)?,
                 _ => self.fault_in_this_token = true,
@@ -87,7 +104,6 @@ impl PropertyList<'_> {
         while let Some(next) = declarations.next()? {
             match (quote, next.ascii) {
                 (Some(open), ascii) if ascii == open => quote = None,
-                (Some(_), _) => {}
                 (None, b'"' | b'\'') => quote = Some(next.ascii),
                 (None, b']') if declarations.at() >= end => return Ok(true),
                 (None, b']') => {
@@ -107,7 +123,7 @@ impl PropertyList<'_> {
                     }
                 }
                 (None, b'<') => pass_a_comment(&mut declarations)?,
-                (None, _) => {}
+                (Some(_) | None, _) => {}
             }
         }
         Ok(false)
@@ -181,7 +197,7 @@ impl PropertyList<'_> {
             return Ok(false);
         }
         let is_a_part = self.next_is(b'%')?;
-        self.a_part_was_declared |= is_a_part;
+        self.document_type.get_or_insert_default().declares_a_part |= is_a_part;
         if is_a_part && !self.skip_spaces()? {
             return Ok(false);
         }

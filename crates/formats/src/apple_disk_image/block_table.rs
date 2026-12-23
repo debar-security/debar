@@ -11,11 +11,12 @@ pub const SECTOR_BYTES: u64 = 512;
 const HEADER_BYTES: usize = 204;
 const RUN_BYTES: usize = 40;
 const MARK: [u8; 4] = *b"mish";
+const FIRST_SECTOR_AT: usize = 8;
 const DATA_START_AT: usize = 24;
 const CHECKSUM_AT: usize = 64;
 const RUN_COUNT_AT: usize = 200;
 const UNITS_FOR_A_RUN: u64 = 16;
-const UNITS_FOR_A_RUN_HASHED: u64 = 32;
+const UNITS_FOR_A_RUN_HASHED: u64 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holding {
@@ -94,6 +95,7 @@ impl Run {
 }
 
 pub struct BlockTable {
+    pub first_sector: u64,
     pub runs: ChargedList<Run>,
     pub data_starts_at: u64,
     pub checksum: Option<u32>,
@@ -120,6 +122,7 @@ impl BlockTable {
             return Ok(TableRead::NotATable);
         }
         let mut table = Self {
+            first_sector: big_endian_u64(&header, FIRST_SECTOR_AT),
             runs: ChargedList::within(memory),
             data_starts_at: big_endian_u64(&header, DATA_START_AT),
             checksum: crc32_at(&header, CHECKSUM_AT),
@@ -175,5 +178,43 @@ impl BlockTable {
             .as_slice()
             .windows(2)
             .all(|pair| matches!(pair, [before, next] if before.first_sector <= next.first_sector))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    struct Held {
+        bytes: Vec<u8>,
+        at: usize,
+    }
+
+    impl TableBytes for Held {
+        fn fill(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+            let left = &self.bytes[self.at..];
+            let count = left.len().min(into.len());
+            into[..count].copy_from_slice(&left[..count]);
+            self.at = self.at.saturating_add(count);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn each_run_is_charged_as_it_is_read() {
+        let mut bytes = vec![0u8; HEADER_BYTES];
+        bytes[..4].copy_from_slice(&MARK);
+        bytes[RUN_COUNT_AT..RUN_COUNT_AT.saturating_add(4)].copy_from_slice(&300u32.to_be_bytes());
+        bytes.extend_from_slice(&[0; RUN_BYTES].repeat(300));
+        let work = WorkMeter::unlimited();
+        let source = Object::held(Vec::new(), work.clone());
+        let memory = BoundedMemory::bounded_by(None);
+        let read = BlockTable::read(&mut Held { bytes, at: 0 }, &source, &memory).unwrap();
+        assert!(matches!(read, TableRead::Table(table) if table.runs.len() == 300));
+        assert!(work.spent() >= 300 * UNITS_FOR_A_RUN);
     }
 }

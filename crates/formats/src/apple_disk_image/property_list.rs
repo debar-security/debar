@@ -4,6 +4,7 @@ use debar_platform::input::InputError;
 
 use crate::apple_disk_image::encoding_names::LONGEST_ENCODING_NAME;
 use crate::apple_disk_image::list_characters::{Character, ListCharacters, NOT_ASCII};
+use crate::apple_disk_image::property_list::document_type::DocumentType;
 use crate::object::Object;
 
 pub const LONGEST_NAME_KEPT: usize = 16;
@@ -105,11 +106,8 @@ pub struct PropertyList<'o> {
     characters: ListCharacters<'o>,
     open: Vec<u64>,
     prefixes: Vec<Prefix>,
-    entities_may_be_declared: bool,
+    document_type: Option<DocumentType>,
     a_root_was_read: bool,
-    a_document_type_was_read: bool,
-    is_described_elsewhere_too: bool,
-    a_part_was_declared: bool,
     first_token_at: u64,
     fault_in_this_token: bool,
     ill_formed: Option<IllFormed>,
@@ -129,11 +127,8 @@ impl<'o> PropertyList<'o> {
             characters,
             open: Vec::new(),
             prefixes: Vec::new(),
-            entities_may_be_declared: false,
+            document_type: None,
             a_root_was_read: false,
-            a_document_type_was_read: false,
-            is_described_elsewhere_too: false,
-            a_part_was_declared: false,
             fault_in_this_token: false,
             ill_formed: None,
         })
@@ -749,7 +744,7 @@ impl<'o> PropertyList<'o> {
     }
 
     fn may_be_referred_to(&self, name: &ReferredTo) -> bool {
-        name.character().is_some() || (name.is_a_name() && self.entities_may_be_declared)
+        name.character().is_some() || (name.is_a_name() && self.entities_may_be_declared())
     }
 
     fn piece_showing_the_text_from(&self, unread_from: u64) -> Result<u64, InputError> {

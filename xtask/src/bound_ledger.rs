@@ -27,6 +27,13 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "MOST_RUNS_KEPT",
+        basis: Basis::Security {
+            risk: "the decoded blocks kept in memory between reads are counted as this many of the largest kept, so a setting would let a scan hold more than the memory counted for a disk image; a block no longer kept is decoded again, and that work is charged",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
         name: "LARGEST_BZIP2_BLOCK",
         basis: Basis::Format {
             fact: "a bzip2 stream states its block size as one digit of 100,000 bytes, and the largest digit is 9",
