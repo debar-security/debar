@@ -3,12 +3,12 @@ use memchr::memmem;
 
 use crate::autoit::charge_instructions;
 use crate::autoit::members::{MARK, Version};
-use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const FIRST_WINDOW_BYTES: u64 = 128;
 const LARGEST_WINDOW_BYTES: u64 = 16 * 1024;
 const BYTES_OF_A_MARK_AND_ITS_VERSION: u64 = 24;
+const BYTES_AFTER_THE_FIRST_OF_AN_OPENING: u64 = 7;
 const INSTRUCTIONS_FOR_A_WINDOW: u64 = 600;
 const INSTRUCTIONS_FOR_A_BYTE: u64 = 2;
 
@@ -18,76 +18,53 @@ pub enum Onward {
     MarkAt(u64),
 }
 
-impl Onward {
-    const fn at(self) -> u64 {
-        match self {
-            Self::MemberAt(at) | Self::MarkAt(at) => at,
-        }
-    }
-
-    const fn moved_by(self, window_at: u64) -> Self {
-        match self {
-            Self::MemberAt(at) => Self::MemberAt(window_at.saturating_add(at)),
-            Self::MarkAt(at) => Self::MarkAt(window_at.saturating_add(at)),
-        }
-    }
+pub fn first_from(object: &Object<'_>, from: u64) -> Result<Option<Onward>, InputError> {
+    first_seen(object, from, object.length(), &first_in)
 }
 
-#[derive(Debug)]
-pub struct SearchedOnward {
-    last: Option<(u64, Option<Onward>)>,
+pub fn first_mark_from(object: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+    first_seen(object, from, object.length(), &|window, _| {
+        first_mark_in(window)
+    })
 }
 
-impl SearchedOnward {
-    pub const fn none_yet() -> Self {
-        Self { last: None }
-    }
-
-    pub fn first_from(
-        &mut self,
-        object: &Object<'_>,
-        from: u64,
-    ) -> Result<Option<Onward>, InputError> {
-        let known = self.last.filter(|(searched_from, found)| {
-            from < *searched_from || found.is_none_or(|found| from <= found.at())
-        });
-        let found = match known {
-            Some((searched_from, found)) if from >= searched_from => found,
-            Some((searched_from, found)) => {
-                let up_to = searched_from
-                    .saturating_add(BYTES_OF_A_MARK_AND_ITS_VERSION)
-                    .min(object.length());
-                first_within(object, from, up_to)?.or(found)
-            }
-            None => first_within(object, from, object.length())?,
-        };
-        self.last = Some((from, found));
-        Ok(found)
-    }
-}
-
-pub fn a_member_starts_within(
+pub fn a_member_starts_between(
     object: &Object<'_>,
-    header: ObjectWindow,
+    from: u64,
+    before: u64,
 ) -> Result<bool, InputError> {
-    let end = header.end().min(object.length());
-    let found = first_seen(object, header.offset, end, &|window, nothing_follows| {
-        first_member_in(window, nothing_follows).map(|_| ())
-    })?;
-    Ok(found.is_some())
+    let end = before
+        .saturating_add(BYTES_AFTER_THE_FIRST_OF_AN_OPENING)
+        .min(object.length());
+    let first = first_seen(object, from, end, &first_member_in)?;
+    Ok(first.is_some_and(|at| at < before))
 }
 
-fn first_within(object: &Object<'_>, from: u64, end: u64) -> Result<Option<Onward>, InputError> {
-    let found = first_seen(object, from, end, &first_in)?;
-    Ok(found.map(|(window_at, found)| found.moved_by(window_at)))
+trait MovedOn {
+    fn moved_on_by(self, bytes: u64) -> Self;
 }
 
-fn first_seen<T>(
+impl MovedOn for u64 {
+    fn moved_on_by(self, bytes: u64) -> Self {
+        self.saturating_add(bytes)
+    }
+}
+
+impl MovedOn for Onward {
+    fn moved_on_by(self, bytes: u64) -> Self {
+        match self {
+            Self::MemberAt(at) => Self::MemberAt(at.moved_on_by(bytes)),
+            Self::MarkAt(at) => Self::MarkAt(at.moved_on_by(bytes)),
+        }
+    }
+}
+
+fn first_seen<T: MovedOn>(
     object: &Object<'_>,
     from: u64,
     end: u64,
     seen_in: &dyn Fn(&[u8], bool) -> Option<T>,
-) -> Result<Option<(u64, T)>, InputError> {
+) -> Result<Option<T>, InputError> {
     let work = object.work();
     let mut held = Vec::new();
     let mut at = from;
@@ -103,7 +80,7 @@ fn first_seen<T>(
         object.read_at(at, &mut held)?;
         let is_the_last = at.saturating_add(length) >= end;
         if let Some(found) = seen_in(&held, is_the_last && end == object.length()) {
-            return Ok(Some((at, found)));
+            return Ok(Some(found.moved_on_by(at)));
         }
         if is_the_last {
             break;
@@ -116,7 +93,7 @@ fn first_seen<T>(
     Ok(None)
 }
 
-fn first_member_in(window: &[u8], nothing_follows: bool) -> Option<usize> {
+fn first_member_in(window: &[u8], nothing_follows: bool) -> Option<u64> {
     [Version::Ea05, Version::Ea06]
         .into_iter()
         .filter_map(|version| {
@@ -125,20 +102,42 @@ fn first_member_in(window: &[u8], nothing_follows: bool) -> Option<usize> {
             })
         })
         .min()
+        .and_then(|at| u64::try_from(at).ok())
+}
+
+fn first_mark_in(window: &[u8]) -> Option<u64> {
+    memmem::find_iter(window, MARK)
+        .find(|at| {
+            at.checked_add(MARK.len())
+                .and_then(|version_at| window.get(version_at))
+                .is_some_and(|version| Version::stated_by(*version).is_some())
+        })
+        .and_then(|at| u64::try_from(at).ok())
 }
 
 fn first_in(window: &[u8], nothing_follows: bool) -> Option<Onward> {
-    let member = first_member_in(window, nothing_follows);
-    let mark = memmem::find_iter(window, MARK).find(|at| {
-        at.checked_add(MARK.len())
-            .and_then(|version_at| window.get(version_at))
-            .is_some_and(|version| Version::stated_by(*version).is_some())
-    });
-    let place = |at: usize| u64::try_from(at).unwrap_or(u64::MAX);
-    match (member, mark) {
-        (Some(member), Some(mark)) if member < mark => Some(Onward::MemberAt(place(member))),
-        (_, Some(mark)) => Some(Onward::MarkAt(place(mark))),
-        (Some(member), None) => Some(Onward::MemberAt(place(member))),
+    match (
+        first_member_in(window, nothing_follows),
+        first_mark_in(window),
+    ) {
+        (Some(member), Some(mark)) if member < mark => Some(Onward::MemberAt(member)),
+        (_, Some(mark)) => Some(Onward::MarkAt(mark)),
+        (Some(member), None) => Some(Onward::MemberAt(member)),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn what_is_searched_is_charged_first() {
+        let work = WorkMeter::allowing(1_000);
+        let object = Object::held(vec![0; 1 << 20], work.clone());
+        assert!(first_from(&object, 0).is_err());
+        assert!(work.spent() <= 1_000);
     }
 }

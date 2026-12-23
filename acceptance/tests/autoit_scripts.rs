@@ -17,7 +17,7 @@ use acceptance::{
 };
 use autoit_script::{
     BEFORE_THE_SCRIPT, EQUALS, Member, PLAIN_SCRIPT, Symbol, TOKENISED_SCRIPT, Token, Version,
-    autoit_archive, packed_as, quoted, script, symbols_of, variable,
+    Written, autoit_archive, packed_as, quoted, script, symbols_of, variable,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -270,16 +270,46 @@ fn tokens_are_written_as_the_reference_scanner_writes_them() {
     }
 }
 
+fn after_an_empty_member_a_byte_short(version: Version, late: &[u8]) -> Vec<u8> {
+    let empty = Member::stored("FILE", b"");
+    let mut written = autoit_archive(
+        version,
+        &[plain_script(version), empty, Member::stored("FILE", late)],
+    );
+    written.bytes.remove(written.data[1].start - 1);
+    written.bytes
+}
+
+fn within_a_marker_member(version: Version, late: &[u8]) -> Vec<u8> {
+    let marker = Member::stored(BEFORE_THE_SCRIPT, b"no command line");
+    let mut written = autoit_archive(
+        version,
+        &[marker, Member::stored("FILE", late), plain_script(version)],
+    );
+    let key = match version {
+        Version::Ea05 => 0x45aa,
+        Version::Ea06 => 0x87bc,
+    };
+    let size = u32::try_from(written.members[1].end - written.data[0].start).unwrap() ^ key;
+    let size_at = written.data[0].start - 28;
+    written.bytes[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
+    written.bytes
+}
+
+fn script_and_two_files(version: Version, late: &[u8]) -> Written {
+    let small = Member::stored("FILE", b"a small file");
+    autoit_archive(
+        version,
+        &[plain_script(version), small, Member::stored("FILE", late)],
+    )
+}
+
 #[test]
 fn a_member_the_walk_cannot_reach_is_named() {
     let bench = Bench::new("autoit-unreached");
     let late = [words(10), b"LATEMARK".to_vec()].concat();
     for version in Version::ALL {
-        let small = Member::stored("FILE", b"a small file");
-        let written = autoit_archive(
-            version,
-            &[plain_script(version), small, Member::stored("FILE", &late)],
-        );
+        let written = script_and_two_files(version, &late);
         let whole = written.bytes;
         assert!(bench.native(&whole, &[]).1.contains("Test.Late"));
         let last_starts_at = written.members[2].start;
@@ -329,13 +359,50 @@ fn a_member_the_walk_cannot_reach_is_named() {
                 name_holding_a_member,
             ),
             (
+                "a byte less in the digest",
+                [&whole[..30], &whole[31..]].concat(),
+            ),
+            (
+                "a mark of no known version before it",
+                [
+                    &whole[..last_starts_at],
+                    &whole[..23],
+                    b"7",
+                    &whole[last_starts_at..],
+                ]
+                .concat(),
+            ),
+            (
+                "an empty member a byte short before it",
+                after_an_empty_member_a_byte_short(version, &late),
+            ),
+            (
+                "a marker member whose size takes it in",
+                within_a_marker_member(version, &late),
+            ),
+            (
                 "cut within its first eight bytes",
                 whole[..last_starts_at + 6].to_vec(),
             ),
         ] {
             bench.assert_named(&file, &[], DAMAGED, &format!("{version:?} {case}"));
         }
+    }
+}
 
+#[test]
+fn a_last_member_the_walk_cannot_reach_is_named() {
+    let bench = Bench::new("autoit-unreached-last");
+    let late = [words(10), b"LATEMARK".to_vec()].concat();
+    for version in Version::ALL {
+        let written = script_and_two_files(version, &late);
+        let whole = written.bytes;
+        let last_starts_at = written.members[2].start;
+        let changed = |at: usize, value: u8| {
+            let mut bytes = whole.clone();
+            bytes[at] = value;
+            bytes
+        };
         let last_stored_size_at = written.data[2].start - 28;
         let low = whole[last_stored_size_at] ^ u8::try_from(late.len()).unwrap();
         bench.assert_named(
@@ -359,12 +426,29 @@ fn a_member_the_walk_cannot_reach_is_named() {
             );
         }
 
+        for at in last_starts_at..last_starts_at + 4 {
+            let one_less = [&whole[..at], &whole[at + 1..]].concat();
+            bench.assert_named(
+                &one_less,
+                &[],
+                DAMAGED,
+                &format!("{version:?} without {at}"),
+            );
+            let one_more = [&whole[..at], b"\x55", &whole[at..]].concat();
+            bench.assert_named(
+                &one_more,
+                &[],
+                DAMAGED,
+                &format!("{version:?} more at {at}"),
+            );
+        }
+
         let far = [vec![0; 40_000], whole[last_starts_at..].to_vec()].concat();
         let far_on = [&whole[..last_starts_at], &far].concat();
         bench.assert_named(&far_on, &[], DAMAGED, "a member far after the last");
         let only_a_magic = [
             &whole[..last_starts_at],
-            b"\0",
+            b"\0\0\0",
             &far[40_000..40_004],
             &[0; 90],
         ]
@@ -400,6 +484,32 @@ fn every_archive_a_file_holds_is_opened_once() {
             assert!(!record.contains(DAMAGED), "{version:?}: {record}");
         }
 
+        let small = |content: &[u8]| {
+            autoit_archive(
+                version,
+                &[plain_script(version), Member::stored("FILE", content)],
+            )
+            .bytes
+        };
+        let close_together = [small(b"one file"), small(b"another file"), small(&late)].concat();
+        let in_a_program = [b"MZ".as_slice(), &[0; 2_000], &close_together].concat();
+        for file in [close_together, in_a_program] {
+            for member in [b"one file".as_slice(), b"another file", &late] {
+                assert_eq!(bench.times_opened(&file, member), 1, "{version:?}");
+            }
+        }
+
+        let broken = Member::stored("FILE", b"one file");
+        let mut broken = autoit_archive(version, &[plain_script(version), broken]);
+        let kind_length_at = broken.members[1].start + 4;
+        broken.bytes[kind_length_at..kind_length_at + 4].fill(0xff);
+        let after_a_broken_member = [broken.bytes, last.clone()].concat();
+        assert_eq!(
+            bench.times_opened(&after_a_broken_member, &late),
+            1,
+            "{version:?}"
+        );
+
         let two_marks = [&first[..40], &words(200)[..960], b"a line\n", &last].concat();
         assert_eq!(bench.times_opened(&two_marks, &late), 1, "{version:?}");
     }
@@ -428,6 +538,8 @@ fn what_a_member_leaves_over_or_misstates_is_named() {
         );
         let undeclared = packed_as(version, 0, &symbols_of(&content));
         assert_eq!(bench.native(&of(followed_by(&[0; 6])), &[]).0, "clean");
+        let nothing_packed = Member::holding("FILE", 1, packed_as(version, 0, &[]), 0);
+        assert_eq!(bench.native(&of(nothing_packed), &[]).0, "clean");
         for (case, member) in [
             ("data after its last symbol", followed_by(b"more")),
             (

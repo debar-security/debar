@@ -2,35 +2,18 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AfterTheWindow;
-use crate::autoit::members::{
-    Archive, Found, MARK, Member, MemberKind, Storage, VERSION_AT, Version,
-};
+use crate::autoit::members::{Archive, DIGEST_AT, Found, Member, MemberKind, Storage, Version};
+use crate::autoit::onward::first_mark_from;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const MARK_SOUGHT_IN: u64 = 1024;
 const LEAST_PACKED_BYTES: u64 = 4;
-const UNITS_TO_SEEK_THE_MARKS: u64 = 256;
-
-pub fn marks_in(object: &Object<'_>) -> Result<Vec<u64>, InputError> {
-    object
-        .work()
-        .charge_within_the_budget(UNITS_TO_SEEK_THE_MARKS)?;
-    let sought_in = MARK_SOUGHT_IN
-        .saturating_add(VERSION_AT)
-        .min(object.length());
-    let mut start = vec![0; usize::try_from(sought_in).unwrap_or(0)];
-    object.read_at(0, &mut start)?;
-    Ok((0u64..)
-        .zip(start.windows(MARK.len()))
-        .filter(|(_, bytes)| *bytes == MARK)
-        .map(|(at, _)| at)
-        .collect())
-}
+const MAGIC_BYTES: u64 = 4;
 
 pub struct ArchiveWalk {
     archive: Archive,
     at: u64,
+    looked_up_to: u64,
     found_by: FoundBy,
     a_member_was_found: bool,
     a_script_was_found: bool,
@@ -38,8 +21,14 @@ pub struct ArchiveWalk {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StretchBefore {
+    pub from: u64,
+    pub up_to: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    Member(Member),
+    Member(Member, StretchBefore),
     Damaged,
     Ended,
 }
@@ -49,6 +38,7 @@ impl ArchiveWalk {
         Self {
             archive,
             at: archive.first_member_at(),
+            looked_up_to: archive.starts_at.saturating_add(DIGEST_AT),
             found_by,
             a_member_was_found: false,
             a_script_was_found: false,
@@ -60,8 +50,8 @@ impl ArchiveWalk {
         &self.archive
     }
 
-    pub const fn at(&self) -> u64 {
-        self.at
+    pub const fn looked_up_to(&self) -> u64 {
+        self.looked_up_to
     }
 
     pub const fn found_by(&self) -> FoundBy {
@@ -75,8 +65,13 @@ impl ArchiveWalk {
                 self.a_script_was_found |=
                     matches!(member.kind, MemberKind::RenderedScript | MemberKind::Script);
                 self.another_member_is_due = member.kind == MemberKind::BeforeAnother;
+                let before = StretchBefore {
+                    from: self.looked_up_to,
+                    up_to: self.at,
+                };
+                self.looked_up_to = self.at.saturating_add(MAGIC_BYTES);
                 self.at = self.after(object, &member)?;
-                Step::Member(member)
+                Step::Member(member, before)
             }
             Found::BrokenMember => Step::Damaged,
             Found::NoMember
@@ -85,8 +80,18 @@ impl ArchiveWalk {
             {
                 Step::Damaged
             }
+            Found::NoMember if self.a_member_lies_a_byte_away(object)? => Step::Damaged,
             Found::NoMember => Step::Ended,
         })
+    }
+
+    fn a_member_lies_a_byte_away(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        for at in [self.at.saturating_sub(1), self.at.saturating_add(1)] {
+            if self.archive.member_at(object, at)? == Found::BrokenMember {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn after(&mut self, object: &Object<'_>, member: &Member) -> Result<u64, InputError> {
@@ -114,24 +119,25 @@ pub fn each_member_data(
     object: &Object<'_>,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
 ) -> Result<(), InputError> {
-    for mark in marks_in(object)? {
-        let Some(archive) = Archive::at(object, mark)? else {
-            continue;
+    let Some(mark) = first_mark_from(object, 0)? else {
+        return Ok(());
+    };
+    let Some(archive) = Archive::at(object, mark)? else {
+        return Ok(());
+    };
+    let mut at = archive.first_member_at();
+    while let Found::Member(member) = archive.member_at(object, at)? {
+        let present = ObjectWindow {
+            offset: member.data.offset.min(object.length()),
+            length: member
+                .data
+                .length
+                .min(object.length().saturating_sub(member.data.offset)),
         };
-        let mut at = archive.first_member_at();
-        while let Found::Member(member) = archive.member_at(object, at)? {
-            let present = ObjectWindow {
-                offset: member.data.offset.min(object.length()),
-                length: member
-                    .data
-                    .length
-                    .min(object.length().saturating_sub(member.data.offset)),
-            };
-            if each(present) == AfterTheWindow::Stop {
-                return Ok(());
-            }
-            at = member.data.end();
+        if each(present) == AfterTheWindow::Stop {
+            return Ok(());
         }
+        at = member.data.end();
     }
     Ok(())
 }
@@ -143,6 +149,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::autoit::members::MARK;
 
     const KIND_KEY: u32 = 0x29BC;
     const NAME_KEY: u32 = 0x29AC;

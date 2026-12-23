@@ -9,7 +9,7 @@ use crate::object::Object;
 
 pub const MARK: &[u8] = b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA0";
 pub const VERSION_AT: u64 = 23;
-const DIGEST_AT: u64 = 24;
+pub const DIGEST_AT: u64 = 24;
 pub const FIRST_MEMBER_AT: u64 = 40;
 const DIGEST_BYTES: usize = 16;
 const MAGIC_AND_KIND_LENGTH: usize = 8;
@@ -146,7 +146,6 @@ pub struct Member {
     pub kind: MemberKind,
     pub has_a_kind: bool,
     pub storage: Storage,
-    pub after_its_magic: ObjectWindow,
     pub data: ObjectWindow,
     pub checksum: u32,
     pub says_how_it_is_stored: bool,
@@ -268,10 +267,6 @@ impl Archive {
                 Storage::Packed
             } else {
                 Storage::Stored
-            },
-            after_its_magic: ObjectWindow {
-                offset: kind_at,
-                length: data_at.saturating_sub(kind_at),
             },
             data: ObjectWindow {
                 offset: data_at,
