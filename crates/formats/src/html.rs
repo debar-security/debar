@@ -36,13 +36,11 @@ use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::narrowed_page::NarrowedPage;
 pub use crate::html::narrowed_page::narrowed_unit;
 use crate::html::output::Ready;
-use crate::html::page_chunks::{
-    OnceTheShareIsSpent, PageInChunks, Reread, ScriptsMade, ScriptsOfThePage,
-};
+use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
-use crate::html::view_work::ShareOfTheWork;
+use crate::html::view_work::UnpackingBound;
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -148,16 +146,39 @@ enum PageViews<'o> {
         Option<Box<StyleImages>>,
     ),
     WithoutCommentsKept(Object<'o>, Rc<dyn ObjectBytes>, LaterViews),
-    WithoutTagsNext(Object<'o>, LaterViews),
-    ScriptsAsAPageNext(Object<'o>, LaterView, DataUrisFound),
+    WithoutTagsNext(Object<'o>, LaterViews, MatchingFrom),
+    ScriptsAsAPageNext(Object<'o>, Scripts, DataUrisFound, Option<MatchingRate>),
+    ScriptsLeftNext(Object<'o>, ScriptsLeft),
     ScriptsAsTextNext(Object<'o>, Rc<dyn ObjectBytes>, DataUrisFound),
-    DataUrisNext(Box<DataUrisOfAPage<'o>>),
+    DataUrisNext(Object<'o>, Box<DataUrisOfAPage<'o>>, Option<ScriptsLeft>),
     Finished,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MatchingFrom {
+    units_spent_before: u64,
+    bytes: u64,
+}
+
+impl MatchingFrom {
+    fn here(page: &Object<'_>, view: &dyn ObjectBytes) -> Self {
+        Self {
+            units_spent_before: page.work().spent(),
+            bytes: view.length(),
+        }
+    }
+
+    fn rate(self, page: &Object<'_>) -> MatchingRate {
+        MatchingRate {
+            units: page.work().spent().saturating_sub(self.units_spent_before),
+            bytes: self.bytes,
+        }
+    }
 }
 
 struct LaterViews {
     without_tags: Option<LaterView>,
-    scripts: LaterView,
+    scripts: Scripts,
     data_uris: DataUrisFound,
 }
 
@@ -177,21 +198,41 @@ impl DataUrisFound {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LengthOfAView {
-    Measured(u64),
-    NotYetMade,
+struct LaterView {
+    length: u64,
+    held: Option<HeldPieces>,
 }
 
-impl LengthOfAView {
-    fn may_be_more_than_nothing(self) -> bool {
-        self != Self::Measured(0)
+enum Scripts {
+    Whole(LaterView),
+    UnpackedInPart(ScriptsUnpackedInPart),
+}
+
+impl Scripts {
+    const fn length(&self) -> u64 {
+        match self {
+            Self::Whole(LaterView { length, .. })
+            | Self::UnpackedInPart(ScriptsUnpackedInPart { length, .. }) => *length,
+        }
+    }
+
+    fn no_longer_held(self) -> Self {
+        match self {
+            Self::Whole(scripts) => Self::Whole(LaterView {
+                held: None,
+                ..scripts
+            }),
+            Self::UnpackedInPart(scripts) => Self::UnpackedInPart(ScriptsUnpackedInPart {
+                held: None,
+                ..scripts
+            }),
+        }
     }
 }
 
-struct LaterView {
-    length: LengthOfAView,
-    held: Option<HeldPieces>,
+enum ScriptsLeft {
+    Kept(Option<Rc<dyn ObjectBytes>>),
+    ToUnpack(ScriptsUnpackedInPart, Option<MatchingRate>),
 }
 
 impl<'o> PartSource<'o> for PageViews<'o> {
@@ -227,10 +268,12 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 }
             }
             PageViews::WithoutCommentsKept(page, kept, later) => {
-                *self = PageViews::WithoutTagsNext(page, later);
+                let matching = MatchingFrom::here(&page, kept.as_ref());
+                *self = PageViews::WithoutTagsNext(page, later, matching);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
-            PageViews::WithoutTagsNext(page, later) => {
+            PageViews::WithoutTagsNext(page, later, matching) => {
+                let rate = Some(matching.rate(&page));
                 if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
                     return Ok(ended.record());
                 }
@@ -240,14 +283,11 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     data_uris,
                 } = later;
                 let Some(without_tags) = without_tags else {
-                    *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
+                    *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate);
                     return self.next(context);
                 };
                 let scripts = if without_tags.held.is_none() {
-                    LaterView {
-                        length: scripts.length,
-                        held: None,
-                    }
+                    scripts.no_longer_held()
                 } else {
                     scripts
                 };
@@ -255,27 +295,23 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 else {
                     return Ok(None);
                 };
-                *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
+                *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
-            PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
-                let content_left =
-                    scripts.length.may_be_more_than_nothing() || data_uris == DataUrisFound::Some;
-                if let Some(ended) = ended_by_the_last_view(context, content_left) {
-                    return Ok(ended.record());
-                }
-                if !scripts.length.may_be_more_than_nothing() {
-                    *self = data_uris_next(page, data_uris);
-                    return self.next(context);
-                }
-                let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
+            PageViews::ScriptsAsAPageNext(page, scripts, data_uris, rate) => {
+                self.scripts_as_a_page(page, scripts, data_uris, rate, context)
+            }
+            PageViews::ScriptsLeftNext(page, left) => {
+                let kept = match left {
+                    ScriptsLeft::Kept(kept) => kept,
+                    ScriptsLeft::ToUnpack(scripts, rate) => {
+                        scripts_unpacked_as_far_as_the_work_allows(&page, &scripts, rate, context)?
+                    }
+                };
+                let Some(kept) = kept else {
                     return Ok(None);
                 };
-                if kept.length() == 0 {
-                    *self = data_uris_next(page, data_uris);
-                    return self.next(context);
-                }
-                *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
+                *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), DataUrisFound::None);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
@@ -288,15 +324,58 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 *self = data_uris_next(page, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
             }
-            PageViews::DataUrisNext(mut data_uris) => {
-                let file = data_uris.next_file(context)?;
-                if file.is_some() {
-                    *self = PageViews::DataUrisNext(data_uris);
+            PageViews::DataUrisNext(page, mut data_uris, scripts_left) => {
+                if let Some(file) = data_uris.next_file(context)? {
+                    *self = PageViews::DataUrisNext(page, data_uris, scripts_left);
+                    return Ok(Some(ModuleOutput::Part(file)));
                 }
-                Ok(file.map(ModuleOutput::Part))
+                let Some(left) = scripts_left else {
+                    return Ok(None);
+                };
+                *self = PageViews::ScriptsLeftNext(page, left);
+                self.next(context)
             }
             PageViews::Finished => Ok(None),
         }
+    }
+}
+
+impl<'o> PageViews<'o> {
+    fn scripts_as_a_page(
+        &mut self,
+        page: Object<'o>,
+        scripts: Scripts,
+        data_uris: DataUrisFound,
+        rate: Option<MatchingRate>,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let content_left = scripts.length() > 0 || data_uris == DataUrisFound::Some;
+        if let Some(ended) = ended_by_the_last_view(context, content_left) {
+            return Ok(ended.record());
+        }
+        let scripts = match scripts {
+            Scripts::Whole(scripts) if scripts.length == 0 => {
+                *self = data_uris_next(page, data_uris);
+                return self.next(context);
+            }
+            Scripts::Whole(scripts) => scripts,
+            Scripts::UnpackedInPart(scripts) => {
+                let left = scripts_left_for_last(&page, scripts, rate, context)?;
+                *self = match data_uris {
+                    DataUrisFound::Some => {
+                        let files = Box::new(DataUrisOfAPage::new(page.clone()));
+                        PageViews::DataUrisNext(page, files, Some(left))
+                    }
+                    DataUrisFound::None => PageViews::ScriptsLeftNext(page, left),
+                };
+                return self.next(context);
+            }
+        };
+        let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
+            return Ok(None);
+        };
+        *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
+        Ok(Some(view_part(kept, ObjectKind::Html)))
     }
 }
 
@@ -304,8 +383,8 @@ impl LaterViews {
     fn hold_content(&self) -> bool {
         self.without_tags
             .as_ref()
-            .is_some_and(|without_tags| without_tags.length.may_be_more_than_nothing())
-            || self.scripts.length.may_be_more_than_nothing()
+            .is_some_and(|without_tags| without_tags.length > 0)
+            || self.scripts.length() > 0
             || self.data_uris == DataUrisFound::Some
     }
 }
@@ -345,7 +424,10 @@ fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option
 fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
-        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(page))),
+        DataUrisFound::Some => {
+            let files = Box::new(DataUrisOfAPage::new(page.clone()));
+            PageViews::DataUrisNext(page, files, None)
+        }
     }
 }
 
@@ -375,6 +457,8 @@ fn kept_first_view(
     context: &mut ModuleContext,
 ) -> Result<FirstView, ModuleError> {
     let mut production = context.produce()?;
+    let units_spent_before = page.work().spent();
+    let unpacking = unpacking_in_the_first_pass(page);
     let produced = produce_a_view(
         page,
         View::WithoutComments,
@@ -383,28 +467,34 @@ fn kept_first_view(
         },
         ScriptsOfThePage::Normalised {
             bounds: context.script_bounds(),
-            share: beside_the_first_views(page),
-            once_it_is_spent: OnceTheShareIsSpent::LeaveTheScriptsForLater,
+            unpacking,
         },
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
     )?;
-    name_what_the_scripts_left_out(&produced, context);
+    let instructions_but_for_unpacking =
+        instructions(page.work().spent().saturating_sub(units_spent_before))
+            .saturating_sub(produced.spent_on_unpacking);
     let kept = admitted(production.finished(), produced.length, context);
     let [without_tags, scripts] = produced.later.map(|later| LaterView {
-        length: LengthOfAView::Measured(later.length),
+        length: later.length,
         held: later
             .held
             .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
     });
     let style = produced.style;
-    let scripts = match produced.scripts_made {
-        ScriptsMade::Whole | ScriptsMade::CutShort => scripts,
-        ScriptsMade::LeftForLater => LaterView {
-            length: LengthOfAView::NotYetMade,
-            held: None,
-        },
+    let scripts = if produced.unpacking_was_stopped {
+        Scripts::UnpackedInPart(ScriptsUnpackedInPart {
+            length: scripts.length,
+            held: scripts.held,
+            left_out: produced.left_out,
+            instructions_but_for_unpacking,
+            most_spent_on_unpacking: unpacking.instructions,
+        })
+    } else {
+        produced.left_out.name(context);
+        Scripts::Whole(scripts)
     };
     Ok(FirstView {
         kept,
@@ -418,48 +508,149 @@ fn kept_first_view(
 }
 
 const INSTRUCTIONS_IN_A_UNIT: u64 = 35;
-const SCRIPTS_BESIDE_THE_FIRST_VIEWS_SPEND_ONE_PART_IN: u64 = 4;
-const INSTRUCTIONS_FOR_A_PAGES_SCRIPTS_BESIDE_ITS_FIRST_VIEWS: u64 = 1_000_000_000;
-const INSTRUCTIONS_FOR_A_BYTE_OF_A_PAGE_WITH_THEM: u64 = 1_000;
-const SCRIPTS_IN_A_PASS_OF_THEIR_OWN_SPEND_ONE_PART_IN: u64 = 2;
+const PASSES_OVER_THE_SCRIPTS: u64 = 2;
+const TIMES_THE_RATE_SEEN_SET_ASIDE: u64 = 2;
+const FEWEST_BYTES_A_RATE_IS_SEEN_OVER: u64 = 4 * 1024;
+const UNPACKING_IN_THE_FIRST_PASS_TAKES_ONE_PART_IN: u64 = 16;
+const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS: u64 = 1_000_000_000;
+const INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS_FOR_A_BYTE_OF_THEIR_PAGE: u64 = 1_000;
 
-fn part_of_the_work_left(page: &Object<'_>, one_part_in: u64) -> ShareOfTheWork {
-    page.work().left().map_or(ShareOfTheWork::All, |units| {
-        ShareOfTheWork::Instructions(
-            units
-                .checked_div(one_part_in)
-                .unwrap_or(units)
-                .saturating_mul(INSTRUCTIONS_IN_A_UNIT),
-        )
-    })
+fn instructions(units: u64) -> u64 {
+    units.saturating_mul(INSTRUCTIONS_IN_A_UNIT)
 }
 
-fn beside_the_first_views(page: &Object<'_>) -> ShareOfTheWork {
-    let enough_for_ordinary_scripts = page
+fn unpacking_in_the_first_pass(page: &Object<'_>) -> UnpackingBound {
+    let Some(left) = page.work().left() else {
+        return UnpackingBound::NONE;
+    };
+    let ordinary = page
         .length()
-        .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_PAGE_WITH_THEM)
-        .max(INSTRUCTIONS_FOR_A_PAGES_SCRIPTS_BESIDE_ITS_FIRST_VIEWS);
-    match part_of_the_work_left(page, SCRIPTS_BESIDE_THE_FIRST_VIEWS_SPEND_ONE_PART_IN) {
-        ShareOfTheWork::All => ShareOfTheWork::All,
-        ShareOfTheWork::Instructions(part) => {
-            ShareOfTheWork::Instructions(part.min(enough_for_ordinary_scripts))
+        .saturating_mul(INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS_FOR_A_BYTE_OF_THEIR_PAGE)
+        .max(INSTRUCTIONS_TO_UNPACK_ORDINARY_SCRIPTS);
+    UnpackingBound {
+        instructions: ordinary.min(instructions(
+            left / UNPACKING_IN_THE_FIRST_PASS_TAKES_ONE_PART_IN,
+        )),
+        to_match_a_byte_it_adds: 0,
+    }
+}
+
+fn unpacking_in_its_own_pass(
+    page: &Object<'_>,
+    scripts: &ScriptsUnpackedInPart,
+    rate: Option<MatchingRate>,
+) -> UnpackingBound {
+    let Some(left) = page.work().left() else {
+        return UnpackingBound::NONE;
+    };
+    let to_match_a_byte = rate
+        .unwrap_or_default()
+        .instructions_set_aside_a_byte()
+        .saturating_mul(PASSES_OVER_THE_SCRIPTS);
+    UnpackingBound {
+        instructions: instructions(left)
+            .saturating_sub(scripts.instructions_but_for_unpacking)
+            .saturating_sub(scripts.length.saturating_mul(to_match_a_byte)),
+        to_match_a_byte_it_adds: to_match_a_byte,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MatchingRate {
+    units: u64,
+    bytes: u64,
+}
+
+impl MatchingRate {
+    fn instructions_set_aside_a_byte(self) -> u64 {
+        let beyond_what_every_byte_costs = instructions(self.units.saturating_sub(self.bytes))
+            .div_ceil(self.bytes.max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER));
+        INSTRUCTIONS_IN_A_UNIT.saturating_add(
+            beyond_what_every_byte_costs.saturating_mul(TIMES_THE_RATE_SEEN_SET_ASIDE),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ScriptsLeftOut {
+    by_the_decoding_allowance: bool,
+    for_their_memory: bool,
+}
+
+impl ScriptsLeftOut {
+    fn name(self, context: &mut ModuleContext) {
+        if self.by_the_decoding_allowance {
+            context.reached_silently(Limit::MostDecodedScriptBytes);
+        }
+        if self.for_their_memory {
+            context.reached_silently(Limit::ScriptMemory);
         }
     }
 }
 
-fn name_what_the_scripts_left_out(produced: &ProducedView, context: &mut ModuleContext) {
-    if produced.scripts_made == ScriptsMade::LeftForLater {
-        return;
-    }
-    if produced.a_script_was_cut_by_the_decoding_allowance {
-        context.reached_silently(Limit::MostDecodedScriptBytes);
-    }
-    if produced.a_script_was_left_out_for_its_memory {
-        context.reached_silently(Limit::ScriptMemory);
-    }
-    if produced.scripts_made == ScriptsMade::CutShort {
+struct ScriptsUnpackedInPart {
+    length: u64,
+    held: Option<HeldPieces>,
+    left_out: ScriptsLeftOut,
+    instructions_but_for_unpacking: u64,
+    most_spent_on_unpacking: u64,
+}
+
+fn scripts_left_for_last(
+    page: &Object<'_>,
+    mut scripts: ScriptsUnpackedInPart,
+    rate: Option<MatchingRate>,
+    context: &mut ModuleContext,
+) -> Result<ScriptsLeft, ModuleError> {
+    let held = scripts.held.take();
+    let another_pass_unpacks_more = unpacking_in_its_own_pass(page, &scripts, rate).instructions
+        > scripts.most_spent_on_unpacking;
+    Ok(match held {
+        Some(held) if !another_pass_unpacks_more => ScriptsLeft::Kept(
+            scripts_unpacked_as_far_as_the_first_pass_went(held, &scripts, context)?,
+        ),
+        Some(_) | None => ScriptsLeft::ToUnpack(scripts, rate),
+    })
+}
+
+fn scripts_unpacked_as_far_as_the_first_pass_went(
+    held: HeldPieces,
+    scripts: &ScriptsUnpackedInPart,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let mut production = context.produce()?;
+    held.moved_into(production.as_mut(), context.most_written_before_admission())?;
+    scripts.left_out.name(context);
+    context.cut_short_by(Limit::ScanTime);
+    Ok(admitted(production.finished(), scripts.length, context))
+}
+
+fn scripts_unpacked_as_far_as_the_work_allows(
+    page: &Object<'_>,
+    scripts: &ScriptsUnpackedInPart,
+    rate: Option<MatchingRate>,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let bound = unpacking_in_its_own_pass(page, scripts, rate);
+    let mut production = context.produce()?;
+    let most_written = context.most_written_before_admission();
+    let produced = produce_a_view(
+        page,
+        View::Scripts,
+        Normalising::Again,
+        ScriptsOfThePage::Normalised {
+            bounds: context.script_bounds(),
+            unpacking: bound,
+        },
+        production.as_mut(),
+        most_written,
+        &|_| None,
+    )?;
+    produced.left_out.name(context);
+    if produced.unpacking_was_stopped {
         context.cut_short_by(Limit::ScanTime);
     }
+    Ok(admitted(production.finished(), produced.length, context))
 }
 
 fn kept_later_view(
@@ -470,48 +661,37 @@ fn kept_later_view(
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
-    let length = match (later.held, later.length) {
-        (Some(held), LengthOfAView::Measured(length)) => {
-            held.moved_into(production.as_mut(), most_written)?;
-            length
-        }
-        (None, LengthOfAView::Measured(0)) => 0,
-        (_, expected) => {
-            let scripts = if view == View::Scripts {
-                let one_part_in = SCRIPTS_IN_A_PASS_OF_THEIR_OWN_SPEND_ONE_PART_IN;
-                ScriptsOfThePage::Normalised {
-                    bounds: context.script_bounds(),
-                    share: part_of_the_work_left(page, one_part_in),
-                    once_it_is_spent: OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
-                }
-            } else {
-                ScriptsOfThePage::PassedOver
-            };
+    match later.held {
+        Some(held) => held.moved_into(production.as_mut(), most_written)?,
+        None if later.length == 0 => {}
+        None => {
             let produced_again = produce_a_view(
                 page,
                 view,
                 Normalising::Again,
-                scripts,
+                match view {
+                    View::Scripts => ScriptsOfThePage::Normalised {
+                        bounds: context.script_bounds(),
+                        unpacking: UnpackingBound::NONE,
+                    },
+                    View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
+                },
                 production.as_mut(),
                 most_written,
                 &|_| None,
-            )?;
-            name_what_the_scripts_left_out(&produced_again, context);
-            if let LengthOfAView::Measured(measured) = expected
-                && produced_again.scripts_made == ScriptsMade::Whole
-                && produced_again.length != measured
-            {
+            )?
+            .length;
+            if produced_again != later.length {
                 return Err(ModuleError::Input(InputError::ChangedWhileScanned(
                     FileChange::ProducedAgainAtAnotherLength {
-                        measured,
-                        produced_again: produced_again.length,
+                        measured: later.length,
+                        produced_again,
                     },
                 )));
             }
-            produced_again.length
         }
-    };
-    Ok(admitted(production.finished(), length, context))
+    }
+    Ok(admitted(production.finished(), later.length, context))
 }
 
 fn admitted(
@@ -535,9 +715,9 @@ const LATER_VIEWS: [View; 2] = [View::WithoutTags, View::Scripts];
 
 struct ProducedView {
     length: u64,
-    a_script_was_cut_by_the_decoding_allowance: bool,
-    a_script_was_left_out_for_its_memory: bool,
-    scripts_made: ScriptsMade,
+    left_out: ScriptsLeftOut,
+    unpacking_was_stopped: bool,
+    spent_on_unpacking: u64,
     data_uris: u64,
     style: StyleDataUris,
     later: [MeasuredView; 2],
@@ -626,10 +806,6 @@ fn produce_a_view(
         } else {
             Ready::Settled
         };
-        if chunks.scripts_made() == ScriptsMade::LeftForLater {
-            let [_, scripts] = &mut held;
-            *scripts = None;
-        }
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
         style.watch(chunks.style_text());
@@ -641,10 +817,12 @@ fn produce_a_view(
     let [without_tags, scripts] = held;
     Ok(ProducedView {
         length: chunks.output(view).length(),
-        a_script_was_cut_by_the_decoding_allowance: chunks
-            .a_script_was_cut_by_the_decoding_allowance(),
-        a_script_was_left_out_for_its_memory: chunks.a_script_was_left_out_for_its_memory(),
-        scripts_made: chunks.scripts_made(),
+        left_out: ScriptsLeftOut {
+            by_the_decoding_allowance: chunks.a_script_was_cut_by_the_decoding_allowance(),
+            for_their_memory: chunks.a_script_was_left_out_for_its_memory(),
+        },
+        unpacking_was_stopped: chunks.unpacking_was_stopped(),
+        spent_on_unpacking: chunks.spent_on_unpacking(),
         data_uris: chunks.data_uri_files().opened(),
         style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
             (true, _) => StyleDataUris::CutShortAtAStyleEnd,
@@ -696,6 +874,8 @@ mod recorded_work;
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::fmt::Write as _;
+
     use super::*;
     use debar_matching::WorkMeter;
 
@@ -714,20 +894,16 @@ mod tests {
     }
 
     fn every_script() -> ScriptsOfThePage {
-        scripts_spending(
-            ShareOfTheWork::All,
-            OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
-        )
+        unpacked_within(u64::MAX)
     }
 
-    fn scripts_spending(
-        share: ShareOfTheWork,
-        once_it_is_spent: OnceTheShareIsSpent,
-    ) -> ScriptsOfThePage {
+    fn unpacked_within(instructions: u64) -> ScriptsOfThePage {
         ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
-            share,
-            once_it_is_spent,
+            unpacking: UnpackingBound {
+                instructions,
+                to_match_a_byte_it_adds: 0,
+            },
         }
     }
 
@@ -1047,8 +1223,7 @@ Content-transfer-encoding: base64\n\nQUJD"
                         decoding_allowance: None,
                         most_held: Some(MOST_HELD),
                     },
-                    share: ShareOfTheWork::All,
-                    once_it_is_spent: OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+                    unpacking: UnpackingBound::NONE,
                 },
             );
             while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -1061,63 +1236,158 @@ Content-transfer-encoding: base64\n\nQUJD"
         assert!(!left_out_of(3));
     }
 
-    fn views_in_one_pass_spending(
-        page: &Object<'_>,
-        share: u64,
-        once_it_is_spent: OnceTheShareIsSpent,
-    ) -> (ScriptsMade, [Vec<u8>; 3]) {
-        let scripts = scripts_spending(ShareOfTheWork::Instructions(share), once_it_is_spent);
-        let mut chunks = PageInChunks::new(page.clone(), scripts);
+    fn page_of_scripts_to_unpack(scripts: usize, words: usize) -> (Vec<u8>, Vec<String>) {
+        let mut page = "<html>before <b> ".to_owned();
+        let mut as_they_stand = Vec::new();
+        for script in 0..scripts {
+            let (packed, declared) = ("0 ".repeat(words), format!("var a{script}=1;"));
+            write!(
+                page,
+                "<script>{declared}eval(function(p,a,c,k){{}}('{packed}',9,1,'b;var z',0,0));q()</script>"
+            )
+            .unwrap();
+            as_they_stand.push(format!(
+                "<script>var n000=1;eval(function(n001,n002,n003,n004){{}}(\"{packed}\",9,1,\"b;var z\",0,0));q()</script>"
+            ));
+        }
+        page.push_str(" after <i>");
+        (page.into_bytes(), as_they_stand)
+    }
+
+    fn views_unpacked_within(page: &Object<'_>, instructions: u64) -> ([Vec<u8>; 3], bool, u64) {
+        let mut chunks = PageInChunks::new(page.clone(), unpacked_within(instructions));
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         let views = View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec());
-        (chunks.scripts_made(), views)
+        (
+            views,
+            chunks.unpacking_was_stopped(),
+            chunks.spent_on_unpacking(),
+        )
     }
 
     #[test]
-    fn scripts_past_their_share_are_left_for_later_and_the_other_views_are_whole() {
-        let page = Object::held(page(), WorkMeter::unlimited());
-        let [without_comments, without_tags, scripts] = every_view_in_one_pass(&page);
-        let later = OnceTheShareIsSpent::LeaveTheScriptsForLater;
+    fn once_unpacking_is_stopped_every_later_script_is_written_as_it_stands() {
+        const SCRIPTS: usize = 12;
+        for words in [10, 3_000] {
+            let (page, as_they_stand) = page_of_scripts_to_unpack(SCRIPTS, words);
+            let page = Object::held(page, WorkMeter::unlimited());
+            let ([without_comments, without_tags, unpacked], stopped, whole) =
+                views_unpacked_within(&page, u64::MAX);
+            assert!(!stopped);
+            let unpacked = String::from_utf8(unpacked).unwrap();
+            let unpacked: Vec<&str> = unpacked.split_inclusive("</script>").collect();
+            assert_eq!(unpacked.len(), SCRIPTS);
 
-        let (left, views) = views_in_one_pass_spending(&page, 1_000_000, later);
-        let (whole, whole_views) = views_in_one_pass_spending(&page, u64::MAX, later);
-
-        assert_eq!(left, ScriptsMade::LeftForLater);
-        assert_eq!(views[..2], [without_comments.clone(), without_tags.clone()]);
-        assert_eq!(whole, ScriptsMade::Whole);
-        assert_eq!(whole_views, [without_comments, without_tags, scripts]);
+            let mut unpacked_before_the_stop = Vec::new();
+            for part in 0..=40 {
+                let allowed = whole / 40 * part;
+                let (views, stopped, spent) = views_unpacked_within(&page, allowed);
+                assert_eq!(views[..2], [without_comments.clone(), without_tags.clone()]);
+                assert!(
+                    spent <= allowed + whole / (u64::try_from(SCRIPTS).unwrap()),
+                    "{spent} spent of {allowed}"
+                );
+                let written = String::from_utf8(views[2].clone()).unwrap();
+                let written: Vec<&str> = written.split_inclusive("</script>").collect();
+                let whole_ones = (0..SCRIPTS)
+                    .take_while(|&script| written[script] == unpacked[script])
+                    .count();
+                assert!(stopped || whole_ones == SCRIPTS);
+                for script in whole_ones..SCRIPTS {
+                    assert_eq!(
+                        written[script].trim_start(),
+                        as_they_stand[script],
+                        "script {script} within {allowed}"
+                    );
+                }
+                unpacked_before_the_stop.push(whole_ones);
+            }
+            assert_eq!(unpacked_before_the_stop.first(), Some(&0));
+            assert!(unpacked_before_the_stop.is_sorted());
+            assert!(unpacked_before_the_stop.contains(&(SCRIPTS / 2)));
+        }
     }
 
     #[test]
-    fn scripts_past_their_share_in_their_own_pass_are_written_as_far_as_they_were_made() {
-        const CHUNK: usize = 8_191;
-        let page = Object::held(page(), WorkMeter::unlimited());
-        let [.., scripts] = every_view_in_one_pass(&page);
+    fn what_is_set_aside_covers_writing_and_matching_what_was_unpacked() {
+        const TO_MATCH_A_BYTE: u64 = 74;
+        const ONE_STEP: u64 = 3_000_000;
+        const PACKED: &str = "eval(function(p,a,c,k){}('";
+        let nested = format!(
+            "{}dF('%66unction(){{var a=1;%62(%27x%27);0');{}",
+            "function(){".repeat(40),
+            "}".repeat(40)
+        );
+        let in_two_steps = format!(
+            "{PACKED}{}',9,1,'a(1.5,c)|eval(\\'\\'b=2;\\'\\')',0,0));",
+            "0 1 ".repeat(2_000)
+        );
+        let scripts = [
+            format!("{PACKED}{}',9,1,'1.1 ',0,0));", "0 ".repeat(9_000)),
+            format!("{PACKED}{}',9,1,'b;var z',0,0));", "0 ".repeat(9_000)),
+            format!("{PACKED}{}',9,1,'\"text\"+',0,0));", "0 ".repeat(9_000)),
+            format!(
+                "{PACKED}{}',9,1,'{}',0,0));",
+                "0 ".repeat(200),
+                ";".repeat(32)
+            )
+            .repeat(60),
+            in_two_steps,
+            nested.repeat(200),
+        ];
+        for (at, script) in scripts.iter().enumerate() {
+            let page = format!("<html><script>{script}</script>").into_bytes();
+            let made_within = |instructions_allowed: u64| {
+                let work = WorkMeter::unlimited();
+                let page = Object::held(page.clone(), work.clone());
+                let mut production = ProducedInMemory::default();
+                let produced = produce_a_view(
+                    &page,
+                    View::Scripts,
+                    Normalising::Again,
+                    ScriptsOfThePage::Normalised {
+                        bounds: ScriptBounds::default(),
+                        unpacking: UnpackingBound {
+                            instructions: instructions_allowed,
+                            to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
+                        },
+                    },
+                    &mut production,
+                    u64::MAX,
+                    &no_room,
+                )
+                .unwrap();
+                (
+                    instructions(work.spent()) + produced.length * TO_MATCH_A_BYTE,
+                    produced,
+                )
+            };
+            let (as_it_stands, _) = made_within(0);
+            let (whole, _) = made_within(u64::MAX);
+            for part in 1..=20 {
+                let allowed = (whole - as_it_stands) / 20 * part;
+                let (needed, _) = made_within(allowed);
+                assert!(
+                    needed <= as_it_stands + allowed + ONE_STEP,
+                    "script {at}: {needed} needed, {as_it_stands} and {allowed} set aside"
+                );
+            }
+        }
+    }
 
-        let (made, [.., written]) = views_in_one_pass_spending(
-            &page,
-            50_000_000,
-            OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
-        );
-
-        assert_eq!(made, ScriptsMade::CutShort);
-        assert!(
-            written.len() > scripts.len() / 100,
-            "{} of {}",
-            written.len(),
-            scripts.len()
-        );
-        assert!(written.len() < scripts.len());
-        let common = written
-            .iter()
-            .zip(&scripts)
-            .take_while(|(written, whole)| written == whole)
-            .count();
-        assert!(
-            common + CHUNK > written.len(),
-            "{common} of {}",
-            written.len()
-        );
+    #[test]
+    fn unpacking_is_stopped_inside_one_long_call() {
+        const WORDS: usize = 200_000;
+        let (page, as_it_stands) = page_of_scripts_to_unpack(1, WORDS);
+        let page = Object::held(page, WorkMeter::unlimited());
+        let ([.., unpacked], _, whole) = views_unpacked_within(&page, u64::MAX);
+        for part in 1..20 {
+            let allowed = whole / 20 * part;
+            let ([.., written], stopped, spent) = views_unpacked_within(&page, allowed);
+            assert!(stopped);
+            assert!(written == as_it_stands[0].as_bytes() || (part > 10 && written == unpacked));
+            assert!(spent <= allowed + whole / 20, "{spent} spent of {allowed}");
+        }
     }
 
     #[test]

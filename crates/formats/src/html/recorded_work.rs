@@ -6,8 +6,8 @@ use debar_matching::{PageStep, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use super::{
-    Normalising, Object, OnceTheShareIsSpent, Reread, ScriptBounds, ScriptsOfThePage,
-    ShareOfTheWork, View, produce_a_view,
+    Normalising, Object, Reread, ScriptBounds, ScriptsOfThePage, UnpackingBound, View,
+    produce_a_view,
 };
 use crate::byte_store::ProducedInMemory;
 use crate::html::page_chunks::PageInChunks;
@@ -78,7 +78,7 @@ const SHAPES: &[Shape] = &[
             let code = "a(b);c=d;".repeat(120);
             scripted(&format!("{code}eval('e=1;f()');dF('%61%620');").repeat(12))
         },
-        units: 695_067,
+        units: 695_376,
     },
     Shape {
         name: "a packed function called many times",
@@ -88,7 +88,7 @@ const SHAPES: &[Shape] = &[
                 "x('0 1',9,1,'a|b',0,0);".repeat(500)
             ))
         },
-        units: 408_497,
+        units: 416_349,
     },
     Shape {
         name: "packed functions without a call",
@@ -107,7 +107,7 @@ const SHAPES: &[Shape] = &[
                 "a+b;".repeat(3_000)
             ))
         },
-        units: 831_440,
+        units: 831_446,
     },
     Shape {
         name: "words packed among many separators",
@@ -118,7 +118,7 @@ const SHAPES: &[Shape] = &[
                 "47 ".repeat(1_000)
             ))
         },
-        units: 375_306,
+        units: 375_311,
     },
     Shape {
         name: "packed code decoded into many tokens",
@@ -127,7 +127,7 @@ const SHAPES: &[Shape] = &[
             let packed = format!("eval({PACKED}('{}',9,1,'{word}',0,0));", "0 ".repeat(40));
             scripted(&format!("{}{packed}", "a=b;".repeat(500)).repeat(3))
         },
-        units: 343_514,
+        units: 343_524,
     },
 ];
 
@@ -150,8 +150,7 @@ impl ObjectBytes for CountingReads {
 fn scripts_normalised() -> ScriptsOfThePage {
     ScriptsOfThePage::Normalised {
         bounds: ScriptBounds::default(),
-        share: ShareOfTheWork::All,
-        once_it_is_spent: OnceTheShareIsSpent::WriteWhatIsMadeAndStop,
+        unpacking: UnpackingBound::NONE,
     }
 }
 

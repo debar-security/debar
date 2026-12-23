@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::unescaped;
+use crate::html::script_numbers::{most_bytes_of_a_float, most_bytes_of_an_integer};
 use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
 use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
@@ -13,6 +14,7 @@ use crate::html::view_work::ViewWork;
 pub const UNESCAPE: &[u8] = b"unescape";
 const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
 const LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY: usize = 1024;
+const UNPACKED_BYTES_READ_AT_ONCE: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScriptBounds {
@@ -95,7 +97,6 @@ impl Script {
     }
 
     pub fn finish(mut self) -> ScriptEnd {
-        self.work.spend_past_the_share();
         if let Some(quote) = self.tokeniser.open_quote() {
             self.read(&[quote]);
         }
@@ -103,7 +104,6 @@ impl Script {
         self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
         self.decode();
-        self.work.spend_past_the_share();
         let held = self.most_held_with(&self.tokens);
         self.leave_out_if_past_its_memory(held);
         if self.left_out_for_its_memory {
@@ -118,6 +118,17 @@ impl Script {
             held,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
         }))
+    }
+
+    pub fn tokenise_unpacked(&mut self, decoded: &[u8], held_beside: u64) -> TokenList {
+        let mut fresh = TokenList::new(self.work.clone());
+        for piece in decoded.chunks(UNPACKED_BYTES_READ_AT_ONCE) {
+            if self.work.ran_out() || self.left_out_for_its_memory {
+                break;
+            }
+            self.tokenise(piece, &mut fresh, held_beside);
+        }
+        fresh
     }
 
     pub fn tokenise(&mut self, piece: &[u8], into: &mut TokenList, held_beside: u64) {
@@ -148,6 +159,7 @@ impl Script {
         tokeniser.read(piece, &mut |lexeme| {
             recording.record_within_its_room(lexeme);
         });
+        recording.look_at_the_memory();
         if recording.past_its_room {
             self.leave_out();
         }
@@ -216,8 +228,12 @@ impl Recording<'_> {
         self.lexemes_to_the_next_look = self.lexemes_to_the_next_look.saturating_sub(1);
         if self.lexemes_to_the_next_look == 0 {
             self.lexemes_to_the_next_look = LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY;
-            self.past_its_room = self.room.is_some_and(|room| self.most_held() > room);
+            self.look_at_the_memory();
         }
+    }
+
+    fn look_at_the_memory(&mut self) {
+        self.past_its_room |= self.room.is_some_and(|room| self.most_held() > room);
     }
 
     fn most_held(&self) -> u64 {
@@ -310,6 +326,9 @@ impl Recording<'_> {
         }
         let folded = self.text.extend(before, content);
         self.into.replace_the_last_two(Token::String(folded));
+        if self.work.is_unpacking() {
+            self.work.set_aside_to_write_more_text(content.len());
+        }
         true
     }
 
@@ -384,7 +403,38 @@ impl Recording<'_> {
         } else if token.is_punctuation(b')') {
             *self.open_parentheses = self.open_parentheses.saturating_sub(1);
         }
+        if self.work.is_unpacking() {
+            self.set_aside_to_write(token);
+        }
         self.into.push(token);
+    }
+
+    fn set_aside_to_write(&self, token: Token) {
+        const EDGE: usize = 1;
+        let (converting, bytes) = match token {
+            Token::Name(name) => (
+                None,
+                self.text
+                    .name_text(name)
+                    .len()
+                    .max(self.scopes.most_bytes_of_a_numbered_name()),
+            ),
+            Token::String(text) => (None, self.text.text(text).len().saturating_add(EDGE)),
+            Token::MemberName(text) => (None, self.text.text(text).len()),
+            Token::Integer(value) => (
+                Some(PageStep::IntegerConverted),
+                most_bytes_of_an_integer(value),
+            ),
+            Token::Float(value) => (Some(PageStep::FloatConverted), most_bytes_of_a_float(value)),
+            Token::Keyword(keyword) => (None, keyword.text().len()),
+            Token::Operator(operator) => (None, operator.text().len()),
+            Token::Var => (None, b"var".len()),
+            Token::Function(_) => (None, b"function".len()),
+            Token::FunctionEnd => return,
+            Token::Punctuation(_) => (None, 0),
+        };
+        self.work
+            .set_aside_to_write_a_token(converting, bytes.saturating_add(EDGE));
     }
 }
 
