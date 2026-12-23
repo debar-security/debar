@@ -1,15 +1,22 @@
 use std::collections::BTreeSet;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::strided_bytes::Strided;
 
-const HELD_FOR_A_FILE_BYTES: u64 = 64;
+const HELD_FOR_A_FILE_BYTES: u64 = 96;
+
+type DigestOfBreaks = [u8; 32];
+
+const NO_BREAKS: DigestOfBreaks = [0; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PlaceOfAFile {
     starts_at: u64,
     length: u64,
     ends_at: u64,
+    breaks: DigestOfBreaks,
 }
 
 pub struct FilesListed {
@@ -38,8 +45,26 @@ impl PlaceOfAFile {
                 .iter()
                 .fold(0, |length, run| run.length.saturating_add(length)),
             ends_at: runs.last()?.end(),
+            breaks: digest_of_the_breaks_between(runs),
         })
     }
+}
+
+fn digest_of_the_breaks_between(runs: &[Strided]) -> DigestOfBreaks {
+    let mut breaks: Option<Sha256> = None;
+    let mut length = 0u64;
+    let mut follows_at = None;
+    for run in runs {
+        let starts_at = run.starts_at();
+        if follows_at.is_some_and(|expected| expected != starts_at) {
+            let digest = breaks.get_or_insert_with(Sha256::new);
+            digest.update(length.to_le_bytes());
+            digest.update(starts_at.to_le_bytes());
+        }
+        length = length.saturating_add(run.length);
+        follows_at = Some(run.end());
+    }
+    breaks.map_or(NO_BREAKS, |digest| digest.finalize().into())
 }
 
 impl FilesListed {
@@ -73,6 +98,7 @@ impl FilesListed {
             starts_at: at,
             length: 0,
             ends_at: 0,
+            breaks: NO_BREAKS,
         };
         match self.places.range(from_there..).next() {
             Some(place) if place.starts_at == at => Around::AFileStartsHere,

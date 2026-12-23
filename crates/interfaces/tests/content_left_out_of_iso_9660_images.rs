@@ -146,6 +146,59 @@ fn a_file_of_several_extents_is_handed_on_whole_beside_its_extents() {
 }
 
 #[test]
+fn files_of_several_extents_that_differ_only_in_the_middle_are_each_handed_on() {
+    let named = ["first", "one middle", "other middle", "last"];
+    let parts = named.map(|name| text(name, SECTOR_BYTES));
+    let mut primary = vec![Node::directory(
+        "PARTS",
+        named
+            .iter()
+            .zip(&parts)
+            .map(|(name, part)| Node::file(name, part))
+            .collect(),
+    )];
+    let disc = |primary: &[Node]| {
+        iso_9660_image(&Contents {
+            primary: primary.to_vec(),
+            ..Contents::default()
+        })
+    };
+    let file_of = |name: &str, disc: &[u8], extents: [&Vec<u8>; 3]| {
+        extents
+            .iter()
+            .enumerate()
+            .map(|(nth, extent)| {
+                let at = disc
+                    .windows(SECTOR_BYTES)
+                    .position(|window| window == extent.as_slice())
+                    .unwrap();
+                let fields = Fields {
+                    flags: if nth == 2 { 0 } else { GOES_ON },
+                    placed: Some((
+                        u32::try_from(at / SECTOR_BYTES).unwrap(),
+                        u32::try_from(SECTOR_BYTES).unwrap(),
+                    )),
+                    ..Fields::default()
+                };
+                Node::file_with(name, b"", fields)
+            })
+            .collect::<Vec<_>>()
+    };
+    let [first, one_middle, other_middle, last] = &parts;
+    let laid_out = disc(&primary);
+    primary.extend(file_of("ONE", &laid_out, [first, one_middle, last]));
+    primary.extend(file_of("TWO", &laid_out, [first, other_middle, last]));
+
+    let found = scanned(&disc(&primary));
+
+    let whole = found.found_by(FoundBy::DebarAlone);
+    for middle in [one_middle, other_middle] {
+        let file = [first.as_slice(), middle, last].concat();
+        assert!(whole.contains(&file.as_slice()), "a file was left out");
+    }
+}
+
+#[test]
 fn a_boot_image_no_directory_lists_is_handed_on() {
     let boot = text("the boot image", 2_048);
     let disc = iso_9660_image(&Contents {
