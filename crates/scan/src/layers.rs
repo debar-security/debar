@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
-use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
+use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
@@ -29,6 +29,17 @@ pub(crate) enum Arrival {
 }
 
 impl Arrival {
+    const fn taken_up(self) -> SetupWork {
+        match self {
+            Self::View => SetupWork::ViewTakenUp,
+            Self::TopLevel
+            | Self::Part
+            | Self::NormalisedPart
+            | Self::Embedded(_)
+            | Self::Retyped => SetupWork::ObjectTakenUp,
+        }
+    }
+
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
@@ -157,6 +168,7 @@ pub(crate) struct Layers<'o> {
 
 impl<'o> Layers<'o> {
     pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
+        work.charge_setup(Arrival::TopLevel.taken_up());
         Self {
             top_level: Layer::new(
                 LayerId(0),
@@ -182,10 +194,10 @@ impl<'o> Layers<'o> {
         self.nested.last_mut().unwrap_or(&mut self.top_level)
     }
 
-    pub(crate) fn push(&mut self, arrival: Arrival, bytes: Object<'o>) {
+    pub(crate) fn push(&mut self, arrival: Arrival, bytes: Object<'o>, work: &WorkMeter) {
         self.pushed = self.pushed.saturating_add(1);
         let child = Layer::new(LayerId(self.pushed), Some(self.current()), arrival, bytes);
-        self.nested.push(child);
+        self.take_up(child, work);
     }
 
     pub(crate) fn push_in_its_place(
@@ -193,12 +205,18 @@ impl<'o> Layers<'o> {
         arrival: Arrival,
         bytes: Object<'o>,
         place: Rc<PlaceInTheTree>,
+        work: &WorkMeter,
     ) {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
         child.place = Some(place);
+        self.take_up(child, work);
+    }
+
+    fn take_up(&mut self, child: Layer<'o>, work: &WorkMeter) {
+        work.charge_setup(child.arrival.taken_up());
         self.nested.push(child);
     }
 
