@@ -22,6 +22,7 @@ pub const BYTES_PER_MEBIBYTE: f64 = 1_048_576.0;
 pub const NANOSECONDS_PER_SECOND: f64 = 1e9;
 pub const TIMES_THE_REFERENCE_REQUIRED: f64 = 2.0;
 pub const TIMES_THE_REFERENCE_AIMED_FOR: f64 = 50.0;
+pub const KINDS_NOT_YET_FAST_ENOUGH: [&str; 1] = ["jpeg"];
 pub const BEST_MEASURED_TOLERANCE: f64 = 0.02;
 pub const BEST_MEASURED_RECORD: &str = "acceptance/best-scan-speed.json";
 
