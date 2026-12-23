@@ -397,7 +397,7 @@ fn databases_that_hold_no_signature_fail_the_compile() {
             )],
             "own.ftm",
         ),
-        ("switches", &[("daily.cfg", b"PE:0xffffffff:1:255\n")], "daily.cfg"),
+        ("switches", &[("daily.cfg", b"PE:0xfff7f:1:255\n")], "daily.cfg"),
         (
             "cancelled-hash",
             &[
@@ -633,7 +633,12 @@ fn an_operators_own_signature_that_debar_does_not_support_fails_the_compile() {
                 serde_json::json!({
                     "files": 1,
                     "lines": lines,
-                    "first": [{ "file": file, "holds": holds, "lines": lines }],
+                    "first": [{
+                        "file": file,
+                        "holds": holds,
+                        "lines": lines,
+                        "cause": "not-supported"
+                    }],
                     "every_file_is_listed_in": "the account written when the image was compiled",
                 }),
                 "{REQUIREMENT}: {case}: {record}"
@@ -980,7 +985,7 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
         "{REQUIREMENT}: a file magic at the offset that stands for any elsewhere"
     );
 
-    for value in ["0x0", "0x+0", "0x 0", "0x-1"] {
+    for value in ["0x0", "0x+0", "0x 0", "0x-41"] {
         assert_eq!(
             names_detected_with(&directory, "daily.cfg", &format!("OTHER:{value}")),
             Ok(names(&["Own.Tail.UNOFFICIAL"])),
@@ -1402,7 +1407,7 @@ fn every_engine_switch_in_the_pinned_databases_is_evaluated_at_the_functionality
     assert_eq!(
         count(
             &files_of_kind(&turned_off.account, "monitored URL rules")[0]["outcomes"],
-            "not_loaded"
+            "switched_off"
         ),
         1,
         "{REQUIREMENT}: a switch that takes effect turns its feature off"
@@ -1478,8 +1483,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 68, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 12, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 70, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 10, "{REQUIREMENT}");
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -1522,11 +1527,17 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
             .collect()
     };
     assert_eq!(
-        awaits("3986321.cbc"),
-        ["host call: disasm_x86"],
+        awaits("5044126.cbc"),
+        ["hook point: EveryExecutable"],
         "{REQUIREMENT}"
     );
-    for runnable in ["4306157.cbc", "5999914.cbc", "5999936.cbc"] {
+    for runnable in [
+        "3986321.cbc",
+        "4306157.cbc",
+        "5999914.cbc",
+        "5999936.cbc",
+        "7001009.cbc",
+    ] {
         assert_eq!(
             state_of(runnable)["state"],
             "runnable",

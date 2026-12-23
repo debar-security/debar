@@ -102,6 +102,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
 - **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
 
+## Content the databases switch off
+
+- **What**: The kinds of file, views of a page or a text, packed executables, PDF streams and pictures whose switch a line of a `.cfg` database file turns off. [`signature-databases.md`](signature-databases.md) lists each switch.
+- **What Debar does instead**: Such a file is matched as its own bytes and nothing in it is opened. It is named in a `not-scanned` finding with `cause` `database-switch` and the switch in `switch`, so with nothing detected it is reported not wholly scanned (`specs/database-switches.lazyspec.md`, "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause"). The compile prints one line for each such switch. No line of the publisher's own file applies at Debar's functionality level.
+- **Why**: Not planned: the databases ask for it, and a scan gives the detections their signatures were written to give (Constitution §1).
+- **Status**: Not planned. The owner decided on 2026-12-23 that switches are followed and always named.
+
 ## Pictures left unhashed by matching.picture-hashes
 
 - **What**: Every PNG or GIF picture a loaded signature could test, when `matching.picture-hashes` is off.
@@ -247,8 +254,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt and InstallShield installers and the files they carry.
-- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -351,7 +358,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Signature programs
 
-- **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (executable facts, buffers, new content handed back, disassembly, icons), and every hook program. The 65 triggered programs whose calls Debar provides run in the scan and report what they detect.
+- **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (new content handed back, icons), and every hook program. The 70 triggered programs whose calls Debar provides run in the scan and report what they detect.
 - **What Debar does instead**: The programs are compiled into the image and their triggers match, but a program not yet runnable does not run, so a detection it would make is missing. When such a program's trigger matches, the scan records the program as not scanned, cause `not-built`, so a file with nothing detected is not wholly scanned in native mode, naming the program (`signature-program 3986187.cbc` in text, `"what": "signature-program", "program": "3986187.cbc"` in JSON). A file the databases trust by a false-positive hash stays `clean`, since trust covers the whole file, programs left unrun included. A hook program left unrun is recorded when its trigger matches on an object whose scan reaches its hook: an object typed as, or given, a kind the hook is for, outside a raw-only scan (the Mach-O hook is for universal Mach-O binaries too). A trigger that matches in a view of the object, such as its normalised text, counts as matching on the object. That file is not wholly scanned and names the program. A hook program whose trigger matches on another kind of object is not recorded, so an otherwise complete scan with nothing detected reports the file nothing found. Running hook programs is open work in slice 4 of `architecture-overview/signature-programs.md`. A hook program with no trigger is recorded the same way at every object whose scan reaches its hook, once its own bytes are matched, unless the compiler proved it inert: no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A raw-only scan reaches no hook. An inert program is never recorded, triggered or not. In the pinned databases the only triggerless programs are the two PDF hook programs, `3986206.cbc` and `3986212.cbc`; both are proven inert, and the compiler's account lists them as inert, so no pinned file is affected. With `matching.programs` off, no program runs, and each program that would have run or been recorded as not built is recorded the same way with cause `setting`, naming the setting (`signature-program 3986187.cbc by matching.programs` in text, `"cause": "setting", "setting": "matching.programs"` in JSON); a program from a database file outside its publisher's signed containers, while `matching.unsigned-programs` is off, is recorded so naming `matching.unsigned-programs`. Compatibility mode reports nothing found for these files, as the scanner it stands in for does.
 - **Why**: Not built yet. Roadmap piece 7.
 - **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292).

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "../tests/modules/x86_instruction_form.rs"]
+mod x86_instruction_form;
+
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
@@ -10,10 +13,14 @@ use debar_image::{
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::command_line::arguments;
+use x86_instruction_form::form;
 
 const GLOBALS: i32 = 7;
 const STATE_BYTES: u64 = 1 << 20;
 const OBJECT_BYTES: usize = 1_109;
+const LONGEST_ADDRESS_INSTRUCTION: [u8; 12] = [
+    0x64, 0x66, 0x81, 0x84, 0x8b, 0x10, 0x20, 0x30, 0x40, 0x01, 0x02, 0x90,
+];
 const NEEDLE_AT: usize = 1_000;
 const SEARCHED_UP_TO: u64 = 1_152;
 const LARGEST_FRAME: u32 = 65_535;
@@ -27,7 +34,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         eprintln!(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image."
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search,\n  instruction-decoding, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image."
         );
         return ExitCode::from(2);
     };
@@ -53,6 +60,7 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "calls" => call_loop(),
         "object-bytes" => object_byte_loop(),
         "search" => search_loop(),
+        "instruction-decoding" => instruction_decoding_loop(),
         "state-zeroing" => setting_up_state(false),
         "state-copying" => setting_up_state(true),
         other => return Err(format!("no kind of program work named {other}").into()),
@@ -69,6 +77,12 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         .and_then(|program| program.code.as_ref())
         .ok_or("the program has no code")?;
     let mut object = vec![b'A'; OBJECT_BYTES];
+    if kind == "instruction-decoding" {
+        object.splice(
+            ..LONGEST_ADDRESS_INSTRUCTION.len(),
+            LONGEST_ADDRESS_INSTRUCTION,
+        );
+    }
     if let Some(byte) = object.get_mut(NEEDLE_AT) {
         *byte = b'-';
     }
@@ -108,6 +122,7 @@ fn rules() -> ProgramRules {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: form(),
         largest_buffer: 1 << 30,
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
@@ -306,6 +321,35 @@ fn object_byte_loop() -> SignatureProgram {
                 Instruction::Jump { to: 0 },
             ],
             arguments: vec![word_argument(Operand::Frame(0), 0)],
+        }],
+    )
+}
+
+fn instruction_decoding_loop() -> SignatureProgram {
+    let word = Width::Word;
+    program(
+        no_globals(),
+        vec![ProgramFunction {
+            frame_bytes: 96,
+            constants_at: 80,
+            constants: vec![0, 64],
+            instructions: vec![
+                Instruction::Host {
+                    call: HostCall::DecodeInstruction,
+                    width: word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 2 },
+                },
+                Instruction::Jump { to: 0 },
+            ],
+            arguments: vec![
+                Argument {
+                    value: Operand::FrameAddress(8),
+                    width: Width::Double,
+                    to: 0,
+                },
+                word_argument(Operand::Frame(88), 0),
+            ],
         }],
     )
 }

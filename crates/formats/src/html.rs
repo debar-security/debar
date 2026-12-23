@@ -24,8 +24,8 @@ use debar_image::ObjectKind;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
-use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
-use crate::facts::{Fact, Unsupported};
+use crate::context::{ModuleContext, PageReading, PageScripts, PartOutcome, ViewSizeBound};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
@@ -227,6 +227,12 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     *self = data_uris_next(page, data_uris, context);
                     return self.next(context);
                 }
+                if context.content_switches().page_scripts == PageScripts::LeftOut {
+                    *self = data_uris_next(page, data_uris, context);
+                    return Ok(Some(ModuleOutput::SwitchedOff(
+                        LeftByASwitch::WebPageScripts,
+                    )));
+                }
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
                     return Ok(None);
                 };
@@ -304,10 +310,9 @@ fn data_uris_next<'o>(
 ) -> PageViews<'o> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
-        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(
-            page,
-            context.most_decoded_script_bytes(),
-        ))),
+        DataUrisFound::Some => {
+            PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(page, context.page_reading())))
+        }
     }
 }
 
@@ -343,7 +348,7 @@ fn kept_first_view(
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        context.most_decoded_script_bytes(),
+        context.page_reading(),
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
@@ -386,7 +391,7 @@ fn kept_later_view(
                 page,
                 view,
                 Normalising::Again,
-                context.most_decoded_script_bytes(),
+                context.page_reading(),
                 production.as_mut(),
                 most_written,
                 &|_| None,
@@ -492,7 +497,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    decoding_allowance: Option<u64>,
+    reading: PageReading,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -506,7 +511,7 @@ fn produce_a_view(
         Output::new(),
         Output::new(),
         Output::new(),
-        decoding_allowance,
+        reading,
     );
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
@@ -586,7 +591,13 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
+    use crate::context::CharacterReferences;
     use crate::held_bytes::ProducedBytesHeld;
+
+    const AS_BY_DEFAULT: PageReading = PageReading {
+        most_decoded_script_bytes: None,
+        character_references: CharacterReferences::NamedAndNumeric,
+    };
 
     fn page() -> Vec<u8> {
         let mut page = b"<html>".to_vec();
@@ -605,7 +616,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            AS_BY_DEFAULT,
         );
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
         View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec())
@@ -627,7 +638,7 @@ mod tests {
             page,
             view,
             normalising,
-            None,
+            AS_BY_DEFAULT,
             &mut production,
             most_written,
             charge,
@@ -651,7 +662,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            AS_BY_DEFAULT,
         );
         let mut files = vec![Vec::new()];
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -677,7 +688,7 @@ mod tests {
             Output::new(),
             Output::new(),
             Output::new(),
-            None,
+            AS_BY_DEFAULT,
         );
         let mut style = Vec::new();
         while chunks.normalise_a_chunk(Reread::No).unwrap() {
@@ -947,7 +958,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            None,
+            AS_BY_DEFAULT,
             &mut production,
             u64::MAX,
             &no_room,

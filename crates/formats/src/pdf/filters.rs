@@ -453,7 +453,9 @@ fn decoder(filter: Filter, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Deco
         Filter::Flate => Box::new(flate::flate(limit, work)),
         Filter::Lzw => Box::new(lzw::lzw(limit)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit)),
-        Filter::Fax | Filter::Dct | Filter::Jpx => Box::new(Settled(StageOutcome::Untouched)),
+        Filter::LzwLeftEncoded | Filter::Fax | Filter::Dct | Filter::Jpx => {
+            Box::new(Settled(StageOutcome::Untouched))
+        }
         Filter::Crypt => Box::new(Settled(StageOutcome::Failed)),
     }
 }

@@ -7,7 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
 
@@ -23,9 +23,9 @@ pub struct FeatureSwitch {
     pub left_unopened_when_off: LeftUnopenedWhenOff,
 }
 
-pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<LeftByASwitch>, InputError>;
 
-pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
     Ok(None)
 }
 
@@ -138,7 +138,7 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
-    SwitchedOff(Unsupported),
+    SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {

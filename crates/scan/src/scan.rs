@@ -1,32 +1,35 @@
 use debar_formats::{
-    AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError, ModuleOutput,
-    Object, ObjectWindow, OpenedAs, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
-    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
-    links_in, program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, CharacterReferences,
+    ChargedRoom, ContainerEntry, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
+    DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck,
+    LeftByASwitch, Limit, LinksInMail, LzwStreams, ModuleContext, ModuleError, ModuleOutput,
+    NormalisedText, Object, ObjectWindow, OpenedAs, PageScripts, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    ScanTimeCharge, ScannedFor, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
-    KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex,
-    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
+    EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
+    IndexedProgram, Indicator, KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes,
+    ProgramCode, ProgramIndex, ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId,
+    TypingRules,
 };
 use debar_matching::{
-    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
-    ExecutableSection, GroupSelection, IconLikeness, LinkFinding, LinkRules, LogicalEvent,
-    MatchedGroups, MeasuredIcon, ObjectContext, ObjectDigests, PatternDetection, PatternRequest,
-    PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason,
-    Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need,
+    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
+    ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, IconLikeness,
+    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
+    ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,7 +58,8 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    kind_left_unopened, left_unscanned_by, volume_left_unopened,
+    kind_left_unopened, left_by_a_switch, left_unscanned_by, opened_only_with,
+    volume_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -238,6 +242,7 @@ fn scan_stopped_by(
     );
     let mut scan = Scan {
         image,
+        engine_features: OnceCell::new(),
         settings,
         modules,
         ledger,
@@ -275,6 +280,7 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
         last_part_scanned: None,
+        container_signature_tests: ContainerSignatureTests::default(),
     };
     let ended = scan.scan_top_level();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
@@ -617,6 +623,7 @@ struct WaitingObject<'o> {
 
 struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     image: &'i Image<'m>,
+    engine_features: OnceCell<Option<EngineFeatures>>,
     settings: &'s ScanSettings<'s>,
     modules: FormatModules<'r>,
     ledger: Ledger,
@@ -652,6 +659,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
     last_part_scanned: Option<LastPart<'o>>,
+    container_signature_tests: ContainerSignatureTests<'m>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -1201,7 +1209,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
         self.observer.view_pushed(self.current().id, of);
-        let flow = self.run_modules(kind, Stage::BeforeOwnBytes);
+        let flow = match self.switch_leaving_unopened(kind) {
+            Ok(None) => self.run_modules(kind, Stage::BeforeOwnBytes),
+            Ok(Some(_)) => self.named_if_it_would_be_opened_as(kind),
+            Err(failure) => Err(failure),
+        };
         let flow = self.stopped_if_the_work_was_spent(flow);
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
@@ -1211,6 +1223,40 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::Queued
             | Child::FailedOnItsOwn => Flow::Continue,
         })
+    }
+
+    fn named_if_it_would_be_opened_as(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
+        if !self.content_left_unscanned_matters() {
+            return Ok(Flow::Continue);
+        }
+        for module in self.modules.for_kind(kind, Stage::BeforeOwnBytes) {
+            let room = self.ledger.room_of_a_module_run();
+            let object = self.current().bytes.clone();
+            let context = self.module_context(None, None, &room)?;
+            let mut parts = match self.module_opened(module, object, context)? {
+                Stepped::On(parts) => parts,
+                Stepped::Ended(flow) => return Ok(flow),
+            };
+            loop {
+                let output = match self.next_module_output(&mut *parts, None, None, &room)? {
+                    Stepped::On(output) => output,
+                    Stepped::Ended(flow) => return Ok(flow),
+                };
+                if self.added_scan_time_spent() {
+                    return self.added_scan_time_named_beside(output);
+                }
+                match output {
+                    Ok(Some(ModuleOutput::Part(_))) => {
+                        self.found_kind_a_switch_leaves_unopened(kind)?;
+                        return Ok(Flow::Continue);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(error) => return self.module_stopped(error),
+                }
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn steps_after_own_bytes(
@@ -1241,6 +1287,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(Flow::Continue);
+        }
         for module in self.modules.for_kind(kind, stage) {
             let run_for = if self.module_runs(module)? {
                 ModuleRunFor::Scanning
@@ -1925,7 +1974,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
-            .unpacking_with(self.unpackers_switched_on()?);
+            .unpacking_with(self.unpackers_switched_on()?)
+            .following(self.content_switches()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -2373,13 +2423,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.sighted(Sight::Entry(EntrySeen::of(&tested)));
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
-        for detection in container_entry_detections(self.image, &tested, every_match)? {
+        let work = self.ledger.shared_work();
+        let tested =
+            self.container_signature_tests
+                .of_entry(self.image, &tested, every_match, &work);
+        for detection in tested.detections {
             if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
                 == Flow::Abort
             {
                 return Ok(Flow::Abort);
             }
         }
+        tested.ended?;
         Ok(Flow::Continue)
     }
 
@@ -2520,7 +2575,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.trust_the_module_judges(module)
     }
 
+    fn switch_leaving_unopened(
+        &self,
+        kind: ObjectKind,
+    ) -> Result<Option<EngineFeature>, ScanFailure> {
+        let Some(feature) = opened_only_with(kind) else {
+            return Ok(None);
+        };
+        Ok(self.feature_switched_off(feature)?.then_some(feature))
+    }
+
+    fn why_unopened(&self, kind: ObjectKind) -> Result<NotScannedCause, ScanFailure> {
+        Ok(match self.switch_leaving_unopened(kind)? {
+            Some(feature) if self.modules.claim(kind) => {
+                NotScannedCause::SwitchedOffByTheDatabases(feature)
+            }
+            Some(_) | None => NotScannedCause::NotBuilt,
+        })
+    }
+
     fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(false);
+        }
         let modules = self.modules;
         for module in modules.claiming(kind) {
             if self.module_runs(module)? {
@@ -2547,13 +2624,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn note_content_a_switch_leaves_unopened(&mut self, unopened: Unsupported) {
-        if !self.content_left_unscanned_matters() {
-            return;
+    fn note_content_a_switch_leaves_unopened(&mut self, unopened: LeftByASwitch) {
+        if self.content_left_unscanned_matters() {
+            self.record_left_unscanned(left_by_a_switch(unopened));
         }
-        if let Some(left) = left_unscanned_by(Fact::Unsupported(unopened)) {
-            self.record_left_unscanned(left);
+    }
+
+    fn content_switches(&self) -> Result<ContentSwitches, ScanFailure> {
+        let mut switches = ContentSwitches::EVERY_ONE_ON;
+        if self.feature_switched_off(EngineFeature::PhishingEntityConversion)? {
+            switches.character_references = CharacterReferences::NumericAlone;
         }
+        if self.feature_switched_off(EngineFeature::DocumentJavaScriptNormalisation)? {
+            switches.page_scripts = PageScripts::LeftOut;
+        }
+        if self.feature_switched_off(EngineFeature::DocumentScript)? {
+            switches.normalised_text = NormalisedText::LeftOut;
+        }
+        if self.feature_switched_off(EngineFeature::OtherLzw)? {
+            switches.lzw_streams = LzwStreams::LeftEncoded;
+        }
+        Ok(switches)
     }
 
     fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {
@@ -2580,9 +2671,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn feature_switched_on(&self, needed: EngineFeature) -> Result<bool, ScanFailure> {
         Ok(self
-            .image
             .engine_features()?
             .is_some_and(|features| features.contains(needed)))
+    }
+
+    fn feature_switched_off(&self, feature: EngineFeature) -> Result<bool, ScanFailure> {
+        Ok(self
+            .engine_features()?
+            .is_some_and(|features| !features.contains(feature)))
+    }
+
+    fn engine_features(&self) -> Result<Option<EngineFeatures>, ImageError> {
+        if let Some(read) = self.engine_features.get() {
+            return Ok(*read);
+        }
+        let read = self.image.engine_features()?;
+        Ok(*self.engine_features.get_or_init(|| read))
     }
 
     fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
@@ -2601,8 +2705,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         text: Vec<u8>,
     ) -> Result<Flow, ScanFailure> {
         let work = self.ledger.shared_work();
+        let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        for link in links_in(text, &work)? {
+        for link in links_in(text, references, &work)? {
             let Some(finding) = rules.finding_in(&link, &work)? else {
                 continue;
             };
@@ -2637,6 +2742,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(alert) = alerted_for(fact) else {
             return Ok(Flow::Continue);
         };
+        if alert == EngineAlert::ObfuscatedNames
+            && self.feature_switched_off(EngineFeature::OtherPdfNameObjects)?
+        {
+            return Ok(Flow::Continue);
+        }
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
@@ -2656,7 +2766,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
-        if self.modules.claim(kind) {
+        if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
             return Ok(());
         }
         let mut start = Vec::new();
@@ -2666,9 +2776,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             start = vec![0u8; usize::try_from(tested).unwrap_or(0)];
             bytes.read_at(0, &mut start)?;
         }
-        let Some(left) = unopened.left_unscanned_when_it_starts(&start) else {
+        if !unopened.holds_when_it_starts(&start) {
             return Ok(());
-        };
+        }
+        let left = unopened.left_unscanned(self.why_unopened(kind)?);
         let object = self.current().bytes.clone();
         if shows_its_structure(unopened.shown_by(), &object)? {
             self.record_left_unscanned(left);
@@ -2694,7 +2805,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
             return Ok(None);
         };
-        Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
+        let cause = self.why_unopened(found.kind)?;
+        Ok(
+            shows_its_structure(unopened.shown_by(), &from)?
+                .then(|| unopened.left_unscanned(cause)),
+        )
     }
 
     fn note_a_find_past_the_count(
@@ -3063,7 +3178,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
-        if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
+        if found_kind != kind
+            && !self.found_kind_a_switch_leaves_unopened(found_kind)?
+            && self.retype(found_kind)? == Flow::Abort
+        {
             return Ok(OwnBytesPassed::Aborted);
         }
         Ok(OwnBytesPassed::Finished {
@@ -3133,13 +3251,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
             Err(failure) => return Err(failure.into()),
         };
-        let switched_off = !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)?
-            || match kind_switch {
-                PictureSwitch::AndTheKind(feature) => !self.feature_switched_on(feature)?,
-                PictureSwitch::FingerprintsOnly => false,
-            };
-        if switched_off {
-            self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+        let switched_off = match kind_switch {
+            _ if !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)? => {
+                Some(EngineFeature::OtherImageFuzzyHash)
+            }
+            PictureSwitch::AndTheKind(feature) if !self.feature_switched_on(feature)? => {
+                Some(feature)
+            }
+            PictureSwitch::AndTheKind(_) | PictureSwitch::FingerprintsOnly => None,
+        };
+        if let Some(feature) = switched_off {
+            self.record_a_picture_without_fingerprint(NotScannedCause::SwitchedOffByTheDatabases(
+                feature,
+            ));
             return Ok(Flow::Continue);
         }
         if self.settings.picture_hashes == PictureHashes::NotMade {
@@ -3223,7 +3347,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::RetypesTheObject => {
-                    if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
+                    if description.acts_in(current_kind)
+                        && !self.found_kind_a_switch_leaves_unopened(found.kind)?
+                        && self.retype(found.kind)? == Flow::Abort
                     {
                         return Ok(Flow::Abort);
                     }
@@ -3272,6 +3398,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(starts_at) else {
             return Ok(Flow::Continue);
         };
+        if self.embedded_find_a_switch_leaves_unopened(find, &from)? {
+            return Ok(Flow::Continue);
+        }
         if beyond_the_reference
             && sought == TypesSought::Every
             && self.left_out_for_want_of_a_place()
@@ -3508,6 +3637,76 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .shared_work()
             }
         }
+    }
+
+    fn found_kind_a_switch_leaves_unopened(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<bool, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_none() {
+            return Ok(false);
+        }
+        if self.content_left_unscanned_matters()
+            && let Some(unopened) = kind_left_unopened(kind)
+        {
+            let cause = self.why_unopened(kind)?;
+            self.record_left_unscanned(unopened.left_unscanned(cause));
+        }
+        Ok(true)
+    }
+
+    fn every_executable_feature_leaves_unopened(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<bool, ScanFailure> {
+        for feature in EngineFeature::OF_WINDOWS_EXECUTABLES {
+            if !self.feature_switched_off(feature)? {
+                return Ok(false);
+            }
+        }
+        if self.content_left_unscanned_matters()
+            && let Some(unopened) = kind_left_unopened(kind)
+        {
+            self.record_left_unscanned(unopened.left_unscanned(
+                NotScannedCause::SwitchedOffByTheDatabases(EngineFeature::ExecutableSectionHashes),
+            ));
+        }
+        Ok(true)
+    }
+
+    fn embedded_find_a_switch_leaves_unopened(
+        &mut self,
+        find: EmbeddedFind,
+        from: &Object<'o>,
+    ) -> Result<bool, ScanFailure> {
+        if find.scanned_as == ObjectKind::WindowsExecutable {
+            return self.every_executable_feature_leaves_unopened(find.scanned_as);
+        }
+        if self.switch_leaving_unopened(find.scanned_as)?.is_none() {
+            return Ok(false);
+        }
+        if !self.content_left_unscanned_matters() {
+            return Ok(true);
+        }
+        let modules = self.modules;
+        let read_apart = from
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let holds = if find.found_by == FoundBy::DebarAlone {
+            !matches!(
+                modules.extent_found_beyond_the_reference(find.scanned_as, &read_apart),
+                Ok(ExtentFound::NoArchive)
+            )
+        } else {
+            !matches!(
+                modules.header_check(find.scanned_as, &read_apart, &mut |_| AfterTheEntry::GoOn),
+                Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. })
+            )
+        };
+        if holds {
+            self.found_kind_a_switch_leaves_unopened(find.scanned_as)?;
+        }
+        Ok(true)
     }
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
@@ -3781,10 +3980,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn icon_signatures(&self) -> Result<IconGroups, ScanFailure> {
-        let switched_on = self
-            .image
-            .engine_features()?
-            .is_some_and(|features| features.contains(EngineFeature::ExecutableIcons));
+        let switched_on = self.feature_switched_on(EngineFeature::ExecutableIcons)?;
         Ok(match self.image.icon_groups()? {
             Some(signatures) if switched_on => signatures,
             Some(_) | None => IconGroups::default(),
@@ -4258,12 +4454,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     const fn as_reached(&self, limit: Limit) -> Limit {
-        match (self.content, limit) {
-            (Content::Extra, Limit::ScanTime) => Limit::AddedScanTime,
-            (Content::Extra, Limit::MostFiles) => Limit::ExtraFiles,
-            (Content::Extra, Limit::MostProducedBytesHeld) => Limit::ExtraSize,
-            (Content::Extra, Limit::DeepestLevel) => Limit::ExtraDepth,
-            (Content::Required | Content::Extra, limit) => limit,
+        match self.content {
+            Content::Required => limit,
+            Content::Extra => limit.of_extra_content(),
         }
     }
 

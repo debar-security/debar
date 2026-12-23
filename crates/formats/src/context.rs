@@ -60,6 +60,54 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
+    content_switches: ContentSwitches,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentSwitches {
+    pub character_references: CharacterReferences,
+    pub page_scripts: PageScripts,
+    pub lzw_streams: LzwStreams,
+    pub normalised_text: NormalisedText,
+}
+
+impl ContentSwitches {
+    pub const EVERY_ONE_ON: Self = Self {
+        character_references: CharacterReferences::NamedAndNumeric,
+        page_scripts: PageScripts::Normalised,
+        lzw_streams: LzwStreams::Decoded,
+        normalised_text: NormalisedText::Matched,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScripts {
+    Normalised,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalisedText {
+    Matched,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzwStreams {
+    Decoded,
+    LeftEncoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageReading {
+    pub most_decoded_script_bytes: Option<u64>,
+    pub character_references: CharacterReferences,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterReferences {
+    NamedAndNumeric,
+    NumericAlone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +348,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
 
@@ -329,6 +378,25 @@ impl<'s> ModuleContext<'s> {
     pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
         self.unpackers_switched_on = switched_on;
         self
+    }
+
+    #[must_use]
+    pub const fn following(mut self, switches: ContentSwitches) -> Self {
+        self.content_switches = switches;
+        self
+    }
+
+    #[must_use]
+    pub const fn content_switches(&self) -> ContentSwitches {
+        self.content_switches
+    }
+
+    #[must_use]
+    pub const fn page_reading(&self) -> PageReading {
+        PageReading {
+            most_decoded_script_bytes: self.most_decoded_script_bytes,
+            character_references: self.content_switches.character_references,
+        }
     }
 
     #[must_use]
@@ -452,8 +520,45 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
-    pub(crate) const fn reading_beyond_the_reference(&self) -> Option<&BoundedMemory> {
-        self.reading_beyond_the_reference.as_ref()
+    pub(crate) fn beyond_the_reference(&self) -> Option<Self> {
+        if !self.content_the_reference_passes_over_is_scanned() {
+            return None;
+        }
+        let work = self.work_beyond_the_reference()?;
+        let memory = self.reading_beyond_the_reference.clone()?;
+        Some(Self {
+            room: Room {
+                scan_time_spent: false,
+                largest_file: self.largest_file(),
+                scan_bytes_left: None,
+                files_left: None,
+            },
+            room_to_produce: memory.most().unwrap_or(u64::MAX),
+            most_files: None,
+            live_room: None,
+            work,
+            produced_bytes_held: memory.counts().clone(),
+            regenerated_reading: memory,
+            store: self.store_beyond_the_reference,
+            refusals: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn name_what_was_left_out_of(&mut self, beyond: Self) {
+        for reached in beyond.into_refusals() {
+            match reached {
+                Reached::Alerting(limit)
+                | Reached::Silently(limit)
+                | Reached::BeyondTheReference(limit) => {
+                    self.reached_beyond_the_reference(match limit {
+                        Limit::RegeneratedReadingMemory => Limit::ExtraSize,
+                        limit => limit.of_extra_content(),
+                    });
+                }
+                Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
+            }
+        }
     }
 
     #[must_use]

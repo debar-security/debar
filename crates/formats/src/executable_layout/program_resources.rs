@@ -15,6 +15,7 @@ const ENTRY_BYTES_IN_A_SLICE: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResourceType {
     Icon,
+    RawData,
     IconGroup,
 }
 
@@ -22,6 +23,7 @@ impl ResourceType {
     const fn id(self) -> u32 {
         match self {
             Self::Icon => 3,
+            Self::RawData => 10,
             Self::IconGroup => 14,
         }
     }
@@ -124,6 +126,16 @@ impl<'p, 'o> Resources<'p, 'o> {
             }
         }
         Ok(WalkEnd::Finished)
+    }
+
+    pub fn contents_of(&mut self, data_entry: u32) -> Result<Option<u64>, InputError> {
+        let Some(entry_at) = self.pages.file_offset(self.addresses, data_entry)? else {
+            return Ok(None);
+        };
+        match self.pages.u32_at(entry_at)? {
+            Some(address) => self.pages.file_offset(self.addresses, address),
+            None => Ok(None),
+        }
     }
 
     fn languages(

@@ -165,6 +165,7 @@ impl ByteSet {
         Self(set)
     }
 
+    #[inline]
     #[must_use]
     pub fn contains(&self, byte: u8) -> bool {
         self.0
@@ -436,6 +437,16 @@ pub enum ExpressionForm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithItsOptionsSwitchedOff {
+    TheSame,
+    Otherwise {
+        expression: ExpressionForm,
+        anchoring: ExpressionAnchoring,
+    },
+    CannotBeCompiled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegularExpressionSubsignature {
     pub trigger: Option<Expression>,
     pub placement: Placement,
@@ -443,6 +454,7 @@ pub struct RegularExpressionSubsignature {
     pub anchoring: ExpressionAnchoring,
     pub matches: ExpressionMatches,
     pub bounded_by_shift: bool,
+    pub with_its_options_switched_off: WithItsOptionsSwitchedOff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

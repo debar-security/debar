@@ -10,6 +10,7 @@ use debar_image::{
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
     RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, SignaturePrograms,
     TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    X86InstructionRecord,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -30,7 +31,11 @@ fn digest(seed: u8) -> [u8; 16] {
 }
 
 fn add_carried_sections(builder: &mut ImageBuilder) {
-    builder.set_engine_features(&[EngineFeature::ArchiveZip, EngineFeature::PhishingEngine]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveZip,
+        EngineFeature::DocumentHtml,
+        EngineFeature::PhishingEngine,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Fuzz.Certificate".to_owned(),
         indicator: Indicator::Strong,
@@ -78,6 +83,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 16,
         largest_frame: 1_024,

@@ -35,6 +35,7 @@ use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::switched_off::{self, SwitchedOffByALine};
 use crate::top_level_domains::TopLevelDomains;
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
@@ -524,7 +525,7 @@ impl<'m> Image<'m> {
             .map_err(|_| ImageError::ContainerSignaturesMalformed)
     }
 
-    pub fn engine_features(&self) -> Result<Option<EngineFeatures<'m>>, ImageError> {
+    pub fn engine_features(&self) -> Result<Option<EngineFeatures>, ImageError> {
         let kind = SectionKind::EngineFeatures;
         self.optional_section_bytes(kind, 0)
             .map(EngineFeatures::read)
@@ -582,6 +583,13 @@ impl<'m> Image<'m> {
         let kind = SectionKind::SignaturesLeftOut;
         self.optional_section_bytes(kind, 0)
             .map_or_else(|| Ok(Vec::new()), signatures_left_out::read)
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn switched_off(&self) -> Result<Vec<SwitchedOffByALine>, ImageError> {
+        let kind = SectionKind::SwitchedOff;
+        self.optional_section_bytes(kind, 0)
+            .map_or_else(|| Ok(Vec::new()), switched_off::read)
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
     }
 
@@ -659,6 +667,7 @@ impl<'m> Image<'m> {
                 | SectionKind::SignaturePrograms
                 | SectionKind::EngineAlerts
                 | SectionKind::SignaturesLeftOut
+                | SectionKind::SwitchedOff
                 | SectionKind::TopLevelDomains => ControlFlow::Continue(()),
             };
             if found.is_break() {
@@ -891,18 +900,21 @@ fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, Ima
 }
 
 const AUTOMATA_PER_EXPRESSION: u64 = 2;
+const AUTOMATA_PER_ENTRY_NAME: u64 = 1;
 
 fn most_automata(sections: &[SectionExtent]) -> usize {
     sections
         .iter()
-        .filter(|section| {
-            matches!(
-                section.kind,
-                SectionKind::PlugInSubsignatures | SectionKind::UrlRules
-            )
+        .filter_map(|section| {
+            let automata_per_item = match section.kind {
+                SectionKind::PlugInSubsignatures | SectionKind::UrlRules => AUTOMATA_PER_EXPRESSION,
+                SectionKind::ContainerSignatures => AUTOMATA_PER_ENTRY_NAME,
+                _ => return None,
+            };
+            Some((section, automata_per_item))
         })
-        .map(|section| {
-            let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
+        .map(|(section, automata_per_item)| {
+            let by_count = section.item_count.saturating_mul(automata_per_item);
             let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);
             usize::try_from(by_count).unwrap_or(usize::MAX).min(by_room)
         })
