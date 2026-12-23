@@ -38,8 +38,18 @@ jobs:
           build-mode: none
           queries: security-and-quality
       - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        id: analysis
         with:
           category: /language:${{ matrix.language }}
+      - name: Fail on anything found in the workflows
+        if: matrix.language == 'actions'
+        shell: bash
+        env:
+          FOUND: ${{ steps.analysis.outputs.sarif-output }}/actions.sarif
+        run: |
+          jq --raw-output '.runs[].results[] | .locations[0].physicalLocation as $place
+            | "::error::\(.ruleId) in \($place.artifactLocation.uri):\($place.region.startLine // 1): \(.message.text | gsub("\\s+"; " "))"' "$FOUND"
+          jq --exit-status '(.runs | length > 0) and all(.runs[]; .results == [])' "$FOUND"
 
   advisories:
     name: dependencies against today's advisories
