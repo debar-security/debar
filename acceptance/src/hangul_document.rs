@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::io::Write;
 
 pub const COMPRESSED: u32 = 0x1;
 pub const PASSWORD: u32 = 0x2;

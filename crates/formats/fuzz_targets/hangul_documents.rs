@@ -143,9 +143,9 @@ fn fuzzed(input: &[u8]) {
     let Some((chosen, streams)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
+    let [flags, file_steps, scan_steps, files, hangul_flags] = *chosen;
     let document = hangul_document_from(hangul_flags, streams);
     let object = document.as_slice();
-    let [flags, file_steps, scan_steps, files, hangul_flags] = *chosen;
     let most_files = u64::from(files % 64).saturating_add(1);
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(

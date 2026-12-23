@@ -1,14 +1,12 @@
 #![forbid(unsafe_code)]
 
 #[path = "../../acceptance/src/hangul_document.rs"]
-#[allow(dead_code)]
-mod hangul_document;
+pub mod hangul_document;
 mod hangul_document_from_fuzz_input;
 #[path = "../../acceptance/src/held_bytes_losses.rs"]
 mod held_bytes_losses;
 #[path = "../../acceptance/src/ole2_document.rs"]
-#[allow(dead_code)]
-mod ole2_document;
+pub mod ole2_document;
 mod ole2_workbook_from_fuzz_input;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
