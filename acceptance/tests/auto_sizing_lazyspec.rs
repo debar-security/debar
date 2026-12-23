@@ -13,8 +13,8 @@ use std::time::Duration;
 use acceptance::{compile, release_binaries, scratch_directory, write_file};
 use debar::{
     AutoFromTheEnvironment, EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Image,
-    Listing, MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner, SpillSpace,
-    Value, settings_listing,
+    Listing, MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner,
+    SettingsWarning, SpillSpace, Value, settings_listing,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -130,6 +130,7 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
  {
     const REQUIREMENT: &str = "spill.space At auto Is One Scan's Worst Case, At Most An Equal Share Of 7/8 Of spill.directory's Free Space For Each Scan At Once";
     tightened_scans_never_take_more_than_seven_eighths_together(REQUIREMENT);
+    tightened_scans_wait_for_a_disk_that_holds_the_worst_case_of_every_scan_counted(REQUIREMENT);
     let one_scan = [("threads.scans", "1")];
     let worst_case = 243 * STEP;
     assert_eq!(
@@ -388,6 +389,50 @@ fn tightened_scans_never_take_more_than_seven_eighths_together(requirement: &str
     }
 }
 
+fn tightened_scans_wait_for_a_disk_that_holds_the_worst_case_of_every_scan_counted(
+    requirement: &str,
+) {
+    const SCANS: usize = 12;
+    let scratch = scratch_directory("auto-sizing-worst-case").unwrap();
+    let image = Image::open(&compiled_image(&scratch), &EffectiveSettings::defaults()).unwrap();
+    let options = [
+        ("threads.scans", "8"),
+        ("memory.picture-or-script", "16MiB"),
+    ];
+    let mut held_back = false;
+    for memory in [GIBIBYTE, 2 * GIBIBYTE, 4 * GIBIBYTE] {
+        let resolved = |free: u64| settings_in(&Function::of(memory, free), &options);
+        let one_scans_spill = |settings: &EffectiveSettings| match value_of(settings, "spill.space")
+        {
+            Value::SpillSpace(SpillSpace::Bounded(bytes)) => bytes,
+            value => panic!("{requirement}: {value:?} is not a size"),
+        };
+        let let_run = |settings: EffectiveSettings| {
+            let as_set = settings.most_scans_at_once().scans;
+            let scanner = Scanner::new(&image, settings).unwrap();
+            scans_let_run_at_once(&scanner, SCANS, as_set, &TIGHTEST_SCAN)
+        };
+        let roomy = resolved(1024 * GIBIBYTE);
+        let worst_case = one_scans_spill(&roomy);
+        let counted = roomy.most_scans_at_once().scans;
+        let just_enough = (worst_case * u64::try_from(counted).unwrap()).div_ceil(7) * 8;
+        let fitted = resolved(just_enough);
+        assert_eq!(
+            one_scans_spill(&fitted),
+            worst_case,
+            "{requirement}: {memory}"
+        );
+
+        held_back |= let_run(roomy) > counted;
+        assert_eq!(
+            let_run(fitted),
+            counted,
+            "{requirement}: tightened scans on a disk for {counted}, {memory} bytes of memory"
+        );
+    }
+    assert!(held_back, "{requirement}: the disk held no scan back");
+}
+
 #[test]
 fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_this_process_may_use_beyond_64_mib_and_at_least_one_scans_peak()
  {
@@ -439,16 +484,17 @@ fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_t
         "{REQUIREMENT}: the peak past 7/8 of the memory is warned of: {warned:?}"
     );
     let ten_gibibytes = Function::of(10 * GIBIBYTE, 10 * GIBIBYTE);
-    let quiet: Vec<String> = settings_in(&ten_gibibytes, &[])
-        .warnings_in(&ten_gibibytes)
-        .iter()
-        .map(ToString::to_string)
-        .filter(|warning| warning.contains("memory.budget"))
-        .collect();
-    assert!(
-        quiet.is_empty(),
-        "{REQUIREMENT}: a budget within 7/8 of the memory: {quiet:?}"
-    );
+    for scans in ["1", "4", "64"] {
+        let warned =
+            settings_in(&ten_gibibytes, &[("threads.scans", scans)]).warnings_in(&ten_gibibytes);
+        assert!(
+            !warned.iter().any(|warning| matches!(
+                warning,
+                SettingsWarning::MemoryBudgetRaisedToOneScansPeak { .. }
+            )),
+            "{REQUIREMENT}: a budget within 7/8 of the memory: {warned:?}"
+        );
+    }
 }
 
 #[test]

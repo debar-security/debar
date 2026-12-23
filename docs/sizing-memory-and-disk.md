@@ -28,7 +28,7 @@ Two settings default to `auto` and fit themselves to the machine that starts the
 
 **`spill.space` at `auto` depends on the disk that is free when the process starts.** Where the disk holds one scan's worst case for each scan at once, it is always the same. Where it does not, it can differ from one run to the next, and so can the digest and, for a file that needs more, the result. What always holds:
 
-- The same file, databases and settings, `spill.space` among them as a size, give the same result on every run.
+- The same file, databases and settings, `spill.space` among them as a size, give the same result on every run, as long as the disk has room for it. A disk that fills up during a scan gives an error naming `spill-disk-full` instead of a result, and the file can be scanned again.
 - A file whose content did not fit names `spill-space`, and is never reported clean.
 - Two results with the same settings digest were made under the same limits.
 
@@ -47,7 +47,8 @@ A scan decodes and extracts content: the members of an archive, a decompressed s
 
 - **In memory first.** Up to `memory.produced-bytes` (16 MiB by default) of that content is held in memory.
 - **The spill takes the rest.** Content beyond `memory.produced-bytes` goes to the scan's **spill**: a temporary file in a private directory under `spill.directory` (`/var/tmp` by default). The file has no name, and it is encrypted under a key that never leaves the process. It is gone when the scan ends.
-- **`spill.space`** is how much temporary space **one scan** may take. Each scan a process runs at once has its own spill and its own `spill.space`; none is shared. Scans running at once can take `threads.scans` times it together, and `spill.directory` needs room for all of them. At `auto` the scans' shares of it add up to at most 7/8 of the free space.
+- **`spill.space`** is how much temporary space **one scan** may take. Each scan a process runs at once has its own spill and its own `spill.space`; none is shared. With a size, scans running at once can take `threads.scans` times it together, and `spill.directory` needs room for all of them. At `auto` the scans of one scanner add up to at most 7/8 of the free space.
+- **Several scanners or processes on one disk** each take a share of their own, as if the free space were theirs alone. Together they can ask for more than there is, so give each a `spill.space` that fits.
 
 The spill is space on disk, unless `spill.directory` is a memory filesystem. On many serverless platforms `/tmp` is memory, and then the spill is memory as well: add the temporary space to the memory figure, for each scan at once. `spill.directory` also holds whatever else is put there; in the serverless recipe that is the object being scanned, at most `limits.file-size`, and the copy of the image where it cannot be mapped in place, so give it room beside the spill.
 
