@@ -17,12 +17,12 @@ use debar_image::{
     ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
-    ExecutableSection, GroupSelection, IconLikeness, LinkFinding, LinkRules, LogicalEvent,
-    MatchedGroups, MeasuredIcon, ObjectContext, ObjectDigests, PatternDetection, PatternRequest,
-    PatternSettings, ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason,
-    Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need,
+    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
+    ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, IconLikeness,
+    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
+    ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -276,6 +276,7 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
         last_part_scanned: None,
+        container_signature_tests: ContainerSignatureTests::default(),
     };
     let ended = scan.scan_top_level();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
@@ -653,6 +654,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
     last_part_scanned: Option<LastPart<'o>>,
+    container_signature_tests: ContainerSignatureTests<'m>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -770,7 +772,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             });
         }
-        self.layers.push_in_its_place(arrival, bytes, place);
+        self.layers
+            .push_in_its_place(arrival, bytes, place, self.ledger.work());
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -854,7 +857,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
-        self.layers.push(arrival, bytes);
+        self.layers.push(arrival, bytes, self.ledger.work());
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -874,7 +877,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
-        self.layers.push(Arrival::View, bytes);
+        self.layers.push(Arrival::View, bytes, self.ledger.work());
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
@@ -1074,7 +1077,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(true);
             }
             let length = layer.bytes.length();
-            let need = whole_object_trust_digest_need(image, length)?;
+            let need = whole_object_trust_digest_need(image, length);
             let known = layer
                 .digests
                 .joined_with(layer.digests_paid_beyond_the_reference);
@@ -1406,6 +1409,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn work_of_content_found_by(&self, found_by: FoundBy) -> WorkMeter {
+        match (self.content, found_by) {
+            (Content::Required, FoundBy::DebarAlone) => self.extra_work.meter(),
+            (Content::Required, FoundBy::TheReference) | (Content::Extra, _) => {
+                self.ledger.shared_work()
+            }
+        }
+    }
+
     fn waits_as_extra_content(&self, part: &Part<'o>) -> bool {
         self.content == Content::Required
             && !self.ledger.charges_signature_trust()
@@ -1672,7 +1684,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<TableExamination, ScanFailure> {
         let alerts_before = self.current().evidence.alerts_recorded();
         let reported_before = self.reported.len();
-        self.layers.push(Arrival::Part, bytes);
+        self.layers.push(Arrival::Part, bytes, self.ledger.work());
         let examining_around_this_table =
             std::mem::replace(&mut self.examining_a_certificate_table, true);
         let flow = self.object_steps(kind);
@@ -2302,13 +2314,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.sighted(Sight::Entry(EntrySeen::of(&tested)));
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
-        for detection in container_entry_detections(self.image, &tested, every_match)? {
+        let work = self.ledger.shared_work();
+        let tested =
+            self.container_signature_tests
+                .of_entry(self.image, &tested, every_match, &work);
+        for detection in tested.detections {
             if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
                 == Flow::Abort
             {
                 return Ok(Flow::Abort);
             }
         }
+        tested.ended?;
         Ok(Flow::Continue)
     }
 
@@ -2325,7 +2342,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .collect();
         let mut to_hash = WindowsToHash::default();
         for &(length, window) in &windows {
-            let need = executable_section_digest_need(self.image, length, hashes)?;
+            let need = executable_section_digest_need(self.image, length, hashes);
             if !need.is_empty() {
                 to_hash.add(window, need);
             }
@@ -3216,6 +3233,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Continue);
         }
+        self.work_of_content_found_by(find.found_by)
+            .charge_setup(SetupWork::EmbeddedFindChecked);
         let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
@@ -3536,7 +3555,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
-        let needs = whole_object_digest_needs(self.image, length, hashes)?;
+        let needs = whole_object_digest_needs(self.image, length, hashes);
         let digest_need = needs.detection_and_trust;
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
@@ -3986,7 +4005,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     break;
                 };
                 let length = layer.bytes.length();
-                let need = whole_object_trust_digest_need(image, length)?;
+                let need = whole_object_trust_digest_need(image, length);
                 if need.is_empty() {
                     None
                 } else {
@@ -4016,16 +4035,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if let Some(highest) = trusted_from {
             self.scanned.unchanged_since_opened()?;
-            self.remember_the_hash_trust_granted_at(levels_up)?;
+            self.remember_the_hash_trust_granted_at(levels_up);
             self.layers.trust_each_from_the_current_up_to(highest);
         }
         Ok(trusted_from.is_some())
     }
 
-    fn remember_the_hash_trust_granted_at(&mut self, levels_up: usize) -> Result<(), ScanFailure> {
+    fn remember_the_hash_trust_granted_at(&mut self, levels_up: usize) {
         let image = self.image;
         let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
-            return Ok(());
+            return;
         };
         if layer.bytes.is_held_by_debar()
             || self
@@ -4033,9 +4052,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .iter()
                 .any(|granted| granted.layer == layer.id)
         {
-            return Ok(());
+            return;
         }
-        let need = whole_object_trust_digest_need(image, layer.bytes.length())?;
+        let need = whole_object_trust_digest_need(image, layer.bytes.length());
         let granted = HashTrustGranted {
             layer: layer.id,
             bytes: layer.bytes.clone(),
@@ -4043,7 +4062,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             digests: layer.digests,
         };
         self.hash_trust_granted.push(granted);
-        Ok(())
     }
 
     fn the_hash_trust_granted_still_holds(&self) -> Result<(), InputError> {

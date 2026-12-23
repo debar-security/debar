@@ -80,8 +80,8 @@ impl EndingArchiveSearch {
     }
 }
 
-pub(crate) fn admitting_only_archives_ending<'a>(
-    image: &'a Image<'a>,
+pub(crate) fn admitting_only_archives_ending<'a, 'm: 'a>(
+    image: &'a Image<'m>,
     modules: FormatModules<'a>,
     host_kind: ObjectKind,
     object: Object<'a>,
@@ -171,8 +171,8 @@ impl<'o> MarksNamedIn<'o> {
     }
 }
 
-pub(crate) fn admitting_only_kinds_acting_in<'a>(
-    image: &'a Image<'a>,
+pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
+    image: &'a Image<'m>,
     host_kind: ObjectKind,
     mut named_in_the_object: MarksNamedIn<'a>,
     search: &'a EndingArchiveSearch,

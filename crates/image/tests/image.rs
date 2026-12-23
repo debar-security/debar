@@ -67,7 +67,7 @@ fn every_added_hash_is_found_at_its_size_under_its_name() {
         .collect();
     let bytes = image_of(&signatures);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     for signature in &signatures {
         let HashedSize::Exactly(size) = signature.size else {
@@ -85,7 +85,7 @@ fn every_added_hash_is_found_at_its_size_under_its_name() {
 fn a_hash_at_another_size_or_an_unlisted_hash_is_not_found() {
     let bytes = image_of(&[signature(HashedSize::Exactly(68), md5(1), "Listed")]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     assert_eq!(
         partition.lookup_exact_size(69, md5(1).bytes()).unwrap(),
@@ -103,7 +103,7 @@ fn a_hash_at_another_size_or_an_unlisted_hash_is_not_found() {
 fn a_hash_listed_for_any_size_is_found_at_every_size() {
     let bytes = image_of(&[signature(HashedSize::Any, md5(9), "Anywhere")]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     assert!(partition.has_any_size_entries());
     let found = partition.lookup_any_size(md5(9).bytes()).unwrap().unwrap();
@@ -121,7 +121,7 @@ fn of_two_entries_with_one_key_the_one_added_last_is_found() {
         signature(HashedSize::Exactly(10), md5(3), "Added.Last"),
     ]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     let found = partition
         .lookup_exact_size(10, md5(3).bytes())
@@ -137,7 +137,7 @@ fn a_name_keeps_the_kind_of_indicator_it_was_added_with() {
     unwanted.indicator = Indicator::PotentiallyUnwanted;
     let bytes = image_of(&[unwanted]);
     let image = Image::open(&bytes).unwrap();
-    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap().unwrap();
+    let partition = image.hash_partition(WHOLE_OBJECT_MD5).unwrap();
 
     let found = partition
         .lookup_exact_size(10, md5(4).bytes())
@@ -160,7 +160,7 @@ fn a_partition_nothing_was_added_to_is_absent() {
         ..WHOLE_OBJECT_MD5
     };
 
-    assert!(image.hash_partition(sha256).unwrap().is_none());
+    assert!(image.hash_partition(sha256).is_none());
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn every_single_byte_change_to_an_image_is_answered_without_a_panic() {
                     continue;
                 };
                 let _ = image.databases();
-                if let Ok(Some(partition)) = image.hash_partition(WHOLE_OBJECT_MD5) {
+                if let Some(partition) = image.hash_partition(WHOLE_OBJECT_MD5) {
                     for index in 0..41u32 {
                         if let Ok(Some(name)) =
                             partition.lookup_exact_size(index % 7 + 1, md5(index).bytes())
