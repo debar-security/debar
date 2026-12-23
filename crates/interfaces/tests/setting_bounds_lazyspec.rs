@@ -8699,11 +8699,16 @@ fn a_scan_at_the_default_limits_keeps_nested_files_decoding_past_the_scan_size_t
 }
 
 const REGENERATED_STREAM_BYTES: usize = 5000;
+const OLE2_MINI_STREAM_CUTOFF_AT: usize = 56;
+const OLE2_MINI_STREAM_CUTOFF_OF_THE_FORMAT: u32 = 4096;
 
 fn ole2_document_with_a_stream_ending(mark: &[u8]) -> Vec<u8> {
     let mut contents = vec![b' '; REGENERATED_STREAM_BYTES - mark.len()];
     contents.extend_from_slice(mark);
-    ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)])
+    let mut document = ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)]);
+    document[OLE2_MINI_STREAM_CUTOFF_AT..][..4]
+        .copy_from_slice(&OLE2_MINI_STREAM_CUTOFF_OF_THE_FORMAT.to_le_bytes());
+    document
 }
 
 fn scanned_reading_within(image: &Image, document: &[u8], given: &[(&str, &str)]) -> ScanReport {

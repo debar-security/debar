@@ -3,6 +3,7 @@ use std::rc::{Rc, Weak};
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
 
 pub trait Regenerable: ObjectBytes {
@@ -21,6 +22,10 @@ pub trait Regenerable: ObjectBytes {
 
     fn waits_holding_only_its_place(&self) -> bool {
         false
+    }
+
+    fn where_it_lies(&self) -> Option<WhereItLies> {
+        None
     }
 }
 

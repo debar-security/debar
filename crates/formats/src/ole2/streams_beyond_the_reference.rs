@@ -4,6 +4,7 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::InputError;
 
+use crate::accounts::{ContentOwed, Named};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::limits::{Extent, Limit};
@@ -14,7 +15,7 @@ use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams::{
     COMPRESSED_STREAM_MARK_AT, carries_the_compressed_stream_mark, child_found_by,
 };
-use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
+use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
 
 pub struct StreamsBeyondTheReference<'o> {
     sectors: Rc<Sectors<'o>>,
@@ -81,7 +82,9 @@ impl<'o> StreamsBeyondTheReference<'o> {
             }
             return Ok(());
         }
-        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+        let Some(stream) =
+            ChainedStream::to_hand_on(Rc::clone(&self.sectors), chain, context.accounts())?
+        else {
             return Ok(());
         };
         let compressed = if carries_the_compressed_stream_mark(&stream)? {
@@ -114,9 +117,10 @@ impl<'o> StreamsBeyondTheReference<'o> {
         else {
             return Ok(());
         };
+        let owed = context.content_owed();
         let mut production = match context.produce_beyond_the_reference() {
             Ok(production) => production,
-            Err(refused) => return left_out(refused, context),
+            Err(refused) => return left_out(refused, owed, context),
         };
         let inflated = inflate(
             &compressed,
@@ -125,22 +129,35 @@ impl<'o> StreamsBeyondTheReference<'o> {
             production.as_mut(),
         );
         match inflated {
-            Ok((inflation, extent)) => {
+            Ok(InflatedStream {
+                inflation,
+                extent,
+                read: _,
+            }) => {
                 if let Extent::Cut { .. } = extent {
                     context.reached_beyond_the_reference(Limit::LargestFile);
                 }
-                if inflation.left_something_once_its_damage_is_named(FoundBy::DebarAlone, context) {
-                    pending.push_back(child_found_by(
-                        FoundBy::DebarAlone,
-                        PartBytes::Kept(production.finished()),
-                    ));
-                } else {
-                    released_unfinished(production);
+                match inflation.left_something_or_named_its_damage(FoundBy::DebarAlone, context) {
+                    Ok(()) => {
+                        owed.handed_on();
+                        pending.push_back(child_found_by(
+                            FoundBy::DebarAlone,
+                            PartBytes::Decoded {
+                                kept: production.finished(),
+                                read: None,
+                                ended: inflation.end(),
+                            },
+                        ));
+                    }
+                    Err(named) => {
+                        owed.left_out(named);
+                        released_unfinished(production);
+                    }
                 }
             }
             Err(ModuleError::Store(refused)) => {
                 released_unfinished(production);
-                return left_out(refused, context);
+                return left_out(refused, owed, context);
             }
             Err(error) => {
                 released_unfinished(production);
@@ -151,10 +168,18 @@ impl<'o> StreamsBeyondTheReference<'o> {
     }
 }
 
-fn left_out(refused: StoreError, context: &mut ModuleContext) -> Result<(), ModuleError> {
+fn left_out(
+    refused: StoreError,
+    owed: ContentOwed,
+    context: &mut ModuleContext,
+) -> Result<(), ModuleError> {
     match refused {
         StoreError::Refused(limit) => {
-            context.reached_beyond_the_reference(limit);
+            owed.left_out(Named::under_where_found(
+                FoundBy::DebarAlone,
+                limit,
+                context,
+            ));
             Ok(())
         }
         StoreError::Fault(fault) => Err(ModuleError::Store(StoreError::Fault(fault))),

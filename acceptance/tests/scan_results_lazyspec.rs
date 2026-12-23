@@ -38,6 +38,10 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
+const OLE2_TYPE_AT: usize = 66;
+const OLE2_SIZE_AT: usize = 120;
+const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
+const OLE2_SIZE_ABOVE_THE_TEXTS: u32 = 4_000_000;
 const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
@@ -1898,8 +1902,60 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     ])
 }
 
+fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>> {
+    let text = text_that_compresses_to_several_sectors();
+    let in_no_directory_entry = {
+        let (mut document, layout) = ole2_document_with_layout(&[
+            Node::stream("Kept", &clean_contents()),
+            Node::stream("Lost", &text),
+        ]);
+        let entry = directory_entry_offset(layout, 2);
+        put(&mut document, entry.saturating_add(OLE2_TYPE_AT), &[0])?;
+        document
+    };
+    let longer_than_it_declares = {
+        let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Short", &text)]);
+        let entry = directory_entry_offset(layout, 1);
+        put(
+            &mut document,
+            entry.saturating_add(OLE2_SIZE_AT),
+            &OLE2_SIZE_BELOW_THE_TEXTS.to_le_bytes(),
+        )?;
+        document
+    };
+    let shorter_than_it_declares = {
+        let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Long", &text)]);
+        let entry = directory_entry_offset(layout, 1);
+        put(
+            &mut document,
+            entry.saturating_add(OLE2_SIZE_AT),
+            &OLE2_SIZE_ABOVE_THE_TEXTS.to_le_bytes(),
+        )?;
+        document
+    };
+    Ok([
+        (
+            "ole2-stream-shorter-than-it-declares",
+            shorter_than_it_declares,
+            "part-shorter-than-declared",
+        ),
+        (
+            "ole2-stream-no-directory-entry-names",
+            in_no_directory_entry,
+            "bytes-in-use",
+        ),
+        (
+            "ole2-stream-longer-than-it-declares",
+            longer_than_it_declares,
+            "bytes-in-use",
+        ),
+    ]
+    .map(|(name, contents, what)| left(name, contents, what, "not-accounted-for"))
+    .into())
+}
+
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
-    let mut files = Vec::new();
+    let mut files = ole2_documents_with_bytes_in_use_no_part_holds()?;
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
@@ -3038,7 +3094,7 @@ fn broken_zips_no_stream_scanned_whole() -> Checked<Vec<DamagedAndWhole>> {
         DamagedAndWhole {
             name: "ole2-broken-zip-in-a-stream-too-small-to-be-scanned",
             damaged: ole2_document_declaring_its_only_stream_as(&broken, 5)?,
-            whole: ole2_document_declaring_its_only_stream_as(&clean, 5)?,
+            whole: ole2_document(&[Node::stream("Data", &clean)]),
         },
         DamagedAndWhole {
             name: "ole2-broken-zip-after-a-tar-archive-in-a-stream",

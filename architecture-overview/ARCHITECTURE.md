@@ -202,6 +202,34 @@ Everything Debar knows it did not hand to matching is a **record** with its caus
 - **Failures, one rule in both modes.** A scan that fails ends incomplete, naming its failure, and reports every detection it made before failing. A **load failure** (I3) of a stream whose answer early verdict already made final gives that answer; any other is a retryable result, its detections so far marked partial, with no verdict. A file is re-queued, a stream is answered with a retryable error ("The spill", by interface), and a compatibility package answers it with its interface's error reply, never a limit and never nothing found. A stream's whole-file trust check needs all its bytes, so an unannounced stream whose trust check could not run gets no final verdict. A file that changed while it was scanned with nothing detected, `changed-while-scanned`, is retryable in the same way: a change of its change time alone, as a link, rename, permission or extended attribute gives, or a file still growing, is worth scanning again. Every other failure is a **fault**, an error record reported at once and never retried, carrying every detection it made, detected winning, and with nothing detected not wholly scanned, never nothing found: `unopenable`, `unreadable`, `changed-while-scanned` after a detection, the bounds that fail a scan, `spill-write-failed` (any spill write error but a shortage), `spill-unreadable` (any spill read error, and a page that fails to open), `scan-wall-time` (the watchdog, which a file too heavy for it would fail again on every retry), and `store-bound-exceeded`, a defect in Debar, which the daemon answers with 500.
 - **In the result stream,** each file gives one result: its verdict, its detections and how it ended, with its failure's `type` when it ended incomplete. A fault's result is the file's **error record**, naming the file; a load failure's, unless its answer was already final, is a **retryable result**, its detections marked partial, with no verdict. A file that cannot be opened gives an error record of type `unopenable`, with no detection and the verdict not wholly scanned. A trusted file gives the verdict trusted and no detection. A `not-scanned` finding has `parent`, `what` (`parts`, `object`, `rest`, `view`, `step`, `fact`, or `signature-program` with the `program` it names), `count`, `first`, `last` and `cause` (`setting`, `not-built`, `unsupported`, `encrypted`, `damage`, `program-stop`, `program-fault`); `broken-structure` and `extra-not-scanned` are findings.
 
+### How a format module accounts for what it was given
+
+A module that leaves something out and says nothing would make the file read as `clean`, and no review of the module can promise that it never does. So the scan core does not take its word. For each object a module opens, the core keeps an **account** and closes it when the module has finished.
+
+**What a module hands back**
+
+| It hands back | What the core learns from it |
+| --- | --- |
+| A part (`ModuleOutput::Part`) | Where the part's bytes lie in the object. The part says so itself: a stream notes its sectors as its length is measured, and a decoded part (`PartBytes::Decoded`) gives what its decoder read and whether the data ended where the format ends it. The module adds nothing and cannot get it wrong |
+| What it left out, and why | A `Named`, made only by recording a limit, by passing on a refusal the context has recorded, or by handing on a fact |
+| Its format's own statement of which bytes are in use (`FormatModule::bytes_in_use`) | Everything else is free or structure. The method sees only the object, never the walk, so the two cannot repeat one mistake. An OLE2 document states it in its allocation tables |
+
+**How the core checks it**
+
+1. **Bytes in use must have been scanned.** A part counts only once it has been scanned, or waits as extra content, which is scanned or names its limit. Bytes in use that no such part covers, unless they are one byte repeated, are named `bytes-in-use`.
+2. **Content found must end somewhere.** Before a module decodes or unpacks something it takes a `ContentOwed` from its context, and settles it: handed on, left out with a `Named`, or never of this format. One that is dropped, on whatever path, is named `content-found-and-not-handed-on`. So is a decoded part whose data ended early with nothing said. This finds what the first rule cannot: a stream scanned as it is stored whose inflated form was lost.
+3. **A reading is certain only when the bytes are exactly as the format defines them.** Where a format can be read in more than one way, every byte may be scanned and content still missed. A reader that meets such bytes hands on each reading, or names `damaged-structure`. A part that holds less than it declares was not read as its format defines, and is named `part-shorter-than-declared`. A statement of what is in use that the format does not allow is not believed: all of the object is then in use.
+
+These findings have the cause `not-accounted-for`. They are added only when the module named nothing for that object, since the file already says it was not wholly scanned.
+
+**What the account costs matching: nothing.** It has room of its own (1 MiB of the scan's fixed state), a work meter of its own (a sixteenth of `limits.scan-time`), and reads apart from the scan's, as extra content does. When its room or its work runs out, the file is named `account-of-what-was-scanned`, never passed over. It is kept only when a scan reports what it left out, so the comparison report does not change.
+
+**Why "in use" and not "every byte".** Ordinary documents hold old text in free sectors and behind the ends of streams. Asking for every byte calls many of them incomplete.
+
+**What it cannot see.** Content handed on in a form Debar does not know to be a form, such as a compressed record of a format no module reads: its bytes were scanned, and nobody owed anything. Only a marker planted in every place a container can hold content finds that (`acceptance/tests/containers_accounted_for.rs`), and only in the places planted. It also trusts a module that says content was never of its format.
+
+OLE2 documents account for themselves this way. A format that does not yet state what is in use is still held to the second rule wherever it takes a `ContentOwed`.
+
 ### Compatibility mode
 
 - **A compatibility package cannot set `memory-only`,** and refuses caps that do not hold required content's worst case: start refuses `P` below `S_w + S_o` for the limits it maps, and so does each request whose limits it maps, with an error, never a verdict. So I1 holds for every compatibility scan, no limit of Debar's own room is ever reported to a compatibility client, and a shortage reaches it only by the failure rule.

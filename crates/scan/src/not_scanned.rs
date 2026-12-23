@@ -12,6 +12,7 @@ pub enum NotScannedCause {
     Damage,
     Unsupported,
     SwitchedOff(SwitchedOff),
+    NotAccountedFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,23 @@ pub(crate) enum Structure {
     ArjMainHeader,
     MbrPartitionTable,
 }
+
+pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
+    what: "bytes-in-use",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const CONTENT_NOT_HANDED_ON: LeftUnscanned = LeftUnscanned {
+    what: "content-found-and-not-handed-on",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const PART_SHORTER_THAN_DECLARED: LeftUnscanned = LeftUnscanned {
+    what: "part-shorter-than-declared",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {
+    what: "account-of-what-was-scanned",
+    cause: NotScannedCause::Limit,
+};
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
     what: "object-found-past-the-recorded-count",

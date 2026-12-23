@@ -66,6 +66,18 @@ impl<T> ChargedList<T> {
         self.items.len()
     }
 
+    pub fn is_full(&self) -> bool {
+        self.items.len() == self.items.capacity()
+    }
+
+    pub fn for_each_mut(&mut self, each: impl FnMut(&mut T)) {
+        self.items.iter_mut().for_each(each);
+    }
+
+    pub fn join_neighbours(&mut self, mut joined: impl FnMut(&mut T, &T) -> bool) {
+        self.items.dedup_by(|next, before| joined(before, next));
+    }
+
     pub fn clear(&mut self) {
         self.items.clear();
     }

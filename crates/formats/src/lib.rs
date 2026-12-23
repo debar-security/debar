@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod accounts;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -74,6 +75,10 @@ mod xz;
 mod yc_packed_executables;
 mod zip;
 
+pub use accounts::{
+    Accounts, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, Holds, Named, WhereItLies,
+    Windows, everything_in,
+};
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};

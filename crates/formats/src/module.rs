@@ -5,6 +5,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Accounts, AfterTheWindow, BytesInUse, DecodingEnd, WhereItLies};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
@@ -67,6 +68,16 @@ pub trait FormatModule: Sync {
     ) -> Result<bool, ModuleError> {
         let _ = object;
         Ok(false)
+    }
+
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        let _ = (object, accounts, each);
+        Ok(BytesInUse::NotStatedByThisFormat)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
@@ -160,6 +171,11 @@ pub enum PartBytes<'o> {
     },
     Regenerable(Box<dyn Regenerable + 'o>),
     Kept(Rc<dyn ObjectBytes>),
+    Decoded {
+        kept: Rc<dyn ObjectBytes>,
+        read: Option<Box<WhereItLies>>,
+        ended: DecodingEnd,
+    },
     KeptCopy {
         kept: Rc<dyn ObjectBytes>,
         of: Vec<ObjectWindow>,
@@ -173,7 +189,9 @@ impl PartBytes<'_> {
             Self::Window { length, .. } | Self::HeldElsewhere { length, .. } => *length,
             Self::Produced(bytes) => ObjectBytes::length(bytes.as_slice()),
             Self::Regenerable(producer) => producer.length(),
-            Self::Kept(kept) | Self::KeptCopy { kept, .. } => kept.length(),
+            Self::Kept(kept) | Self::KeptCopy { kept, .. } | Self::Decoded { kept, .. } => {
+                kept.length()
+            }
         }
     }
 
@@ -185,7 +203,21 @@ impl PartBytes<'_> {
             | Self::Produced(_)
             | Self::HeldElsewhere { .. }
             | Self::Kept(_)
-            | Self::KeptCopy { .. } => 0,
+            | Self::KeptCopy { .. }
+            | Self::Decoded { .. } => 0,
+        }
+    }
+
+    #[must_use]
+    pub fn where_they_lie(&mut self) -> Option<WhereItLies> {
+        match self {
+            Self::Regenerable(producer) => producer.where_it_lies(),
+            Self::Decoded { read, .. } => read.take().map(|read| *read),
+            Self::Window { .. }
+            | Self::Produced(_)
+            | Self::HeldElsewhere { .. }
+            | Self::Kept(_)
+            | Self::KeptCopy { .. } => None,
         }
     }
 }

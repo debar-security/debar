@@ -92,6 +92,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of An Excel Workbook Is Scanned In Native Mode, Whatever Else It Holds".
 - **Never a false positive because**: each stream is read from the file by the same rules, and is the same object, as in a workbook whose streams the reference scanner does scan. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## An OLE2 document whose content was not all accounted for is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use`, `part-shorter-than-declared` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for an OLE2 document in which bytes its own allocation tables say are in use were scanned in no part, a stream holds less than it declares, or content was found and lost. The document is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content".
+- **Never a false positive because**: no detection is added. A document is named only on what its own tables and streams state.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

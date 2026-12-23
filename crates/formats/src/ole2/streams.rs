@@ -4,6 +4,7 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Named, WhereItLies};
 use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
@@ -25,7 +26,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::streams_beyond_the_reference::StreamsBeyondTheReference;
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
+use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
 use crate::pulled::{Reading, pull_into};
 
 pub const COMPRESSED_STREAM_MARK_AT: u64 = 4;
@@ -341,7 +342,9 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+        let accounts = context.accounts();
+        let stream = ChainedStream::to_hand_on(Rc::clone(&self.sectors), chain, accounts)?;
+        let Some(stream) = stream else {
             return Ok(());
         };
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
@@ -350,9 +353,10 @@ impl<'o> Pass<'o> {
             else {
                 return Ok(());
             };
+            let lies = stream.where_it_lies();
             let compressed = Object::regenerable(Box::new(stream), context.work(), reading_charged);
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
-                inflated_stream(&inflated, context, pending)?;
+                inflated_stream(&inflated, lies, context, pending)?;
             }
             return Ok(());
         }
@@ -418,8 +422,9 @@ impl<'o> FolderPass<'o> {
                         }
                         return Ok(true);
                     }
-                    let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)?
-                    else {
+                    let accounts = context.accounts();
+                    let sectors = Rc::clone(&self.sectors);
+                    let Some(stream) = ChainedStream::to_hand_on(sectors, chain, accounts)? else {
                         continue;
                     };
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
@@ -454,10 +459,19 @@ impl<'o> FolderPass<'o> {
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         let work = context.work();
+        let owed = context.content_owed();
         let located = match self.located_project(dir, folder, context)? {
             ProjectLocation::Located(located) => located,
-            ProjectLocation::LeftOutAndNamed | ProjectLocation::NotAProject => return Ok(None),
+            ProjectLocation::LeftOutAndNamed(named) => {
+                owed.left_out(named);
+                return Ok(None);
+            }
+            ProjectLocation::NotAProject => {
+                owed.was_never_of_this_format();
+                return Ok(None);
+            }
             ProjectLocation::WithoutUnicodeModuleNames => {
+                owed.left_out(Named::by_a_fact_handed_on());
                 if context.records_wanted() || context.facts_wanted() {
                     pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                         Unsupported::VbaProjectWithoutUnicodeModuleNames,
@@ -466,7 +480,7 @@ impl<'o> FolderPass<'o> {
                 return Ok(None);
             }
             ProjectLocation::Damaged => {
-                context.reached_silently(Limit::DamagedStructure);
+                owed.left_out(Named::under(Limit::DamagedStructure, context));
                 return Ok(None);
             }
         };
@@ -481,9 +495,11 @@ impl<'o> FolderPass<'o> {
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if context.admit_a_view(pulled.length).is_err() {
+        if let Err(limit) = context.admit_a_view(pulled.length) {
+            owed.left_out(Named::by_the_context_that_refused(limit));
             return Ok(None);
         }
+        owed.handed_on();
         Ok(Some(PartBytes::Kept(production.finished())))
     }
 
@@ -520,7 +536,10 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
     ) -> Result<ProjectLocation, InputError> {
         let Some(dir_stream) = ChainedStream::measured(Rc::clone(&self.sectors), dir)? else {
-            return Ok(ProjectLocation::LeftOutAndNamed);
+            return Ok(ProjectLocation::LeftOutAndNamed(Named::under(
+                Limit::RegeneratedReadingMemory,
+                context,
+            )));
         };
         let work = context.work();
         let mut compressed = StreamedContainer::new(dir_stream, Reading::First);
@@ -537,7 +556,11 @@ impl<'o> FolderPass<'o> {
         })? {
             Records::Written(records) => records,
             Records::Unreadable => return Ok(unread),
-            Records::LeftOutUnder(_) => return Ok(ProjectLocation::LeftOutAndNamed),
+            Records::LeftOutUnder(limit) => {
+                return Ok(ProjectLocation::LeftOutAndNamed(
+                    Named::by_the_context_that_refused(limit),
+                ));
+            }
         };
         let segments = match project_text(&records) {
             Ok(segments) => segments,
@@ -604,7 +627,7 @@ enum ProjectLocation {
     Damaged,
     NotAProject,
     WithoutUnicodeModuleNames,
-    LeftOutAndNamed,
+    LeftOutAndNamed(Named),
 }
 
 fn most_storage_levels(context: &ModuleContext) -> u32 {
@@ -633,16 +656,22 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
 
 fn inflated_stream<'o>(
     compressed: &Object<'o>,
+    lies: Option<WhereItLies>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
+    let owed = context.content_owed();
     let left = context.scan_bytes_left();
     let cut = match (context.largest_file(), left) {
         (Some(largest), Some(left)) => Some(largest.min(left)),
         (largest, left) => largest.or(left),
     };
     let mut production = context.produce()?;
-    let (inflation, extent) = inflate(
+    let InflatedStream {
+        inflation,
+        extent,
+        read,
+    } = inflate(
         compressed,
         cut,
         HeldAtTheDamage::LeftOut,
@@ -658,8 +687,18 @@ fn inflated_stream<'o>(
             Limit::LargestFile
         });
     }
-    if inflation.left_something_once_its_damage_is_named(FoundBy::TheReference, context) {
-        pending.push_back(child(PartBytes::Kept(production.finished())));
+    match inflation.left_something_or_named_its_damage(FoundBy::TheReference, context) {
+        Ok(()) => {
+            owed.handed_on();
+            pending.push_back(child(PartBytes::Decoded {
+                kept: production.finished(),
+                read: lies.map(|lies| {
+                    Box::new(lies.up_to(COMPRESSED_STREAM_MARK_AT.saturating_add(read)))
+                }),
+                ended: inflation.end(),
+            }));
+        }
+        Err(named) => owed.left_out(named),
     }
     Ok(())
 }
