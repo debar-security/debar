@@ -392,7 +392,6 @@ impl Reading<'_, '_> {
         if !self.next_line()? {
             return Ok(false);
         }
-        let lines_at = self.at;
         match encoding {
             Encoding::Base64 => Ok(has_a_mode_and_a_name && self.a_base64_line_is_decoded()?),
             Encoding::UuencodingWithAnEncodedName => {
@@ -402,7 +401,6 @@ impl Reading<'_, '_> {
                 if has_a_mode_and_a_name && self.a_line_holds_bytes_by_its_first_character()? {
                     return Ok(true);
                 }
-                self.at = lines_at;
                 self.decodable_lines_follow()
             }
         }
@@ -611,6 +609,10 @@ mod tests {
             b"begin-base64 644 words.txt\n====\n",
             b"begin-base64 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
             b"begin-encoded words.txt\n%=V]R9',`\n`\nend\n",
+            b"begin644 words.txt\n%=V]R9',`\n`\nend\n",
+            b"> begin 644 words.txt\n> this is not encoded\n",
+            b"begin 644 \nthis is not encoded\n",
+            b"begin-base64 644 words.txt\nZW5jb2Rl and words\n",
             b"begin-hex 644 words.txt\nZW5jb2RlZCB3b3Jkcywg\n====\n",
             b"begin with an easy program.\nyou should be able to write\na program\n",
             b"begin foo!; bar! end\n",
@@ -644,6 +646,7 @@ mod tests {
             (false, format!("begin 644 a\nthis is not encoded\n")),
             (false, format!("begin 00100644 a\n{line}\n")),
             (false, format!("begin 44 a\n{line}\n")),
+            (false, format!("begin 644 \n{line}\n")),
             (false, format!("begin-base64 644 a\n{base64}Z===\n")),
             (false, format!("begin-base64 644 a\n{base64}Z\n")),
             (false, format!("begin-base64 644 a\n{base64} a\n")),
@@ -720,6 +723,8 @@ mod tests {
             full.repeat(4),
             xx.repeat(4),
             format!("{}%=V]R9',`\n", full.repeat(3)),
+            format!("~{}\nend\n", "A".repeat(84)),
+            format!("{}x\n`\nend\n", full.trim_end()),
             format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}\nno line\n`\nend\n"),
         ] {
             for header in ["begin a.exe", "begin 644", "begin rw- a.exe", "begin 999 a"] {
@@ -735,6 +740,12 @@ mod tests {
             "%=V]R9',`a tail with spaces\n`\nend\n".to_owned(),
             format!("%=V]R9',`{}\n`\nend\n", "t".repeat(53)),
             format!("{}x\n`\nend\n", full.trim_end().repeat(2)),
+            format!("h{}\n`\nend\n", "A".repeat(20)),
+            "#=V\n`\nend\n".to_owned(),
+            "%=V]R9'\n`\nend\n".to_owned(),
+            "%=V]R9',`\nnot a line\n`\nend\n".to_owned(),
+            format!("%=V]R9',`\n!80``\n$=V]R9```\n{full}not a line\nend\n"),
+            format!("{}not a line\n`\nend\n", full.repeat(3)),
         ] {
             let text = format!("begin work\n{lines}");
             assert!(!starts_uuencoded(text.as_bytes()), "{text:?}");
@@ -743,8 +754,8 @@ mod tests {
 
     #[test]
     fn a_prefix_is_compared_whole_however_long_it_is() {
-        for quote in ["> ", "| ", " \t"] {
-            for (times, last) in [(1, quote), (600, quote), (600, "  > ")] {
+        for (quote, another) in [("> ", "| "), ("| ", "> "), (" \t", "\t ")] {
+            for (times, last) in [(1, quote), (1, another), (600, quote), (600, another)] {
                 let prefix = quote.repeat(times);
                 let changed = format!("{}{last}", quote.repeat(times - 1));
                 let lines =
@@ -761,16 +772,21 @@ mod tests {
 
     #[test]
     fn a_line_is_after_a_byte_order_mark_only_at_the_mark() {
-        let text = after(UTF_8_MARK, b"so begin 644 words.txt\n");
+        let text = after(UTF_8_MARK, b"sobegin 644 words.txt\n");
         let text = after(&text, UUENCODED.get(20..).unwrap());
         assert_eq!(encoded_part_in(&text), None);
-        let text = after(b"\xef\xbb", UUENCODED);
+        let text = after(b"abc", UUENCODED);
         assert_eq!(encoded_part_in(&text), None);
     }
 
     #[test]
     fn a_notice_before_another_on_its_line_shows_nothing_itself() {
-        let text = after(BINHEX_NOTICE, BINHEX);
+        let text = [
+            BINHEX_NOTICE,
+            BINHEX_NOTICE,
+            BINHEX.get(BINHEX_NOTICE.len() + 5..).unwrap(),
+        ]
+        .concat();
         let mut data = EncodedDataInAText::new(Object::held(text, WorkMeter::unlimited()));
         assert!(!data.starts_at(EncodedText::BinHex, 0).unwrap());
         let last = u64::try_from(BINHEX_NOTICE.len()).unwrap();

@@ -2,6 +2,7 @@ const FEWEST_LINES_WITHOUT_AN_END: u64 = 4;
 const CHARACTERS_OF_THE_LONGEST_LINE_TOLD_BY_ITS_END: u64 = 61;
 const END_LINE: &[u8] = b"end";
 const NOTHING_ENCODED: u8 = b' ';
+const FIRST_OF_A_FULL_XXENCODED_LINE: u8 = b'h';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Alphabet {
@@ -23,13 +24,6 @@ impl Alphabet {
             _ => return None,
         };
         Some((character.wrapping_sub(from) as u64).wrapping_add(value_of_the_first))
-    }
-
-    const fn is_first_of_a_full_line(self, character: u8) -> bool {
-        match self {
-            Self::Uuencoding => matches!(character, b'M' | b'h'),
-            Self::Xxencoding => character == b'h',
-        }
     }
 
     const fn may_lack(self, bytes: u64) -> u64 {
@@ -93,7 +87,7 @@ impl Line {
             .contains(&self.characters);
         let has_a_tail = self.characters > whole
             && self.characters <= CHARACTERS_OF_THE_LONGEST_LINE_TOLD_BY_ITS_END
-            && !alphabet.is_first_of_a_full_line(first)
+            && first != FIRST_OF_A_FULL_XXENCODED_LINE
             && !self.holds_a_space;
         let encoded = in_the_alphabet >= whole.min(self.characters);
         ((fits || has_a_tail) && encoded).then_some(bytes)
