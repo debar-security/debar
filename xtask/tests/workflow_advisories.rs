@@ -33,8 +33,10 @@ impl Scenario {
         fs::create_dir_all(&workflows).unwrap();
         let mut script = String::from("#!/bin/sh\ncase \"$1\" in\n");
         for (file, exit, printed) in &self.files {
-            fs::write(workflows.join(file), "name: x\n").unwrap();
-            let printed_to = folder.join(format!("{file}.printed"));
+            let written = workflows.join(file);
+            fs::create_dir_all(written.parent().unwrap()).unwrap();
+            fs::write(&written, "name: x\n").unwrap();
+            let printed_to = folder.join(format!("{}.printed", file.replace('/', "-")));
             fs::write(&printed_to, printed).unwrap();
             let case = format!(
                 "*/{file}) cat '{}' >&2; exit {exit} ;;\n",
@@ -181,4 +183,48 @@ fn a_zizmor_that_cannot_be_started_fails() {
     fs::write(folder.join("a.yml"), "name: x\n").unwrap();
     let missing = Path::new("/nonexistent/zizmor");
     assert!(audit(missing, &folder, true, false, LIMIT_USED_UP).is_err());
+}
+
+#[test]
+fn a_too_many_requests_refusal_is_not_taken_for_a_refusal_of_something_else_when_the_core_limit_is_not_used_up()
+ {
+    let outcome = one("429-unused", 1, TOO_MANY).run(true, false, LIMIT_NOT_USED_UP);
+    assert!(reason_not_audited(outcome).is_some());
+}
+
+#[test]
+fn a_composite_action_in_a_folder_of_the_workflows_is_audited() {
+    let scenario = Scenario {
+        name: "composite",
+        files: vec![("ok.yml", 0, ""), ("sub/action.yml", 14, FINDING)],
+    };
+    let failure = scenario.run(true, false, LIMIT_USED_UP).unwrap_err();
+    assert!(failure.contains("action.yml"), "{failure}");
+    let yaml = Scenario {
+        name: "composite-yaml",
+        files: vec![("deep/er/action.yaml", 14, FINDING)],
+    };
+    assert!(yaml.run(true, false, LIMIT_USED_UP).is_err());
+}
+
+#[test]
+fn a_folder_with_nothing_to_audit_fails_instead_of_passing_as_audited() {
+    let scenario = Scenario {
+        name: "empty",
+        files: vec![],
+    };
+    assert!(scenario.run(true, false, LIMIT_USED_UP).is_err());
+}
+
+#[test]
+fn a_failure_names_the_workflows_whose_audit_was_refused_as_well() {
+    let scenario = Scenario {
+        name: "failure-and-refusal",
+        files: vec![("a.yml", 12, FINDING), ("b.yml", 1, REFUSED)],
+    };
+    let failure = scenario.run(true, false, LIMIT_USED_UP).unwrap_err();
+    assert!(
+        failure.contains("a.yml") && failure.contains("b.yml"),
+        "{failure}"
+    );
 }

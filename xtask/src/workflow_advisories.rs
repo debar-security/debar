@@ -7,10 +7,9 @@ const NO_FINDINGS: i32 = 0;
 const FINDINGS: RangeInclusive<i32> = 10..=14;
 const FAILED_BEFORE_ANY_AUDIT: i32 = 1;
 const REQUEST_URL: &str = "for url (https://";
-const REFUSED_OVER_THE_LIMIT: [&str; 2] = [
-    "HTTP status client error (403 Forbidden)",
-    "HTTP status client error (429 Too Many Requests)",
-];
+const FORBIDDEN: &str = "HTTP status client error (403 Forbidden)";
+const TOO_MANY_REQUESTS: &str = "HTTP status client error (429 Too Many Requests)";
+const ACTION_FILES: [&str; 2] = ["action.yml", "action.yaml"];
 const AUDIT_DID_NOT_TAKE_PLACE: &str =
     "the audit of the workflows against GitHub's advisories did not take place";
 
@@ -23,49 +22,73 @@ pub enum Outcome {
 enum Verdict {
     Clean,
     Findings,
-    Refused,
+    Refused(Refusal),
     Broke,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    Forbidden,
+    TooManyRequests,
 }
 
 fn judge(exit_code: Option<i32>, output: &str) -> Verdict {
     match exit_code {
         Some(NO_FINDINGS) => Verdict::Clean,
         Some(code) if FINDINGS.contains(&code) => Verdict::Findings,
-        Some(FAILED_BEFORE_ANY_AUDIT) if ends_in_a_refusal(output) => Verdict::Refused,
+        Some(FAILED_BEFORE_ANY_AUDIT) => {
+            refusal_ending(output).map_or(Verdict::Broke, Verdict::Refused)
+        }
         _ => Verdict::Broke,
     }
 }
 
-fn ends_in_a_refusal(output: &str) -> bool {
-    output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|cause| {
-            cause.contains(REQUEST_URL)
-                && REFUSED_OVER_THE_LIMIT
-                    .iter()
-                    .any(|refusal| cause.contains(refusal))
-        })
+fn refusal_ending(output: &str) -> Option<Refusal> {
+    let cause = output.lines().rev().find(|line| !line.trim().is_empty())?;
+    if !cause.contains(REQUEST_URL) {
+        return None;
+    }
+    if cause.contains(FORBIDDEN) {
+        Some(Refusal::Forbidden)
+    } else if cause.contains(TOO_MANY_REQUESTS) {
+        Some(Refusal::TooManyRequests)
+    } else {
+        None
+    }
 }
 
-fn workflow_files(workflows: &Path) -> Result<Vec<PathBuf>, String> {
-    let listing = fs::read_dir(workflows)
-        .map_err(|error| format!("cannot list {}: {error}", workflows.display()))?;
+fn files_to_audit(workflows: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
-    for entry in listing {
-        let path = entry
-            .map_err(|error| format!("cannot list {}: {error}", workflows.display()))?
-            .path();
-        let is_workflow = path
-            .extension()
-            .is_some_and(|extension| extension == "yml" || extension == "yaml");
-        if is_workflow {
-            files.push(path);
-        }
+    collect(workflows, true, &mut files)?;
+    if files.is_empty() {
+        return Err(format!("{} holds nothing to audit", workflows.display()));
     }
     files.sort();
     Ok(files)
+}
+
+fn collect(folder: &Path, is_top: bool, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let cannot_list = |error: std::io::Error| format!("cannot list {}: {error}", folder.display());
+    for entry in fs::read_dir(folder).map_err(cannot_list)? {
+        let path = entry.map_err(cannot_list)?.path();
+        if path.is_dir() {
+            collect(&path, false, files)?;
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let is_action = ACTION_FILES.contains(&name);
+        let is_workflow = is_top
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "yml" || extension == "yaml");
+        if is_action || is_workflow {
+            files.push(path);
+        }
+    }
+    Ok(())
 }
 
 pub fn audit(
@@ -78,12 +101,13 @@ pub fn audit(
     if !has_token {
         return not_audited(
             must_audit,
-            "no GH_TOKEN is set, so zizmor runs only its offline audits",
+            "no GH_TOKEN is set, so the online audits cannot run",
         );
     }
     let mut failures = Vec::new();
     let mut refused = Vec::new();
-    for file in workflow_files(workflows)? {
+    let mut forbidden = false;
+    for file in files_to_audit(workflows)? {
         let run = Command::new(zizmor)
             .arg(&file)
             .output()
@@ -97,7 +121,10 @@ pub fn audit(
             Verdict::Findings => {
                 failures.push(format!("zizmor found problems in {}", file.display()));
             }
-            Verdict::Refused => refused.push(file),
+            Verdict::Refused(kind) => {
+                forbidden |= kind == Refusal::Forbidden;
+                refused.push(file);
+            }
             Verdict::Broke => failures.push(format!(
                 "zizmor failed on {}: {}",
                 file.display(),
@@ -105,7 +132,7 @@ pub fn audit(
             )),
         }
     }
-    if !refused.is_empty() && !limit_is_exhausted() {
+    if forbidden && !limit_is_exhausted() {
         failures.push(format!(
             "GitHub refused requests while its limit was not used up, so the refusal is not taken for the limit: {}",
             names(&refused)
@@ -113,6 +140,12 @@ pub fn audit(
         refused.clear();
     }
     if !failures.is_empty() {
+        if !refused.is_empty() {
+            failures.push(format!(
+                "{AUDIT_DID_NOT_TAKE_PLACE} for: {}",
+                names(&refused)
+            ));
+        }
         return Err(failures.join("\n"));
     }
     if refused.is_empty() {
