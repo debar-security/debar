@@ -1201,6 +1201,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.run_module(module, run_for)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
+            if run_for == ModuleRunFor::Scanning {
+                let current = self.current_mut();
+                current.bytes = current.bytes.clone().opened_as_well_as(kind);
+            }
             if self.current().trusted_by_its_signature {
                 break;
             }
