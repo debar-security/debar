@@ -53,7 +53,7 @@ The lane's rules hold with no reviewer present, so they are checked, not trusted
 - Fix the source of the bad value, never where it shows. The pull request has a **Root cause** section: where the bad value or state first appears, and why. If you cannot write it, hand back.
 - Never retry, sleep, widen a match arm, add a fallback default, swallow an error, add an `allow` for a lint, skip or loosen a test, raise a throughput record, or special-case the reported input to make a test pass.
 - Never edit an existing test's expectation unless it encodes the bug itself. Say so in the pull request when you do.
-- The change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched; the full check is CI's. A failure you did not cause is reported in the pull request, never worked around. When the local environment cannot run them (Docker down, the pinned databases not fetched), the issue is not at fault: release it with `./in-toolchain cargo xtask hand-back <issue> --release-only` (no comment or label; pushed work is kept on the draft), stop the run and report the failure.
+- The change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched; `./check-as-ci` passes before the pull request is marked ready. A failure you did not cause is reported in the pull request, never worked around. When the local environment cannot run them (Docker down, the pinned databases not fetched), the issue is not at fault: release it with `./in-toolchain cargo xtask hand-back <issue> --release-only` (no comment or label; pushed work is kept on the draft), stop the run and report the failure.
 
 ## Never unattended
 

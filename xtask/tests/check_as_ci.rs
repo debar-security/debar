@@ -1,0 +1,298 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SCRIPT: &str = "check-as-ci";
+const WORKFLOW: &str = ".github/workflows/checks.yml";
+const SHARES: [&str; 2] = ["1/2", "2/2"];
+const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
+    "failed=0",
+    "if [ \"$PART\" = 1/2 ]; then",
+    "fi",
+    "exit \"$failed\"",
+];
+const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
+echo "$(basename "$0") $* [${GH_TOKEN-no token}]" >> "$COMMANDS_RUN"
+case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
+"#;
+const COMMITS_WHILE_CHECKING: &str =
+    "#!/bin/sh\ngit commit --quiet --allow-empty --message later\n";
+
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn read(relative: &str) -> String {
+    fs::read_to_string(repository_root().join(relative)).unwrap()
+}
+
+fn commands_ci_runs() -> BTreeSet<String> {
+    let workflow = read(WORKFLOW);
+    let (_, jobs) = workflow.split_once("\njobs:\n").unwrap();
+    let mut commands = BTreeSet::new();
+    for job in jobs
+        .split("\n\n")
+        .filter(|job| job.contains("actions/checkout@"))
+    {
+        let mut block_indent = None;
+        for line in job.lines() {
+            let indent = line
+                .chars()
+                .take_while(|character| *character == ' ')
+                .count();
+            let key = line.trim_start().trim_start_matches("- ");
+            let command = match (key.strip_prefix("run: "), block_indent) {
+                (Some("|"), _) => {
+                    block_indent = Some(indent);
+                    continue;
+                }
+                (Some(command), _) => command,
+                (None, Some(start)) if indent > start => line.trim(),
+                (None, _) => {
+                    block_indent = None;
+                    continue;
+                }
+            };
+            if SHELL_AROUND_THE_COMMANDS.contains(&command) {
+                continue;
+            }
+            let command = command.trim_end_matches(" || failed=1");
+            for share in SHARES {
+                commands.insert(command.replace("\"$PART\"", share));
+            }
+        }
+    }
+    commands
+}
+
+fn commands_the_script_runs() -> BTreeSet<String> {
+    read(SCRIPT)
+        .lines()
+        .filter_map(|line| line.strip_prefix("step ")?.split_once(' '))
+        .map(|(_, command)| {
+            command
+                .split(" || failed=")
+                .next()
+                .unwrap()
+                .trim_end_matches(" &")
+                .to_owned()
+        })
+        .collect()
+}
+
+struct Checkout {
+    directory: PathBuf,
+    stand_ins: PathBuf,
+    commands_run: PathBuf,
+}
+
+impl Checkout {
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(SCRIPT)
+            .join(name);
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        let checkout = Self {
+            directory: root.join("debar"),
+            stand_ins: root.join("stand-ins"),
+            commands_run: root.join("commands-run"),
+        };
+        fs::create_dir_all(checkout.directory.join("crates/clamav-signatures")).unwrap();
+        fs::create_dir_all(&checkout.stand_ins).unwrap();
+        fs::copy(
+            repository_root().join(SCRIPT),
+            checkout.directory.join(SCRIPT),
+        )
+        .unwrap();
+        checkout.stand_in("in-toolchain", RECORDS_AND_FAILS_ON_REQUEST);
+        checkout.stand_in(
+            "crates/clamav-signatures/fetch-pinned-databases",
+            RECORDS_AND_FAILS_ON_REQUEST,
+        );
+        checkout.stand_in("../stand-ins/python3", RECORDS_AND_FAILS_ON_REQUEST);
+        checkout.git(&["init", "--quiet", "--initial-branch=main"]);
+        checkout.commit("the base");
+        let origin = root.join("origin.git");
+        checkout.git(&["clone", "--quiet", "--bare", ".", origin.to_str().unwrap()]);
+        checkout.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        checkout.git(&["checkout", "--quiet", "-b", "the-work"]);
+        checkout
+    }
+
+    fn stand_in(&self, relative: &str, content: &str) {
+        let path = self.directory.join(relative);
+        fs::write(&path, content).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn git(&self, arguments: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(&self.directory)
+            .args(["-c", "user.name=A", "-c", "user.email=a@example.org"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--allow-empty", "--message", message]);
+    }
+
+    fn check(&self, failing: &str) -> Output {
+        let path = std::env::var("PATH").unwrap();
+        Command::new(self.directory.join(SCRIPT))
+            .env("PATH", format!("{}:{path}", self.stand_ins.display()))
+            .env("COMMANDS_RUN", &self.commands_run)
+            .env("FAILING", failing)
+            .env("GH_TOKEN", "a-token")
+            .env("GIT_AUTHOR_NAME", "A")
+            .env("GIT_AUTHOR_EMAIL", "a@example.org")
+            .env("GIT_COMMITTER_NAME", "A")
+            .env("GIT_COMMITTER_EMAIL", "a@example.org")
+            .output()
+            .unwrap()
+    }
+
+    fn commands_run(&self) -> String {
+        fs::read_to_string(&self.commands_run).unwrap_or_default()
+    }
+}
+
+fn result_line(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn it_runs_every_command_the_required_jobs_run_and_no_other() {
+    let ci = commands_ci_runs();
+
+    assert!(ci.len() >= 8, "{ci:?}");
+    assert_eq!(commands_the_script_runs(), ci);
+}
+
+#[test]
+fn it_passes_when_every_command_passes() {
+    let checkout = Checkout::new("all-pass");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(result_line(&output).starts_with("PASSED after "));
+    for command in commands_the_script_runs() {
+        let arguments = command.split_once(' ').map_or("", |(_, rest)| rest);
+        assert!(
+            checkout
+                .commands_run()
+                .contains(&format!("{arguments} [a-token]")),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn one_failed_command_fails_the_whole_and_the_rest_still_run() {
+    let commands = commands_the_script_runs();
+    for (position, command) in commands.iter().enumerate() {
+        let checkout = Checkout::new(&format!("one-fails-{position}"));
+        let arguments = command.split_once(' ').map_or("", |(_, rest)| rest);
+        if arguments.is_empty() {
+            checkout.stand_in(command, "#!/bin/sh\nexit 1\n");
+            checkout.commit("a fetch that fails");
+        }
+
+        let output = checkout.check(if arguments.is_empty() {
+            "nothing else fails"
+        } else {
+            arguments
+        });
+
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+        assert!(
+            result_line(&output).starts_with("FAILED after "),
+            "{command}"
+        );
+        if !arguments.is_empty() {
+            let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(shown.contains(&format!("the reason {arguments} failed")));
+            assert_eq!(
+                checkout.commands_run().lines().count(),
+                commands.len() + 1,
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn it_refuses_what_ci_would_not_see() {
+    let checkout = Checkout::new("uncommitted");
+    fs::write(checkout.directory.join("forgotten.rs"), "").unwrap();
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("forgotten.rs"));
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
+fn it_refuses_a_branch_that_lacks_a_commit_of_main() {
+    let checkout = Checkout::new("behind-main");
+    checkout.git(&["checkout", "--quiet", "main"]);
+    checkout.commit("later on main");
+    checkout.git(&["push", "--quiet", "origin", "main"]);
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "the-work"]);
+    checkout.git(&["checkout", "--quiet", "the-work"]);
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("git merge origin/main"));
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
+fn it_does_not_pass_a_checkout_that_changed_while_it_was_checked() {
+    let checkout = Checkout::new("changed");
+    checkout.stand_in(
+        "crates/clamav-signatures/fetch-pinned-databases",
+        COMMITS_WHILE_CHECKING,
+    );
+    checkout.commit("a command that commits");
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(result_line(&output).ends_with(" checkout"));
+}
+
+#[test]
+fn it_says_so_when_github_refuses_the_token_the_workflow_audit_asks_with() {
+    let checkout = Checkout::new("token-refused");
+
+    let output = checkout.check("gh api rate_limit");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("for want of a GH_TOKEN"));
+    assert!(
+        checkout
+            .commands_run()
+            .contains("check --without-tests [no token]")
+    );
+}

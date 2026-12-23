@@ -65,6 +65,19 @@ case "${DEBAR_FUZZ_CORPUS:-}" in
         ;;
 esac
 
+case "${SSL_CERT_FILE:-}" in
+    /*)
+        if [ -f "$SSL_CERT_FILE" ]; then
+            certificates=/etc/debar/host-certificates.pem
+            set -- \
+                --volume "$SSL_CERT_FILE:$certificates:ro" \
+                --env "SSL_CERT_FILE=$certificates" \
+                --env "GIT_SSL_CAINFO=$certificates" \
+                "$@"
+        fi
+        ;;
+esac
+
 git_common_directory="$(git -C "$repository" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 case "$git_common_directory" in
     "" | "$repository/.git") ;;

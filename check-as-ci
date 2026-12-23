@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+
+repository="$(cd "$(dirname "$0")" && pwd)"
+cd "$repository"
+
+refuse() {
+    echo "check-as-ci: $1" >&2
+    exit 2
+}
+
+checkout_state() {
+    git rev-parse HEAD
+    git status --porcelain
+}
+
+step() {
+    name="$1"
+    shift
+    began="$(date +%s)"
+    if "$@" </dev/null >"$logs/$name.log" 2>&1; then
+        echo "passed $name in $(($(date +%s) - began)) s: $*"
+    else
+        echo "FAILED $name in $(($(date +%s) - began)) s: $*"
+        return 1
+    fi
+}
+
+[ "$#" -eq 0 ] || refuse "it takes no arguments"
+uncommitted="$(git status --porcelain)"
+[ -z "$uncommitted" ] || refuse "CI sees only commits; commit or remove these first:
+$uncommitted"
+git fetch --quiet origin main || refuse "cannot fetch origin's main, which CI merges the branch into"
+git merge-base --is-ancestor origin/main HEAD ||
+    refuse "CI checks the branch merged into main, and main has commits the branch lacks: git merge origin/main"
+
+commit="$(git rev-parse HEAD)"
+state="$(checkout_state)"
+logs="$(git rev-parse --path-format=absolute --git-dir)/check-as-ci"
+rm -rf "$logs"
+mkdir -p "$logs"
+echo "check-as-ci: $commit, logs in $logs"
+began_all="$(date +%s)"
+
+left_to_ci="the other architecture, the same image on both, ClusterFuzzLite and CodeQL"
+if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
+    unset GH_TOKEN
+    left_to_ci="$left_to_ci, and what the workflow audit asks GitHub, for want of a GH_TOKEN it accepts"
+fi
+
+failed=
+step databases crates/clamav-signatures/fetch-pinned-databases || failed="$failed databases"
+step dashboard python3 -I -m unittest discover -s goals -t goals || failed="$failed dashboard"
+step checks ./in-toolchain cargo xtask check --without-tests || failed="$failed checks"
+step tests-1 ./in-toolchain cargo xtask tests --shard 1/2 || failed="$failed tests-1"
+step tests-2 ./in-toolchain cargo xtask tests --shard 2/2 || failed="$failed tests-2"
+
+step miri ./in-toolchain cargo xtask miri &
+miri="$!"
+step fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
+fuzz_1="$!"
+step fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
+fuzz_2="$!"
+wait "$miri" || failed="$failed miri"
+wait "$fuzz_1" || failed="$failed fuzz-1"
+wait "$fuzz_2" || failed="$failed fuzz-2"
+
+for name in $failed; do
+    echo "==> the end of $logs/$name.log"
+    tail -n 40 "$logs/$name.log" || true
+done
+
+if [ "$(checkout_state)" != "$state" ]; then
+    echo "the checkout changed while it was checked"
+    failed="$failed checkout"
+fi
+
+minutes=$((($(date +%s) - began_all + 59) / 60))
+echo "Left to CI: $left_to_ci."
+if [ -n "$failed" ]; then
+    echo "FAILED after $minutes min on $commit:$failed"
+    exit 1
+fi
+echo "PASSED after $minutes min on $commit"

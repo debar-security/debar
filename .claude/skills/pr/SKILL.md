@@ -24,6 +24,8 @@ By the names GitHub reports. Each that blocks must run and pass on the head comm
 | `CodeRabbit / 3f6aa5d43426` (protections not weakened), `CodeRabbit / f96835ed7673` (no secrets or hidden instructions), `CodeRabbit / 44a6c8c21ab3` (dependencies and provenance) | CodeRabbit, `error` mode; a path-limited check reports `skipped`, which passes, when none of its paths changed | yes |
 | `CodeRabbit / 560a8f07e24c` (hostile input, unsafe code and borrowed code), `CodeRabbit / f1b60281f50e` (verdicts never fail open) | CodeRabbit, `warning` mode, `neutral` when they find something | no, advisory |
 
+A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name (`..., not run on a draft`), its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
+
 A CodeRabbit check reports under a hash of its `id`: editing its definition keeps the hash, and renaming its file or `id` is renaming a required check (below). CodeRabbit reviews every push on its own except one that only merges `main` in; after such a push, comment `@coderabbitai full review`.
 
 ## 1. Check the claim
@@ -60,7 +62,7 @@ Then classify each of those issues for the board, choosing from the options `cla
 
 ## 2. Check the work
 
-The lane's gate has passed (`work` skill). Before the push, the change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched (AGENTS.md, "Handing work to an agent"); the full `./in-toolchain cargo xtask check` is not run locally, CI runs it on the pull request. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A change that adds or removes something Debar reports beyond the reference scanner (a detection it misses, or not wholly scanned where it reports nothing found) updates `docs/beyond-the-reference.md` in the same pull request. A red CI check on your own branch is work to do, not a footnote: the agent that pushed fixes it.
+The lane's gate has passed (`work` skill). Before the push, the change's own targeted tests pass, and `cargo clippy` and `cargo fmt --check` are clean on what it touched (AGENTS.md, "Handing work to an agent"); CI runs none of its long jobs on a draft. Before the pull request is marked ready, the work is finished and reviewed, `origin/main` is merged in, and `./check-as-ci` ends with `PASSED` on the head commit. Requirements touched are married (`/lazyspec-validate`), and anything learned about a reference scanner is written into `study/`. A change that adds or removes something Debar reports beyond the reference scanner (a detection it misses, or not wholly scanned where it reports nothing found) updates `docs/beyond-the-reference.md` in the same pull request. A red CI check on your own branch is work to do, not a footnote: the agent that pushed fixes it.
 
 ## 3. Write the title and body
 
@@ -72,7 +74,7 @@ The lane's gate has passed (`work` skill). Before the push, the change's own tar
 2. **What changes**: the behaviour before and after, from the user's or operator's side. A table for facts that compare, such as a measurement before and after.
 3. **Entry points**: the entry points of the security model (`PRODUCT.md`, "Security model") the change touches, and the requirements it upholds at each, by their names there.
 4. **What needs a decision**: anything a person must approve or answer: a design not yet agreed, a difference a signature can observe kept on purpose (Constitution §2), a budget loosened, a dependency added, a requirement changed. Each self-contained, with the recommendation.
-5. **Verified**: the checks run locally and their result (the targeted tests, clippy and format on what changed; the harness count; the measurement with its command), that the full check is left to CI, and what else was not verified, said plainly.
+5. **Verified**: the checks run locally and their result (the targeted tests, clippy and format on what changed; the harness count; the measurement with its command), the result line of `./check-as-ci` once the pull request is ready, and what else was not verified, said plainly.
 
 Never in the body: the history of how the work went, a file-by-file list the diff already shows, a "Generated with" line or any other attribution to a tool or AI, credentials, or anything about a reference scanner's inner workings (Constitution §4: that belongs in `study/`).
 
@@ -87,7 +89,7 @@ git push -u origin HEAD
 gh pr create --base main --title "<outcome>" --body-file <body.md> [--draft] [--reviewer <handle>]
 ```
 
-- `--draft` while work continues; the issues stay **In Progress**.
+- `--draft` while work continues, so that no push starts CI's long jobs; the issues stay **In Progress**. A stacked pull request stays a draft until its parent has merged and its base is `main`.
 - A change a signature can observe gets the label `harness: needed`, so the goals dashboard shows its harness gate pending; the supervisor sets `review: needed` and `review: passed` (after an independent review) and `harness: passed` (after the comparison harness judges it).
 - Then record the pull request's size on its board item (lines changed, additions plus deletions, and files changed, lockfiles left out):
 
@@ -95,11 +97,13 @@ gh pr create --base main --title "<outcome>" --body-file <body.md> [--draft] [--
   ./in-toolchain cargo xtask record-pull-request-size
   ```
 
-When it is ready for review, from the branch:
+When it is ready to merge but for CI and CodeRabbit (step 2), from the branch:
 
 ```bash
 ./in-toolchain cargo xtask ready-for-review
 ```
+
+When CI or a review then asks for more work, turn the pull request back into a draft (`gh pr ready <n> --undo`) until that work is finished too, so that the pushes in between start no long jobs.
 
 It marks the branch's pull request ready, records its size on the board, and re-claims every issue the branch holds, which moves them to **In Review**; exit 3 means another branch took one of them (`claim` skill, step 4). An issue the branch claims later, while the pull request is ready, goes straight to In Review. `gh pr ready <n> --undo` and a re-claim move them back to In Progress. Merging closes the issues and the board moves them to **Done**.
 
