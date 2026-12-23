@@ -24,9 +24,8 @@ use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, ProjectStreams, StreamsBesideAProject,
-    StreamsOfOneName, carries_the_compressed_stream_mark, child, file_of_the_package,
-    inflated_stream, listing_and_pictures_of, project_text_of,
+    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, carries_the_compressed_stream_mark, child,
+    file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
@@ -53,7 +52,7 @@ pub struct ReadByTheReference {
     pub findings: Findings,
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
-    pub a_project_lacks_a_stream: bool,
+    pub a_project_leaves_a_stream_out: bool,
 }
 
 impl ReadByTheReference {
@@ -62,7 +61,7 @@ impl ReadByTheReference {
             findings,
             streams,
             storages: None,
-            a_project_lacks_a_stream: false,
+            a_project_leaves_a_stream_out: false,
         }
     }
 }
@@ -217,17 +216,15 @@ impl<'o> StreamsLeftOut<'o> {
             (sectors, Some(as_the_reference_does))
         };
         let projects_wanted = if by_the_reference.findings.project.names_a_macro_stream
-            && !by_the_reference.a_project_lacks_a_stream
+            && !by_the_reference.a_project_leaves_a_stream_out
         {
             ProjectsWanted::None
         } else {
             ProjectsWanted::Every
         };
         let memory = context.regenerated_reading();
-        let bytes_that_may_be_read_again = sectors
-            .document()
-            .length()
-            .saturating_add(memory.most().unwrap_or(u64::MAX));
+        let units_read =
+            UnitsRead::none_yet(&charge, bytes_that_may_be_read_again(&sectors, memory));
         Ok(Ok(Self {
             sectors,
             read_otherwise_by_the_reference,
@@ -235,7 +232,7 @@ impl<'o> StreamsLeftOut<'o> {
             reached,
             read_whole_by_the_reference: Visited::new(&charge),
             linked: Visited::new(&charge),
-            units_read: UnitsRead::none_yet(&charge, bytes_that_may_be_read_again),
+            units_read,
             handed_over: BTreeMap::new(),
             decoded: BTreeSet::new(),
             held_for_what_was_read: memory.growing_room(),
@@ -307,25 +304,21 @@ impl<'o> StreamsLeftOut<'o> {
         }
         let projects = match self.projects.take() {
             Some(projects) => projects,
-            None => self.projects_left_out()?,
+            None => self.projects_left_out(context.regenerated_reading())?,
         };
         let projects = self.projects.insert(projects);
-        let Some(project) = projects.next_project() else {
+        let Some((folder, directories)) = projects.next_folder() else {
             return Ok(LeftOutStep::Ended);
         };
-        let projects = &*projects;
-        let sectors = &self.sectors;
-        let streams = project_text_of(
-            sectors,
-            project.directory,
-            &StreamsBesideAProject {
-                named: &|name| projects.streams_named(sectors, project.folder, name),
-                of_one_name: StreamsOfOneName::Every,
-            },
+        let mut beside_them = projects.modules_of(folder, &self.sectors);
+        project_text_of(
+            &self.sectors,
+            &directories,
+            &mut beside_them,
             context,
             pending,
         )?;
-        self.lost_something |= streams == ProjectStreams::SomeMissing;
+        self.lost_something |= beside_them.lack_a_stream();
         Ok(LeftOutStep::On)
     }
 
@@ -367,7 +360,7 @@ impl<'o> StreamsLeftOut<'o> {
         ))))
     }
 
-    fn projects_left_out(&self) -> Result<ProjectsLeftOut, InputError> {
+    fn projects_left_out(&self, memory: &BoundedMemory) -> Result<ProjectsLeftOut, InputError> {
         let look_in = match self.projects_wanted {
             _ if !self.holds_a_project_directory => return Ok(ProjectsLeftOut::default()),
             ProjectsWanted::None => return Ok(ProjectsLeftOut::default()),
@@ -380,6 +373,7 @@ impl<'o> StreamsLeftOut<'o> {
             &self.sectors,
             DirectoryInOrder::starting(&self.charge),
             &look_in,
+            bytes_that_may_be_read_again(&self.sectors, memory),
         )
     }
 
@@ -657,6 +651,13 @@ impl LeftToHandOver {
     const fn is_nothing(self) -> bool {
         !(self.as_stored || self.inflated || self.decoded)
     }
+}
+
+fn bytes_that_may_be_read_again(sectors: &Sectors<'_>, memory: &BoundedMemory) -> u64 {
+    sectors
+        .document()
+        .length()
+        .saturating_add(memory.most().unwrap_or(u64::MAX))
 }
 
 fn every_stream_reached_marked(

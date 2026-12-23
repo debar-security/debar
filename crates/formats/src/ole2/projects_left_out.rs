@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use debar_platform::input::InputError;
@@ -7,11 +8,14 @@ use crate::held_bytes::GrowingRoom;
 use crate::ole2::directory::{EntryIndex, EntryType, RawEntry, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::folders::PROJECT_DIRECTORY_STREAM;
+use crate::ole2::project_text::ModuleSource;
+use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::visited::Visited;
 
 const MAP_ENTRY_BYTES: u64 = 128;
+const BYTES_COUNTED_FOR_OPENING_A_STREAM: u64 = 64;
 
 pub enum StreamsToLookIn<'v> {
     EveryFolder,
@@ -21,17 +25,21 @@ pub enum StreamsToLookIn<'v> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Folder(usize);
 
+type ModuleGiven = (Option<Folder>, String, u32, u16);
+
 #[derive(Default)]
 pub struct ProjectsLeftOut {
     waiting: VecDeque<ProjectLeftOut>,
+    given: BTreeMap<ModuleGiven, Folder>,
+    bytes_that_may_be_read: u64,
     streams: BTreeMap<String, BTreeSet<(Folder, StreamChain)>>,
-    _held: Option<GrowingRoom>,
+    held: Option<GrowingRoom>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ProjectLeftOut {
-    pub folder: Folder,
-    pub directory: StreamChain,
+struct ProjectLeftOut {
+    folder: Folder,
+    directory: StreamChain,
 }
 
 #[derive(Default)]
@@ -99,6 +107,7 @@ impl ProjectsLeftOut {
         sectors: &Sectors<'_>,
         directory: DirectoryInOrder,
         look_in: &StreamsToLookIn<'_>,
+        bytes_that_may_be_read: u64,
     ) -> Result<Self, InputError> {
         let mut names = sectors.memory().growing_room();
         let kept = kept_entries(sectors, directory, &mut names)?;
@@ -137,39 +146,120 @@ impl ProjectsLeftOut {
                 .filter(|project| not_read_whole.contains(&project.folder))
                 .collect(),
             streams,
-            _held: Some(names),
+            given: BTreeMap::new(),
+            bytes_that_may_be_read,
+            held: Some(names),
         })
     }
 
-    pub fn next_project(&mut self) -> Option<ProjectLeftOut> {
-        self.waiting.pop_front()
+    pub fn next_folder(&mut self) -> Option<(Folder, Vec<StreamChain>)> {
+        let first = self.waiting.pop_front()?;
+        let mut directories = vec![first.directory];
+        while let Some(project) = self
+            .waiting
+            .pop_front_if(|project| project.folder == first.folder)
+        {
+            directories.push(project.directory);
+        }
+        Some((first.folder, directories))
     }
 
-    pub fn streams_named(
-        &self,
-        sectors: &Sectors<'_>,
+    pub const fn modules_of<'p, 'o>(
+        &'p mut self,
         folder: Folder,
-        name: &str,
-    ) -> Result<Vec<StreamChain>, InputError> {
-        let Some(everywhere) = self.streams.get(name) else {
-            return Ok(Vec::new());
+        sectors: &'p Sectors<'o>,
+    ) -> ModulesOfProjectsLeftOut<'p, 'o> {
+        ModulesOfProjectsLeftOut {
+            projects: self,
+            folder,
+            sectors,
+            a_stream_is_nowhere: false,
+            a_stream_is_in_another_text: false,
+        }
+    }
+}
+
+pub struct ModulesOfProjectsLeftOut<'p, 'o> {
+    projects: &'p mut ProjectsLeftOut,
+    folder: Folder,
+    sectors: &'p Sectors<'o>,
+    a_stream_is_nowhere: bool,
+    a_stream_is_in_another_text: bool,
+}
+
+impl ModulesOfProjectsLeftOut<'_, '_> {
+    pub const fn lack_a_stream(&self) -> bool {
+        self.a_stream_is_nowhere || self.a_stream_is_in_another_text
+    }
+
+    fn given_before(
+        &mut self,
+        within: Option<Folder>,
+        source: &ModuleSource,
+    ) -> Result<bool, InputError> {
+        let name = source.stream_name.clone();
+        let bytes = u64::try_from(name.capacity()).unwrap_or(u64::MAX);
+        match self
+            .projects
+            .given
+            .entry((within, name, source.offset, source.codepage.0))
+        {
+            Entry::Occupied(given) => {
+                self.a_stream_is_in_another_text |= *given.get() != self.folder;
+                Ok(true)
+            }
+            Entry::Vacant(place) => {
+                self.sectors.charge_an_entry_kept()?;
+                let held = self.projects.held.as_mut();
+                if !held.is_some_and(|held| held.grown_by(bytes.saturating_add(MAP_ENTRY_BYTES))) {
+                    self.sectors.note_reading_refused();
+                    return Ok(true);
+                }
+                place.insert(self.folder);
+                Ok(false)
+            }
+        }
+    }
+}
+
+impl ModuleStreams for ModulesOfProjectsLeftOut<'_, '_> {
+    fn of(&mut self, source: &ModuleSource) -> Result<StreamsOfAModule, InputError> {
+        let folder = self.folder;
+        let first = (folder, StreamChain::FIRST_IN_ORDER);
+        let holds_it = |(holding, _): &(Folder, StreamChain)| *holding == folder;
+        let Some(everywhere) = self.projects.streams.get(&source.stream_name) else {
+            self.a_stream_is_nowhere = true;
+            return Ok(StreamsOfAModule::Every(Vec::new()));
         };
-        let within: Vec<StreamChain> = everywhere
-            .range((folder, StreamChain::FIRST_IN_ORDER)..)
-            .take_while(|(holding, _)| *holding == folder)
-            .map(|(_, chain)| *chain)
-            .collect();
-        let found = if within.is_empty() {
-            let anywhere: BTreeSet<StreamChain> =
-                everywhere.iter().map(|(_, chain)| *chain).collect();
-            anywhere.into_iter().collect()
+        let is_within = everywhere.range(first..).next().is_some_and(holds_it);
+        if self.given_before(is_within.then_some(folder), source)? {
+            return Ok(StreamsOfAModule::GivenBefore);
+        }
+        let Some(everywhere) = self.projects.streams.get(&source.stream_name) else {
+            return Ok(StreamsOfAModule::GivenBefore);
+        };
+        let found: BTreeSet<StreamChain> = if is_within {
+            everywhere
+                .range(first..)
+                .take_while(|stream| holds_it(stream))
+                .map(|(_, chain)| *chain)
+                .collect()
         } else {
-            within
+            everywhere.iter().map(|(_, chain)| *chain).collect()
         };
         for _ in &found {
-            sectors.charge_an_entry_kept()?;
+            self.sectors.charge_an_entry_kept()?;
         }
-        Ok(found)
+        Ok(StreamsOfAModule::Every(found.into_iter().collect()))
+    }
+
+    fn may_be_read(&mut self, bytes: u64) -> bool {
+        let left = self
+            .projects
+            .bytes_that_may_be_read
+            .checked_sub(bytes.max(BYTES_COUNTED_FOR_OPENING_A_STREAM));
+        self.projects.bytes_that_may_be_read = left.unwrap_or(0);
+        left.is_some()
     }
 }
 

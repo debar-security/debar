@@ -1,13 +1,13 @@
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::released_unfinished;
+use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
+use crate::held_bytes::ChargedRoom;
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::{Object, Regenerable};
@@ -17,8 +17,10 @@ use crate::ole2::compressed_container::{
 use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::packaged_files::file_packaged_in;
-use crate::ole2::project_text::{ProjectSegment, ProjectUnread, project_text};
-use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
+use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
+use crate::ole2::project_text_reading::{
+    LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
+};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
@@ -98,134 +100,152 @@ pub fn file_of_the_package<'o>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamsOfOneName {
-    FirstThatConverts,
-    Every,
-}
-
-pub struct StreamsBesideAProject<'s> {
-    pub named: &'s dyn Fn(&str) -> Result<Vec<StreamChain>, InputError>,
-    pub of_one_name: StreamsOfOneName,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectStreams {
-    Found,
-    SomeMissing,
-}
-
 pub fn project_text_of<'o>(
     sectors: &Rc<Sectors<'o>>,
-    dir: StreamChain,
-    beside_it: &StreamsBesideAProject<'_>,
+    directories: &[StreamChain],
+    beside_them: &mut dyn ModuleStreams,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<ProjectStreams, ModuleError> {
-    let work = context.work();
-    let (located, streams) = match located_project(sectors, dir, beside_it, context)? {
-        ProjectLocation::Located(located, streams) => (located, streams),
-        ProjectLocation::LeftOutAndNamed | ProjectLocation::NotAProject => {
-            return Ok(ProjectStreams::Found);
+) -> Result<(), ModuleError> {
+    let mut written = None;
+    let mut length = 0u64;
+    for directory in directories {
+        let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
+            continue;
+        };
+        if !beside_them.may_be_read(directory.length()) {
+            context.reached_silently(Limit::ExtraSize);
+            continue;
         }
-        ProjectLocation::WithoutUnicodeModuleNames => {
+        let records = match records_of_a_project(directory, context)? {
+            ProjectRecords::Read(records) => records,
+            ProjectRecords::NotAProject => continue,
+            ProjectRecords::Unread(unread) => {
+                name_an_unread_project(unread, context, pending);
+                continue;
+            }
+        };
+        let mut sources = ProjectSources::within(
+            sectors,
+            context.largest_vba_module(),
+            context.work(),
+            context.regenerated_reading(),
+        );
+        match every_source_noted(&records.bytes, &mut sources, beside_them) {
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                context.reached_silently(limit);
+                continue;
+            }
+            noted => noted?,
+        }
+        name_what_is_left_out(sources.left_out(), context);
+        let production = match &mut written {
+            Some(production) => production,
+            None => written.insert(context.produce()?),
+        };
+        let mut reading = ProjectTextReading::new(&records.bytes, &sources);
+        let most_written = context.most_written_before_admission();
+        let pulled = pull_into(&mut reading, production.as_mut(), most_written)?;
+        length = length.saturating_add(pulled.length);
+    }
+    if let Some(production) = written
+        && context.admit_a_view(length).is_ok()
+    {
+        pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
+    }
+    Ok(())
+}
+
+fn every_source_noted(
+    records: &[u8],
+    sources: &mut ProjectSources<'_>,
+    beside_it: &mut dyn ModuleStreams,
+) -> Result<(), ModuleError> {
+    let mut text = ProjectText::of(records);
+    let mut record = 0usize;
+    while let Ok(Some(segment)) = text.next_segment() {
+        if let ProjectSegment::Source(source) = segment {
+            sources.note(record, &source, beside_it)?;
+            record = record.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
+fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
+    for (is_left_out, limit) in [
+        (left_out.cut_by_the_module_size, Limit::LargestVbaModule),
+        (left_out.damaged, Limit::DamagedStructure),
+        (left_out.read_too_often, Limit::ExtraSize),
+    ] {
+        if is_left_out {
+            context.reached_silently(limit);
+        }
+    }
+}
+
+fn name_an_unread_project(
+    unread: ProjectUnread,
+    context: &mut ModuleContext,
+    pending: &mut VecDeque<ModuleOutput<'_>>,
+) {
+    match unread {
+        ProjectUnread::Damaged => context.reached_silently(Limit::DamagedStructure),
+        ProjectUnread::WithoutUnicodeModuleNames => {
             if context.records_wanted() || context.facts_wanted() {
                 pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
             }
-            return Ok(ProjectStreams::Found);
         }
-        ProjectLocation::Damaged => {
-            context.reached_silently(Limit::DamagedStructure);
-            return Ok(ProjectStreams::Found);
-        }
-    };
-    let checked = checked_text(sectors, located, context.largest_vba_module(), &work)?;
-    if checked.cut_by_the_module_size {
-        context.reached_silently(Limit::LargestVbaModule);
     }
-    let mut reading = ProjectTextReading::new(Rc::clone(sectors), checked.segments, work);
-    let mut production = context.produce()?;
-    let pulled = pull_into(
-        &mut reading,
-        production.as_mut(),
-        context.most_written_before_admission(),
-    )?;
-    if context.admit_a_view(pulled.length).is_ok() {
-        pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
-    }
-    Ok(streams)
 }
 
-fn located_project(
-    sectors: &Rc<Sectors<'_>>,
-    dir: StreamChain,
-    beside_it: &StreamsBesideAProject<'_>,
+struct HeldRecords {
+    bytes: Vec<u8>,
+    _charged: Vec<ChargedRoom>,
+}
+
+enum ProjectRecords {
+    Read(HeldRecords),
+    NotAProject,
+    Unread(ProjectUnread),
+}
+
+fn records_of_a_project(
+    directory: ChainedStream<'_>,
     context: &mut ModuleContext,
-) -> Result<ProjectLocation, InputError> {
-    let Some(dir_stream) = ChainedStream::measured(Rc::clone(sectors), dir)? else {
-        return Ok(ProjectLocation::LeftOutAndNamed);
-    };
+) -> Result<ProjectRecords, InputError> {
     let work = context.work();
-    let mut compressed = StreamedContainer::new(dir_stream, Reading::First);
-    let unread = if starts_as_a_container(&mut compressed)? {
-        ProjectLocation::Damaged
+    let mut compressed = StreamedContainer::new(directory, Reading::First);
+    let damaged = if starts_as_a_container(&mut compressed)? {
+        ProjectRecords::Unread(ProjectUnread::Damaged)
     } else {
-        ProjectLocation::NotAProject
+        ProjectRecords::NotAProject
     };
-    let mut room_for_the_records = Vec::new();
-    let records = match decompressed(&mut compressed, work, &mut |bytes| {
+    let mut charged = Vec::new();
+    let bytes = match decompressed(&mut compressed, work, &mut |bytes| {
         context
             .charge_or_name_the_limit(bytes)
-            .map(|charged| room_for_the_records.push(charged))
+            .map(|room| charged.push(room))
     })? {
-        Records::Written(records) => records,
-        Records::Unreadable => return Ok(unread),
-        Records::LeftOutUnder(_) => return Ok(ProjectLocation::LeftOutAndNamed),
+        Records::Written(bytes) => bytes,
+        Records::Unreadable => return Ok(damaged),
+        Records::LeftOutUnder(_) => return Ok(ProjectRecords::NotAProject),
     };
-    let segments = match project_text(&records) {
-        Ok(segments) => segments,
-        Err(ProjectUnread::Damaged) => return Ok(unread),
-        Err(ProjectUnread::WithoutUnicodeModuleNames) => {
-            return Ok(ProjectLocation::WithoutUnicodeModuleNames);
-        }
-    };
-    let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
-    let mut streams = ProjectStreams::Found;
-    let mut located = Vec::new();
-    for segment in segments {
-        let source = match segment {
-            ProjectSegment::Text(text) => {
-                located.push(LocatedSegment::Text(text));
-                continue;
-            }
-            ProjectSegment::Source(source) => source,
-        };
-        let chains = match streams_named.entry(source.stream_name.clone()) {
-            Entry::Occupied(looked_up) => Rc::clone(looked_up.get()),
-            Entry::Vacant(place) => {
-                Rc::clone(place.insert((beside_it.named)(&source.stream_name)?.into()))
-            }
-        };
-        if chains.is_empty() {
-            streams = ProjectStreams::SomeMissing;
-        }
-        let of = |chains| LocatedSegment::Source {
-            stream_name: source.stream_name.clone(),
-            chains,
-            offset: source.offset,
-            codepage: source.codepage,
-        };
-        match beside_it.of_one_name {
-            StreamsOfOneName::FirstThatConverts => located.push(of(chains)),
-            StreamsOfOneName::Every if chains.is_empty() => located.push(of(chains)),
-            StreamsOfOneName::Every => {
-                located.extend(chains.iter().map(|chain| of(Rc::from([*chain]))));
-            }
+    let mut text = ProjectText::of(&bytes);
+    loop {
+        match text.next_segment() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(ProjectUnread::Damaged) => return Ok(damaged),
+            Err(unread) => return Ok(ProjectRecords::Unread(unread)),
         }
     }
-    Ok(ProjectLocation::Located(located, streams))
+    Ok(ProjectRecords::Read(HeldRecords {
+        bytes,
+        _charged: charged,
+    }))
 }
 
 pub fn listing_and_pictures_of<'o>(
@@ -268,14 +288,6 @@ fn listing<'o>(
     };
     released_unfinished(production);
     Ok(listing)
-}
-
-enum ProjectLocation {
-    Located(Vec<LocatedSegment>, ProjectStreams),
-    Damaged,
-    NotAProject,
-    WithoutUnicodeModuleNames,
-    LeftOutAndNamed,
 }
 
 pub const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {

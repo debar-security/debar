@@ -2000,15 +2000,31 @@ fn inno_setup_table(mark: &[u8], declared: &[u8]) -> Vec<u8> {
     let mut table = b"rDlPtS".to_vec();
     table.extend_from_slice(mark);
     table.extend_from_slice(declared);
-    table.resize(44, 0);
+    table.resize(table.len().max(44), 0);
     table
 }
 
+const INNO_SETUP_MARK_BEFORE_A_REVISION: &[u8] = b"\xcd\xe6\xd7\x7b\x0b\x2a";
+
 fn current_inno_setup_table() -> Vec<u8> {
-    inno_setup_table(
-        b"\xcd\xe6\xd7\x7b\x0b\x2a",
-        &[1, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0],
-    )
+    table_of_revision_1([0x200, 0, 0])
+}
+
+fn table_of_revision_1([program, data, files]: [u32; 3]) -> Vec<u8> {
+    let declared: Vec<u8> = [1, 0x200, program, 0x100, 0, data, files]
+        .iter()
+        .flat_map(|field| field.to_le_bytes())
+        .collect();
+    inno_setup_table(INNO_SETUP_MARK_BEFORE_A_REVISION, &declared)
+}
+
+fn table_of_revision_2([program, data, files]: [u64; 3]) -> Vec<u8> {
+    let mut declared = 2u32.to_le_bytes().to_vec();
+    for field in [0x4000, program, 0, data, files] {
+        declared.extend_from_slice(&field.to_le_bytes());
+    }
+    declared.resize(52, 0);
+    inno_setup_table(INNO_SETUP_MARK_BEFORE_A_REVISION, &declared)
 }
 
 fn program_with_an_inno_setup_table(table: &[u8]) -> Vec<u8> {
@@ -2028,12 +2044,38 @@ fn followed_by(mut program: Vec<u8>, data: &[u8]) -> Vec<u8> {
 fn inno_setup_installer_whose_header_points_at_its_table() -> Checked<Vec<u8>> {
     let mut installer = followed_by(program_with_resources(&[]), b"");
     let table_at = u32::try_from(installer.len())?;
-    installer.extend(inno_setup_table(b"07\x87eVx", &[0, 2, 0, 0]));
+    installer.extend(inno_setup_table(b"07\x87eVx", &[0, 2, 0, 0, 0, 1, 0, 0]));
     let mut pointer = b"Inno".to_vec();
     pointer.extend_from_slice(&table_at.to_le_bytes());
     pointer.extend_from_slice(&(!table_at).to_le_bytes());
     put(&mut installer, INNO_SETUP_POINTER_AT, &pointer)?;
     Ok(installer)
+}
+
+fn with_its_last_section_reaching_the_end(mut program: Vec<u8>, data: &[u8]) -> Checked<Vec<u8>> {
+    let end_before = u32::try_from(program.len())?;
+    let start_and_length = (0..program.len().min(0x400))
+        .step_by(4)
+        .find(|at| {
+            let field = |at: usize| {
+                program
+                    .get(at..at.saturating_add(4))
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map_or(0, u32::from_le_bytes)
+            };
+            let length = field(*at);
+            length > 0 && field(at.saturating_add(4)).checked_add(length) == Some(end_before)
+        })
+        .ok_or("no section ends the program")?;
+    let start = program
+        .get(start_and_length.saturating_add(4)..start_and_length.saturating_add(8))
+        .ok_or("no start")?;
+    let start = u32::from_le_bytes(start.try_into()?);
+    program.extend_from_slice(data);
+    program.resize(program.len().next_multiple_of(512), 0);
+    let length = u32::try_from(program.len())?.saturating_sub(start);
+    put(&mut program, start_and_length, &length.to_le_bytes())?;
+    Ok(program)
 }
 
 fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
@@ -2043,6 +2085,15 @@ fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
     );
     let install_shield =
         |mark: &[u8]| followed_by(program_with_resources(&[]), &[mark, &[1, 0, 0, 0]].concat());
+    let places_named = |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"");
+    let inno_setup_in_its_last_section = with_its_last_section_reaching_the_end(
+        program_with_an_inno_setup_table(&current_inno_setup_table()),
+        b"zlb\x1a",
+    )?;
+    let install_shield_in_its_last_section = with_its_last_section_reaching_the_end(
+        program_with_resources(&[]),
+        b"ISSetupStream\0\x01",
+    )?;
     let inside_a_zip = zip_archive(&[Member::deflated("setup.exe", &inno_setup)]);
     Ok([
         ("inno-setup", inno_setup, "inno-setup-installer"),
@@ -2050,6 +2101,31 @@ fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
             "inno-setup-inside-a-zip",
             inside_a_zip,
             "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-last-section-holds-its-files",
+            inno_setup_in_its_last_section,
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-names-only-its-data",
+            places_named(table_of_revision_1([0, 0x200, 0])),
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-names-only-its-files",
+            places_named(table_of_revision_1([0, 0, 0x200])),
+            "inno-setup-installer",
+        ),
+        (
+            "inno-setup-whose-table-has-places-of-eight-bytes",
+            places_named(table_of_revision_2([1 << 40, 0x200, 0])),
+            "inno-setup-installer",
+        ),
+        (
+            "installshield-whose-last-section-holds-its-files",
+            install_shield_in_its_last_section,
+            "installshield-installer",
         ),
         (
             "inno-setup-whose-header-points-at-its-table",
@@ -2072,9 +2148,24 @@ fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
     .collect())
 }
 
-fn programs_that_carry_no_installer() -> [(&'static str, Vec<u8>); 4] {
-    let without_sizes = inno_setup_table(b"\xcd\xe6\xd7\x7b\x0b\x2a", &[0; 12]);
-    [
+fn inno_setup_installer_with_its_header_changed(at: usize, byte: u8) -> Checked<Vec<u8>> {
+    let mut installer = inno_setup_installer_whose_header_points_at_its_table()?;
+    put(
+        &mut installer,
+        INNO_SETUP_POINTER_AT.saturating_add(at),
+        &[byte],
+    )?;
+    Ok(installer)
+}
+
+fn programs_that_carry_no_installer() -> Checked<Vec<(&'static str, Vec<u8>)>> {
+    const WITHIN_THE_COMPLEMENT: usize = 8;
+    let holding =
+        |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"signature");
+    let mut without_its_mark = current_inno_setup_table();
+    put(&mut without_its_mark, 0, b"R")?;
+    let past_the_end = u32::try_from(1 << 24)?;
+    Ok(vec![
         (
             "program-with-data-after-it",
             followed_by(program_with_resources(&[]), b"appended"),
@@ -2084,17 +2175,30 @@ fn programs_that_carry_no_installer() -> [(&'static str, Vec<u8>); 4] {
             followed_by(program_with_resources(&[]), b"text, ISSetupStream\0"),
         ),
         (
-            "inno-setup-program-with-nothing-after-it",
-            program_with_an_inno_setup_table(&current_inno_setup_table()),
+            "inno-setup-program-whose-files-are-not-in-it",
+            holding(table_of_revision_1([past_the_end; 3])),
         ),
         (
             "inno-setup-program-not-yet-given-files",
-            followed_by(
-                program_with_an_inno_setup_table(&without_sizes),
-                b"signature",
-            ),
+            holding(table_of_revision_1([0; 3])),
         ),
-    ]
+        (
+            "inno-setup-program-with-places-of-eight-bytes-not-yet-given-files",
+            holding(table_of_revision_2([0; 3])),
+        ),
+        (
+            "inno-setup-table-without-its-mark",
+            holding(without_its_mark),
+        ),
+        (
+            "header-pointing-at-a-table-without-its-mark",
+            inno_setup_installer_with_its_header_changed(0, b'J')?,
+        ),
+        (
+            "header-whose-pointer-does-not-match-its-complement",
+            inno_setup_installer_with_its_header_changed(WITHIN_THE_COMPLEMENT, 0x55)?,
+        ),
+    ])
 }
 
 const PDF_CATALOGUE: &[u8] = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n";
@@ -2450,7 +2554,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
     ];
     let clean: Vec<_> = clean
         .into_iter()
-        .chain(programs_that_carry_no_installer())
+        .chain(programs_that_carry_no_installer()?)
         .collect();
     let mut command = debar_scan(image)?;
     for (name, contents) in &clean {
