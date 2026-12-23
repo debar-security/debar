@@ -140,6 +140,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/hfs-plus-volumes.lazyspec.md`, "What The Reference Scanner Passes Over In An HFS+ Volume Is Scanned Too".
 - **Never a false positive because**: every detection is a signature's own, in bytes the volume's own catalog and attributes say a file holds, as macOS would read them, or in bytes that lie in the volume beside them.
 
+## What the reference scanner passes over on a disk image with a partition table is scanned
+
+- **Debar reports**: the detections in the partitions of an MBR, GPT or Apple partition map that the reference scanner refuses, as far as they lie in the image; in the partitions past the 50th entry and after a damaged link in a chain of logical partitions; in the logical partitions of an extended partition of type `0F` or `85`; in the partitions of a GPT whose entries are not 128 bytes long; in the bytes that lie in no partition, unless they are one byte repeated; in the partitions of an MBR that has the mark of an archive or a web page, such as `PK 03 04`, before it in its first sector, also in `debar comparison-report`; and in a partition's content opened as a file of its own.
+- **The reference scanner reports**: only the partitions of a table that passes its checks, up to the 50th entry. An archive's or a web page's mark before the MBR's own keeps it from reading the MBR.
+- **Settings that matter**: native mode only. The comparison report changes only for an archive's or a web page's mark before the MBR's.
+- **Proved by**: `specs/partition-tables.lazyspec.md`, "What The Reference Scanner Passes Over On A Disk Image Is Scanned Too".
+- **Never a false positive because**: every detection is a signature's own, in bytes the image's partition table says a partition holds, as an operating system would read them, or in bytes that lie in the image beside them.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

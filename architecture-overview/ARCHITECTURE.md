@@ -252,7 +252,7 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 **What it cannot see.** Content handed on in a form Debar does not know to be a form, such as a compressed record of a format no module reads: its bytes were scanned, and nobody owed anything. Only a marker planted in every place a container can hold content finds that (`acceptance/tests/containers_accounted_for.rs`), and only in the places planted. It also trusts a module that says content was never of its format, or that a stretch of a decoded run is free; each place that says so is listed, with its reason, in the same test as the modules not yet on the accounts, where a new one fails until it is added in review. And a module that gives one part bytes another part also needed is believed unless it opens a decoded run for them.
 
-OLE2 documents account for themselves this way. So do Apple disk images, which say that the data fork their trailer states and the property list are in use, and hand on what is in no block once every checksum shows that no block was missed, partitions of any kind, and HFS+ volumes, whose allocation file says which blocks are in use.
+OLE2 documents account for themselves this way. So do Apple disk images, which say that the data fork their trailer states and the property list are in use, and hand on what is in no block once every checksum shows that no block was missed, partitions of any kind, disks with a partition table, which hand on each partition and what lies in none, and HFS+ volumes, whose allocation file says which blocks are in use.
 
 ### Compatibility mode
 

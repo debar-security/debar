@@ -87,12 +87,13 @@
         "CAB: stored, MSZIP, LZX",
         "RAR 1.3 to 7: every method decoded",
         "DMG: every block method",
-        "HFS+ partitions: forks, extended attributes, every method of a compressed file but LZBITMAP"
+        "HFS+ partitions: forks, extended attributes, every method of a compressed file but LZBITMAP",
+        "Disk images with an MBR, GPT or Apple partition map: every partition"
       ],
       "gaps": [
         "CAB Quantum",
         "Other archive and compressed-file formats",
-        "Partition tables, ISO, UDF and other file systems",
+        "ISO, UDF and other file systems",
         "Installers",
         "Password-protected ZIP, 7z, RAR content"
       ]
