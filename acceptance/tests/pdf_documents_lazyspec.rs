@@ -737,24 +737,14 @@ fn attachment(first_keys: &str, last_keys: &str, before_the_data: &str, data: &[
     .concat()
 }
 
-#[test]
-fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it() {
-    const REQUIREMENT: &str =
-        "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It";
+fn attachments_the_reference_starts_reading_in_the_wrong_place(
+    file: &[u8],
+) -> Vec<(Vec<u8>, &'static str)> {
     const DESCRIBED: &str = "/Desc (a stream of bytes)";
-    let (directory, compiled) = databases("pdf-attachments");
-    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
-    let input = directory.join("attached.pdf");
-    let native = |document: &[u8], settings: &[&str]| {
-        write_file(&input, document).unwrap();
-        native_scan(&compiled.image, settings, &input).unwrap()
-    };
-    let copies_in = |document: &[u8], options: &[&str]| {
-        copies_reported(&directory, &compiled.image, document, options, &file)
-    };
-    let flated = zlib(&file);
+    const ENDING_AT_ONCE: &str = "/Desc (a streamendstream)";
+    let flated = zlib(file);
     let hexed = hex(&flated);
-    for (attached, case) in [
+    vec![
         (
             attachment(
                 &format!("{APPLICATION_TYPE} {FLATE}"),
@@ -770,12 +760,30 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
         ),
         (
             attachment(
+                &format!("{FLATE} /Length {}{APPLICATION_TYPE}", flated.len()),
+                "",
+                ON_ITS_OWN_LINE,
+                &flated,
+            ),
+            "its length before its type",
+        ),
+        (
+            attachment(
                 &format!("{DESCRIBED} {FLATE}"),
                 "",
                 ON_ITS_OWN_LINE,
                 &flated,
             ),
             "described",
+        ),
+        (
+            attachment(
+                &format!("{ENDING_AT_ONCE} {FLATE}"),
+                "",
+                ON_ITS_OWN_LINE,
+                &flated,
+            ),
+            "read as empty",
         ),
         (
             attachment(
@@ -787,10 +795,27 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
             "decoded twice",
         ),
         (
-            attachment(APPLICATION_TYPE, "", ON_ITS_OWN_LINE, &file),
+            attachment(APPLICATION_TYPE, "", ON_ITS_OWN_LINE, file),
             "not compressed",
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it() {
+    const REQUIREMENT: &str =
+        "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It";
+    let (directory, compiled) = databases("pdf-attachments");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let input = directory.join("attached.pdf");
+    let native = |document: &[u8], settings: &[&str]| {
+        write_file(&input, document).unwrap();
+        native_scan(&compiled.image, settings, &input).unwrap()
+    };
+    let copies_in = |document: &[u8], options: &[&str]| {
+        copies_reported(&directory, &compiled.image, document, options, &file)
+    };
+    for (attached, case) in attachments_the_reference_starts_reading_in_the_wrong_place(&file) {
         let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
         let scanned = native(&document, &[EVERY_MATCH]);
         assert!(
@@ -828,6 +853,46 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
     what_a_stream_holds_beside_its_data_is_named(REQUIREMENT);
     a_stream_is_read_to_the_length_its_dictionary_gives(REQUIREMENT);
     an_attachment_in_an_encrypted_pdf_is_deciphered(REQUIREMENT);
+    a_stream_of_an_unknown_length_leaves_out_the_line_end_that_closes_it(REQUIREMENT);
+    a_misplaced_stream_leaves_the_files_the_reference_reaches_their_limit(REQUIREMENT);
+}
+
+fn a_stream_of_an_unknown_length_leaves_out_the_line_end_that_closes_it(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-of-unknown-length");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let stated = format!("/Length {}", file.len());
+    let attached = attachment(APPLICATION_TYPE, "", ON_ITS_OWN_LINE, &file);
+    let attached = String::from_utf8(attached)
+        .unwrap()
+        .replace(&stated, "/Length 1");
+    let document = pdf(&[b"<< /Type /Catalog >>", attached.as_bytes()]);
+    assert_eq!(
+        copies_reported(&directory, &compiled.image, &document, &[UNPROVED], &file),
+        1,
+        "{requirement}"
+    );
+}
+
+fn a_misplaced_stream_leaves_the_files_the_reference_reaches_their_limit(requirement: &str) {
+    let (directory, compiled) = databases("pdf-attachments-and-the-files-limit");
+    let input = directory.join("attached.pdf");
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let last = stream("", b"the last object of the document");
+    let fewest_files_scanning_all = |keys: &str| {
+        let attached = attachment(keys, "", ON_ITS_OWN_LINE, &quiet);
+        write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached, &last])).unwrap();
+        (1..10).find(|files| {
+            let limit = format!("--limits.files={files}");
+            native_scan(&compiled.image, &[&limit], &input).unwrap()["verdict"] == "clean"
+        })
+    };
+    let read_from_the_right_place = fewest_files_scanning_all(FLATE);
+    assert!(read_from_the_right_place.is_some(), "{requirement}");
+    assert_eq!(
+        fewest_files_scanning_all(&format!("{APPLICATION_TYPE} {FLATE}")),
+        read_from_the_right_place,
+        "{requirement}"
+    );
 }
 
 fn only_a_damaged_attachment_is_named(requirement: &str) {

@@ -12,9 +12,7 @@ use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
-use crate::pdf::misplaced_stream::{
-    MisplacedStream, is_scanned_beyond_the_reference, may_be_misplaced,
-};
+use crate::pdf::misplaced_stream::MisplacedStream;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
@@ -103,7 +101,9 @@ impl<'o> Extraction<'_, 'o> {
             dictionary_length,
         );
         let length = self.stream_length(object, stream, declared);
+        let misplaced = MisplacedStream::suspected(index, object, stream, declared, context);
         if length == 0 {
+            *self.misplaced_stream = misplaced;
             return Ok(Extracted::Nothing);
         }
         let layout = object_stream_layout(self.document, object.start, dictionary_length);
@@ -126,12 +126,8 @@ impl<'o> Extraction<'_, 'o> {
             .first_filter_damaged
             .is_some_and(|damaged| damaged < filters_applied)
             && !self.still_encrypted;
-        if may_be_misplaced(object, stream, declared) && is_scanned_beyond_the_reference(context) {
-            *self.misplaced_stream = Some(MisplacedStream {
-                index,
-                read_from: read_from(&window, &measured.verdict),
-                damaged,
-            });
+        if let Some(misplaced) = misplaced {
+            *self.misplaced_stream = Some(misplaced.read_as(&window, &measured.verdict, damaged));
         } else if damaged {
             context.reached_silently(Limit::DamagedStructure);
         }
@@ -521,13 +517,6 @@ pub fn stream_deciphering(
         return Deciphering::Copied;
     }
     decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
-}
-
-const fn read_from(window: &StreamWindow<'_>, verdict: &ChainVerdict) -> u64 {
-    match verdict.scanned {
-        Content::Decoded { .. } => window.offset.saturating_add(verdict.decoded_from),
-        Content::Raw | Content::Nothing => window.offset,
-    }
 }
 
 fn pulled_into_the_store(

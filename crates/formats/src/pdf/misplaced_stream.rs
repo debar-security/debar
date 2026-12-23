@@ -7,7 +7,7 @@ use crate::module::{ModuleError, PartBytes};
 use crate::pdf::ciphers::Deciphering;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::{Extraction, stream_deciphering};
-use crate::pdf::filter_chain::{StreamWindow, decoded_beyond_the_reference};
+use crate::pdf::filter_chain::{ChainVerdict, Content, StreamWindow, decoded_beyond_the_reference};
 use crate::pdf::object_dictionary::{starts_the_end_of_a_stream, stream_after_the_dictionary};
 use crate::pdf::object_streams::object_stream_layout;
 use crate::pdf::objects::{Mark, PdfObject, StreamBounds};
@@ -20,12 +20,47 @@ const END_STREAM_KEYWORD_BYTES: u64 = 9;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MisplacedStream {
-    pub index: usize,
-    pub read_from: u64,
-    pub damaged: bool,
+    index: usize,
+    read_from: u64,
+    damaged: bool,
 }
 
-pub const fn may_be_misplaced(object: &PdfObject, stream: StreamBounds, declared: u64) -> bool {
+impl MisplacedStream {
+    pub fn suspected(
+        index: usize,
+        object: &PdfObject,
+        stream: StreamBounds,
+        declared: u64,
+        context: &ModuleContext,
+    ) -> Option<Self> {
+        let suspected =
+            may_be_misplaced(object, stream, declared) && is_scanned_beyond_the_reference(context);
+        suspected.then_some(Self {
+            index,
+            read_from: stream.start,
+            damaged: false,
+        })
+    }
+
+    pub const fn read_as(
+        self,
+        window: &StreamWindow<'_>,
+        verdict: &ChainVerdict,
+        damaged: bool,
+    ) -> Self {
+        let read_from = match verdict.scanned {
+            Content::Decoded { .. } => window.offset.saturating_add(verdict.decoded_from),
+            Content::Raw | Content::Nothing => window.offset,
+        };
+        Self {
+            index: self.index,
+            read_from,
+            damaged,
+        }
+    }
+}
+
+const fn may_be_misplaced(object: &PdfObject, stream: StreamBounds, declared: u64) -> bool {
     object.marks.has(Mark::StreamKeywordInItsDictionary)
         || declared == 0
         || holds_an_end_of_its_own(stream, declared)
@@ -35,7 +70,7 @@ const fn holds_an_end_of_its_own(stream: StreamBounds, declared: u64) -> bool {
     declared.saturating_sub(stream.size) >= END_STREAM_KEYWORD_BYTES
 }
 
-pub fn is_scanned_beyond_the_reference(context: &ModuleContext) -> bool {
+fn is_scanned_beyond_the_reference(context: &ModuleContext) -> bool {
     context.content_the_reference_passes_over_is_scanned()
         && context.work_beyond_the_reference().is_some()
 }
