@@ -3,16 +3,18 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{Accounts, DecodingEnd};
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::pulled::{Pull as _, Reading};
 use crate::seven_zip::coder_bytes::CoderHistory;
-use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{FolderSource, packs_from};
+use crate::seven_zip::folder::{Decoding, Folder};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedRead, packs_from};
 use crate::seven_zip::folder_on_demand::{
     FolderOnDemand, FolderToDecode, Member, MemberBytes, end_of_the_last,
 };
@@ -116,7 +118,10 @@ impl<'o> PartSource<'o> for Entries<'o> {
 impl Entries<'_> {
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
-        match opened(&self.object, &context.decoder_memory())? {
+        let read_apart = context
+            .accounts()
+            .map(|accounts| accounts.read_apart(&self.object));
+        match opened(&self.object, read_apart, &context.decoder_memory())? {
             Opened::Archive(archive) => {
                 let archive = *archive;
                 if archive.header_ended_short {
@@ -124,6 +129,11 @@ impl Entries<'_> {
                 }
                 if archive.packs_reach_past_the_header {
                     named_where_a_scan_says_what_it_left_out(context);
+                }
+                if let (Some(accounts), Some(unpacked_from)) =
+                    (context.accounts(), &archive.header_unpacked_from)
+                {
+                    account_for_the_header(unpacked_from, accounts);
                 }
                 let folder_packs = folder_packs(&archive);
                 self.state = State::Walking(Box::new(Walking {
@@ -164,6 +174,15 @@ impl Entries<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn account_for_the_header(unpacked_from: &PackedRead, accounts: &Accounts) {
+    for window in &unpacked_from.windows {
+        accounts.scanned_window(*window);
+    }
+    if unpacked_from.ended == DecodingEnd::BeforeIt {
+        accounts.a_decoding_ended_early();
     }
 }
 
@@ -214,6 +233,9 @@ impl<'o> Walking<'o> {
         loop {
             let Ok(Some(record)) = self.walk.next_file(&self.archive.header) else {
                 self.leave_the_open_folder(context)?;
+                if let Some(accounts) = context.accounts() {
+                    self.account_for_folders_of_no_bytes(object, accounts, context)?;
+                }
                 return Ok(None);
             };
             if context.admit(0).is_err() {
@@ -320,6 +342,55 @@ impl<'o> Walking<'o> {
         })
     }
 
+    fn source_of(
+        &self,
+        folder: &Folder,
+        decoding: &Decoding,
+        packs: FolderPacks,
+    ) -> Option<FolderSource> {
+        let pack_sizes = self.archive.header.streams.pack_sizes.as_deref()?;
+        let packs = packs_from(
+            packs.offset,
+            pack_sizes.get(packs.first..)?,
+            folder.pack_streams.len(),
+        )?;
+        FolderSource::of(
+            decoding,
+            folder,
+            &packs,
+            CoderHistory::ReadBackFromTheFolder,
+        )
+    }
+
+    fn account_for_folders_of_no_bytes(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        let folders = &self.archive.header.streams.folders;
+        for (folder, packs) in folders.iter().zip(&self.folder_packs) {
+            if folder.unpack_stream_count != 0 || folder.unpack_size() != 0 {
+                continue;
+            }
+            let Some(source) =
+                packs.and_then(|packs| self.source_of(folder, &folder.decoding(), packs))
+            else {
+                continue;
+            };
+            match packed_read_of(source, &accounts.read_apart(object), context) {
+                Ok(windows) => {
+                    for window in windows {
+                        accounts.scanned_window(window);
+                    }
+                }
+                Err(InputError::WorkSpent) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     fn members_of(
         &self,
         object: &Object<'_>,
@@ -387,24 +458,7 @@ impl<'o> Walking<'o> {
             context.reached_silently(Limit::LargestDecoderHistory);
             return Ok(FolderContent::NotDecoded);
         }
-        let pack_sizes = self
-            .archive
-            .header
-            .streams
-            .pack_sizes
-            .as_deref()
-            .unwrap_or_default();
-        let source = pack_sizes
-            .get(packs.first..)
-            .and_then(|sizes| packs_from(packs.offset, sizes, folder.pack_streams.len()))
-            .and_then(|packs| {
-                FolderSource::of(
-                    &decoding,
-                    folder,
-                    &packs,
-                    CoderHistory::ReadBackFromTheFolder,
-                )
-            });
+        let source = self.source_of(folder, &decoding, packs);
         let (source, starts_failed) = match source {
             Some(source) if decoding != Decoding::Fails => (source, false),
             Some(_) | None => (FolderSource::failing(length), true),
@@ -438,6 +492,27 @@ impl<'o> Walking<'o> {
             within_the_solid_blocks,
         )?)))
     }
+}
+
+fn packed_read_of(
+    source: FolderSource,
+    archive: &Object<'_>,
+    context: &ModuleContext,
+) -> Result<Vec<ObjectWindow>, InputError> {
+    let mut bytes = FolderBytes::new(
+        archive.clone(),
+        source,
+        Reading::First,
+        context.decoder_memory(),
+    )?
+    .accounting_for_its_end_through(Some(archive.clone()));
+    while bytes.pull(&mut Vec::new())? {}
+    let decoded = bytes.ending() == Ending::Whole;
+    Ok(if decoded {
+        bytes.packed_read().windows
+    } else {
+        Vec::new()
+    })
 }
 
 const fn encrypted_fact<'o>() -> ModuleOutput<'o> {

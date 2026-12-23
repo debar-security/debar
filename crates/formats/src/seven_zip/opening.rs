@@ -10,7 +10,7 @@ use crate::seven_zip::archive_header::{
 };
 use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedRead, packs_from};
 use crate::seven_zip::header_reader::{HeaderReader, Unread};
 use crate::seven_zip::walk::Walk;
 
@@ -43,6 +43,7 @@ pub struct Archive {
     pub data_start: u64,
     pub header_ended_short: bool,
     pub packs_reach_past_the_header: bool,
+    pub header_unpacked_from: Option<PackedRead>,
     _header_charged: HistoryCharged,
 }
 
@@ -84,7 +85,11 @@ impl NextHeader {
     }
 }
 
-pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Opened, InputError> {
+pub fn opened(
+    archive: &Object<'_>,
+    read_apart: Option<Object<'_>>,
+    decoder_memory: &DecoderMemory,
+) -> Result<Opened, InputError> {
     let Some(next) = next_header(archive)? else {
         return Ok(Opened::NoNextHeader);
     };
@@ -119,18 +124,21 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
     let decoded;
     let _decoded_header_charged;
     let mut header_ended_short = false;
+    let mut header_unpacked_from = None;
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
         Ok(FirstProperty::EncodedHeader) => {
-            match encoded_header(archive, &mut reader, decoder_memory)? {
+            match encoded_header(archive, read_apart, &mut reader, decoder_memory)? {
                 Decoded::Header {
                     bytes,
                     ended_short,
+                    unpacked_from,
                     charged,
                 } => {
                     decoded = bytes;
                     _decoded_header_charged = charged;
                     header_ended_short = ended_short;
+                    header_unpacked_from = Some(unpacked_from);
                 }
                 Decoded::Refused(refused) => return Ok(refused),
             }
@@ -172,6 +180,7 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         data_start,
         packs_reach_past_the_header,
         header_ended_short,
+        header_unpacked_from,
         _header_charged: header_charged,
     })))
 }
@@ -264,6 +273,7 @@ enum Decoded {
     Header {
         bytes: Vec<u8>,
         ended_short: bool,
+        unpacked_from: PackedRead,
         charged: HistoryCharged,
     },
     Refused(Opened),
@@ -271,6 +281,7 @@ enum Decoded {
 
 fn encoded_header(
     archive: &Object<'_>,
+    read_apart: Option<Object<'_>>,
     reader: &mut HeaderReader<'_>,
     decoder_memory: &DecoderMemory,
 ) -> Result<Decoded, InputError> {
@@ -313,7 +324,8 @@ fn encoded_header(
         source,
         Reading::First,
         decoder_memory.clone(),
-    )?;
+    )?
+    .accounting_for_its_end_through(read_apart);
     let mut decoded = Vec::new();
     while bytes.pull(&mut decoded)? {}
     match bytes.ending() {
@@ -329,6 +341,7 @@ fn encoded_header(
     Ok(Decoded::Header {
         bytes: decoded,
         ended_short: bytes.ended_short(),
+        unpacked_from: bytes.packed_read(),
         charged,
     })
 }
