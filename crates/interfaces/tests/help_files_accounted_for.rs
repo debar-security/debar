@@ -18,6 +18,8 @@ mod prefix_code_lengths;
 #[allow(dead_code)]
 mod repeated_strings;
 
+use std::ops::Range;
+
 use debar_formats::{
     AccountsForItself, FormatModule, HELP_FILES, ModuleContext, ModuleError, ModuleOutput, Object,
     PartSource, Stage,
@@ -36,6 +38,8 @@ use lzx_compression::{FRAME_BYTES, LzxBlocks, LzxSettings};
 const DIRECTORY_PLACE_AT: usize = 72;
 const CHUNK_COUNT_AT: usize = 44;
 const DIRECTORY_AT: usize = 120;
+const DIRECTORY_HEADER_BYTES: usize = 84;
+const CHUNK_BYTES_AT: usize = 16;
 const LAST_LISTING_CHUNK_AT: usize = 36;
 const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 const SECOND_IDENTIFIER_AT: usize = 40;
@@ -858,4 +862,183 @@ fn a_help_file_of_free_pascal_longer_than_the_extra_bytes_held_is_named() {
     settings.limits.extra_content.most_bytes_held = 100_000;
     let (report, _) = scanned_with(&settings, Vec::new(), &file);
     assert_eq!(named(&report), ["ExtraSize"]);
+}
+
+struct EveryKindOfPlace {
+    file: Vec<u8>,
+    compressed: Range<usize>,
+    contents: [Vec<u8>; 5],
+}
+
+fn a_small_help_file_with_content_in_every_kind_of_place() -> EveryKindOfPlace {
+    let contents = [
+        "a stored page",
+        "a compressed page",
+        "a stored stretch no entry lists",
+        "a compressed stretch no entry lists",
+        "the end of the file",
+    ]
+    .map(|name| text(name, 200));
+    let [stored, compressed, unlisted, unlisted_compressed, after] = &contents;
+    let mut help = HelpFile::default()
+        .with_stored("/stored.htm", stored)
+        .with_unlisted_stored(unlisted)
+        .with_compressed("/compressed.htm", compressed)
+        .with_unlisted_compressed(unlisted_compressed);
+    help.chunk_bytes = 256;
+    help.interval_frames = 1;
+    help.after_the_file = after.clone();
+    help.in_the_unused_space_of_each_chunk = text("a chunk", 200);
+    let written = help.written().unwrap();
+    EveryKindOfPlace {
+        compressed: written.system_files[CONTENT].clone(),
+        file: written.bytes,
+        contents,
+    }
+}
+
+fn records_of_a_fixed_length(file: &[u8]) -> Vec<Range<usize>> {
+    let chunks_at = DIRECTORY_AT + DIRECTORY_HEADER_BYTES;
+    let field = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let chunk_bytes = usize::try_from(field(DIRECTORY_AT + CHUNK_BYTES_AT)).unwrap();
+    let chunks = usize::try_from(field(DIRECTORY_AT + CHUNK_COUNT_AT)).unwrap();
+    let mut records = vec![0..DIRECTORY_AT, DIRECTORY_AT..chunks_at];
+    for chunk in 0..chunks {
+        let at = chunks_at + chunk * chunk_bytes;
+        let entries_at = if file[at..].starts_with(b"PMGL") {
+            20
+        } else {
+            8
+        };
+        records.push(at..at + entries_at);
+        records.push(at + chunk_bytes - 2..at + chunk_bytes);
+    }
+    records
+}
+
+fn names_in_the_directory(file: &[u8]) -> Vec<Range<usize>> {
+    [
+        "/stored.htm",
+        "/compressed.htm",
+        CONTENT,
+        CONTROL_DATA,
+        SECTION_LENGTH,
+        RESET_TABLE,
+        "::DataSpace/Storage/MSCompressed/Transform/List",
+        "::DataSpace/NameList",
+    ]
+    .iter()
+    .flat_map(|name| {
+        let name = name.as_bytes();
+        (0..file.len() - name.len())
+            .filter(move |at| file[*at..].starts_with(name))
+            .map(move |at| at..at + name.len())
+    })
+    .collect()
+}
+
+#[test]
+fn changing_any_byte_that_is_not_scanned_changes_what_is_read_but_in_fixed_records_and_names() {
+    let EveryKindOfPlace {
+        file, compressed, ..
+    } = a_small_help_file_with_content_in_every_kind_of_place();
+    let length_of_the_block = compressed.start..compressed.start + 4;
+    let padding_of_the_last_word = compressed.end - 2..compressed.end - 1;
+    let not_asked: Vec<_> = [
+        records_of_a_fixed_length(&file),
+        names_in_the_directory(&file),
+        vec![length_of_the_block, padding_of_the_last_word],
+    ]
+    .concat();
+    for file in [file.clone(), that_bears_the_first_identifier_twice(file)] {
+        let outcome_of = |file: &[u8]| {
+            let (report, parts) = scanned(Vec::new(), file);
+            (named(&report), parts.0)
+        };
+        let as_it_is = outcome_of(&file);
+        assert_eq!(as_it_is.0, Vec::<String>::new());
+        let mut changes_nothing = Vec::new();
+        for at in (0..file.len()).filter(|at| !not_asked.iter().any(|range| range.contains(at))) {
+            let matters = [0x01, 0x80, 0xff].into_iter().any(|change| {
+                let mut changed = file.clone();
+                changed[at] ^= change;
+                outcome_of(&changed) != as_it_is
+            });
+            if !matters {
+                changes_nothing.push(at);
+            }
+        }
+        assert_eq!(changes_nothing, Vec::<usize>::new(), "of {}", file.len());
+    }
+}
+
+#[test]
+fn whatever_a_field_says_no_content_is_left_out_and_nothing_named() {
+    let EveryKindOfPlace {
+        file,
+        compressed,
+        contents,
+    } = a_small_help_file_with_content_in_every_kind_of_place();
+    let length = u32::try_from(file.len()).unwrap();
+    let what_types_the_file = 0..4;
+    let mut left_out = Vec::new();
+    for file in [file.clone(), that_bears_the_first_identifier_twice(file)] {
+        let mut leaves_nothing_out = |at: usize, bytes: &[u8]| {
+            let mut changed = file.clone();
+            changed[at..at + bytes.len()].copy_from_slice(bytes);
+            let (report, parts) = scanned(Vec::new(), &changed);
+            if named(&report).is_empty() {
+                for content in &contents {
+                    for line in content.split_inclusive(|byte| *byte == b'\n') {
+                        if !parts.hold(line) {
+                            let line = String::from_utf8_lossy(line).into_owned();
+                            left_out.push((at, bytes.to_vec(), line));
+                        }
+                    }
+                }
+            }
+        };
+        for record in records_of_a_fixed_length(&file) {
+            let record = record.start.max(what_types_the_file.end)..record.end;
+            for at in record.step_by(2) {
+                let width = if at.is_multiple_of(4) { 4 } else { 2 };
+                let mut field = [0; 4];
+                field[..width].copy_from_slice(&file[at..at + width]);
+                let says = u32::from_le_bytes(field);
+                for value in [
+                    0,
+                    1,
+                    8,
+                    says.wrapping_sub(1),
+                    says.wrapping_add(1),
+                    says.wrapping_mul(2),
+                    says.wrapping_add(256),
+                    120,
+                    length / 2,
+                    length - 300,
+                    length,
+                    0x7fff_ffff,
+                    u32::MAX,
+                ] {
+                    leaves_nothing_out(at, &value.to_le_bytes()[..width]);
+                }
+            }
+        }
+        let content_at: Vec<Range<usize>> = contents
+            .iter()
+            .filter_map(|content| {
+                let at = file
+                    .windows(content.len())
+                    .position(|window| window == content)?;
+                Some(at..at + content.len())
+            })
+            .collect();
+        let is_content = |at: &usize| content_at.iter().any(|content| content.contains(at));
+        for at in (DIRECTORY_AT..compressed.start).filter(|at| !is_content(at)) {
+            for value in [0, 0x7f, 0xff] {
+                leaves_nothing_out(at, &[value]);
+            }
+        }
+    }
+    assert_eq!(left_out, Vec::new());
 }

@@ -46,6 +46,7 @@ struct Walk<'o> {
     next: LeftOut,
     read_again: Option<ReadAgain>,
     beside_a_gap: Vec<BesideAGap>,
+    chunks_read: Vec<ObjectWindow>,
 }
 
 struct HandedOnOfBothSections {
@@ -229,6 +230,7 @@ impl<'o> Walk<'o> {
             next: LeftOut::EntriesTheReferenceReads,
             read_again: None,
             beside_a_gap: Vec::new(),
+            chunks_read: Vec::new(),
         }))
     }
 
@@ -601,6 +603,8 @@ impl<'o> Walk<'o> {
                 if matches!(ended, Listed::ChunkCutShort) {
                     beyond.reached_silently(Limit::DamagedStructure);
                 }
+                self.chunks_read
+                    .extend_from_slice(self.listing.chunks_read());
                 if self.next == LeftOut::EntriesTheReferenceReads {
                     self.next = LeftOut::EntriesBesideThem;
                     self.listing = Listing::starting(Chunks::BesideThem, &self.header)
@@ -903,14 +907,17 @@ impl<'o> Walk<'o> {
                 self.next = LeftOut::Nothing;
                 return Ok(Step::On);
             }
-            self.header
-                .each_window_beside_the_structure(file.length(), &mut |window| {
+            self.header.each_window_beside_the_structure(
+                file.length(),
+                &self.chunks_read,
+                &mut |window| {
                     if found.is_none() {
                         let from = window.offset.max(from);
                         found = handed_on.in_the_file.next_gap(from, window.end(), &work)?;
                     }
                     Ok::<(), InputError>(())
-                })?;
+                },
+            )?;
         }
         let Some(gap) = found else {
             self.next = LeftOut::Nothing;

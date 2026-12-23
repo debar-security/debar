@@ -50,7 +50,7 @@ pub struct Header {
     pub last_listing_chunk: u32,
     pub chunks_at: u64,
     pub content_at: i64,
-    structure: [ObjectWindow; 3],
+    records_read: [ObjectWindow; 3],
 }
 
 pub enum HeaderRead {
@@ -73,9 +73,10 @@ impl Header {
     pub fn each_window_beside_the_structure<E>(
         &self,
         file_length: u64,
+        chunks_read: &[ObjectWindow],
         each: &mut dyn FnMut(ObjectWindow) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut structure = self.structure;
+        let mut structure = [&self.records_read, chunks_read].concat();
         structure.sort_unstable_by_key(|window| window.offset);
         let mut at = 0;
         for window in structure.into_iter().filter(|window| window.length > 0) {
@@ -171,12 +172,6 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
             .unwrap_or(i64::MAX)
             .saturating_add(i64::from(chunk_bytes.wrapping_mul(chunks)))
     };
-    let whole_chunks_present = file
-        .length()
-        .saturating_sub(chunks_at)
-        .checked_div(u64::from(chunk_bytes))
-        .unwrap_or(0)
-        .min(u64::from(chunks));
     let header_bytes = if says_where_content_starts {
         HEADER_BYTES
     } else {
@@ -193,7 +188,7 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
         last_listing_chunk: fields.u32_at(LAST_LISTING_CHUNK_AT),
         chunks_at,
         content_at,
-        structure: [
+        records_read: [
             ObjectWindow {
                 offset: 0,
                 length: header_bytes,
@@ -208,8 +203,7 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
             },
             ObjectWindow {
                 offset: directory_at,
-                length: DIRECTORY_HEADER_BYTES
-                    .saturating_add(u64::from(chunk_bytes).saturating_mul(whole_chunks_present)),
+                length: DIRECTORY_HEADER_BYTES,
             },
         ],
     };

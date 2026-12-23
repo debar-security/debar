@@ -63,15 +63,17 @@ impl StatesBytesInUse for HelpFiles {
                 each(everything_in(file));
             }
             HeaderRead::Holds(header) => {
-                let stopped = header.each_window_beside_the_structure(
-                    everything_in(file).length,
-                    &mut |window| match each(window) {
-                        AfterTheWindow::GoOn => Ok(()),
-                        AfterTheWindow::Stop => Err(()),
-                    },
-                );
-                if stopped.is_ok() {
-                    each_unused_space_of_the_directory(file, &header, each)?;
+                if let Directory::Read { chunks } =
+                    each_unused_space_of_the_directory(file, &header, each)?
+                {
+                    let _ = header.each_window_beside_the_structure(
+                        everything_in(file).length,
+                        &chunks,
+                        &mut |window| match each(window) {
+                            AfterTheWindow::GoOn => Ok(()),
+                            AfterTheWindow::Stop => Err(()),
+                        },
+                    );
                 }
             }
         }
@@ -79,11 +81,17 @@ impl StatesBytesInUse for HelpFiles {
     }
 }
 
+enum Directory {
+    Read { chunks: Vec<ObjectWindow> },
+    StoppedBefore,
+}
+
 fn each_unused_space_of_the_directory(
     file: &Object<'_>,
     header: &Header,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-) -> Result<(), InputError> {
+) -> Result<Directory, InputError> {
+    let mut read = Vec::new();
     for chunks in [Chunks::TheReferenceReads, Chunks::BesideThem] {
         let mut listing = Listing::starting(chunks, header)
             .read_again()
@@ -92,7 +100,7 @@ fn each_unused_space_of_the_directory(
             match listing.next(file, header)? {
                 Listed::UnusedSpace(window) => {
                     if each(window) == AfterTheWindow::Stop {
-                        return Ok(());
+                        return Ok(Directory::StoppedBefore);
                     }
                 }
                 Listed::Entry { .. }
@@ -101,8 +109,9 @@ fn each_unused_space_of_the_directory(
                 Listed::ChunkCutShort | Listed::Ended => break,
             }
         }
+        read.extend_from_slice(listing.chunks_read());
     }
-    Ok(())
+    Ok(Directory::Read { chunks: read })
 }
 
 const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;

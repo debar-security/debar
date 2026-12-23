@@ -60,6 +60,7 @@ pub struct Listing {
     read_before: bool,
     chunk_at: u64,
     unused_space: UnusedSpace,
+    chunks_read: Vec<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +95,7 @@ impl Listing {
             read_before: false,
             chunk_at: 0,
             unused_space: UnusedSpace::NotAskedFor,
+            chunks_read: Vec::new(),
         }
     }
 
@@ -136,6 +138,7 @@ impl Listing {
                 file.read_at(at, &mut self.bytes)?;
             }
             self.chunk_at = at;
+            self.note_a_chunk_read(ObjectWindow { offset: at, length });
             if self.bytes.starts_with(LISTING_CHUNK) {
                 self.at = LISTING_ENTRIES_AT;
                 self.entries_left = Fields::of(&self.bytes).u16_at(self.entries_end());
@@ -167,6 +170,19 @@ impl Listing {
             place,
             listed_as: listed_as(name, place, by_the_reference),
         })
+    }
+
+    pub fn chunks_read(&self) -> &[ObjectWindow] {
+        &self.chunks_read
+    }
+
+    fn note_a_chunk_read(&mut self, chunk: ObjectWindow) {
+        match self.chunks_read.last_mut() {
+            Some(before) if before.end() == chunk.offset => {
+                before.length = before.length.saturating_add(chunk.length);
+            }
+            _ => self.chunks_read.push(chunk),
+        }
     }
 
     fn passed_over_an_index_as_it_says(&mut self, file: &Object<'_>) -> Result<bool, InputError> {
