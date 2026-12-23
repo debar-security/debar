@@ -1,10 +1,11 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AfterTheWindow, BytesInUse};
 use crate::after_an_archives_end::first_byte_not_zero;
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::tar::after_the_end::entry_the_end_cuts;
+use crate::tar::extended_records::stated_by_the_records_in;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, checksum_holds, entry_type, holds_a_long_name,
     holds_extended_records, size_the_format_declares,
@@ -12,9 +13,6 @@ use crate::tar::header::{
 use crate::unix_path::names_a_path;
 
 const UNITS_FOR_A_BLOCK: u64 = 64;
-const LONGEST_EXTENDED_RECORD: usize = 96 * 1024;
-const LONGEST_RECORD_START: usize = 32;
-const RECORDS_READ_AT_ONCE: u64 = 192 * 1024;
 
 pub fn bytes_in_use(
     archive: &Object<'_>,
@@ -29,7 +27,7 @@ pub fn bytes_in_use(
         };
         if block.iter().all(|byte| *byte == 0) {
             if let Some(found) = first_byte_not_zero(archive, at)? {
-                each(within(archive, found, archive.length()));
+                what_follows_is_told(archive, found, each)?;
             }
             break;
         }
@@ -56,6 +54,21 @@ pub fn bytes_in_use(
         at = next;
     }
     Ok(BytesInUse::Stated)
+}
+
+fn what_follows_is_told(
+    archive: &Object<'_>,
+    found: u64,
+    each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+) -> Result<(), InputError> {
+    let block = found.saturating_sub(found.checked_rem(BLOCK_LENGTH).unwrap_or(0));
+    let rest = within(archive, found, archive.length());
+    match entry_the_end_cuts(archive, block)? {
+        Some(cut) if each(rest.up_to(cut.header_at)) == AfterTheWindow::GoOn => each(cut.data),
+        Some(_) => AfterTheWindow::Stop,
+        None => each(rest),
+    };
+    Ok(())
 }
 
 fn block_at(archive: &Object<'_>, at: u64) -> Result<Option<Block>, InputError> {
@@ -94,54 +107,7 @@ fn holds_metadata(
         );
     }
     if holds_extended_records(header) {
-        return is_all_records(archive, data);
+        return Ok(stated_by_the_records_in(archive, data)?.every_byte_is_of_a_record);
     }
     Ok(false)
-}
-
-fn is_all_records(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
-    let mut at = data.offset;
-    let mut piece = Vec::new();
-    while at < data.end() {
-        let left = data.end().saturating_sub(at);
-        let read = left.min(RECORDS_READ_AT_ONCE);
-        archive
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Decoded, read)?;
-        piece.resize(usize::try_from(read).unwrap_or(0), 0);
-        archive.read_at(at, &mut piece)?;
-        let whole = whole_records_at_the_start_of(&piece);
-        if whole == 0 {
-            return Ok(false);
-        }
-        at = at.saturating_add(u64::try_from(whole).unwrap_or(u64::MAX));
-    }
-    Ok(true)
-}
-
-fn whole_records_at_the_start_of(bytes: &[u8]) -> usize {
-    let mut at = 0usize;
-    while let Some(record) = bytes
-        .get(at..)
-        .and_then(|rest| rest.get(..record_length(rest)?))
-        .filter(|record| record.ends_with(b"\n"))
-    {
-        at = at.saturating_add(record.len());
-    }
-    at
-}
-
-fn record_length(rest: &[u8]) -> Option<usize> {
-    let digits = rest
-        .iter()
-        .take(LONGEST_RECORD_START)
-        .position(|byte| *byte == b' ')?;
-    let length: usize = std::str::from_utf8(rest.get(..digits)?)
-        .ok()?
-        .parse()
-        .ok()?;
-    let shortest = digits.saturating_add(3);
-    (shortest..=LONGEST_EXTENDED_RECORD)
-        .contains(&length)
-        .then_some(length)
 }

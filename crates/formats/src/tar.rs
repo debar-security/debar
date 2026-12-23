@@ -1,7 +1,10 @@
+mod after_the_end;
 mod bytes_in_use;
 mod cut_short;
 mod entries;
+mod extended_records;
 mod header;
+mod other_readings;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;

@@ -110,6 +110,18 @@ pub fn entry_type(block: &Block) -> EntryType {
     }
 }
 
+pub fn is_for_every_file_after_it(block: &Block) -> bool {
+    block.get(TYPE_AT) == Some(&b'g')
+}
+
+pub fn holds_a_sparse_file(block: &Block) -> bool {
+    block.get(TYPE_AT) == Some(&b'S')
+}
+
+pub fn is_a_hard_link(block: &Block) -> bool {
+    block.get(TYPE_AT) == Some(&b'1')
+}
+
 pub fn holds_a_long_name(block: &Block) -> bool {
     matches!(block.get(TYPE_AT), Some(b'K' | b'L'))
 }
@@ -144,6 +156,17 @@ pub fn size_the_format_declares(block: &Block) -> Option<u64> {
             .checked_mul(8)?
             .checked_add(u64::from(digit.wrapping_sub(b'0')))
     })
+}
+
+pub fn size_of_the_data_after(block: &Block) -> u64 {
+    match entry_type(block) {
+        EntryType::NotFollowed => 0,
+        EntryType::Member | EntryType::DataSkipped => size_the_format_declares(block).unwrap_or(0),
+    }
+}
+
+pub const fn blocks_for(size: u64) -> u64 {
+    size.div_ceil(BLOCK_LENGTH).saturating_mul(BLOCK_LENGTH)
 }
 
 pub fn declared_size(block: &Block) -> Option<u64> {

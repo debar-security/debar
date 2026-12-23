@@ -52,6 +52,7 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 
 - What follows the header of zeros that ends an archive, from its first byte that is not zero, is an object one level below the archive.
 - Where a whole header of the archive's own kind lies further on in it, what follows from the first such header is another object, so an archive appended to another is read.
+- An entry in what follows that the end of the archive cuts short is no damage of the archive, as old writers leave what an earlier write held after the end: the archive handed on ends before that entry, and what is left of the entry's data, or of its header after the magic number, is an object of its own.
 - Each is extra content (`extra-content`), scanned after the archive's entries; an archive ended by zeros alone has none.
 - The comparison report neither scans nor names it.
 
@@ -59,5 +60,6 @@ What a scan finds inside a CPIO archive (old binary in either byte order, `odc`,
 
 - An archive with nothing detected is `incomplete`, never `clean`, when bytes of one of its entries were read into nothing handed on for scanning and nothing else names them.
 - An entry's name of more than 4,096 bytes with its zero byte, longer than any path, names `bytes-in-use` with the cause `not-accounted-for`.
+- Bytes other than zeros between the end of an entry's name and the end of the size its header gives the name name `bytes-in-use` too.
 - An intact archive names nothing, and neither does one that ends with an entry and has no trailer.
 - Nothing here is named in the comparison report.

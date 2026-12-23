@@ -539,6 +539,8 @@ fn what_follows_a_cpios_end_is_scanned_as_extra_content() {
                 Entry::file("two", &marked("TWOSTART")),
             ],
         );
+        let mut cut_in_its_data = Entry::file("two", &marked("TWOSTART")).record(variant);
+        cut_in_its_data.truncate(cut_in_its_data.len() - 100);
         for (what, contents, found) in [
             (
                 "an archive",
@@ -563,6 +565,37 @@ fn what_follows_a_cpios_end_is_scanned_as_extra_content() {
             (
                 "no archive",
                 [ended.as_slice(), &marked("ONESTART")].concat(),
+                &[one],
+            ),
+            (
+                "an archive whose last entry the end cuts",
+                [
+                    ended.as_slice(),
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data,
+                ]
+                .concat(),
+                &[one, two],
+            ),
+            (
+                "an archive further on whose last entry the end cuts",
+                [
+                    ended.as_slice(),
+                    b"rubbish!",
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data,
+                ]
+                .concat(),
+                &[one, two],
+            ),
+            (
+                "an archive whose last header the end cuts",
+                [
+                    ended.as_slice(),
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data[..20],
+                ]
+                .concat(),
                 &[one],
             ),
             ("zeros", [ended.as_slice(), &[0; 4_096]].concat(), &[]),
@@ -612,6 +645,16 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
                     &[Entry::file(&format!("{longest_path}n"), &contents)],
                 ),
                 Some("bytes-in-use"),
+            ),
+            (
+                "a name that ends before its size does",
+                cpio_archive(variant, &[Entry::file("a\0and more", &contents)]),
+                Some("bytes-in-use"),
+            ),
+            (
+                "a name with zeros after it",
+                cpio_archive(variant, &[Entry::file("a\0\0\0\0", &contents)]),
+                None,
             ),
             (
                 "no trailer",

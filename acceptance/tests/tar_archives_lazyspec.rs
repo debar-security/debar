@@ -374,6 +374,40 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
             [archive.as_slice(), &nameless, &[0; 2 * BLOCK]].concat(),
             &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
         ),
+        (
+            "an archive whose last file the end cuts",
+            [archive.as_slice(), &appended[..appended.len() - 3 * BLOCK]].concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        ),
+        (
+            "an archive further on whose last file the end cuts",
+            [
+                archive.as_slice(),
+                &rubbish,
+                &appended[..appended.len() - 3 * BLOCK],
+            ]
+            .concat(),
+            &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        ),
+        (
+            "an archive whose last header the end cuts",
+            [
+                archive.as_slice(),
+                &Entry::file("one", &marked("ONESTART")).record(),
+                &first[..100],
+            ]
+            .concat(),
+            &["Test.StartsOne.UNOFFICIAL"],
+        ),
+        (
+            "a file the end cuts",
+            [
+                archive.as_slice(),
+                &Entry::file("one", &marked("ONESTART")).record()[..2 * BLOCK],
+            ]
+            .concat(),
+            &["Test.StartsOne.UNOFFICIAL"],
+        ),
         ("zeros", [archive.as_slice(), &[0; 8 * BLOCK]].concat(), &[]),
     ] {
         let native = native_scan(&directory, &compiled.image, &contents);
@@ -451,5 +485,136 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
             "clean"
         };
         assert_eq!(verdict, expected, "{REQUIREMENT}: {what}");
+    }
+}
+
+fn extended_record(name: &str, value: &str) -> Vec<u8> {
+    let rest = format!(" {name}={value}\n");
+    let length = (rest.len()..rest.len() + 10)
+        .find(|length| length.to_string().len() + rest.len() == *length)
+        .unwrap();
+    format!("{length}{rest}").into_bytes()
+}
+
+fn extended(type_flag: u8, name: &str, value: &str) -> Entry {
+    Entry::of_type("PaxHeader", type_flag, &extended_record(name, value))
+}
+
+#[test]
+fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
+    const REQUIREMENT: &str =
+        "A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files";
+    let (directory, compiled) = databases("tar-sizes-disagree", "");
+    let marked = |mark: &str| {
+        let mut contents = mark.as_bytes().to_vec();
+        contents.extend(text_holding(b"words", "a file", 20));
+        contents
+    };
+    let last = Entry::file("last", &text_holding(b"words", "the last file", 9));
+    let swallowed = Entry::file("swallowed", &marked("ONESTART"));
+    let first_block = text_holding(b"words", "the first block", 20)[..BLOCK].to_vec();
+    let swallowing = Entry::file("first", &[first_block, swallowed.record()].concat());
+    let found = ["Test.StartsOne.UNOFFICIAL"].as_slice();
+    let left_open = Entry::file("empty by its header", b"").declaring(0);
+    let mut given_only_by_the_record = left_open.header();
+    given_only_by_the_record.extend(Entry::file("", &marked("ONESTART")).record()[BLOCK..].iter());
+    let whole = marked("ONESTART").len().to_string();
+    let sized = |type_flag: u8, size: &str| extended(type_flag, "size", size).record();
+    let ended = [last.record(), vec![0; 2 * BLOCK]].concat();
+    for (what, archive, expected) in [
+        (
+            "a file's own size, smaller than its header's",
+            [sized(b'x', "512"), swallowing.record(), ended.clone()].concat(),
+            found,
+        ),
+        (
+            "a size for every file, smaller than a header's",
+            [sized(b'g', "512"), swallowing.record(), ended.clone()].concat(),
+            found,
+        ),
+        (
+            "a file's own size, larger than its header's",
+            [sized(b'x', &whole), given_only_by_the_record, ended.clone()].concat(),
+            found,
+        ),
+        (
+            "a size a link declares, over data that reads as headers",
+            [
+                Entry::of_type("link", b'2', b"")
+                    .declaring(2 * BLOCK)
+                    .header(),
+                swallowing.record(),
+                ended.clone(),
+            ]
+            .concat(),
+            found,
+        ),
+        (
+            "the size the header gives as well",
+            [
+                sized(b'x', &swallowing.data.len().to_string()),
+                swallowing.record(),
+                ended.clone(),
+            ]
+            .concat(),
+            &[],
+        ),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &archive);
+        assert_eq!(native.0, expected, "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            reported.iter().all(|object| distinct(object).is_empty()),
+            "{REQUIREMENT}: {what}"
+        );
+    }
+    for size in ["511", "99999999", "x", "-1", "99999999999999999999999"] {
+        let unreadable = [
+            sized(b'x', size),
+            Entry::file(
+                "first",
+                &text_holding(b"words", "a file", 20)[..511].repeat(3),
+            )
+            .record(),
+            ended.clone(),
+        ]
+        .concat();
+        let (found, named, verdict) = native_scan(&directory, &compiled.image, &unreadable);
+        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {size}");
+        assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}: {size}");
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {size}");
+    }
+}
+
+#[test]
+fn a_sparse_file_in_a_tar_is_named_as_not_built() {
+    const REQUIREMENT: &str = "A Sparse File In A TAR Is Named As Not Built";
+    let (directory, compiled) = databases("tar-sparse-files", "");
+    let file = Entry::file("a", &text_holding(b"words", "a file", 20));
+    let sparse_with =
+        |name: &str, value: &str| tar_archive(&[extended(b'x', name, value), file.clone()]);
+    for (what, archive) in [
+        ("version 0.0", sparse_with("GNU.sparse.size", "9000")),
+        ("version 0.1", sparse_with("GNU.sparse.map", "0,512")),
+        ("version 1.0", sparse_with("GNU.sparse.major", "1")),
+        (
+            "a file of its own size",
+            sparse_with("SCHILY.realsize", "9000"),
+        ),
+        ("a map of holes", sparse_with("SUN.holesdata", " 0 512")),
+        (
+            "an entry of its own type",
+            tar_archive(&[Entry::of_type("a", b'S', &file.data), file.clone()]),
+        ),
+    ] {
+        let (found, named, verdict) = native_scan(&directory, &compiled.image, &archive);
+        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        assert_eq!(named, ["not-built"], "{REQUIREMENT}: {what}");
+        assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {what}");
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            reported[0]["limits"].as_array().is_none_or(Vec::is_empty),
+            "{REQUIREMENT}: {what}"
+        );
     }
 }

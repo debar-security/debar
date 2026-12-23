@@ -1,11 +1,9 @@
-use std::collections::VecDeque;
-
 use debar_image::FoundBy;
-use debar_matching::ByteWork;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::ObjectBytes;
 
-use crate::after_an_archives_end::what_follows_the_end;
+use crate::after_an_archives_end::HandedOn;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::cpio::after_the_end::after_the_end;
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
 use crate::cpio::name::{LONGEST_NAME_READ, cleaned, is_the_trailer};
 use crate::facts::Fact;
@@ -14,8 +12,6 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-
-const SEARCHED_AT_ONCE: u64 = 64 * 1024;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -27,7 +23,7 @@ pub struct Entries<'o> {
     damage_at: Option<u64>,
     entry_after_the_damage: Option<ContainerEntry>,
     member: Option<(FoundBy, PartBytes<'o>)>,
-    after_the_end: VecDeque<ObjectWindow>,
+    after_the_end: HandedOn,
     awaiting_the_member: bool,
     finished: bool,
 }
@@ -45,7 +41,7 @@ enum Step<'o> {
 }
 
 impl<'o> Entries<'o> {
-    pub const fn new(object: Object<'o>, layout: Layout) -> Self {
+    pub fn new(object: Object<'o>, layout: Layout) -> Self {
         Self {
             object,
             layout,
@@ -56,7 +52,7 @@ impl<'o> Entries<'o> {
             damage_at: None,
             entry_after_the_damage: None,
             member: None,
-            after_the_end: VecDeque::new(),
+            after_the_end: HandedOn::default(),
             awaiting_the_member: false,
             finished: false,
         }
@@ -86,7 +82,10 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 Ok(Step::Ended) => self.finished = true,
                 Ok(Step::EndedByZeros { at }) => {
                     self.finished = true;
-                    self.note_what_follows_the_zeros(at, context)?;
+                    if let Some(accounts) = context.accounts() {
+                        self.after_the_end =
+                            after_the_end(&self.object, self.layout, at, accounts)?;
+                    }
                 }
                 Ok(Step::Entry { entry, member }) => {
                     self.member = member;
@@ -110,7 +109,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
         }
         Ok(self
             .after_the_end
-            .pop_front()
+            .next()
             .map(|ObjectWindow { offset, length }| {
                 child_found_by(FoundBy::DebarAlone, PartBytes::Window { offset, length })
             }))
@@ -181,32 +180,6 @@ impl<'o> Entries<'o> {
         })
     }
 
-    fn note_what_follows_the_zeros(
-        &mut self,
-        at: u64,
-        context: &ModuleContext,
-    ) -> Result<(), ModuleError> {
-        let Some(accounts) = context.accounts() else {
-            return Ok(());
-        };
-        let Some(rest) = what_follows_the_end(&self.object, at, 1, accounts)? else {
-            return Ok(());
-        };
-        self.after_the_end.push_back(rest);
-        let archive = accounts.read_apart(&self.object);
-        let later = match first_header_from(&archive, self.layout, rest.offset) {
-            Err(InputError::WorkSpent) => None,
-            later => later?,
-        };
-        if let Some(offset) = later.filter(|later| *later != rest.offset) {
-            self.after_the_end.push_back(ObjectWindow {
-                offset,
-                length: rest.end().saturating_sub(offset),
-            });
-        }
-        Ok(())
-    }
-
     fn remainder_shorter_than_a_header(
         &self,
         header_at: u64,
@@ -258,34 +231,6 @@ impl<'o> Entries<'o> {
             length: u64::from(declared).min(available),
         })
     }
-}
-
-fn first_header_from(
-    archive: &Object<'_>,
-    layout: Layout,
-    from: u64,
-) -> Result<Option<u64>, InputError> {
-    let mut at = from;
-    let mut piece = Vec::new();
-    while at < archive.length() {
-        let taken = archive.length().saturating_sub(at).min(SEARCHED_AT_ONCE);
-        piece.resize(usize::try_from(taken).unwrap_or(0), 0);
-        archive
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Digested, taken)?;
-        archive.read_at(at, &mut piece)?;
-        let left = archive.length().saturating_sub(at);
-        if let Some(found) = layout.first_header_in(&piece, left) {
-            return Ok(Some(
-                at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
-            ));
-        }
-        if taken == left {
-            break;
-        }
-        at = at.saturating_add(taken.saturating_sub(LARGEST_HEADER_BYTES.try_into().unwrap_or(0)));
-    }
-    Ok(None)
 }
 
 const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
