@@ -61,7 +61,7 @@ pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
     byte_set_hir,
 };
-pub use hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
+pub use hash_partition::{HashPartition, HeldHashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
 pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
@@ -95,7 +95,7 @@ pub use object_kinds::{
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
     PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
-    ShortAnchorFilter, ShortAnchorSearch,
+    ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,

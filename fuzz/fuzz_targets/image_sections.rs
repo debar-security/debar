@@ -371,7 +371,7 @@ fn fuzzed(data: &[u8]) {
         }
         let _ = scan.finish();
     }
-    if let Ok(Some(partition)) = image.hash_partition(key) {
+    if let Some(partition) = image.hash_partition(key) {
         for index in 0..SIGNATURE_COUNT {
             if let Ok(Some(name)) =
                 partition.lookup_exact_size(u32::from(index % 4) + 1, &digest(index))

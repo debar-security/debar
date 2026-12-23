@@ -963,6 +963,25 @@ fn the_container_signatures_a_scan_keeps_open_count_in_its_matching_state() {
 }
 
 #[test]
+fn a_container_signature_for_any_kind_is_tested_in_every_kind_of_container() {
+    let image = container_image(&[ContainerSignature {
+        container: KindCondition::AnyKind,
+        ..rule("Test.Anywhere")
+    }]);
+    for container in [ObjectKind::Zip, ObjectKind::Rar, ObjectKind::PosixTar] {
+        let within = ContainerEntry {
+            container,
+            ..entry(b"a")
+        };
+        assert_eq!(
+            container_detections(&image, &within, true),
+            ["Test.Anywhere"],
+            "{container:?}"
+        );
+    }
+}
+
+#[test]
 fn a_container_signature_tests_every_fact_it_names() {
     let image = container_image(&[ContainerSignature {
         container_size: SizeCondition::Exactly(237),
@@ -1700,6 +1719,20 @@ fn matched_whole_and_charged(
         .map(|detection| detection.name.clone())
         .collect();
     (found, work.spent() - before)
+}
+
+#[test]
+fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
+    let charged = |pattern: &str, whole_object_bytes| {
+        let image = image_of(&[with_expression(leaf(1), regular(pattern))], None);
+        matched_whole_and_charged(&image, b"MARK and no more".to_vec(), whole_object_bytes).1
+    };
+    for whole_object_bytes in [None, Some(0)] {
+        let short = charged("TEXT[ab]*a[ab]{15}Z", whole_object_bytes);
+        let long = charged("TEXT[ab]*a[ab]{600}Z", whole_object_bytes);
+        assert!(short > 1_000, "{whole_object_bytes:?}: {short} units");
+        assert!(long > 4 * short, "{whole_object_bytes:?}: {long} units");
+    }
 }
 
 #[test]

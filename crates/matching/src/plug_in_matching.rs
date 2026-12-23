@@ -1,8 +1,9 @@
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
-    ReportWindows, SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
+    InPlaceAutomaton, LazyExpression, MatchingPass, Placement, PlugInSubsignatures,
+    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, automaton_in_place,
+    compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -25,7 +26,7 @@ use crate::logical_state::{CountedMatches, LogicalState};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{SetupWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -593,6 +594,35 @@ fn in_place<'a, 'm: 'a>(
     automaton_in_place(copy.as_bytes())
 }
 
+fn compiled_whole(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<regex_automata::meta::Regex, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let regex = compile_text(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: regex.memory_usage(),
+    });
+    Ok(regex)
+}
+
+fn compiled_lazily(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<LazyExpression, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let expression = compile_text_lazily(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: [expression.forward(), expression.reverse()]
+            .map(|direction| direction.get_nfa().memory_usage())
+            .into_iter()
+            .fold(0, usize::saturating_add),
+    });
+    Ok(expression)
+}
+
 fn held_match_end(
     forward: &InPlaceAutomaton<'_>,
     haystack: &[u8],
@@ -755,7 +785,7 @@ fn held_starts<'m>(
                     request, record, subject, held, anchored, work,
                 );
             }
-            let regex = compile_text(record.text().map_err(|_| AutomatonMalformed)?)?;
+            let regex = compiled_whole(record, work)?;
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
@@ -865,7 +895,7 @@ fn paged_starts<'m>(
             )?)
         }
         RecordedForm::Text => {
-            let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
+            let expression = compiled_lazily(record, work)?;
             let mut cache = LazyExpressionCache::of(&expression);
             Starts::without_giving_up(matched_starts(
                 record,
