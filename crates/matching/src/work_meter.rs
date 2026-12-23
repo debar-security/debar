@@ -7,7 +7,7 @@ use debar_platform::spill::PAGE_BYTES;
 use crate::scan_stop::{ScanStop, StopReason};
 use crate::verification::Examined;
 
-const PARTS_OF_A_UNIT: u64 = 1024;
+pub(crate) const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
@@ -428,12 +428,12 @@ pub(crate) struct ReservedWork<'w>(&'w Cell<u64>);
 impl ReservedWork<'_> {
     #[inline]
     #[must_use]
-    pub(crate) fn burn_a_unit(self) -> bool {
+    pub(crate) fn burn(self, parts: u64) -> bool {
         let reserved = self.0.get();
-        if reserved < PARTS_OF_A_UNIT {
+        if reserved < parts {
             return false;
         }
-        self.0.set(reserved.saturating_sub(PARTS_OF_A_UNIT));
+        self.0.set(reserved.saturating_sub(parts));
         true
     }
 }
@@ -907,7 +907,9 @@ impl Drop for ChargingRestored<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
+    use super::{
+        ByteWork, PARTS_OF_A_UNIT, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of,
+    };
     use debar_platform::input::InputError;
 
     use crate::scan_stop::{ScanStop, StopReason};
@@ -1017,8 +1019,9 @@ mod tests {
                 let bytes = (step * 7919) % 3000;
                 let (plain_charged, stoppable_charged) = if step % 5 == 0 {
                     (
-                        plain.reserve(step % 17) > 0 && plain.reserved().burn_a_unit(),
-                        stoppable.reserve(step % 17) > 0 && stoppable.reserved().burn_a_unit(),
+                        plain.reserve(step % 17) > 0 && plain.reserved().burn(PARTS_OF_A_UNIT),
+                        stoppable.reserve(step % 17) > 0
+                            && stoppable.reserved().burn(PARTS_OF_A_UNIT),
                     )
                 } else if step % 7 == 0 {
                     plain.release_reservation();
