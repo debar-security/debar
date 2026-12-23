@@ -493,10 +493,18 @@ fn a_file_cut_to_the_largest_file_holds_the_start_of_what_it_holds_uncut() {
             end_past_the_frame(&mut random, &mut steps);
         }
         let folder_end = quantum_decoded(&steps).len();
-        let frames = quantum_frames(&steps, window_bits).unwrap();
+        let mut frames = quantum_frames(&steps, window_bits).unwrap();
+        if seed % 4 == 1 {
+            let last = frames.last_mut().unwrap();
+            last.truncate(last.len() - random.below(last.len() / 2));
+        }
         let files: Vec<Listed> = (0..6)
             .map(|_| {
-                let offset = random.below(folder_end);
+                let offset = if random.below(3) == 0 {
+                    folder_end - 1 - random.below(folder_end.min(9_000))
+                } else {
+                    random.below(folder_end)
+                };
                 listed(offset, random.below(folder_end - offset + 1))
             })
             .collect();
