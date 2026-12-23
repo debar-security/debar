@@ -12,6 +12,8 @@ pub const PACKAGE_HEADER_BYTES: u64 = 32;
 pub const FILE_HEADER_BYTES: u64 = 312;
 const FIRST_ZERO_AT: usize = 8;
 const FLAGS_AT: usize = 260;
+const ZLIB_HEADER_BYTES: u64 = 2;
+const ZLIB_HEADER_DIVIDES_BY: u16 = 31;
 const DATA_LENGTH_AT: usize = 268;
 const NAMED_FILE_HEADER_BYTES: u64 = 24;
 const NAMED_FLAGS_AT: usize = 4;
@@ -71,7 +73,7 @@ pub struct EncodedFile {
     pub fields_read: [ObjectWindow; 3],
     pub data: ObjectWindow,
     pub is_stored: bool,
-    unscrambler: Option<Unscrambler>,
+    name: Vec<u8>,
 }
 
 impl EncodedFile {
@@ -99,7 +101,7 @@ impl EncodedFile {
                 offset: at.saturating_add(FILE_HEADER_BYTES),
                 length: low | (high << 32),
             },
-            unscrambler: Unscrambler::for_the_name(name),
+            name: name.get(..name_ends).unwrap_or_default().to_vec(),
         }))
     }
 
@@ -137,12 +139,29 @@ impl EncodedFile {
                 length: u64::from(fields.u32_at(NAMED_DATA_LENGTH_AT)),
             },
             is_stored: fields.u32_at(NAMED_FLAGS_AT) == 0,
-            unscrambler: Unscrambler::for_the_name(&name),
+            name,
         }))
     }
 
-    pub const fn is_named(&self) -> bool {
-        self.unscrambler.is_some()
+    pub fn is_named(&self) -> bool {
+        self.name.first().is_some_and(|byte| *byte != 0)
+    }
+
+    pub fn may_be_scrambled_all_the_same(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        let (Some(start), Some(mut unscrambler)) = (
+            read_within(object, self.data.offset, ZLIB_HEADER_BYTES)?,
+            Unscrambler::for_the_name(&self.name),
+        ) else {
+            return Ok(false);
+        };
+        let mut start = start;
+        unscrambler.unscramble(&mut start);
+        Ok(match start.as_slice() {
+            [method @ 0x78, check] => {
+                u16::from_be_bytes([*method, *check]).is_multiple_of(ZLIB_HEADER_DIVIDES_BY)
+            }
+            _ => false,
+        })
     }
 
     pub fn lies_within(&self, object: &Object<'_>) -> bool {
@@ -180,7 +199,7 @@ pub struct Unpacked {
 
 pub fn unpack(
     object: &Object<'_>,
-    file: EncodedFile,
+    file: &EncodedFile,
     before_the_damage: BeforeTheDamage,
     most_written: u64,
     production: &mut dyn Production,
@@ -194,7 +213,7 @@ pub fn unpack(
         data_in_the_stream: 0,
         end: StreamEnd::WithItsData,
     };
-    let Some(mut unscrambler) = file.unscrambler else {
+    let Some(mut unscrambler) = Unscrambler::for_the_name(&file.name) else {
         return Ok(unpacked);
     };
     let mut inflating = DeflateDecoder::zlib(object.work());

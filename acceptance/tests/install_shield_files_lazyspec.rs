@@ -256,6 +256,7 @@ fn behind_a_program(contents: &[u8]) -> Vec<u8> {
     [program_with_resources(&[]).as_slice(), contents].concat()
 }
 
+const COUNT_AT: usize = 512 + 0x28;
 const EDITIONS: [Edition; 2] = [Edition::FilesPointedAt, Edition::FilesInRecords];
 
 #[test]
@@ -379,9 +380,7 @@ fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
         ];
         let deleted = [files[0].clone(), files[1].clone().flagged(INVALID)];
         let mut unlisted = CabinetSet::in_one_cabinet(edition, &files);
-        let tables_at =
-            usize::try_from(u32::from_le_bytes(unlisted[12..16].try_into().unwrap())).unwrap();
-        unlisted[tables_at + 0x28] = 1;
+        unlisted[COUNT_AT] = 1;
         let set = CabinetSet::of(edition, &deleted, usize::MAX / 2);
         let no_file = CabinetSet::of(edition, &files[..1], usize::MAX / 2);
         let mut named = no_file.named();

@@ -105,6 +105,10 @@ impl ListedFile {
         }
     }
 
+    pub fn its_sizes_disagree(&self) -> bool {
+        !self.is_compressed && self.compressed != 0 && Some(self.compressed) != self.expanded
+    }
+
     fn holds_the_data_of(&self, other: &Self) -> bool {
         self.data_at == other.data_at
             && self.volume == other.volume

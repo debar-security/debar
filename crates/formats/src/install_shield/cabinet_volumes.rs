@@ -9,7 +9,7 @@ use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const FIRST_VOLUME: u32 = 1;
+pub const FIRST_VOLUME: u32 = 1;
 const OLD_VOLUME_HEADER_BYTES: u64 = 40;
 const VOLUME_HEADER_BYTES: u64 = 64;
 const NO_PLACE: u64 = 0x7fff_ffff;
@@ -104,6 +104,19 @@ impl Volume {
         ObjectWindow {
             offset: self.window.offset.saturating_add(starts_at),
             length: ends_at.saturating_sub(starts_at),
+        }
+    }
+
+    pub fn all_its_data(&self) -> ObjectWindow {
+        let starts_at = if has_a_place(self.first) {
+            self.data_at.min(self.first.at)
+        } else {
+            self.data_at
+        }
+        .min(self.window.length);
+        ObjectWindow {
+            offset: self.window.offset.saturating_add(starts_at),
+            length: self.window.length.saturating_sub(starts_at),
         }
     }
 
@@ -245,14 +258,6 @@ impl<'o> Volumes<'o> {
             lies: WhereItLies::noted_in(accounts),
             a_volume_is_missing: false,
         })))
-    }
-
-    pub fn window_of_whole_files(
-        object: &Object<'o>,
-        window: ObjectWindow,
-    ) -> Result<Option<ObjectWindow>, InputError> {
-        Ok(Volume::read_from(object, FIRST_VOLUME, window)?
-            .map(|volume| volume.data_of_whole_files()))
     }
 }
 

@@ -177,7 +177,10 @@ impl<'o> Package<'o> {
             return Ok(None);
         }
         let owed = context.content_owed();
-        if file.is_stored && self.read_as == ReadAs::TheFormatDefines {
+        if self.read_as == ReadAs::TheFormatDefines
+            && file.is_stored
+            && !self.holds_a_whole_stream_all_the_same(&file, context)?
+        {
             return Ok(Some(
                 owed.handed_on_as(Part {
                     bytes: PartBytes::Window {
@@ -194,7 +197,30 @@ impl<'o> Package<'o> {
                 }),
             ));
         }
-        self.unpacked(file, owed, context)
+        self.unpacked(&file, owed, context)
+    }
+
+    fn holds_a_whole_stream_all_the_same(
+        &self,
+        file: &EncodedFile,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        if !file.may_be_scrambled_all_the_same(&self.object)? {
+            return Ok(false);
+        }
+        let mut production = context.produce()?;
+        let unpacked = unpack(
+            &self.object,
+            file,
+            BeforeTheDamage::AllKept,
+            most_written(context),
+            production.as_mut(),
+        )?;
+        released_unfinished(production);
+        Ok(matches!(
+            unpacked.end,
+            StreamEnd::AtItsOwnEnd | StreamEnd::PastTheMostWritten
+        ))
     }
 
     fn ended_after_the_last(&mut self, context: &mut ModuleContext) -> bool {
@@ -254,7 +280,7 @@ impl<'o> Package<'o> {
 
     fn unpacked(
         &mut self,
-        file: EncodedFile,
+        file: &EncodedFile,
         owed: ContentOwed,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
@@ -263,15 +289,12 @@ impl<'o> Package<'o> {
             ReadAs::TheReferenceReads => BeforeTheDamage::KeptAsTheReferenceKeepsIt,
             ReadAs::TheFormatDefines => BeforeTheDamage::AllKept,
         };
-        let most_written = context
-            .room_to_decode()
-            .map_or(u64::MAX, |room| room.saturating_add(1));
         let mut production = context.produce()?;
         let unpacked = unpack(
             &self.object,
             file,
             before_the_damage,
-            most_written,
+            most_written(context),
             production.as_mut(),
         )?;
         if unpacked.end == StreamEnd::PastTheMostWritten
@@ -347,6 +370,12 @@ impl<'o> Package<'o> {
             },
         })
     }
+}
+
+fn most_written(context: &ModuleContext) -> u64 {
+    context
+        .room_to_decode()
+        .map_or(u64::MAX, |room| room.saturating_add(1))
 }
 
 impl<'o> PartSource<'o> for Package<'o> {

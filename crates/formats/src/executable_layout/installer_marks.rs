@@ -70,6 +70,16 @@ pub fn installer_carrying_its_files(
     Ok(None)
 }
 
+pub fn where_a_certificate_table_at_the_end_starts(
+    object: &dyn ObjectBytes,
+) -> Result<u64, InputError> {
+    let length = object.length();
+    let Some(program) = program_with_resources(object)? else {
+        return Ok(length);
+    };
+    Ok(length.saturating_sub(program.certificate_table_bytes))
+}
+
 pub fn places_an_install_shield_setup_is_looked_for(
     object: &dyn ObjectBytes,
 ) -> Result<Vec<u64>, InputError> {

@@ -4,9 +4,13 @@ use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, everything_in};
 use crate::byte_store::{Production, released_unfinished};
 use crate::context::ModuleContext;
 use crate::install_shield::cabinet_files::{Extent, FileEnd, FileRead, FileReader};
-use crate::install_shield::cabinet_tables::{CabinetTables, Listed, ListedFile};
-use crate::install_shield::cabinet_volumes::{FileData, FileStart, Volumes};
-use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone};
+use crate::install_shield::cabinet_tables::{
+    COMMON_HEADER_BYTES, CabinetTables, Listed, ListedFile,
+};
+use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, FileData, FileStart, Volume, Volumes};
+use crate::install_shield::gaps::{
+    Gaps, holds_more_than_padding, scanned_by_debar_alone, what_follows,
+};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{LastRecord, NamedAs, Records};
 use crate::limits::Limit;
@@ -27,17 +31,23 @@ enum Step<'o> {
     CabinetsWithNoFileRead {
         next: usize,
     },
-    Unread,
+    DataNoTableLists {
+        next: usize,
+    },
+    GapsInItsData {
+        next: usize,
+    },
     Unlisted {
         window: ObjectWindow,
         lies_in: UnlistedIn,
     },
+    Unread(Gaps),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnlistedIn {
     ACabinetWithoutTables,
-    AGap,
+    AGapOfTheCabinetBefore(usize),
 }
 
 pub struct CabinetSet<'o> {
@@ -47,7 +57,7 @@ pub struct CabinetSet<'o> {
     volumes: Volumes<'o>,
     reader: FileReader<'o>,
     stands_alone: bool,
-    gaps: Gaps,
+    gaps_in_the_data: Gaps,
     step: Step<'o>,
 }
 
@@ -59,6 +69,7 @@ impl<'o> CabinetSet<'o> {
 
     pub fn of_one_cabinet(object: Object<'o>, context: &ModuleContext) -> Self {
         let window = everything_in(&object);
+        common_header_counts_as_read(window, context);
         let mut set = Self::starting_with(object, context, Step::Tables);
         set.header = Some(window);
         set.stands_alone = true;
@@ -75,7 +86,10 @@ impl<'o> CabinetSet<'o> {
             ),
             volumes: Volumes::of(object.clone()),
             reader: FileReader::of(object.clone()),
-            gaps: Gaps::in_the_window(everything_in(&object)),
+            gaps_in_the_data: Gaps::in_the_window(ObjectWindow {
+                offset: 0,
+                length: 0,
+            }),
             object,
             stands_alone: false,
             step,
@@ -98,12 +112,17 @@ impl<'o> CabinetSet<'o> {
             return Ok(None);
         };
         let Some(record) = records.next()? else {
+            let after_them = what_follows(records.next_at(), everything_in(&self.object).end());
+            if holds_more_than_padding(&self.object, after_them)? {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             self.cabinets.put_in_order_of_their_numbers();
             self.step = Step::Tables;
             return Ok(None);
         };
         let kept = match record.named_as() {
             NamedAs::TheHeader if self.header.is_none() => {
+                common_header_counts_as_read(record.data, context);
                 self.header = Some(record.data);
                 Kept::Yes
             }
@@ -137,12 +156,13 @@ impl<'o> CabinetSet<'o> {
             },
             None if self.stands_alone => {
                 context.reached_silently(Limit::MissingVolume);
-                match Volumes::window_of_whole_files(&self.object, everything_in(&self.object))? {
-                    Some(window) => Step::Unlisted {
-                        window,
+                let window = everything_in(&self.object);
+                match Volume::read_from(&self.object, FIRST_VOLUME, window)? {
+                    Some(volume) => Step::Unlisted {
+                        window: volume.data_of_whole_files(),
                         lies_in: UnlistedIn::ACabinetWithoutTables,
                     },
-                    None => Step::Unread,
+                    None => Step::DataNoTableLists { next: 0 },
                 }
             }
             None => {
@@ -197,6 +217,9 @@ impl<'o> CabinetSet<'o> {
                 return Ok(None);
             }
         };
+        if file.its_sizes_disagree() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let owed = context.content_owed();
         if let Some(window) = data.as_one_window() {
             if window.length < file.length_in_the_cabinet() {
@@ -239,25 +262,63 @@ impl<'o> CabinetSet<'o> {
         Ok((read, production))
     }
 
-    fn next_with_no_file_read(&mut self) -> Option<ModuleOutput<'o>> {
+    fn next_with_no_file_read(&mut self, context: &ModuleContext) -> Option<ModuleOutput<'o>> {
         let Step::CabinetsWithNoFileRead { next } = &mut self.step else {
             return None;
         };
         let place = *next;
         *next = place.saturating_add(1);
         let Some(window) = self.cabinets.at(place).filter(|_| !self.stands_alone) else {
-            self.step = Step::Unread;
+            self.step = Step::DataNoTableLists { next: 0 };
             return None;
         };
-        self.cabinets.no_file_was_read_from(place).then(|| {
-            ModuleOutput::Part(part_of_debars_own(
-                PartBytes::Window {
-                    offset: window.offset,
-                    length: window.length,
-                },
-                Some(ObjectKind::InstallShieldCabinet),
-            ))
-        })
+        if !self.cabinets.no_file_was_read_from(place) {
+            common_header_counts_as_read(window, context);
+            return None;
+        }
+        Some(ModuleOutput::Part(part_of_debars_own(
+            PartBytes::Window {
+                offset: window.offset,
+                length: window.length,
+            },
+            Some(ObjectKind::InstallShieldCabinet),
+        )))
+    }
+
+    fn next_cabinet_with_unlisted_data(&mut self, next: usize) -> Result<(), ModuleError> {
+        let Some(window) = self.cabinets.at(next) else {
+            self.step = Step::Unread(Gaps::in_the_window(everything_in(&self.object)));
+            return Ok(());
+        };
+        let next = next.saturating_add(1);
+        self.step = match Volume::read_from(&self.object, FIRST_VOLUME, window)? {
+            Some(volume) => {
+                self.gaps_in_the_data = Gaps::in_the_window(volume.all_its_data());
+                Step::GapsInItsData { next }
+            }
+            None => Step::DataNoTableLists { next },
+        };
+        Ok(())
+    }
+
+    fn next_gap_in_the_data(
+        &mut self,
+        next: usize,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        self.step = if let Some(window) = self.gaps_in_the_data.next(context)? {
+            context.reached_silently(Limit::DamagedStructure);
+            Step::Unlisted {
+                window,
+                lies_in: UnlistedIn::AGapOfTheCabinetBefore(next),
+            }
+        } else {
+            if self.gaps_in_the_data.passed_over_a_few_bytes() {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            Step::DataNoTableLists { next }
+        };
+        Ok(())
     }
 
     fn next_unlisted(
@@ -267,18 +328,27 @@ impl<'o> CabinetSet<'o> {
         let Step::Unlisted { window, lies_in } = self.step else {
             return Ok(None);
         };
+        self.step = match lies_in {
+            UnlistedIn::ACabinetWithoutTables => Step::DataNoTableLists {
+                next: self.cabinets.count(),
+            },
+            UnlistedIn::AGapOfTheCabinetBefore(next) => Step::GapsInItsData { next },
+        };
+        if window.length == 0 {
+            return Ok(None);
+        }
         let mut data = FileData::lying_in(self.object.clone(), window, context.accounts());
         self.reader.write_at_most(most_written(context));
         let mut production = context.produce()?;
-        let read = self.reader.in_chunks(
+        let owed = context.content_owed();
+        let in_chunks = self.reader.in_chunks(
             &mut data,
             &mut self.volumes,
             &mut self.cabinets,
             production.as_mut(),
             Extent::UpToAShortChunk,
         )?;
-        let owed = context.content_owed();
-        if let Some(read) = read.filter(|read| read.data_used > 0) {
+        if let Some(read) = in_chunks.filter(|read| read.data_used > 0) {
             self.step = Step::Unlisted {
                 window: ObjectWindow {
                     offset: window.offset.saturating_add(read.data_used),
@@ -289,11 +359,6 @@ impl<'o> CabinetSet<'o> {
             return Ok(decoded_handed_on(data, read, production, owed, context));
         }
         released_unfinished(production);
-        self.step = Step::Unread;
-        if lies_in == UnlistedIn::AGap || window.length == 0 {
-            owed.was_never_of_this_format("the gap holds no chunk where it starts");
-            return Ok((window.length > 0).then(|| scanned_by_debar_alone(window)));
-        }
         let mut production = context.produce()?;
         data.read_again_from_the_start(context.accounts());
         let read = self.reader.as_one_stream(
@@ -302,6 +367,13 @@ impl<'o> CabinetSet<'o> {
             &mut self.cabinets,
             production.as_mut(),
         )?;
+        if lies_in != UnlistedIn::ACabinetWithoutTables && read.end == FileEnd::BeforeItsEnd {
+            released_unfinished(production);
+            context
+                .left_out_under(Limit::DamagedStructure)
+                .settles(owed);
+            return Ok(Some(scanned_by_debar_alone(window)));
+        }
         Ok(decoded_handed_on(data, read, production, owed, context))
     }
 }
@@ -319,23 +391,36 @@ impl<'o> PartSource<'o> for CabinetSet<'o> {
                     None
                 }
                 Step::Files { .. } => self.next_file(context)?,
-                Step::CabinetsWithNoFileRead { .. } => self.next_with_no_file_read(),
+                Step::CabinetsWithNoFileRead { .. } => self.next_with_no_file_read(context),
                 Step::Unlisted { .. } => self.next_unlisted(context)?,
-                Step::Unread => {
-                    let Some(window) = self.gaps.next(context)? else {
-                        return Ok(None);
-                    };
-                    self.step = Step::Unlisted {
-                        window,
-                        lies_in: UnlistedIn::AGap,
-                    };
+                Step::DataNoTableLists { next } => {
+                    let next = *next;
+                    self.next_cabinet_with_unlisted_data(next)?;
                     None
                 }
+                Step::GapsInItsData { next } => {
+                    let next = *next;
+                    self.next_gap_in_the_data(next, context)?;
+                    None
+                }
+                Step::Unread(gaps) => match gaps.next(context)? {
+                    Some(gap) => Some(scanned_by_debar_alone(gap)),
+                    None => return Ok(None),
+                },
             };
             if output.is_some() {
                 return Ok(output);
             }
         }
+    }
+}
+
+fn common_header_counts_as_read(cabinet: ObjectWindow, context: &ModuleContext) {
+    if let Some(accounts) = context.accounts() {
+        accounts.scanned_window(ObjectWindow {
+            offset: cabinet.offset,
+            length: cabinet.length.min(COMMON_HEADER_BYTES),
+        });
     }
 }
 

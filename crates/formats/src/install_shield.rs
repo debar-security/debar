@@ -14,7 +14,7 @@ mod scrambled_names;
 mod set_as_the_reference_reads;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
@@ -113,13 +113,7 @@ fn is_a_cabinet(from: &Object<'_>) -> Result<bool, InputError> {
     if !start.starts_with(CABINET_MARK) {
         return Ok(true);
     }
-    let Some(header) = common_header(&start) else {
-        return Ok(false);
-    };
-    Ok(header.is_of_a_known_version
-        && header
-            .tables
-            .is_none_or(|tables_at| tables_at < from.length()))
+    Ok(common_header(&start).is_some_and(|header| header.is_of_a_known_version))
 }
 
 impl StatesBytesInUse for InstallShieldPackages {

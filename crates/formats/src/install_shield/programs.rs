@@ -6,10 +6,12 @@ use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
+    where_a_certificate_table_at_the_end_starts,
 };
 use crate::install_shield::cabinet_tables::Generation;
 use crate::install_shield::chunks::{ChunkInflater, SetFile};
 use crate::install_shield::encoded_files::is_opened_by_the_reference_at;
+use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
@@ -48,6 +50,7 @@ impl FormatModule for InstallShieldPrograms {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let records_start_at = narrow_packing_layout(&object)?
             .and_then(|layout| where_the_reference_reads_records(&layout, object.length()));
+        let ends_at = where_a_certificate_table_at_the_end_starts(&object)?;
         let step = match records_start_at {
             Some(at) => Step::Records(Records::starting_at(
                 object.clone(),
@@ -59,6 +62,7 @@ impl FormatModule for InstallShieldPrograms {
         Ok(Box::new(Carried {
             object,
             records_start_at,
+            ends_at,
             header: None,
             cabinets: KeptCabinets::none_yet(
                 context.regenerated_reading(),
@@ -105,6 +109,7 @@ enum Step<'o> {
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
+    ends_at: u64,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     position: u64,
@@ -134,7 +139,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                 Step::Records(records) => {
                     let record = records.next()?;
                     if record.is_none() {
-                        self.records_ended()?;
+                        self.records_ended(context)?;
                     }
                     record.map(|record| self.entry_of(record, context))
                 }
@@ -204,12 +209,16 @@ impl<'o> Carried<'o> {
         })
     }
 
-    fn records_ended(&mut self) -> Result<(), ModuleError> {
+    fn records_ended(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         if self.position == 0 {
             self.step = Step::PlacesTheReferencePassesOver;
             return Ok(());
         }
         if let Step::Records(records) = &self.step {
+            let after_them = what_follows(records.next_at(), self.ends_at);
+            if holds_more_than_padding(&self.object, after_them)? {
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+            }
             let next_at = records.next_at();
             let mut to_the_end =
                 Records::starting_at(self.object.clone(), next_at, LastRecord::MayEndTheObject);
@@ -330,7 +339,7 @@ impl<'o> Carried<'o> {
                 window_of(
                     ObjectWindow {
                         offset: at,
-                        length: self.object.length().saturating_sub(at),
+                        length: self.ends_at.saturating_sub(at),
                     },
                     Some(ObjectKind::InstallShieldMsi),
                     FoundBy::DebarAlone,

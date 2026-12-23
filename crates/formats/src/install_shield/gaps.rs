@@ -1,16 +1,22 @@
 use std::collections::VecDeque;
 
 use debar_image::FoundBy;
+use debar_platform::input::InputError;
 
 use crate::accounts::AfterTheWindow;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::install_shield::read_ahead::ReadAhead;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
+use crate::object::Object;
 
 const GAPS_LISTED_AT_ONCE: usize = 1024;
+const LOOKED_AT_ONCE: u64 = 8192;
+const LOOKED_AT_FOR_A_UNIT: u64 = 16;
 
 pub struct Gaps {
     looked_in: ObjectWindow,
     listed: VecDeque<ObjectWindow>,
+    passed_over_a_few_bytes: bool,
 }
 
 impl Gaps {
@@ -18,7 +24,12 @@ impl Gaps {
         Self {
             looked_in,
             listed: VecDeque::new(),
+            passed_over_a_few_bytes: false,
         }
+    }
+
+    pub const fn passed_over_a_few_bytes(&self) -> bool {
+        self.passed_over_a_few_bytes
     }
 
     pub fn next(&mut self, context: &ModuleContext) -> Result<Option<ObjectWindow>, ModuleError> {
@@ -38,9 +49,12 @@ impl Gaps {
         let end = self.looked_in.end();
         let mut looked_up_to = end;
         let listed = &mut self.listed;
+        let passed_over = &mut self.passed_over_a_few_bytes;
         accounts.each_gap_in(self.looked_in, &mut |gap| {
             if gap.length > LARGEST_OBJECT_LEFT_UNSCANNED {
                 listed.push_back(gap);
+            } else {
+                *passed_over = true;
             }
             if listed.len() < GAPS_LISTED_AT_ONCE {
                 return AfterTheWindow::GoOn;
@@ -54,6 +68,41 @@ impl Gaps {
         };
         Ok(())
     }
+}
+
+pub const fn what_follows(offset: u64, end: u64) -> ObjectWindow {
+    ObjectWindow {
+        offset,
+        length: end.saturating_sub(offset),
+    }
+}
+
+pub fn holds_more_than_padding(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<bool, InputError> {
+    if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+        return Ok(false);
+    }
+    let mut ahead = ReadAhead::of(object.clone(), LOOKED_AT_ONCE);
+    let mut at = window.offset;
+    let mut repeated = None;
+    while at < window.end() {
+        ahead.refill(at)?;
+        ahead.charge(LOOKED_AT_ONCE.div_ceil(LOOKED_AT_FOR_A_UNIT))?;
+        let held = ahead.as_much_as_is_held(at);
+        let wanted = usize::try_from(window.end().saturating_sub(at)).unwrap_or(usize::MAX);
+        let held = held.get(..wanted).unwrap_or(held);
+        let Some(start) = held.first() else {
+            return Ok(false);
+        };
+        let repeated = *repeated.get_or_insert(*start);
+        if held.iter().any(|byte| *byte != repeated) {
+            return Ok(true);
+        }
+        at = at.saturating_add(u64::try_from(held.len()).unwrap_or(u64::MAX));
+    }
+    Ok(false)
 }
 
 pub const fn scanned_by_debar_alone<'o>(window: ObjectWindow) -> ModuleOutput<'o> {

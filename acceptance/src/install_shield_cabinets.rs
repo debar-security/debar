@@ -122,6 +122,15 @@ pub struct CabinetSet {
 impl CabinetSet {
     #[must_use]
     pub fn of(edition: Edition, files: &[CabinetFile], bytes_a_volume: usize) -> Self {
+        Self::with_data_at(DATA_AT, edition, files, bytes_a_volume)
+    }
+
+    fn with_data_at(
+        data_at: usize,
+        edition: Edition,
+        files: &[CabinetFile],
+        bytes_a_volume: usize,
+    ) -> Self {
         let data: Vec<u8> = files.iter().flat_map(|file| file.data.clone()).collect();
         let mut starts = Vec::new();
         let mut at = 0;
@@ -129,11 +138,20 @@ impl CabinetSet {
             starts.push(at);
             at += file.data.len();
         }
-        let header = tables(edition, files, &starts, bytes_a_volume);
+        let header = tables(data_at, edition, files, &starts, bytes_a_volume);
         let volumes = data
             .chunks(bytes_a_volume)
             .enumerate()
-            .map(|(place, piece)| volume(edition, files, &starts, place * bytes_a_volume, piece))
+            .map(|(place, piece)| {
+                volume(
+                    data_at,
+                    edition,
+                    files,
+                    &starts,
+                    place * bytes_a_volume,
+                    piece,
+                )
+            })
             .collect();
         Self { header, volumes }
     }
@@ -141,13 +159,12 @@ impl CabinetSet {
     #[must_use]
     pub fn in_one_cabinet(edition: Edition, files: &[CabinetFile]) -> Vec<u8> {
         let length: usize = files.iter().map(|file| file.data.len()).sum();
-        let set = Self::of(edition, files, length.max(1));
+        let holding_no_tables = Self::of(edition, files, length.max(1));
+        let data_at = holding_no_tables.header.len();
+        let set = Self::with_data_at(data_at, edition, files, length.max(1));
         let mut cabinet = set.volumes.concat();
-        let tables = &set.header[TABLES_AT..];
-        let at = u32::try_from(cabinet.len()).unwrap_or(u32::MAX);
-        cabinet.extend_from_slice(tables);
-        cabinet[12..16].copy_from_slice(&at.to_le_bytes());
-        cabinet[16..20].copy_from_slice(&set.header[16..20]);
+        cabinet[12..20].copy_from_slice(&set.header[12..20]);
+        cabinet[TABLES_AT..data_at].copy_from_slice(&set.header[TABLES_AT..]);
         cabinet
     }
 
@@ -178,6 +195,7 @@ fn common_header(edition: Edition, tables_at: usize, tables_length: usize) -> Ve
 }
 
 fn volume(
+    data_at: usize,
     edition: Edition,
     files: &[CabinetFile],
     starts: &[usize],
@@ -199,7 +217,7 @@ fn volume(
         let start = starts[place].max(from);
         let length = end(place).min(to) - start;
         [
-            u64::try_from(DATA_AT + start - from).unwrap_or(0),
+            u64::try_from(data_at + start - from).unwrap_or(0),
             files[place].expanded,
             u64::try_from(length).unwrap_or(0),
         ]
@@ -218,7 +236,7 @@ fn volume(
         let is_long = is_wide && edition == Edition::FilesInRecords;
         bytes.extend_from_slice(&number[..if is_long { 8 } else { 4 }]);
     };
-    push(u64::try_from(DATA_AT).unwrap_or(0), true);
+    push(u64::try_from(data_at).unwrap_or(0), true);
     if edition == Edition::FilesPointedAt {
         push(0, false);
     }
@@ -228,12 +246,13 @@ fn volume(
     for number in numbers {
         push(number, true);
     }
-    bytes.resize(DATA_AT, 0);
+    bytes.resize(data_at, 0);
     bytes.extend_from_slice(piece);
     bytes
 }
 
 fn tables(
+    data_at: usize,
     edition: Edition,
     files: &[CabinetFile],
     starts: &[usize],
@@ -263,7 +282,7 @@ fn tables(
         let is_cut = start % bytes_a_volume + file.data.len() > bytes_a_volume;
         let flags = file.flags | if is_cut { SPLIT } else { 0 };
         let volume = u16::try_from(start / bytes_a_volume + 1).unwrap_or(u16::MAX);
-        let place = length_of(&vec![0; DATA_AT + start % bytes_a_volume]);
+        let place = u64::try_from(data_at + start % bytes_a_volume).unwrap_or(u64::MAX);
         let sizes = [file.expanded, length_of(&file.data)];
         let from = table.len();
         match edition {
