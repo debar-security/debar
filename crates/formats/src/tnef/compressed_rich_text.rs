@@ -22,6 +22,7 @@ const UNITS_FOR_THE_HEADER: u64 = 80;
 const UNITS_FOR_A_GROUP: u64 = 11;
 const UNITS_FOR_A_COPY: u64 = 3;
 const SUMMED_BEFORE_THE_TEXT: [u8; 4] = [0xff; 4];
+const CHECKSUM_OF_A_STORED_TEXT: u32 = 0;
 const EVERY_HISTORY_STARTS_WITH: &[u8; 207] = b"{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}\
 {\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New Roman\
 Courier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx";
@@ -29,7 +30,7 @@ Courier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RichText {
     Packed(PackedText),
-    Stored(ObjectWindow),
+    Stored(StoredText),
     PackedInAnUnknownWay,
 }
 
@@ -39,6 +40,12 @@ pub struct PackedText {
     stated_length: u32,
     unpacked_length: u32,
     checksum: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredText {
+    pub text: ObjectWindow,
+    pub is_as_stated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,14 +78,25 @@ pub fn rich_text_in(file: &Object<'_>, value: ObjectWindow) -> Result<RichText, 
         p3,
         checksum @ ..,
     ] = header;
+    let stated_length = u32::from_le_bytes([s0, s1, s2, s3]);
+    let unpacked_length = u32::from_le_bytes([u0, u1, u2, u3]);
+    let checksum = u32::from_le_bytes(checksum);
     Ok(match [p0, p1, p2, p3] {
         PACKED => RichText::Packed(PackedText {
             value,
-            stated_length: u32::from_le_bytes([s0, s1, s2, s3]),
-            unpacked_length: u32::from_le_bytes([u0, u1, u2, u3]),
-            checksum: u32::from_le_bytes(checksum),
+            stated_length,
+            unpacked_length,
+            checksum,
         }),
-        STORED => RichText::Stored(after(value, HEADER_LENGTH)),
+        STORED => {
+            let text = after(value, HEADER_LENGTH);
+            RichText::Stored(StoredText {
+                text,
+                is_as_stated: checksum == CHECKSUM_OF_A_STORED_TEXT
+                    && text.length == u64::from(unpacked_length)
+                    && value.length == LENGTH_FIELD_BYTES.saturating_add(u64::from(stated_length)),
+            })
+        }
         _ => RichText::PackedInAnUnknownWay,
     })
 }

@@ -56,6 +56,7 @@ pub struct Properties {
     next: Next,
     lists_left: u32,
     left_in_the_list: u32,
+    behind_an_unknown_interface: Option<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,10 +93,14 @@ impl Properties {
             },
             lists_left: 0,
             left_in_the_list: 0,
+            behind_an_unknown_interface: None,
         }
     }
 
     pub fn next(&mut self, file: &Object<'_>) -> Result<Option<Content>, InputError> {
+        if let Some(object) = self.behind_an_unknown_interface.take() {
+            return Ok(Some(Content::Value(object)));
+        }
         while self.next != Next::Nothing {
             let unread = self.rest();
             match self.step(file)? {
@@ -103,6 +108,7 @@ impl Properties {
                 Step::Found(content) => return Ok(Some(content)),
                 Step::NotAsTheFormatDefines => {
                     self.next = Next::Nothing;
+                    self.at = self.end;
                     return Ok(Some(Content::NotAsTheFormatDefines(unread)));
                 }
             }
@@ -254,22 +260,31 @@ impl Properties {
             return Ok(Step::NotAsTheFormatDefines);
         };
         let base = property.kind & !MANY_VALUES;
-        let interface = if base == OBJECT && self.starts_with_an_interface(length, file)? {
-            INTERFACE_LENGTH
+        let is_after_an_interface =
+            base == OBJECT && self.starts_with_an_interface(length, file)?;
+        if is_after_an_interface {
+            self.at = self.at.saturating_add(INTERFACE_LENGTH);
+        }
+        let left = if is_after_an_interface {
+            u64::from(length).saturating_sub(INTERFACE_LENGTH)
         } else {
-            0
+            u64::from(length)
         };
-        self.at = self.at.saturating_add(interface);
-        let Some(value) = self.passed_over(u64::from(length).saturating_sub(interface)) else {
+        let Some(value) = self.passed_over(left) else {
             return Ok(self.cut_short());
         };
-        Ok(Step::Found(
-            if property.number == COMPRESSED_RICH_TEXT && base == BINARY {
-                Content::RichText(value)
-            } else {
-                Content::Value(value)
-            },
-        ))
+        if property.number == COMPRESSED_RICH_TEXT {
+            return Ok(Step::Found(Content::RichText(value)));
+        }
+        if base == OBJECT && !is_after_an_interface {
+            self.behind_an_unknown_interface =
+                (value.length > INTERFACE_LENGTH).then(|| ObjectWindow {
+                    offset: value.offset.saturating_add(INTERFACE_LENGTH),
+                    length: value.length.saturating_sub(INTERFACE_LENGTH),
+                });
+            return Ok(Step::Found(Content::NotAsTheFormatDefines(value)));
+        }
+        Ok(Step::Found(Content::Value(value)))
     }
 
     fn starts_with_an_interface(&self, length: u32, file: &Object<'_>) -> Result<bool, InputError> {

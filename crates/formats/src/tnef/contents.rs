@@ -4,13 +4,15 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tnef::attributes::{
     ATTACHED_DATA, ATTACHMENT_PROPERTIES, Attribute, AttributeAt, FIRST_ATTRIBUTE_AT,
-    MESSAGE_PROPERTIES, RECIPIENT_TABLE, attribute_at, is_as_the_format_defines,
+    MESSAGE_PROPERTIES, RECIPIENT_TABLE, RENDERING, attribute_at, is_as_the_format_defines,
 };
+use crate::tnef::macintosh_files::{Forks, forks_of, is_said_to_be_of_a_macintosh};
 use crate::tnef::properties::{Properties, PropertyLists};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
     AttachedFile(ObjectWindow),
+    InsideAnAttachedFile(ObjectWindow),
     Value(ObjectWindow),
     RichText(ObjectWindow),
     NotAsTheFormatDefines(ObjectWindow),
@@ -28,10 +30,13 @@ pub struct Contents {
     at: u64,
     inside: Option<Inside>,
     ended: bool,
+    is_said_to_be_of_a_macintosh: bool,
 }
 
 enum Inside {
     AnAttribute(Attribute),
+    AnAttachedFile(ObjectWindow),
+    AFork(ObjectWindow),
     Properties(Properties),
 }
 
@@ -50,13 +55,16 @@ impl Contents {
             at: FIRST_ATTRIBUTE_AT,
             inside: None,
             ended: false,
+            is_said_to_be_of_a_macintosh: false,
         }
     }
 
     pub fn next(&mut self, file: &Object<'_>) -> Result<Option<Content>, InputError> {
         loop {
             let found = match self.inside.take() {
-                Some(Inside::AnAttribute(attribute)) => self.content_of(&attribute),
+                Some(Inside::AnAttribute(attribute)) => self.content_of(&attribute, file)?,
+                Some(Inside::AnAttachedFile(attached)) => self.forks_of(attached, file)?,
+                Some(Inside::AFork(fork)) => Some(Content::InsideAnAttachedFile(fork)),
                 Some(Inside::Properties(mut properties)) => {
                     let found = properties.next(file)?;
                     if found.is_some() {
@@ -98,25 +106,52 @@ impl Contents {
         Ok((!is_as_defined).then_some(Content::Damage))
     }
 
-    fn content_of(&mut self, attribute: &Attribute) -> Option<Content> {
+    fn forks_of(
+        &mut self,
+        attached: ObjectWindow,
+        file: &Object<'_>,
+    ) -> Result<Option<Content>, InputError> {
+        Ok(match forks_of(attached, file)? {
+            Some(Forks { data, resources }) => {
+                self.inside = Some(Inside::AFork(resources));
+                Some(Content::InsideAnAttachedFile(data))
+            }
+            None => self.is_said_to_be_of_a_macintosh.then_some(Content::Damage),
+        })
+    }
+
+    fn content_of(
+        &mut self,
+        attribute: &Attribute,
+        file: &Object<'_>,
+    ) -> Result<Option<Content>, InputError> {
         let lists = match attribute.tag {
             MESSAGE_PROPERTIES | ATTACHMENT_PROPERTIES => PropertyLists::One,
             RECIPIENT_TABLE => PropertyLists::OneForEachRow,
-            ATTACHED_DATA => return Some(Content::AttachedFile(attribute.value)),
-            _ if attribute.holds_one_number_or_date() => return None,
-            _ => return Some(Content::Value(attribute.value)),
+            ATTACHED_DATA => {
+                self.inside = Some(Inside::AnAttachedFile(attribute.value));
+                return Ok(Some(Content::AttachedFile(attribute.value)));
+            }
+            RENDERING => {
+                self.is_said_to_be_of_a_macintosh =
+                    is_said_to_be_of_a_macintosh(attribute.value, file)?;
+                return Ok(Some(Content::Value(attribute.value)));
+            }
+            _ if attribute.holds_one_number_or_date() => return Ok(None),
+            _ => return Ok(Some(Content::Value(attribute.value))),
         };
         self.inside = Some(Inside::Properties(Properties::of(attribute.value, lists)));
-        None
+        Ok(None)
     }
 }
 
 impl Content {
     fn unless_empty(self) -> Option<Self> {
         match self {
-            Self::AttachedFile(window) | Self::Value(window) | Self::RichText(window) => {
-                (window.length > 0).then_some(self)
-            }
+            Self::AttachedFile(window)
+            | Self::InsideAnAttachedFile(window)
+            | Self::Value(window)
+            | Self::RichText(window) => (window.length > 0).then_some(self),
             Self::NotAsTheFormatDefines(window) if window.length == 0 => Some(Self::Damage),
             Self::NotAsTheFormatDefines(_) | Self::Damage => Some(self),
         }

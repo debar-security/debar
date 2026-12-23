@@ -19,14 +19,16 @@ What a scan finds inside a TNEF file, the `winmail.dat` that Outlook and Exchang
 
 - That is each attachment not scanned above as an object of its own, the bodies of the message, the texts and binary values of its properties and of its recipients', and the messages and documents embedded in its attachments, without the identifier before them.
 - Compressed rich text is scanned as the text it unpacks to.
+- The data and the resources of an attached file kept as MacBinary are scanned as objects of their own beside the whole file.
 - A comparison report leaves it out unless given `--unproved-extra-content`.
 - A limit that leaves it out is named, and the scan is not wholly scanned.
 
 ## A TNEF File That Is Not As Its Format Defines Is Named As Damaged
 
-- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where an attribute is cut short, its checksum is wrong, its tag is not one the format has at that level with that type and size, a list of properties does not end where its attribute does or holds a type the format does not have, compressed rich text does not unpack to the length and checksum it states, or other bytes follow the last attribute.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where an attribute is cut short, its checksum is wrong, its tag is not one the format has at that level with that type and size, a list of properties does not end where its attribute does or holds a type the format does not have, rich text is not of the length and checksum it states, an embedded object has another identifier before it than the format defines, an attached file said to be MacBinary is none, or other bytes follow the last attribute.
 - What such a file holds before the damage is scanned as above, and the bytes that cannot be read as the format defines are scanned as one object.
-- A line end or zeros after the last attribute are not damage.
+- Zeros, a line end, or zeros and then a line end after the last attribute are not damage.
+- What follows an unknown identifier before an embedded object is scanned as an object of its own beside the whole value.
 - Rich text compressed in a way the format does not define names `undecoded-compression`.
 
 ## A TNEF File In A Mail Is Opened As One Given Alone

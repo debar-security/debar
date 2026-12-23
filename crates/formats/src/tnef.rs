@@ -4,6 +4,7 @@ mod content_passed_over;
 mod contents;
 mod files_joined;
 mod files_the_reference_reads;
+mod macintosh_files;
 mod properties;
 mod value_in_place;
 
@@ -83,10 +84,10 @@ impl StatesBytesInUse for TnefFiles {
                 | Content::Value(window)
                 | Content::NotAsTheFormatDefines(window) => window,
                 Content::RichText(window) => match rich_text_in(file, window)? {
-                    RichText::Stored(text) => text,
+                    RichText::Stored(stored) => stored.text,
                     RichText::Packed(_) | RichText::PackedInAnUnknownWay => window,
                 },
-                Content::Damage => continue,
+                Content::InsideAnAttachedFile(_) | Content::Damage => continue,
             };
             if each(window) == AfterTheWindow::Stop {
                 break;

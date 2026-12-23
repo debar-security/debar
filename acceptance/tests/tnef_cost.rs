@@ -70,7 +70,7 @@ fn packed(group: &[u8], bytes: usize, unpacked_by_a_group: usize) -> Vec<u8> {
     ))
 }
 
-const SHAPES: [Shape; 19] = [
+const SHAPES: [Shape; 21] = [
     ("attributes without a value", |bytes| {
         attributes(&attribute(MESSAGE, 0x8004, 1, b""), bytes)
     }),
@@ -119,6 +119,17 @@ const SHAPES: [Shape; 19] = [
     }),
     ("objects that are nothing but an identifier", |bytes| {
         properties(&property(OBJECT_VALUE, 1, &[&EMBEDDED_MESSAGE]), bytes)
+    }),
+    ("objects behind an unknown identifier", |bytes| {
+        properties(&property(OBJECT_VALUE, 0x3701, &[&[9; 32]]), bytes)
+    }),
+    ("attached files of a Macintosh", |bytes| {
+        let mut file = [0; 384];
+        file[1] = 1;
+        file[2] = b'a';
+        file[86] = 128;
+        file[90] = 128;
+        attributes(&data(&file), bytes)
     }),
     ("properties with a name", |bytes| {
         properties(&property_named(TEXT_VALUE, b"", b""), bytes)

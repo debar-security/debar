@@ -12,9 +12,9 @@ use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::tnef_file::{
     ATTACHMENT, ATTRIBUTE_HEADER_BYTES, BINARY_VALUE, BODY, CHECKSUM_BYTES, DATA, EMBEDDED_MESSAGE,
     HEADER_BYTES, MANY_VALUES, MESSAGE, OBJECT_VALUE, TEXT_VALUE, WIDE_TEXT_VALUE,
-    attachment_properties, attribute, data, message_properties, message_text, number_property,
-    packed_rich_text, property, property_list, property_named, recipients, rendering,
-    rich_text_property, rich_text_value, stored_rich_text, title, tnef_file, version,
+    attachment_properties, attribute, checksum_of, data, message_properties, message_text,
+    number_property, packed_rich_text, property, property_list, property_named, recipients,
+    rendering, rich_text_property, rich_text_value, stored_rich_text, title, tnef_file, version,
 };
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -38,6 +38,8 @@ const PR_HTML: u16 = 0x1013;
 const PR_ATTACH_DATA: u16 = 0x3701;
 const PR_DISPLAY_NAME: u16 = 0x3001;
 const RENDERING_OF_ATTACHED_DATA: &[u8] = &[1, 0, 0xff, 0xff, 0xff, 0xff, 32, 0, 32, 0, 0, 0, 0, 0];
+const RENDERING_OF_A_MACINTOSH_FILE: &[u8] =
+    &[1, 0, 0xff, 0xff, 0xff, 0xff, 32, 0, 32, 0, 1, 0, 0, 0];
 const TNEF_SWITCHED_OFF: &[u8] = b"MAIL:0x1:\n";
 
 fn databases(test: &str, switches: Option<&[u8]>) -> (ScratchDirectory, CompiledImage) {
@@ -128,6 +130,19 @@ fn with_a_wrong_checksum(mut attribute: Vec<u8>) -> Vec<u8> {
     attribute
 }
 
+fn macintosh_file(data: &[u8], resources: &[u8]) -> Vec<u8> {
+    let mut file = vec![0; 128];
+    file[1] = 5;
+    file[2..7].copy_from_slice(b"a.bin");
+    file[83..87].copy_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+    file[87..91].copy_from_slice(&u32::try_from(resources.len()).unwrap().to_be_bytes());
+    for fork in [data, resources] {
+        file.extend_from_slice(fork);
+        file.resize(file.len().next_multiple_of(128), 0);
+    }
+    file
+}
+
 fn only_property(property: Vec<u8>) -> Vec<u8> {
     tnef_file(&[version(), message_properties(&property_list(&[property]))])
 }
@@ -203,6 +218,25 @@ fn the_files_attached_in_a_tnef_file_are_each_scanned_as_one_object() {
             tnef_file(&[version(), message_text(BODY, member)]),
             vec![],
         ),
+        (
+            "an attribute without a value, after which the file ends",
+            tnef_file(&[
+                title(b"a.txt"),
+                data(member),
+                attribute(ATTACHMENT, 0x8011, 6, &[]),
+                data(second),
+            ]),
+            vec![member],
+        ),
+        (
+            "an attribute of a length below zero",
+            [
+                tnef_file(&[title(b"a.txt"), data(member)]).as_slice(),
+                &[ATTACHMENT, 0x11, 0x80, 6, 0, 0, 0, 0, 0x80],
+            ]
+            .concat(),
+            vec![],
+        ),
     ] {
         let found = objects(&directory, &compiled.image, &file, &[]);
         assert_eq!(found[0]["type"], "CL_TYPE_TNEF", "{REQUIREMENT}: {case}");
@@ -255,6 +289,20 @@ fn everything_else_in_a_tnef_file_is_scanned_in_native_mode_as_extra_content() {
     let mut document_identifier = EMBEDDED_MESSAGE;
     document_identifier[..4].copy_from_slice(&[0x0b, 0, 0, 0]);
 
+    let mut stream_identifier = EMBEDDED_MESSAGE;
+    stream_identifier[..4].copy_from_slice(&[0x0c, 0, 0, 0]);
+    let packed_message = only_property(rich_text_property(&packed_rich_text(&text)));
+    let macintosh = macintosh_file(&packed_message, second);
+    let numbers = [
+        [0x40, 0, 0x39, 0].as_slice(),
+        &[7; 8],
+        &[0x48, 0, 0x40, 0],
+        &[7; 16],
+        &[2, 0x10, 0x41, 0],
+        &[3, 0, 0, 0],
+        b"MEMBERBODY..",
+    ];
+
     for (case, file, proved, every) in [
         (
             "joined attachments",
@@ -298,6 +346,19 @@ fn everything_else_in_a_tnef_file_is_scanned_in_native_mode_as_extra_content() {
             ],
         ),
         (
+            "properties of a fixed size before a text",
+            tnef_file(&[message_properties(
+                &[
+                    [4, 0, 0, 0].as_slice(),
+                    &numbers.concat(),
+                    &property(TEXT_VALUE, PR_BODY, &[second]),
+                ]
+                .concat(),
+            )]),
+            vec![],
+            vec![b"MEMBERBODY..", second],
+        ),
+        (
             "recipients",
             tnef_file(&[recipients(&[
                 property_list(&[property(WIDE_TEXT_VALUE, PR_DISPLAY_NAME, &[&wide])]),
@@ -317,6 +378,40 @@ fn everything_else_in_a_tnef_file_is_scanned_in_native_mode_as_extra_content() {
             only_property(rich_text_property(&stored_rich_text(&text))),
             vec![],
             vec![&text],
+        ),
+        (
+            "rich text under the type of a text",
+            only_property(property(TEXT_VALUE, 0x1009, &[&packed_rich_text(&text)])),
+            vec![],
+            vec![&text],
+        ),
+        (
+            "an attached file of a Macintosh",
+            tnef_file(&[
+                attribute(ATTACHMENT, 0x9002, 6, RENDERING_OF_A_MACINTOSH_FILE),
+                title(b"a.bin"),
+                data(&macintosh),
+            ]),
+            vec![&macintosh],
+            vec![
+                &macintosh,
+                RENDERING_OF_A_MACINTOSH_FILE,
+                b"a.bin\0",
+                &packed_message,
+                second,
+            ],
+        ),
+        (
+            "an attached file of a Macintosh that is not said to be one",
+            tnef_file(&[title(b"a.bin"), data(&macintosh)]),
+            vec![&macintosh],
+            vec![&macintosh, b"a.bin\0", &packed_message, second],
+        ),
+        (
+            "an embedded message in a stream",
+            embedded_as(&stream_identifier, &packed_message),
+            vec![],
+            vec![RENDERING_OF_ATTACHED_DATA, &packed_message],
         ),
         (
             "an embedded message",
@@ -385,6 +480,24 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
     let mut another_length = packed.clone();
     another_length[4] ^= 1;
 
+    let mut another_stated_length = packed.clone();
+    another_stated_length[0] ^= 1;
+    let mut stored_with_a_checksum = stored_rich_text(&text);
+    stored_with_a_checksum[12] ^= 1;
+    let mut stored_of_another_length = stored_rich_text(&text);
+    stored_of_another_length[4] ^= 1;
+    let mut stored_of_another_stated_length = stored_rich_text(&text);
+    stored_of_another_stated_length[0] ^= 1;
+    let copying_what_was_never_written = [
+        [0x01, 0x80, 0x00].as_slice(),
+        b"letters",
+        &[0x01, 0x0d, 0x80],
+    ]
+    .concat();
+    let beside_a_body = |attributes: Vec<u8>| tnef_file(&[message_text(BODY, member), attributes]);
+    let beside_a_body_the_property =
+        |property: Vec<u8>| beside_a_body(message_properties(&property_list(&[property])));
+
     for (case, file, limits) in [
         ("whole", whole.clone(), vec![]),
         (
@@ -401,6 +514,16 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
             "zeros after",
             [whole.as_slice(), &[0; 5_000]].concat(),
             vec![],
+        ),
+        (
+            "zeros and a line end after",
+            [whole.as_slice(), &[0; 5_000], b"\r\n"].concat(),
+            vec![],
+        ),
+        (
+            "more than one line end after",
+            [&whole, b"\r\n\n".as_slice()].concat(),
+            vec![DAMAGED],
         ),
         (
             "zeros and then other bytes after, each a whole piece",
@@ -496,6 +619,85 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
             vec![DAMAGED],
         ),
         (
+            "rich text of another stated length",
+            only_property(rich_text_property(&another_stated_length)),
+            vec![DAMAGED],
+        ),
+        (
+            "rich text not compressed with a checksum",
+            only_property(rich_text_property(&stored_with_a_checksum)),
+            vec![DAMAGED],
+        ),
+        (
+            "rich text not compressed of another length",
+            only_property(rich_text_property(&stored_of_another_length)),
+            vec![DAMAGED],
+        ),
+        (
+            "rich text not compressed of another stated length",
+            only_property(rich_text_property(&stored_of_another_stated_length)),
+            vec![DAMAGED],
+        ),
+        (
+            "rich text that copies what was never written",
+            beside_a_body_the_property(rich_text_property(&rich_text_value(
+                b"LZFu",
+                &copying_what_was_never_written,
+                9,
+                checksum_of(&copying_what_was_never_written),
+            ))),
+            vec![DAMAGED],
+        ),
+        (
+            "content only after the end of rich text",
+            only_property(rich_text_property(
+                &[&packed_rich_text(&long_text(b"nothing")), member].concat(),
+            )),
+            vec![DAMAGED],
+        ),
+        (
+            "rich text shorter than its header",
+            beside_a_body_the_property(rich_text_property(b"short")),
+            vec!["undecoded-compression"],
+        ),
+        (
+            "two values of a property that holds one",
+            beside_a_body_the_property(property(TEXT_VALUE, PR_BODY, &[b"one", b"two"])),
+            vec![DAMAGED],
+        ),
+        (
+            "a version of five bytes",
+            beside_a_body(attribute(MESSAGE, 0x9006, 8, &[0; 5])),
+            vec![DAMAGED],
+        ),
+        (
+            "a date of thirteen bytes",
+            beside_a_body(attribute(MESSAGE, 0x8005, 3, &[0; 13])),
+            vec![DAMAGED],
+        ),
+        (
+            "an embedded message behind an identifier the format does not have",
+            tnef_file(&[attachment_properties(&property_list(&[property(
+                OBJECT_VALUE,
+                PR_ATTACH_DATA,
+                &[&[
+                    [9; 16].as_slice(),
+                    &only_property(rich_text_property(&packed)),
+                ]
+                .concat()],
+            )]))]),
+            vec![DAMAGED],
+        ),
+        (
+            "an attached file said to be of a Macintosh that is not",
+            tnef_file(&[
+                attribute(ATTACHMENT, 0x9002, 6, RENDERING_OF_A_MACINTOSH_FILE),
+                title(b"a.bin"),
+                data(member),
+            ]),
+            vec![DAMAGED],
+        ),
+        (
             "rich text cut short",
             only_property(rich_text_property(&cut_by(&packed, 2))),
             vec![DAMAGED],
@@ -521,6 +723,17 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
             seen.verdict
         );
     }
+
+    assert_eq!(
+        contents_reported(&objects(
+            &directory,
+            &compiled.image,
+            &only_property([&[0x99, 0, 0, 0x10], member].concat()),
+            &[UNPROVED],
+        )),
+        each_sha256(&[member]),
+        "{REQUIREMENT}: what cannot be read is scanned once"
+    );
 
     let harmless = tnef_file(&[version(), title(b"a.txt"), data(b"nothing to find\n")]);
     for (file, verdict) in [

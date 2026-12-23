@@ -17,11 +17,14 @@ pub const RECIPIENT_TABLE: u16 = 0x9004;
 pub const ATTACHMENT_PROPERTIES: u16 = 0x9005;
 
 const TRANSPORT_FILE_NAME: u16 = 0x9001;
-const RENDERING: u16 = 0x9002;
+pub const RENDERING: u16 = 0x9002;
 const RENDERING_BYTES: u64 = 14;
 const CODE_PAGES: u16 = 0x9007;
 const CODE_PAGES_BYTES: u64 = 8;
 const COUNT_BYTES: usize = 4;
+const DATE_BYTES: u64 = 14;
+const SHORT_BYTES: u64 = 2;
+const LONG_BYTES: u64 = 4;
 
 const TRIPLES: u16 = 0;
 const STRING: u16 = 1;
@@ -34,7 +37,7 @@ const WORD: u16 = 7;
 const DOUBLE_WORD: u16 = 8;
 
 const HEADER_BYTES: usize = 9;
-const BYTES_OF_A_LINE_END: u64 = 2;
+const BYTES_OF_A_LINE_END: usize = 2;
 const BYTES_READ_AT_ONCE: u64 = 4096;
 const BYTES_SUMMED_FOR_A_UNIT: u64 = 64;
 
@@ -51,6 +54,9 @@ impl Attribute {
     }
 
     fn is_one_the_format_has(&self, file: &Object<'_>) -> Result<bool, InputError> {
+        if !self.has_the_size_of_its_kind() {
+            return Ok(false);
+        }
         let level = match (self.tag, self.kind) {
             (0x8000, TRIPLES)
             | (0x8004 | 0x8009..=0x800b, STRING)
@@ -83,10 +89,17 @@ impl Attribute {
         Ok(start.contains(&0))
     }
 
+    const fn has_the_size_of_its_kind(&self) -> bool {
+        match self.kind {
+            DATE | SHORT | LONG | DOUBLE_WORD => self.holds_one_number_or_date(),
+            _ => true,
+        }
+    }
+
     pub const fn holds_one_number_or_date(&self) -> bool {
         matches!(
             (self.kind, self.value.length),
-            (DATE, 14) | (SHORT | WORD, 2) | (LONG | DOUBLE_WORD, 4)
+            (DATE, DATE_BYTES) | (SHORT | WORD, SHORT_BYTES) | (LONG | DOUBLE_WORD, LONG_BYTES)
         )
     }
 }
@@ -162,11 +175,22 @@ fn has_its_own_checksum(file: &Object<'_>, attribute: &Attribute) -> Result<bool
 }
 
 fn only_fills_the_end(file: &Object<'_>, at: u64, length: u64) -> Result<bool, InputError> {
-    let mut is_a_line_end = length <= BYTES_OF_A_LINE_END;
+    let mut last = [0; BYTES_OF_A_LINE_END];
+    let last_length = last.length().min(length);
+    let before_the_last = length.saturating_sub(last_length);
+    let kept = usize::try_from(last_length).unwrap_or(0);
+    if let Some(last) = last.get_mut(..kept) {
+        file.read_at(at.saturating_add(before_the_last), last)?;
+    }
+    if !last.iter().all(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
+        return Ok(false);
+    }
     let mut is_zeros = true;
-    let rest = ObjectWindow { offset: at, length };
+    let rest = ObjectWindow {
+        offset: at,
+        length: before_the_last,
+    };
     each_piece_of(file, rest, &mut |piece| {
-        is_a_line_end &= piece.iter().all(|byte| matches!(byte, b'\r' | b'\n'));
         is_zeros &= piece.iter().fold(0, |any, byte| any | byte) == 0;
         if is_zeros {
             AfterTheWindow::GoOn
@@ -174,7 +198,7 @@ fn only_fills_the_end(file: &Object<'_>, at: u64, length: u64) -> Result<bool, I
             AfterTheWindow::Stop
         }
     })?;
-    Ok(is_a_line_end || is_zeros)
+    Ok(is_zeros)
 }
 
 fn each_piece_of(

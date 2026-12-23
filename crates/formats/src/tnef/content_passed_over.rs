@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::InputError;
 
-use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::accounts::{DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
@@ -52,14 +52,13 @@ impl<'o> ContentPassedOver<'o> {
         let Some(mut beyond) = context.beyond_the_reference() else {
             return Ok(None);
         };
-        let owed = beyond.content_owed();
         let limit = match self.next_part(&mut beyond) {
             Ok(Some(part)) => {
+                let owed = beyond.content_owed();
                 context.name_what_was_left_out_of(beyond);
                 return Ok(Some(owed.handed_on_as(part)));
             }
             Ok(None) => {
-                nothing_is_left(owed);
                 context.name_what_was_left_out_of(beyond);
                 return Ok(None);
             }
@@ -69,6 +68,7 @@ impl<'o> ContentPassedOver<'o> {
             }
             Err(error) => return Err(error),
         };
+        let owed = beyond.content_owed();
         beyond.left_out_under(limit).settles(owed);
         context.name_what_was_left_out_of(beyond);
         Ok(None)
@@ -113,11 +113,18 @@ impl<'o> ContentPassedOver<'o> {
                         return Ok(Some(Found::InPlace(window)));
                     }
                 }
-                Content::Value(window) => return Ok(Some(Found::InPlace(window))),
+                Content::Value(window) | Content::InsideAnAttachedFile(window) => {
+                    return Ok(Some(Found::InPlace(window)));
+                }
                 Content::RichText(window) => {
                     return Ok(Some(match rich_text_in(&self.file, window)? {
                         RichText::Packed(text) => Found::Packed(text),
-                        RichText::Stored(text) => Found::InPlace(text),
+                        RichText::Stored(stored) => {
+                            if !stored.is_as_stated {
+                                self.name_damage(beyond);
+                            }
+                            Found::InPlace(stored.text)
+                        }
                         RichText::PackedInAnUnknownWay => {
                             beyond.reached_silently(Limit::UndecodedCompression);
                             Found::InPlace(window)
@@ -162,10 +169,6 @@ impl<'o> ContentPassedOver<'o> {
             beyond.reached_silently(Limit::DamagedStructure);
         }
     }
-}
-
-fn nothing_is_left(owed: ContentOwed) {
-    owed.was_never_of_this_format("every attribute of the file has been read");
 }
 
 impl HandedOnAlready {
