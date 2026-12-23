@@ -396,6 +396,97 @@ fn members_the_reference_scanner_misses_are_scanned_in_native_mode() {
     }
 }
 
+fn archives_not_read_whole(
+    version: Version,
+    words: &[u8],
+) -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    let archive_of =
+        |member: Member| autoit_archive(version, &[plain_script(version), member]).bytes;
+    let packed = packed_as(version, words.len(), &symbols_of(words));
+    let before_the_start = packed_as(
+        version,
+        400,
+        &[
+            Symbol::Literal(b'a'),
+            Symbol::Match {
+                distance: 9,
+                length: 5,
+            },
+        ],
+    );
+    let mut unknown = packed.clone();
+    unknown[3] = b'7';
+
+    vec![
+        (
+            "cut in its data",
+            cut_by(
+                version,
+                &[plain_script(version), Member::stored("FILE", words)],
+                5,
+            ),
+            DAMAGED,
+        ),
+        (
+            "failing its checksum",
+            archive_of(Member::stored("FILE", words).with_checksum(7)),
+            DAMAGED,
+        ),
+        (
+            "ending before its declared size",
+            archive_of(Member::holding(
+                "FILE",
+                1,
+                packed_as(version, words.len() + 1_000, &symbols_of(words)),
+                words.len(),
+            )),
+            DAMAGED,
+        ),
+        (
+            "copying from before its start",
+            archive_of(Member::holding("FILE", 1, before_the_start, 400)),
+            DAMAGED,
+        ),
+        (
+            "packed and said to be stored",
+            archive_of(Member::holding("FILE", 0, packed.clone(), words.len())),
+            DAMAGED,
+        ),
+        (
+            "packed, and said to be stored at one size",
+            archive_of(Member::holding("FILE", 0, packed.clone(), packed.len())),
+            DAMAGED,
+        ),
+        (
+            "stored in a way no version has",
+            archive_of(Member::holding("FILE", 2, words.to_vec(), words.len())),
+            DAMAGED,
+        ),
+        (
+            "of an unknown packing",
+            archive_of(Member::holding("FILE", 1, unknown, words.len())),
+            "undecoded-compression",
+        ),
+        (
+            "without a script",
+            autoit_archive(version, &[Member::stored("FILE", words)]).bytes,
+            DAMAGED,
+        ),
+        (
+            "ending where a script is due",
+            autoit_archive(
+                version,
+                &[
+                    plain_script(version),
+                    Member::stored(BEFORE_THE_SCRIPT, words),
+                ],
+            )
+            .bytes,
+            DAMAGED,
+        ),
+    ]
+}
+
 #[test]
 fn a_compiled_autoit_script_not_read_whole_is_incomplete_naming_what_was_left() {
     const REQUIREMENT: &str =
@@ -406,89 +497,7 @@ fn a_compiled_autoit_script_not_read_whole_is_incomplete_naming_what_was_left() 
         let of = |case: &str| format!("{REQUIREMENT} {version:?} {case}");
         let archive_of =
             |member: Member| autoit_archive(version, &[plain_script(version), member]).bytes;
-        let packed = packed_as(version, words.len(), &symbols_of(&words));
-        let before_the_start = packed_as(
-            version,
-            400,
-            &[
-                Symbol::Literal(b'a'),
-                Symbol::Match {
-                    distance: 9,
-                    length: 5,
-                },
-            ],
-        );
-        let mut unknown = packed.clone();
-        unknown[3] = b'7';
-
-        for (case, file, what) in [
-            (
-                "cut in its data",
-                cut_by(
-                    version,
-                    &[plain_script(version), Member::stored("FILE", &words)],
-                    5,
-                ),
-                DAMAGED,
-            ),
-            (
-                "failing its checksum",
-                archive_of(Member::stored("FILE", &words).with_checksum(7)),
-                DAMAGED,
-            ),
-            (
-                "ending before its declared size",
-                archive_of(Member::holding(
-                    "FILE",
-                    1,
-                    packed_as(version, words.len() + 1_000, &symbols_of(&words)),
-                    words.len(),
-                )),
-                DAMAGED,
-            ),
-            (
-                "copying from before its start",
-                archive_of(Member::holding("FILE", 1, before_the_start, 400)),
-                DAMAGED,
-            ),
-            (
-                "packed and said to be stored",
-                archive_of(Member::holding("FILE", 0, packed.clone(), words.len())),
-                DAMAGED,
-            ),
-            (
-                "packed, and said to be stored at one size",
-                archive_of(Member::holding("FILE", 0, packed.clone(), packed.len())),
-                DAMAGED,
-            ),
-            (
-                "stored in a way no version has",
-                archive_of(Member::holding("FILE", 2, words.clone(), words.len())),
-                DAMAGED,
-            ),
-            (
-                "of an unknown packing",
-                archive_of(Member::holding("FILE", 1, unknown, words.len())),
-                "undecoded-compression",
-            ),
-            (
-                "without a script",
-                autoit_archive(version, &[Member::stored("FILE", &words)]).bytes,
-                DAMAGED,
-            ),
-            (
-                "ending where a script is due",
-                autoit_archive(
-                    version,
-                    &[
-                        plain_script(version),
-                        Member::stored(BEFORE_THE_SCRIPT, &words),
-                    ],
-                )
-                .bytes,
-                DAMAGED,
-            ),
-        ] {
+        for (case, file, what) in archives_not_read_whole(version, &words) {
             bench.native(&file, &[]).assert_left(what, &of(case));
         }
 

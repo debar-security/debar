@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 const MARK: [u8; 16] = [
@@ -150,7 +150,7 @@ pub enum Symbol {
 }
 
 pub fn symbols_of(data: &[u8]) -> Vec<Symbol> {
-    let mut seen = HashMap::new();
+    let mut seen = BTreeMap::new();
     let mut symbols = Vec::new();
     let mut at = 0;
     while at < data.len() {
