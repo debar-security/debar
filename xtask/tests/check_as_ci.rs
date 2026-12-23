@@ -230,11 +230,15 @@ impl Checkout {
     }
 
     fn command(&self, failing: &str) -> Command {
+        self.command_of(&self.directory.join(SCRIPT), failing)
+    }
+
+    fn command_of(&self, script: &Path, failing: &str) -> Command {
         let path = std::env::var("PATH").unwrap();
         let mut command = Command::new("timeout");
         command
-            .args(["--foreground", "100"])
-            .arg(self.directory.join(SCRIPT))
+            .args(["--kill-after=10", "100"])
+            .arg(script)
             .env("PATH", format!("{}:{path}", self.stand_ins.display()))
             .env("COMMANDS_RUN", &self.commands_run)
             .env("CONTAINER", self.container())
@@ -495,14 +499,8 @@ fn a_shallow_clone_is_checked_too() {
         shallow.to_str().unwrap(),
     ]);
 
-    let output = Command::new(shallow.join(SCRIPT))
-        .envs(
-            checkout
-                .command("nothing fails")
-                .get_envs()
-                .filter_map(|(name, value)| Some((name, value?))),
-        )
-        .env_remove("DEBAR_TOOLCHAIN_IMAGE")
+    let output = checkout
+        .command_of(&shallow.join(SCRIPT), "nothing fails")
         .output()
         .unwrap();
 
@@ -651,11 +649,16 @@ fn no_step_reads_databases_that_are_not_the_pinned_ones() {
     checkout.commit("a fetch that fails");
     fs::create_dir_all(checkout.databases()).unwrap();
     fs::write(checkout.databases().join("a.cvd"), "an older one").unwrap();
+    let interrupted = checkout
+        .databases()
+        .with_file_name("pinned-databases.downloading.abc123");
+    fs::create_dir(&interrupted).unwrap();
 
     let output = checkout.check("nothing else fails");
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(result_line(&output).contains(": databases;"), "{output:?}");
+    assert!(!interrupted.exists());
 }
 
 #[test]

@@ -39,19 +39,35 @@ import json, os, subprocess, sys
 arguments = sys.argv[1:]
 directory = os.environ["FAKE_GH"]
 scenario = json.load(open(directory + "/scenario.json"))
+def record(arguments, body, kind):
+    with open(directory + "/calls", "a") as calls:
+        calls.write(json.dumps({{"arguments": arguments, "body": body}}) + "\\n")
+    if kind in scenario["refused"]:
+        sys.exit(1)
+def answer_with(document):
+    sys.stdout.write(subprocess.run(["jq", "-r", arguments[arguments.index("--jq") + 1]], input=json.dumps(document), capture_output=True, text=True, check=True).stdout)
+    sys.exit()
 if arguments[0] == "api":
     path = next(argument for argument in arguments if argument.startswith("repos/"))
+    if "-F" in arguments:
+        field, _, file = arguments[arguments.index("-F") + 1].partition("=@")
+        body = open(file).read() if field == "body" else sys.exit("unexpected field")
+        if path == "repos/o/r/issues/comments/77" and arguments[1:3] == ["-X", "PATCH"]:
+            record(["issue", "mark", "77"], body, "mark")
+            sys.exit()
+        if path == "repos/o/r/issues/5/comments":
+            record(["issue", "comment", "5"], body, "comment")
+            answer_with({{"id": 77}})
+        sys.exit("unexpected " + path)
     if path == "repos/o/r/issues/5":
         print(scenario["state_after_the_comment"])
         sys.exit("state" in scenario["refused"])
     if path == "repos/o/r/actions/runs/7" and path not in scenario["refused"]:
-        print("2026-12-20T01:23:00Z")
-        sys.exit()
+        answer_with({{"created_at": "2026-12-20T01:23:00Z", "run_started_at": "2026-12-20T09:00:00Z"}})
     if "--paginate" not in arguments or path in scenario["refused"]:
         sys.exit(1)
     if path.startswith("repos/o/r/actions/runs/7/artifacts?"):
-        answer = json.dumps({{"artifacts": [{{"name": name}} for name in scenario["artifacts"]]}})
-        sys.stdout.write(subprocess.run(["jq", "-r", arguments[arguments.index("--jq") + 1]], input=answer, capture_output=True, text=True, check=True).stdout)
+        answer_with({{"artifacts": [{{"name": name}} for name in scenario["artifacts"]]}})
     elif path.startswith("repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D"):
         sys.stdout.write(json.dumps(scenario["open_issues"]))
     elif path == "repos/o/r/issues?state=all&creator=github-actions%5Bbot%5D&since=2026-12-20T01:23:00Z&per_page=100":
@@ -62,10 +78,7 @@ if arguments[0] == "api":
         sys.exit("unexpected " + path)
 else:
     body = open(arguments[arguments.index("--body-file") + 1]).read() if "--body-file" in arguments else ""
-    with open(directory + "/calls", "a") as calls:
-        calls.write(json.dumps({{"arguments": arguments, "body": body}}) + "\\n")
-    kind = arguments[1] if arguments[1] != "create" else "labelled" if "--label" in arguments else "unlabelled"
-    sys.exit(kind in scenario["refused"])
+    record(arguments, body, arguments[1] if arguments[1] != "create" else "labelled" if "--label" in arguments else "unlabelled")
 """
 
 
@@ -121,13 +134,15 @@ class NightFuzzingIssues(unittest.TestCase):
         _, first = self.report(["crashes-flash_files"])
         done, calls = self.report(["crashes-flash_files"], [{"number": 4, "body": None, "labels": []}, {"number": 5, "body": first[0]["body"], "labels": LABELLED}])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"]])
+        self.assertEqual([call["arguments"][:3] for call in calls], [["issue", "comment", "5"], ["issue", "mark", "77"]])
+        self.assertNotIn("night-fuzzing-run", calls[0]["body"])
+        self.assertEqual(calls[1]["body"], calls[0]["body"] + "<!-- night-fuzzing-run: 7 flash_files -->\n")
 
     def test_an_open_issue_left_without_a_label_gets_it_after_a_clean_night_too(self):
         _, first = self.report(["crashes-a"])
         for labels in [[], LABELLED[:1], LABELLED[1:]]:
             unlabelled = {"number": 5, "body": first[0]["body"], "labels": labels}
-            for artifacts, batch, before in [([], "success", 0), (["crashes-a"], "failure", 1)]:
+            for artifacts, batch, before in [([], "success", 0), (["crashes-a"], "failure", 2)]:
                 done, calls = self.report(artifacts, [{"number": 4, "body": "another", "labels": []}, unlabelled], batch=batch)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual([call["arguments"] for call in calls[before:]], [["issue", "edit", "5", "--repo", "o/r", "--add-label", "bug", "--add-label", GOAL]])
@@ -150,16 +165,13 @@ class NightFuzzingIssues(unittest.TestCase):
         _, first = self.report(["crashes-a"])
         body = first[0]["body"]
         bot = {"login": "github-actions[bot]"}
-        issue = {"url": "issue-5", "number": 5, "user": bot, "body": "an older find", "closed_at": None}
-        comment = {"issue_url": "issue-5", "user": bot, "body": body, "created_at": "2026-12-20T06:00:00Z"}
         for name, touched, comments, targets in [
-            ("a new issue", [{**issue, "body": body}], [], ["b"]),
-            ("a new issue closed since", [{**issue, "body": body, "closed_at": "2026-12-20T07:00:00Z"}], [], ["b"]),
-            ("a comment", [issue], [comment], ["b"]),
-            ("a comment on an issue closed since", [{**issue, "closed_at": "2026-12-20T07:00:00Z"}], [comment], ["b"]),
-            ("a comment on an issue already closed", [{**issue, "closed_at": "2026-12-20T05:00:00Z"}], [comment], ["a", "b"]),
-            ("another person's words", [issue], [{**comment, "user": {"login": "somebody"}}], ["a", "b"]),
-            ("another run", [{**issue, "body": body.replace("run: 7 a", "run: 77 a")}], [], ["a", "b"]),
+            ("a new issue", [{"user": bot, "body": body}], [], ["b"]),
+            ("a comment on an issue found open", [], [{"user": bot, "body": body}], ["b"]),
+            ("a comment on an issue not found open", [], [{"user": bot, "body": body.replace("<!-- night-fuzzing-run: 7 a -->", "")}], ["a", "b"]),
+            ("another person's words", [], [{"user": {"login": "somebody"}, "body": body}], ["a", "b"]),
+            ("an entry without words", [{"user": bot, "body": None}], [], ["a", "b"]),
+            ("another run", [{"user": bot, "body": body.replace("run: 7 a", "run: 77 a")}], [], ["a", "b"]),
             ("nothing", [], [], ["a", "b"]),
         ]:
             done, calls = self.report(["crashes-a", "crashes-b"], attempt=2, touched_issues=touched, comments=comments)
@@ -200,6 +212,7 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             created = [call["body"] for call in calls if call["arguments"][1] == "create"]
             self.assertEqual(len(created), 2)
+            self.assertNotIn("mark", [call["arguments"][1] for call in calls])
             self.assertIn("`a`", created[0])
             self.assertIn("`b`", created[1])
 
@@ -208,7 +221,8 @@ class NightFuzzingIssues(unittest.TestCase):
         known = [{"number": 5, "body": first[0]["body"], "labels": LABELLED}]
         for refused, expected in [
             (["state"], ["comment 5", "create labelled"]),
-            (["labelled"], ["comment 5", "create labelled", "create"]),
+            (["mark"], ["comment 5", "mark 77", "create labelled"]),
+            (["labelled"], ["comment 5", "mark 77", "create labelled", "create"]),
             (["comment", "labelled", "unlabelled"], ["comment 5", "create labelled", "create", "create labelled", "create"]),
         ]:
             done, calls = self.report(["crashes-a", "crashes-b"], known, refused=refused)
