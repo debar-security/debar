@@ -87,10 +87,6 @@ impl ViewWork {
         self.unpacking.take(self.to_write_and_match(bytes));
     }
 
-    pub fn give_back_for_text_no_longer_written(&self, bytes: usize) {
-        self.unpacking.give_back(self.to_write_and_match(bytes));
-    }
-
     fn to_write_and_match(&self, bytes: usize) -> u64 {
         u64::try_from(bytes)
             .unwrap_or(u64::MAX)
@@ -140,10 +136,6 @@ impl ViewWork {
 }
 
 impl Unpacking {
-    fn give_back(&self, instructions: u64) {
-        self.left.set(self.left.get().saturating_add(instructions));
-    }
-
     fn take(&self, instructions: u64) {
         let left = self.left.get();
         self.left.set(left.saturating_sub(instructions));
