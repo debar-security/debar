@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
+use crate::install_shield::inflated_bytes::charge_inflated;
 use crate::install_shield::scrambled_names::{NAME_BYTES, Unscrambler};
 use crate::little_endian::{Fields, read_within};
 use crate::module::{ModuleError, ObjectWindow};
@@ -23,7 +24,7 @@ const MARK_GOES_ON_AT: u64 = 14 + 292;
 const MARK_GOES_ON_FOR: u64 = 21;
 const PIECE_BYTES: usize = 8192;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
-const UNITS_FOR_A_FILE: u64 = 64;
+const UNITS_FOR_A_FILE: u64 = 192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamesLie {
@@ -239,7 +240,7 @@ pub fn unpack(
             let decoded = inflating.decode(left, &mut output, PIECE_BYTES);
             left = left.get(decoded.used..).unwrap_or_default();
             unpacked.data_in_the_stream = unpacked.data_read.saturating_sub(as_count(left.len()));
-            object.charge_decoded(output.len())?;
+            charge_inflated(object, output.len())?;
             let damaged = match decoded.stop {
                 DeflateStop::Corrupt | DeflateStop::NeedsADictionary => true,
                 DeflateStop::WorkSpent => return Err(InputError::WorkSpent.into()),

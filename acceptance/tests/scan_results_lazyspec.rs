@@ -26,8 +26,7 @@ use acceptance::seven_zip_archive::{
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::windows_executable::{
-    WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
-    raw_data_resource,
+    program_resources_address, program_with_resources, raw_data_resource,
 };
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
@@ -1500,7 +1499,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1520,7 +1519,6 @@ const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_AUTOIT", "autoit-script"),
-    ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
     ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
     ("CL_TYPE_XDP", "xdp-package"),
@@ -2134,58 +2132,11 @@ fn with_its_last_section_reaching_the_end(mut program: Vec<u8>, data: &[u8]) -> 
     Ok(program)
 }
 
-const CERTIFICATE_TABLE_AT: usize = 0x80 + 24 + 96 + 32;
-const DEBUG_DIRECTORY_AT: usize = CERTIFICATE_TABLE_AT + 16;
-
-fn section_of_a_program(virtual_address: u32, raw_pointer: u32, raw_size: u32) -> WindowsSection {
-    WindowsSection {
-        virtual_address,
-        virtual_size: raw_size,
-        raw_pointer,
-        raw_size,
-    }
-}
-
-fn program_of_sections(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
-    WindowsExecutable {
-        entry_point_address: 0x1010,
-        section_alignment: 0x1000,
-        file_alignment: 0x200,
-        headers_size: 0x400,
-        sections,
-        length,
-    }
-    .bytes()
-}
-
-fn install_shield_installer_whose_last_section_holds_its_files() -> Checked<Vec<u8>> {
-    let sections = vec![
-        section_of_a_program(0x1000, 0x400, 0x200),
-        section_of_a_program(0x2000, 0x800, 0x400),
-    ];
-    let mut installer = program_of_sections(sections, 0xc00);
-    put(&mut installer, 0xa00, b"ISSetupStream\0\x01")?;
-    Ok(installer)
-}
-
-fn install_shield_installer_after(fields: &[(usize, [u32; 2])]) -> Checked<Vec<u8>> {
-    let section = section_of_a_program(0x1000, 0x400, 0x200);
-    let mut program = program_of_sections(vec![section], 0x600);
-    for (at, [first, second]) in fields {
-        put(&mut program, *at, &first.to_le_bytes())?;
-        put(&mut program, at.saturating_add(4), &second.to_le_bytes())?;
-    }
-    program.resize(0x630, 0);
-    Ok(followed_by(program, b"ISSetupStream\0\x01"))
-}
-
 fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let inno_setup = followed_by(
         program_with_an_inno_setup_table(&current_inno_setup_table()),
         b"zlb\x1a",
     );
-    let install_shield =
-        |mark: &[u8]| followed_by(program_with_resources(&[]), &[mark, &[1, 0, 0, 0]].concat());
     let places_named = |table: Vec<u8>| followed_by(program_with_an_inno_setup_table(&table), b"");
     let inno_setup_in_its_last_section = with_its_last_section_reaching_the_end(
         program_with_an_inno_setup_table(&current_inno_setup_table()),
@@ -2220,38 +2171,9 @@ fn installers_left_unopened() -> Checked<Vec<LeftUnopened>> {
             "inno-setup-installer",
         ),
         (
-            "installshield-whose-last-section-holds-its-files",
-            install_shield_installer_whose_last_section_holds_its_files()?,
-            "installshield-installer",
-        ),
-        (
-            "installshield-after-a-certificate-table",
-            install_shield_installer_after(&[(CERTIFICATE_TABLE_AT, [0x600, 0x30])])?,
-            "installshield-installer",
-        ),
-        (
-            "installshield-after-debug-data",
-            install_shield_installer_after(&[
-                (DEBUG_DIRECTORY_AT, [0x1000, 28]),
-                (0x400 + 16, [0x30, 0]),
-                (0x400 + 24, [0x600, 0]),
-            ])?,
-            "installshield-installer",
-        ),
-        (
             "inno-setup-whose-header-points-at-its-table",
             inno_setup_installer_whose_header_points_at_its_table()?,
             "inno-setup-installer",
-        ),
-        (
-            "installshield-stream",
-            install_shield(b"ISSetupStream\0"),
-            "installshield-installer",
-        ),
-        (
-            "installshield-files",
-            install_shield(b"InstallShield\0"),
-            "installshield-installer",
         ),
     ]
     .into_iter()

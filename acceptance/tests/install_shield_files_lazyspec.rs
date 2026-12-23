@@ -14,7 +14,7 @@ use acceptance::install_shield::{
 use acceptance::install_shield_cabinets::{
     CabinetFile, CabinetSet, Edition, INVALID, Packed, raw_stream,
 };
-use acceptance::windows_executable::program_with_resources;
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
@@ -32,6 +32,8 @@ const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const UNPROVED: &str = "--unproved-extra-content";
 const PIECE: usize = 8192;
+const CERTIFICATE_TABLE_AT: usize = 0x80 + 24 + 96 + 32;
+const DEBUG_DIRECTORY_AT: usize = CERTIFICATE_TABLE_AT + 16;
 
 struct Scanner {
     directory: ScratchDirectory,
@@ -412,6 +414,59 @@ fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
     }
 }
 
+fn section(virtual_address: u32, raw_pointer: u32, raw_size: usize) -> WindowsSection {
+    let raw_size = u32::try_from(raw_size).unwrap();
+    WindowsSection {
+        virtual_address,
+        virtual_size: raw_size,
+        raw_pointer,
+        raw_size,
+    }
+}
+
+fn program_of(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
+    WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections,
+        length,
+    }
+    .bytes()
+}
+
+fn installers_keeping_their_files_elsewhere(contents: &[u8]) -> [(&'static str, Vec<u8>); 3] {
+    let after = |fields: &[(usize, [u32; 2])]| {
+        let mut program = program_of(vec![section(0x1000, 0x400, 0x200)], 0x600);
+        for (at, [first, second]) in fields {
+            program[*at..at + 4].copy_from_slice(&first.to_le_bytes());
+            program[at + 4..at + 8].copy_from_slice(&second.to_le_bytes());
+        }
+        program.resize(0x630, 0);
+        [program.as_slice(), contents].concat()
+    };
+    let with_a_gap = vec![section(0x1000, 0x400, 0x200), section(0x2000, 0x800, 0x400)];
+    let mut from_within_its_last_section = program_of(with_a_gap, 0xc00);
+    from_within_its_last_section.truncate(0xa00);
+    from_within_its_last_section.extend_from_slice(contents);
+    [
+        ("from within its last section", from_within_its_last_section),
+        (
+            "after its certificate table",
+            after(&[(CERTIFICATE_TABLE_AT, [0x600, 0x30])]),
+        ),
+        (
+            "after its debug data",
+            after(&[
+                (DEBUG_DIRECTORY_AT, [0x1000, 28]),
+                (0x400 + 16, [0x30, 0]),
+                (0x400 + 24, [0x600, 0]),
+            ]),
+        ),
+    ]
+}
+
 #[test]
 fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     const REQUIREMENT: &str =
@@ -437,6 +492,22 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
             Vec::<String>::new(),
             "{REQUIREMENT}: left out of a comparison report"
         );
+    }
+    for (place, installer) in installers_keeping_their_files_elsewhere(&setup_stream(&files)) {
+        let native = scanner.native(&installer, &[]);
+        assert_eq!(
+            native.detections,
+            [MEMBER],
+            "{REQUIREMENT}: {place}: {:?}",
+            native.findings
+        );
+        let below = scanner.hashes_below(&installer, &[UNPROVED]);
+        for contents in [&first, &member] {
+            assert!(
+                below.contains(&sha256(contents)),
+                "{REQUIREMENT}: {place}: {below:?}"
+            );
+        }
     }
     let clean = behind_a_program(&setup_stream(&files[..1]));
     let native = scanner.native(&clean, &[]);

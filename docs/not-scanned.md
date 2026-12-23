@@ -232,8 +232,15 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What**: NSIS, AutoIt and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
 - **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. Roadmap piece 6.
+- **Status**: Not yet. Roadmap piece 6.
+
+## InstallShield 3 archives
+
+- **What**: The files in an archive of InstallShield 3 and earlier, as setup disks of the 1990s hold them (`_setup.lib`, `data.z`, `_inst32i.ex_`). The cabinets and installers of later versions are opened (`specs/install-shield-files.lazyspec.md`).
+- **What Debar does instead**: The archive is matched as its own bytes. It is not recognised, so the result does not name it.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 

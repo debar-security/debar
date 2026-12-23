@@ -545,3 +545,10 @@ path = "../crates/formats/fuzz_targets/picture_jpeg_against_the_reference.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "install_shield_files"
+path = "../crates/formats/fuzz_targets/install_shield_files.rs"
+test = false
+doc = false
+bench = false

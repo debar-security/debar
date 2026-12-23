@@ -516,6 +516,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/install_shield/encoded_files.rs",
+        name: "LONGEST_NAME_BYTES",
+        basis: Basis::Format {
+            fact: "a setup stream names a file in UTF-16, and a Windows path is at most 260 units of two bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/cabinet/catalogue.rs",
         name: "LONGEST_STRING_READ",
         basis: Basis::Observed {

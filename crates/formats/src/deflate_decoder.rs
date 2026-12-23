@@ -988,10 +988,10 @@ mod tests {
         let file = [stream.as_slice(), b"\x00\x00next"].concat();
         let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
         let mut output = Vec::new();
-        let decoded = decoder.decode(&file, &mut output, usize::MAX);
+        let end = decoder.decode(&file, &mut output, usize::MAX);
         assert_eq!(output, b"first second");
-        assert_eq!(decoded.stop, DeflateStop::StreamEnd);
-        assert_eq!(decoded.used, stream.len());
+        assert_eq!(end.stop, DeflateStop::StreamEnd);
+        assert_eq!(end.used, stream.len());
     }
 
     #[test]
@@ -1000,13 +1000,13 @@ mod tests {
         let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
         let mut output = Vec::new();
         for last in [true, false] {
-            let decoded = decoder.decode(&stored(b"first", last), &mut output, usize::MAX);
-            assert_ne!(decoded.stop, DeflateStop::Corrupt);
+            let end = decoder.decode(&stored(b"first", last), &mut output, usize::MAX);
+            assert_ne!(end.stop, DeflateStop::Corrupt);
             decoder.start_the_next_raw_stream();
             output.clear();
-            let decoded = decoder.decode(&copy_first, &mut output, usize::MAX);
+            let end = decoder.decode(&copy_first, &mut output, usize::MAX);
             assert_eq!(output, b"");
-            assert_eq!(decoded.stop, DeflateStop::Corrupt);
+            assert_eq!(end.stop, DeflateStop::Corrupt);
             decoder.start_the_next_raw_stream();
         }
     }
@@ -1016,9 +1016,9 @@ mod tests {
         let copy_first = [0b0000_0011, 0b0000_0010, 0];
         let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
         let mut output = Vec::new();
-        let decoded = decoder.decode(&copy_first, &mut output, usize::MAX);
+        let end = decoder.decode(&copy_first, &mut output, usize::MAX);
         assert_eq!(output, b"");
-        assert_eq!(decoded.stop, DeflateStop::Corrupt);
+        assert_eq!(end.stop, DeflateStop::Corrupt);
     }
 
     fn units_spent_decoding(stream: &[u8], piece: usize) -> (u64, DeflateStop) {

@@ -5,6 +5,7 @@ mod cabinet_volumes;
 mod chunks;
 mod encoded_files;
 mod gaps;
+mod inflated_bytes;
 mod kept_cabinets;
 mod packages;
 mod programs;

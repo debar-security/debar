@@ -9,13 +9,15 @@ use crate::install_shield::read_ahead::ReadAhead;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const GAPS_LISTED_AT_ONCE: usize = 1024;
+const GAPS_LISTED_AT_FIRST: usize = 1024;
+const GAPS_LISTED_AT_ONCE_AFTER_MANY: usize = 1 << 16;
 const LOOKED_AT_ONCE: u64 = 8192;
-const LOOKED_AT_FOR_A_UNIT: u64 = 16;
+const LOOKED_AT_FOR_A_UNIT: u64 = 8;
 
 pub struct Gaps {
     looked_in: ObjectWindow,
     listed: VecDeque<ObjectWindow>,
+    listed_at_once: usize,
     passed_over_a_few_bytes: bool,
 }
 
@@ -24,6 +26,7 @@ impl Gaps {
         Self {
             looked_in,
             listed: VecDeque::new(),
+            listed_at_once: GAPS_LISTED_AT_FIRST,
             passed_over_a_few_bytes: false,
         }
     }
@@ -48,6 +51,10 @@ impl Gaps {
         }
         let end = self.looked_in.end();
         let mut looked_up_to = end;
+        let listed_at_once = self.listed_at_once;
+        self.listed_at_once = listed_at_once
+            .saturating_mul(2)
+            .min(GAPS_LISTED_AT_ONCE_AFTER_MANY);
         let listed = &mut self.listed;
         let passed_over = &mut self.passed_over_a_few_bytes;
         accounts.each_gap_in(self.looked_in, &mut |gap| {
@@ -56,7 +63,7 @@ impl Gaps {
             } else {
                 *passed_over = true;
             }
-            if listed.len() < GAPS_LISTED_AT_ONCE {
+            if listed.len() < listed_at_once {
                 return AfterTheWindow::GoOn;
             }
             looked_up_to = gap.end();

@@ -1,6 +1,7 @@
 use crate::byte_store::{Production, write_within};
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::install_shield::cabinet_volumes::{FileData, Volumes};
+use crate::install_shield::inflated_bytes::charge_inflated;
 use crate::install_shield::kept_cabinets::KeptCabinets;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -10,7 +11,7 @@ const LENGTH_BYTES: usize = 2;
 const PIECE_BYTES: usize = 8192;
 const OUTPUT_AT_ONCE: usize = 65_536;
 const UNITS_FOR_A_CHUNK: u64 = 8;
-const LONGEST_CHUNKS_COME_IN: u64 = 1024;
+const A_LONG_CHUNK_IS_READ_BY: u64 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileEnd {
@@ -130,7 +131,7 @@ impl<'o> FileReader<'o> {
             }
             let written = production.length().saturating_sub(written_before);
             if extent == Extent::UpToAShortChunk
-                && (!written.is_multiple_of(LONGEST_CHUNKS_COME_IN)
+                && (!written.is_multiple_of(A_LONG_CHUNK_IS_READ_BY)
                     || length_before.is_some_and(|before| written < before))
             {
                 return Ok(Some(FileRead {
@@ -162,7 +163,7 @@ impl<'o> FileReader<'o> {
                 .inflating
                 .decode(left, &mut self.output, OUTPUT_AT_ONCE);
             left = left.get(inflated.used..).unwrap_or_default();
-            self.object.charge_decoded(self.output.len())?;
+            charge_inflated(&self.object, self.output.len())?;
             write_within(production, &self.output, self.most_written)?;
             if production.length() >= self.most_written {
                 return Ok(Chunk::PastTheMostWritten);
@@ -199,7 +200,7 @@ impl<'o> FileReader<'o> {
                     .inflating
                     .decode(left, &mut self.output, OUTPUT_AT_ONCE);
                 left = left.get(inflated.used..).unwrap_or_default();
-                self.object.charge_decoded(self.output.len())?;
+                charge_inflated(&self.object, self.output.len())?;
                 write_within(production, &self.output, self.most_written)?;
                 if production.length() >= self.most_written {
                     return Ok(past_the_most_written(data));

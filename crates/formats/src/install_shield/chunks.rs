@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
+use crate::install_shield::inflated_bytes::charge_inflated;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
@@ -97,7 +98,7 @@ impl<'o> ChunkInflater<'o> {
                 .inflating
                 .decode(left, &mut self.output, OUTPUT_AT_ONCE);
             left = left.get(inflated.used..).unwrap_or_default();
-            self.object.charge_decoded(self.output.len())?;
+            charge_inflated(&self.object, self.output.len())?;
             match inflated.stop {
                 DeflateStop::Corrupt | DeflateStop::NeedsADictionary => return Ok(Chunk::Failed),
                 DeflateStop::WorkSpent => return Err(InputError::WorkSpent.into()),

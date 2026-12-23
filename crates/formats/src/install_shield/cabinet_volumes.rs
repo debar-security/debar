@@ -13,6 +13,7 @@ pub const FIRST_VOLUME: u32 = 1;
 const OLD_VOLUME_HEADER_BYTES: u64 = 40;
 const VOLUME_HEADER_BYTES: u64 = 64;
 const NO_PLACE: u64 = 0x7fff_ffff;
+const UNSCRAMBLED_FOR_A_UNIT: u64 = 4;
 const UNITS_FOR_A_VOLUME: u64 = 8;
 const READ_FOR_A_UNIT: u64 = 32;
 
@@ -344,6 +345,9 @@ impl<'o> FileData<'o> {
             let fresh = into.get_mut(from..).unwrap_or_default();
             self.object.read_at(self.now.window.offset, fresh)?;
             if self.file.is_scrambled {
+                self.object
+                    .work()
+                    .charge_within_the_budget(length.div_ceil(UNSCRAMBLED_FOR_A_UNIT))?;
                 unscramble(fresh, self.now.read);
             }
             self.lies.read_on_from(ObjectWindow {
