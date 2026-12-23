@@ -248,6 +248,8 @@ fn copies_of_headers_are_the_archives_own_only_when_the_archive_holds_the_same_b
 
 #[test]
 fn a_recovery_record_is_the_archives_own_only_when_it_is_made_as_one() {
+    const RECOVERY_SECTORS: usize = 2;
+    const PROTECTED_SECTORS: usize = 5;
     let piece = |length: usize, declared: usize| {
         let mut piece = b"{RB}\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
         piece.extend(u32::try_from(declared).unwrap().to_le_bytes());
@@ -272,8 +274,6 @@ fn a_recovery_record_is_the_archives_own_only_when_it_is_made_as_one() {
         assert_eq!(recovering(&other), [BYTES_IN_USE]);
     }
 
-    const RECOVERY_SECTORS: usize = 2;
-    const PROTECTED_SECTORS: usize = 5;
     let record_of = |length: usize| {
         let mut entry = Entry::service("RR", &text(3, length));
         entry.name.extend(b"Protect+");
