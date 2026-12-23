@@ -79,13 +79,14 @@ impl<'o> ChainedStream<'o> {
         drop(measuring);
         drop(charge);
         let cursor = RefCell::new(Cursor::reading(&sectors, chain, length));
+        let reading = HowTheSectorsAreRead::of(&sectors);
         Ok(Some(Self {
             sectors,
             chain,
             length,
             cursor,
             units: None,
-            lies: lies.of_a_stream(chain, length),
+            lies: lies.of_a_stream(chain, length, reading),
             _held: held,
         }))
     }
@@ -232,7 +233,7 @@ impl<'o> ChainedStream<'o> {
                 length,
                 cursor: RefCell::new(Cursor::reading(sectors, chain, length)),
                 units: None,
-                lies: lies.of_a_stream(chain, length),
+                lies: lies.of_a_stream(chain, length, HowTheSectorsAreRead::of(sectors)),
                 _held: held,
             },
             is_read_whole: whole && length >= declared,
@@ -448,6 +449,23 @@ impl Unit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HowTheSectorsAreRead {
+    AsTheFormatStates,
+    AsOnlyTheReferenceDoes,
+}
+
+impl HowTheSectorsAreRead {
+    fn of(sectors: &Sectors<'_>) -> Self {
+        let geometry = sectors.geometry();
+        if geometry.read_by_the_format().reads_as(geometry) {
+            Self::AsTheFormatStates
+        } else {
+            Self::AsOnlyTheReferenceDoes
+        }
+    }
+}
+
 struct PlaceNoted(Option<Box<WhereItLies>>);
 
 impl PlaceNoted {
@@ -463,8 +481,14 @@ impl PlaceNoted {
         }
     }
 
-    fn of_a_stream(mut self, chain: StreamChain, length: u64) -> RefCell<Option<Box<WhereItLies>>> {
+    fn of_a_stream(
+        mut self,
+        chain: StreamChain,
+        length: u64,
+        reading: HowTheSectorsAreRead,
+    ) -> RefCell<Option<Box<WhereItLies>>> {
         if let Some(lies) = &mut self.0
+            && reading == HowTheSectorsAreRead::AsTheFormatStates
             && length < u64::from(chain.declared_size)
         {
             lies.now_holds(Holds::LessThanItDeclares);

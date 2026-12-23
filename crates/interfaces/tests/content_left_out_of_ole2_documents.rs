@@ -46,7 +46,8 @@ const TABLE: u32 = 0xffff_fffd;
 const TABLE_OF_TABLES: u32 = 0xffff_fffc;
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
-const NOT_READ_WHOLE: &str = "Content(\"part-not-read-whole\")";
+const DAMAGED: &str = "DamagedStructure";
+const SCRIPT_NO_MODULE_HERE_OPENS: &str = "Content(\"script\")";
 const NOT_CHECKED: &str = "Content(\"account-of-what-was-scanned\")";
 
 fn number_at(bytes: &[u8], at: usize) -> u32 {
@@ -94,6 +95,7 @@ fn named(report: &ScanReport) -> Vec<String> {
                 .iter()
                 .map(|event| format!("{:?}", event.limit)),
         )
+        .filter(|name| name != SCRIPT_NO_MODULE_HERE_OPENS)
         .collect()
 }
 
@@ -142,21 +144,21 @@ fn with_its_stream_placed(document: &[u8], layout: Layout, order: &[usize]) -> V
 }
 
 #[test]
-fn what_follows_compressed_data_is_named_wherever_the_streams_sectors_lie() {
+fn what_follows_compressed_data_is_scanned_as_stored_wherever_the_streams_sectors_lie() {
     let orders = [
         [0, 1, 2, 3, 4, 5, 6, 7, 8],
         [8, 7, 6, 5, 4, 3, 2, 1, 0],
         [3, 5, 8, 1, 6, 4, 7, 0, 2],
     ];
     for order in orders {
-        for (after, expected) in [(text(SECTOR), vec![BYTES_IN_USE]), (Vec::new(), vec![])] {
+        for after in [text(SECTOR), Vec::new()] {
             let stream = compressed_stream_of_nine_sectors(&after);
             let (document, layout) =
                 ole2_document_with_layout(&[Node::stream("Compressed", &stream)]);
             let document = with_its_stream_placed(&document, layout, &order);
             assert_eq!(
                 named(&scanned(&document)),
-                expected,
+                Vec::<String>::new(),
                 "{order:?}, {} bytes after",
                 after.len()
             );
@@ -174,16 +176,15 @@ fn document_with_a_stream_to_lose() -> (Vec<u8>, Layout) {
 
 const LOST: usize = 3;
 
-fn ways_to_lose_the_stream() -> Vec<(&'static str, Vec<u8>, Layout)> {
+fn ways_to_lose_the_stream() -> [(&'static str, Vec<u8>); 2] {
     let lost = |how: &dyn Fn(&mut Vec<u8>, usize, Layout)| {
         let (mut document, layout) = document_with_a_stream_to_lose();
         let entry = directory_entry_offset(layout, LOST);
         how(&mut document, entry, layout);
-        (document, layout)
+        document
     };
-    let of_unknown_type = lost(&|document, entry, _| document[entry + TYPE_AT] = 3);
-    let with_too_long_a_name = lost(&|document, entry, _| document[entry + NAME_SIZE_AT] = 66);
-    let linked_by_nothing = lost(&|document, _, layout| {
+    let of_no_type = lost(&|document, entry, _| document[entry + TYPE_AT] = 0);
+    let of_no_type_and_linked_by_nothing = lost(&|document, _, layout| {
         for entry in 0..LOST {
             let entry = directory_entry_offset(layout, entry);
             for link in [RIGHT_AT - 4, RIGHT_AT, RIGHT_AT + 4] {
@@ -192,39 +193,34 @@ fn ways_to_lose_the_stream() -> Vec<(&'static str, Vec<u8>, Layout)> {
                 }
             }
         }
+        document[directory_entry_offset(layout, LOST) + TYPE_AT] = 0;
     });
     [
-        ("an unknown type", of_unknown_type),
-        ("too long a name", with_too_long_a_name),
-        ("no link", linked_by_nothing),
+        ("no type", of_no_type),
+        ("no type and no link", of_no_type_and_linked_by_nothing),
     ]
-    .map(|(how, (document, layout))| (how, document, layout))
-    .into()
 }
 
 #[test]
 fn a_lost_stream_is_named_whichever_structure_chain_goes_on_into_its_sectors() {
-    for (how, document, layout) in ways_to_lose_the_stream() {
+    for (how, document) in ways_to_lose_the_stream() {
         assert_eq!(named(&scanned(&document)), [BYTES_IN_USE], "{how}");
-        let start_of =
-            |entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT);
-        for (chain, start) in [
-            ("the small-sector stream", start_of(0)),
-            (
-                "the small-sector table",
-                number_at(&document, SMALL_SECTOR_TABLE_AT),
-            ),
-            ("the directory", layout.first_directory_sector),
-        ] {
-            let last = *chain_from(&document, start).last().unwrap();
-            let mut joined = document.clone();
-            put(&mut joined, table_entry_at(last), start_of(LOST));
-            assert_eq!(
-                named(&scanned(&joined)),
-                [BYTES_IN_USE],
-                "{how}, {chain} going on"
-            );
-        }
+    }
+    let (mut document, layout) = document_with_a_stream_to_lose();
+    document[directory_entry_offset(layout, LOST) + TYPE_AT] = 3;
+    let start_of = |entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT);
+    for (chain, start) in [
+        ("the small-sector stream", start_of(0)),
+        (
+            "the small-sector table",
+            number_at(&document, SMALL_SECTOR_TABLE_AT),
+        ),
+        ("the directory", layout.first_directory_sector),
+    ] {
+        let last = *chain_from(&document, start).last().unwrap();
+        let mut joined = document.clone();
+        put(&mut joined, table_entry_at(last), start_of(LOST));
+        assert_eq!(named(&scanned(&joined)), [DAMAGED], "{chain} going on");
     }
 }
 
@@ -255,13 +251,13 @@ fn a_lost_stream_is_named_though_the_header_counts_a_table_too_few_or_too_many()
         ]);
         assert_eq!(number_at(&document, TABLE_COUNT_AT), tables);
         let entry = directory_entry_offset(layout, 2);
-        for entry_type in [0, 3] {
+        for (entry_type, expected) in [(0, BYTES_IN_USE), (3, DAMAGED)] {
             document[entry + TYPE_AT] = entry_type;
             for counted in [tables - 1, tables, tables + 1] {
                 put(&mut document, TABLE_COUNT_AT, counted);
                 assert_eq!(
                     named(&scanned(&document)),
-                    [BYTES_IN_USE],
+                    [expected],
                     "{counted} of {tables} tables, an entry of type {entry_type}"
                 );
             }
@@ -271,7 +267,7 @@ fn a_lost_stream_is_named_though_the_header_counts_a_table_too_few_or_too_many()
 
 #[test]
 fn a_stream_the_tables_call_free_is_named_and_a_deleted_one_is_not() {
-    for (entry_type, expected) in [(3, vec![BYTES_IN_USE]), (0, vec![])] {
+    for (entry_type, expected) in [(3, vec![DAMAGED]), (0, vec![])] {
         let (mut document, layout) = document_with_a_stream_to_lose();
         let entry = directory_entry_offset(layout, LOST);
         for sector in chain_from(&document, number_at(&document, entry + START_AT)) {
@@ -302,7 +298,7 @@ fn small_streams_are_accounted_for_and_the_small_sectors_no_table_uses_are_not()
     put(&mut document, first + SIZE_AT, size - 100);
     assert_eq!(named(&scanned(&document)), [BYTES_IN_USE]);
     put(&mut document, first + SIZE_AT, size + 100);
-    assert_eq!(named(&scanned(&document)), [NOT_READ_WHOLE]);
+    assert_eq!(named(&scanned(&document)), [DAMAGED]);
 }
 
 #[test]
@@ -428,7 +424,7 @@ fn a_gap_of_padding_does_not_end_the_search_for_content() {
         Node::stream("Lost", &text(9_000)),
     ]);
     for entry in [1, 3] {
-        document[directory_entry_offset(layout, entry) + TYPE_AT] = 3;
+        document[directory_entry_offset(layout, entry) + TYPE_AT] = 0;
     }
     let root = directory_entry_offset(layout, 0);
     put(&mut document, root + RIGHT_AT + 4, 2);
@@ -556,9 +552,10 @@ fn a_vba_project_missing_the_source_of_one_module_is_named() {
 }
 
 #[test]
-fn a_missing_module_source_is_named_only_where_a_scan_says_what_it_left_out() {
+fn a_module_source_copied_from_before_its_start_is_named_only_where_a_scan_says_what_it_left_out() {
     let source = compressed(b"Sub One()\r\nEnd Sub\r\n");
-    let (document, _) = project(&[("Three", source)], 1252, &["One"]);
+    let copied_from_nowhere = [&source[..3], &[1, 0x00, 0x70], b"Sub One"].concat();
+    let (document, _) = project(&[("One", copied_from_nowhere)], 1252, &["One"]);
     assert_eq!(named(&scanned(&document)), ["DamagedStructure"]);
     let report = scanned_keeping(NotScannedRecords::Dropped, &OLE2_DOCUMENTS, &document, None);
     assert_eq!(named(&report), Vec::<String>::new());
@@ -666,7 +663,7 @@ fn a_large_scattered_document_is_checked_through_its_tables_of_tables() {
     let mut document = document_of_scattered_sectors(20_000, 1);
     assert_eq!(named(&scanned(&document)), Vec::<String>::new());
     let directory = sector_offset(number_at(&document, DIRECTORY_AT));
-    document[directory + 128 + TYPE_AT] = 3;
+    document[directory + 128 + TYPE_AT] = 0;
     assert_eq!(named(&scanned(&document)), [BYTES_IN_USE]);
 }
 

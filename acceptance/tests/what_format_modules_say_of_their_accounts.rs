@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use acceptance::workspace_root;
 
 const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 1] = [(
-    "ole2/streams.rs",
+    "ole2/stream_decoding.rs",
     "a dir stream that is no compressed container",
 )];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];

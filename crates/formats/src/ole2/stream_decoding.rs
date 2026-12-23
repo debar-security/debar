@@ -171,7 +171,7 @@ pub fn project_text_of<'o>(
             noted => noted?,
         }
         name_what_is_left_out(sources.left_out(), context);
-        in_an_unread_codepage |= sources.left_out().in_an_unread_codepage;
+        in_an_unread_codepage |= sources.left_out().not_read_right.in_an_unread_codepage;
         let production = match &mut written {
             Some(production) => production,
             None => written.insert(context.produce()?),
@@ -224,7 +224,7 @@ fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext
             context.reached_silently(limit);
         }
     }
-    if left_out.copied_from_before_its_start && context.records_wanted() {
+    if left_out.not_read_right.copied_from_before_its_start && context.records_wanted() {
         context.reached_silently(Limit::DamagedStructure);
     }
 }

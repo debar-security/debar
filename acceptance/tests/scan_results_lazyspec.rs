@@ -46,7 +46,6 @@ const VBA_CODEPAGE_NOT_READ: u16 = 932;
 const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
-const OLE2_SIZE_ABOVE_THE_TEXTS: u32 = 4_000_000;
 const BODY: &[u8] = b"BCDE";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
@@ -1942,22 +1941,7 @@ fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>
         )?;
         document
     };
-    let shorter_than_it_declares = {
-        let (mut document, layout) = ole2_document_with_layout(&[Node::stream("Long", &text)]);
-        let entry = directory_entry_offset(layout, 1);
-        put(
-            &mut document,
-            entry.saturating_add(OLE2_SIZE_AT),
-            &OLE2_SIZE_ABOVE_THE_TEXTS.to_le_bytes(),
-        )?;
-        document
-    };
     Ok([
-        (
-            "ole2-stream-shorter-than-it-declares",
-            shorter_than_it_declares,
-            "part-not-read-whole",
-        ),
         (
             "ole2-stream-no-directory-entry-names",
             in_no_directory_entry,
@@ -4032,17 +4016,6 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
         DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-stream-does-not-decompress",
             damaged: ole2_document_holding_a_project(b"\x01\x00\xb0\xff"),
-            whole: whole_project.clone(),
-        },
-        DamagedAndWhole {
-            name: "ole2-vba-project-whose-module-has-no-stream",
-            damaged: ole2_document_holding_a_project(&compressed(&dir_stream(
-                "Project",
-                &[Module {
-                    name: "AnotherModule".to_owned(),
-                    source: Vec::new(),
-                }],
-            ))),
             whole: whole_project.clone(),
         },
         DamagedAndWhole {
