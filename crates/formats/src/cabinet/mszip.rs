@@ -106,6 +106,7 @@ impl FolderFrames for MszipFrames<'_> {
         let inflated = self.inflate();
         self.work
             .charge_decoding_within_the_budget(DecodingWork::Mszip(self.decoded))?;
+        self.input.charge_what_was_handed_out()?;
         let frame = match inflated {
             Ok(()) => Frame::Decoded {
                 length: self.flushed,

@@ -35,6 +35,7 @@ pub struct DecoderInput<'o, B> {
     object: Object<'o>,
     bytes: B,
     handed_out: u64,
+    handed_out_and_charged: u64,
     held: Vec<u8>,
     used: usize,
     ended: bool,
@@ -48,6 +49,7 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             object,
             bytes,
             handed_out: 0,
+            handed_out_and_charged: 0,
             held: Vec::with_capacity(INPUT_HELD_BYTES),
             used: 0,
             ended: false,
@@ -98,7 +100,14 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
         self.data_taken_past_its_end
     }
 
+    pub fn charge_what_was_handed_out(&mut self) -> Result<(), InputError> {
+        let bytes = self.handed_out.saturating_sub(self.handed_out_and_charged);
+        self.handed_out_and_charged = self.handed_out;
+        self.object.charge_decoding((self.work_taking)(bytes))
+    }
+
     fn read(&mut self) -> Result<(), InputHalt> {
+        self.charge_what_was_handed_out()?;
         self.held.clear();
         self.used = 0;
         if !self.bytes.read_into(
@@ -109,8 +118,6 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             self.held.clear();
             return Err(InputHalt::Failed);
         }
-        let taken = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
-        self.object.charge_decoding((self.work_taking)(taken))?;
         if self.held.is_empty() {
             if self.ended {
                 return Err(InputHalt::Failed);

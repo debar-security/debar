@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use debar_image::FoundBy;
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom, WhereItLies};
@@ -19,7 +20,6 @@ use crate::module::{
 use crate::object::Object;
 
 const COPIED_AT_ONCE: u64 = 512;
-const UNITS_FOR_A_STEP: u64 = 50;
 
 pub struct HelpFileMembers<'o> {
     file: Object<'o>,
@@ -539,7 +539,9 @@ impl<'o> Walk<'o> {
         file: &Object<'o>,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
-        beyond.work().charge_within_the_budget(UNITS_FOR_A_STEP)?;
+        beyond
+            .work()
+            .charge_decoding_within_the_budget(DecodingWork::HelpFileStep)?;
         match self.read_again.take() {
             Some(ReadAgain::Stored(window)) => {
                 self.handed_on_in_the_file(window, beyond);

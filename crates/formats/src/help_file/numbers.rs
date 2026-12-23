@@ -1,3 +1,7 @@
+use std::cmp::Ordering;
+
+use debar_matching::DecodingWork;
+
 const MOST_BYTES: usize = 9;
 const BITS_IN_A_BYTE: u32 = 7;
 const MORE_FOLLOWS: u8 = 0x80;
@@ -5,11 +9,16 @@ const MORE_FOLLOWS: u8 = 0x80;
 pub struct Cursor<'b> {
     bytes: &'b [u8],
     at: usize,
+    looked_at: usize,
 }
 
 impl<'b> Cursor<'b> {
     pub const fn starting(bytes: &'b [u8], at: usize) -> Self {
-        Self { bytes, at }
+        Self {
+            bytes,
+            at,
+            looked_at: 0,
+        }
     }
 
     pub const fn bytes(&self) -> &'b [u8] {
@@ -20,11 +29,23 @@ impl<'b> Cursor<'b> {
         self.at
     }
 
+    pub fn work_done(&self) -> DecodingWork {
+        DecodingWork::HelpFileEntry {
+            bytes: u64::try_from(self.looked_at).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn next_byte(&mut self) -> Option<u8> {
+        let byte = self.bytes.get(self.at).copied()?;
+        self.at = self.at.saturating_add(1);
+        self.looked_at = self.looked_at.saturating_add(1);
+        Some(byte)
+    }
+
     pub fn number(&mut self) -> Option<u64> {
         let mut number = 0u64;
         for _ in 0..MOST_BYTES {
-            let byte = self.bytes.get(self.at).copied()?;
-            self.at = self.at.saturating_add(1);
+            let byte = self.next_byte()?;
             number = number.checked_shl(BITS_IN_A_BYTE)? | u64::from(byte & !MORE_FOLLOWS);
             if byte & MORE_FOLLOWS == 0 {
                 break;
@@ -34,8 +55,7 @@ impl<'b> Cursor<'b> {
     }
 
     pub fn number_passed_over(&mut self) {
-        while let Some(byte) = self.bytes.get(self.at) {
-            self.at = self.at.saturating_add(1);
+        while let Some(byte) = self.next_byte() {
             if byte & MORE_FOLLOWS == 0 {
                 return;
             }
@@ -48,6 +68,21 @@ impl<'b> Cursor<'b> {
         let name = self.bytes.get(self.at..end)?;
         self.at = end;
         Some(name)
+    }
+
+    pub fn name_beside(&mut self, wanted: &[u8]) -> Option<Ordering> {
+        let found = self.name()?;
+        let alike = wanted
+            .iter()
+            .zip(found)
+            .take_while(|(wanted, found)| wanted.eq_ignore_ascii_case(found))
+            .count();
+        self.looked_at = self.looked_at.saturating_add(alike);
+        let differing = wanted.get(alike).zip(found.get(alike));
+        Some(differing.map_or_else(
+            || wanted.len().cmp(&found.len()),
+            |(wanted, found)| wanted.to_ascii_lowercase().cmp(&found.to_ascii_lowercase()),
+        ))
     }
 }
 

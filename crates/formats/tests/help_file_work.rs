@@ -49,7 +49,8 @@ const UNITS_FOR_THE_FILE: u64 = 20_000;
 const HELD_FOR_THE_WALK: usize = 512 * 1024;
 const FEWEST_UNITS_FOR_AN_INTERVAL_PASSED_OVER: u64 = 40;
 const FEWEST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 600;
-const UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 35_000;
+const MOST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 1_500;
+const FEWEST_UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 10_000;
 const MOST_UNITS_PAST_THE_LAST_CHARGE: u64 = 40_000;
 
 struct Counted;
@@ -331,21 +332,21 @@ fn a_section_is_paid_for_by_what_its_decoding_costs() -> Result<(), Box<dyn std:
             Some(state.to_be_bytes()[0])
         })
         .collect();
-    for (case, bytes, blocks, least, most) in [
-        ("long matches", &one_letter, LzxBlocks::Verbatim, 1, 2),
+    for (case, bytes, blocks, least_for_a_hundred_bytes, most_for_a_hundred_bytes) in [
+        ("long matches", &one_letter, LzxBlocks::Verbatim, 5, 25),
         (
             "copied bytes",
             &text(SECTION_BYTES),
             LzxBlocks::Uncompressed,
-            2,
-            3,
+            75,
+            200,
         ),
         (
             "bytes of no pattern",
             &without_a_pattern,
             LzxBlocks::Verbatim,
-            8,
-            10,
+            250,
+            500,
         ),
     ] {
         let help = HelpFile::of(&[("/page.htm", bytes)]).compressed_by(LzxSettings {
@@ -357,9 +358,8 @@ fn a_section_is_paid_for_by_what_its_decoding_costs() -> Result<(), Box<dyn std:
         opened(help.written().ok_or("not written")?.bytes, &work)
             .map_err(|error| format!("{error:?}"))?;
         let decoded = u64::try_from(SECTION_BYTES)?;
-        let paid = decoded.saturating_mul(least)
-            ..=decoded
-                .saturating_mul(most)
+        let paid = decoded.saturating_mul(least_for_a_hundred_bytes) / 100
+            ..=(decoded.saturating_mul(most_for_a_hundred_bytes) / 100)
                 .saturating_add(UNITS_FOR_THE_FILE);
         assert!(
             paid.contains(&work.spent()),
@@ -434,6 +434,29 @@ fn passing_over_the_same_intervals_that_do_not_decode_is_paid_for_each_time() {
 }
 
 #[test]
+fn a_decoder_that_fails_at_once_is_not_paid_for_the_bytes_read_ahead_of_it() {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let intervals = 64usize;
+    let help = section_that_does_not_decode(intervals)
+        .unwrap_or_else(|| panic!("the file was not written"));
+    let mut help = listing(&help, intervals, |entry| {
+        (entry.saturating_mul(FRAME_BYTES), FRAME_BYTES)
+    });
+    help.after_the_compressed_data = vec![0xff; 8192];
+    let file =
+        overwritten(&help, &[0xff; 64]).unwrap_or_else(|| panic!("the file was not written"));
+    let work = WorkMeter::unlimited();
+    assert!(opened(file, &work).is_ok());
+    let most = u64::try_from(intervals)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MOST_UNITS_FOR_A_DECODER_THAT_FAILS)
+        .saturating_add(UNITS_FOR_THE_FILE);
+    assert!(work.spent() <= most, "{} units", work.spent());
+}
+
+#[test]
 fn an_interval_that_fails_is_paid_for_by_what_was_built_before_it_failed() {
     let _alone = MEASURED_ALONE
         .lock()
@@ -462,7 +485,7 @@ fn an_interval_that_fails_is_paid_for_by_what_was_built_before_it_failed() {
         (
             "after its trees",
             fails_after_its_trees,
-            UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES,
+            FEWEST_UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES,
         ),
     ] {
         let mut help = section_that_does_not_decode(intervals)

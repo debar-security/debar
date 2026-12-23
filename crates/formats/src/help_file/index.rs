@@ -1,13 +1,12 @@
 use std::cmp::Ordering;
 
-use debar_platform::input::InputError;
+use debar_matching::DecodingWork;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::help_file::header::Header;
-use crate::help_file::listing::{
-    ENTRY_COUNT_BYTES, LISTING_CHUNK, LISTING_ENTRIES_AT, Place, UNITS_FOR_A_CHUNK,
-};
+use crate::help_file::listing::{ENTRY_COUNT_BYTES, LISTING_CHUNK, LISTING_ENTRIES_AT, Place};
 use crate::help_file::numbers::{Cursor, low_half};
-use crate::little_endian::{Fields, read_within};
+use crate::little_endian::Fields;
 use crate::object::Object;
 
 const INDEX_CHUNK: &[u8] = b"PMGI";
@@ -15,7 +14,7 @@ const INDEX_ENTRIES_AT: usize = 8;
 const QUICK_REFERENCE_BYTES_AT: usize = 4;
 const NEXT_LISTING_CHUNK_AT: usize = 16;
 const QUICK_REFERENCE_BYTES: usize = 2;
-const UNITS_FOR_AN_ENTRY_COMPARED: u64 = 4;
+const NUMBERS_OF_A_PLACE: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Search {
@@ -31,7 +30,7 @@ enum InAChunk {
 }
 
 enum ChunkRead {
-    Read(Vec<u8>),
+    Read,
     Beyond,
     Damaged,
 }
@@ -50,12 +49,13 @@ fn down_the_index(
     root: u32,
 ) -> Result<Search, InputError> {
     let mut chunk = root;
+    let mut bytes = Vec::new();
     for _ in 0..=header.chunks {
-        let bytes = match chunk_of(file, header, chunk)? {
-            ChunkRead::Read(bytes) => bytes,
+        match chunk_read(file, header, chunk, &mut bytes)? {
+            ChunkRead::Read => {}
             ChunkRead::Beyond => return Ok(Search::NotFound),
             ChunkRead::Damaged => return Ok(Search::Failed),
-        };
+        }
         let to = match found_in(file, header, &bytes, name)? {
             InAChunk::Leads { to } => to,
             InAChunk::NoEntry => return Ok(Search::NotFound),
@@ -80,15 +80,16 @@ fn along_the_listing(
 ) -> Result<Search, InputError> {
     let mut chunk = header.first_listing_chunk;
     let mut last = Search::Failed;
+    let mut bytes = Vec::new();
     for _ in 0..=header.chunks {
         if chunk > header.last_listing_chunk {
             return Ok(last);
         }
-        let bytes = match chunk_of(file, header, chunk)? {
-            ChunkRead::Read(bytes) => bytes,
+        match chunk_read(file, header, chunk, &mut bytes)? {
+            ChunkRead::Read => {}
             ChunkRead::Beyond => return Ok(last),
             ChunkRead::Damaged => return Ok(Search::Failed),
-        };
+        }
         last = match found_in(file, header, &bytes, name)? {
             InAChunk::Leads { to } => {
                 return Ok(place_at(&mut Cursor::starting(entries_of(&bytes), to)));
@@ -105,15 +106,30 @@ fn along_the_listing(
     Ok(Search::Failed)
 }
 
-fn chunk_of(file: &Object<'_>, header: &Header, chunk: u32) -> Result<ChunkRead, InputError> {
+fn chunk_read(
+    file: &Object<'_>,
+    header: &Header,
+    chunk: u32,
+    bytes: &mut Vec<u8>,
+) -> Result<ChunkRead, InputError> {
     if chunk >= header.chunks {
         return Ok(ChunkRead::Beyond);
     }
-    file.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
-    let bytes = read_within(file, header.chunk_at(chunk), u64::from(header.chunk_bytes))?;
-    Ok(bytes
-        .filter(|bytes| bytes.starts_with(LISTING_CHUNK) || bytes.starts_with(INDEX_CHUNK))
-        .map_or(ChunkRead::Damaged, ChunkRead::Read))
+    file.charge_decoding(DecodingWork::HelpFileChunk)?;
+    let at = header.chunk_at(chunk);
+    let length = u64::from(header.chunk_bytes);
+    if at.saturating_add(length) > file.length() {
+        return Ok(ChunkRead::Damaged);
+    }
+    bytes.resize(usize::try_from(length).unwrap_or(usize::MAX), 0);
+    file.read_at(at, bytes)?;
+    Ok(
+        if bytes.starts_with(LISTING_CHUNK) || bytes.starts_with(INDEX_CHUNK) {
+            ChunkRead::Read
+        } else {
+            ChunkRead::Damaged
+        },
+    )
 }
 
 fn entries_of(chunk: &[u8]) -> &[u8] {
@@ -184,17 +200,15 @@ fn found_in(
         let (mut low, mut high) = (0u32, quick_references.saturating_sub(1));
         while low <= high {
             let middle = low.saturating_add(high) >> 1;
-            file.work()
-                .charge_within_the_budget(UNITS_FOR_AN_ENTRY_COMPARED)?;
             let mut cursor = Cursor::starting(within, entry_of(middle));
-            let Some(found) = cursor.name() else {
-                return Ok(InAChunk::Damaged);
-            };
-            match compared(name, found) {
-                Ordering::Equal => return Ok(InAChunk::Leads { to: cursor.at() }),
-                Ordering::Less if middle == 0 => return Ok(InAChunk::NoEntry),
-                Ordering::Less => high = middle.saturating_sub(1),
-                Ordering::Greater => low = middle.saturating_add(1),
+            let compared = cursor.name_beside(name);
+            file.charge_decoding(cursor.work_done())?;
+            match compared {
+                None => return Ok(InAChunk::Damaged),
+                Some(Ordering::Equal) => return Ok(InAChunk::Leads { to: cursor.at() }),
+                Some(Ordering::Less) if middle == 0 => return Ok(InAChunk::NoEntry),
+                Some(Ordering::Less) => high = middle.saturating_sub(1),
+                Some(Ordering::Greater) => low = middle.saturating_add(1),
             }
         }
         let nearest = low.saturating_add(high) >> 1;
@@ -203,38 +217,28 @@ fn found_in(
             .wrapping_sub(nearest.wrapping_mul(entries_each))
             .min(entries_each);
     }
-    let mut cursor = Cursor::starting(within, at);
     let mut may_lead_to = None;
     for _ in 0..left {
-        file.work()
-            .charge_within_the_budget(UNITS_FOR_AN_ENTRY_COMPARED)?;
-        let Some(found) = cursor.name() else {
-            return Ok(InAChunk::Damaged);
-        };
-        match compared(name, found) {
-            Ordering::Equal => return Ok(InAChunk::Leads { to: cursor.at() }),
-            Ordering::Less => break,
-            Ordering::Greater if lists => {
-                for _ in 0..3 {
-                    cursor.number_passed_over();
-                }
-            }
-            Ordering::Greater => {
-                may_lead_to = Some(cursor.at());
+        let mut cursor = Cursor::starting(within, at);
+        let compared = cursor.name_beside(name);
+        let leads_to = cursor.at();
+        if compared == Some(Ordering::Greater) {
+            for _ in 0..if lists { NUMBERS_OF_A_PLACE } else { 1 } {
                 cursor.number_passed_over();
+            }
+        }
+        file.charge_decoding(cursor.work_done())?;
+        match compared {
+            None => return Ok(InAChunk::Damaged),
+            Some(Ordering::Equal) => return Ok(InAChunk::Leads { to: leads_to }),
+            Some(Ordering::Less) => break,
+            Some(Ordering::Greater) => {
+                if !lists {
+                    may_lead_to = Some(leads_to);
+                }
+                at = cursor.at();
             }
         }
     }
     Ok(may_lead_to.map_or(InAChunk::NoEntry, |to| InAChunk::Leads { to }))
-}
-
-fn compared(wanted: &[u8], found: &[u8]) -> Ordering {
-    let lower = |byte: &u8| byte.to_ascii_lowercase();
-    let differs = wanted
-        .iter()
-        .map(lower)
-        .zip(found.iter().map(lower))
-        .map(|(wanted, found)| wanted.cmp(&found))
-        .find(|order| order.is_ne());
-    differs.unwrap_or_else(|| wanted.len().cmp(&found.len()))
 }
