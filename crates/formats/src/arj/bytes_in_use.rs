@@ -21,7 +21,7 @@ pub fn bytes_in_use(
                 stated.extended,
                 Some(data_of(archive, stated)),
             ],
-            Stands::Damage => [
+            Stands::Damage | Stands::DamageBefore(_) => [
                 Some(within(archive, place.at, archive.length())),
                 None,
                 None,

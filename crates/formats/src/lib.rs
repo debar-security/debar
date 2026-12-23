@@ -124,7 +124,10 @@ pub use picture_fingerprint::{
 };
 pub use scan_room::ScanRoom;
 
-pub use arj::{ARJ_ARCHIVES, ArjArchives, starts_an_arj_archive_of_unread_members};
+pub use arj::{
+    ARJ_ARCHIVES, ArjArchives, LeftOfAnArj, left_of_an_arj_the_reference_does_not_open,
+    left_of_an_arj_the_reference_ends_at,
+};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};

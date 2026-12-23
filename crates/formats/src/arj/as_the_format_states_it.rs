@@ -1,7 +1,8 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::arj::headers::{
-    Read, Stated, a_header_without_its_size_stands_at, read_as_the_format_states_it,
+    HeaderFound, Read, Stated, a_header_without_its_size_stands_at, first_header_that_holds_near,
+    read_as_the_format_states_it,
 };
 use crate::object::Object;
 
@@ -29,6 +30,7 @@ pub enum Stands {
     AMember(Stated),
     TheEnd,
     Damage,
+    DamageBefore(HeaderFound),
 }
 
 pub struct Step {
@@ -48,9 +50,18 @@ pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
             if a_header_without_its_size_stands_at(archive, ends_at)? {
                 return Ok(damage);
             }
+            let next = another_archive_at(archive, ends_at)?;
+            if next.is_none()
+                && let Some(found) = first_header_that_holds_near(archive, ends_at)?
+            {
+                return Ok(Step {
+                    stands: Stands::DamageBefore(found),
+                    next: None,
+                });
+            }
             return Ok(Step {
                 stands: Stands::TheEnd,
-                next: another_archive_at(archive, ends_at)?,
+                next,
             });
         }
     };

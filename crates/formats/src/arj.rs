@@ -15,8 +15,11 @@ use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::arj::as_the_format_states_it::{Place, Stands, step_at};
-use crate::arj::headers::{an_archive_s_own_header_holds, archive_length_the_reference_measures};
+use crate::arj::as_the_format_states_it::{Expected, Place, Stands, step_at};
+use crate::arj::headers::{
+    HeaderFound, an_archive_s_own_header_holds, archive_length_the_reference_measures,
+    end_mark_ending_at, first_header_that_holds_near,
+};
 use crate::arj::members::Members;
 use crate::context::ModuleContext;
 use crate::module::{
@@ -64,14 +67,64 @@ impl FormatModule for ArjArchives {
     }
 }
 
-pub fn starts_an_arj_archive_of_unread_members(from: &Object<'_>) -> Result<bool, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOfAnArj {
+    Nothing,
+    AnArchiveAt(u64),
+    PartsOfIt,
+}
+
+pub fn left_of_an_arj_the_reference_does_not_open(
+    from: &Object<'_>,
+) -> Result<LeftOfAnArj, InputError> {
     if !an_archive_s_own_header_holds(from, Place::THE_START.at)? {
-        return Ok(false);
+        return Ok(first_header_that_holds_near(from, Place::THE_START.at)?
+            .map_or(LeftOfAnArj::Nothing, |found| left_where(&found)));
     }
-    let Some(behind) = step_at(from, Place::THE_START)?.next else {
-        return Ok(true);
-    };
-    Ok(!matches!(step_at(from, behind)?.stands, Stands::TheEnd))
+    match step_at(from, Place::THE_START)?.next {
+        Some(first) => left_from(from, first),
+        None => Ok(LeftOfAnArj::PartsOfIt),
+    }
+}
+
+pub fn left_of_an_arj_the_reference_ends_at(
+    from: &Object<'_>,
+    end: u64,
+) -> Result<LeftOfAnArj, InputError> {
+    match end_mark_ending_at(from, end)? {
+        Some(at) => left_from(
+            from,
+            Place {
+                at,
+                expected: Expected::AMember,
+            },
+        ),
+        None => Ok(LeftOfAnArj::Nothing),
+    }
+}
+
+fn left_from(from: &Object<'_>, place: Place) -> Result<LeftOfAnArj, InputError> {
+    let step = step_at(from, place)?;
+    Ok(match (step.stands, step.next) {
+        (Stands::TheEnd, None) => LeftOfAnArj::Nothing,
+        (
+            Stands::TheEnd,
+            Some(Place {
+                at,
+                expected: Expected::AnArchive,
+            }),
+        ) => LeftOfAnArj::AnArchiveAt(at),
+        (Stands::DamageBefore(found), _) => left_where(&found),
+        _ => LeftOfAnArj::PartsOfIt,
+    })
+}
+
+const fn left_where(found: &HeaderFound) -> LeftOfAnArj {
+    if found.describes_an_archive {
+        LeftOfAnArj::AnArchiveAt(found.at)
+    } else {
+        LeftOfAnArj::PartsOfIt
+    }
 }
 
 impl StatesBytesInUse for ArjArchives {

@@ -53,12 +53,12 @@ pub(crate) struct KindLeftUnopened {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FoundInside {
     LeftForItsOwnType,
-    NamedWhenItsHeaderFails,
+    NamedWhereNotOpened,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
-    ArjArchiveOfUnreadMembers,
+    ArjArchiveNotOpened,
     MbrPartitionTable,
 }
 
@@ -153,8 +153,8 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            shown_by: Some(Structure::ArjArchiveOfUnreadMembers),
-            found_inside: FoundInside::NamedWhenItsHeaderFails,
+            shown_by: Some(Structure::ArjArchiveNotOpened),
+            found_inside: FoundInside::NamedWhereNotOpened,
             ..content("arj-archive")
         }),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
@@ -211,12 +211,15 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
 }
 
 impl KindLeftUnopened {
-    pub(crate) const fn named_when_its_header_fails(&self) -> Option<LeftUnscanned> {
+    pub(crate) const fn named_where_not_opened(
+        &self,
+        cause: NotScannedCause,
+    ) -> Option<LeftUnscanned> {
         match self.found_inside {
             FoundInside::LeftForItsOwnType => None,
-            FoundInside::NamedWhenItsHeaderFails => Some(LeftUnscanned {
+            FoundInside::NamedWhereNotOpened => Some(LeftUnscanned {
                 what: self.what,
-                cause: NotScannedCause::Damage,
+                cause,
             }),
         }
     }

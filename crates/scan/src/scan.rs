@@ -1,15 +1,16 @@
 use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
     ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
-    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_an_arj_archive_of_unread_members,
+    ExtentFound, Fact, FormatModule, HeaderCheck, LeftOfAnArj, Limit, LinksInMail, ModuleContext,
+    ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge,
+    ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    holds_an_mbr_partition_table, left_of_an_arj_the_reference_does_not_open,
+    left_of_an_arj_the_reference_ends_at, links_in, program_executable_facts, recognised_picture,
+    run_program_charged,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -2712,21 +2713,66 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn note_a_find_whose_header_fails(
+    fn note_a_find_nothing_opens(&mut self, found: &TypeFound) -> Result<(), ScanFailure> {
+        let Some(from) = self.current().bytes.onward_from(found.offset) else {
+            return Ok(());
+        };
+        self.note_what_is_left_of_a_find(found.kind, &from, NotScannedCause::NotBuilt, |from| {
+            Ok(left_of_an_arj_the_reference_does_not_open(from)? != LeftOfAnArj::Nothing)
+        })
+    }
+
+    fn note_what_the_reference_leaves_of(
+        &mut self,
+        find: EmbeddedFind,
+        from: &Object<'_>,
+        measured: Option<u64>,
+        types_found: &[TypeFound],
+    ) -> Result<(), ScanFailure> {
+        self.note_what_is_left_of_a_find(find.found_kind, from, NotScannedCause::Damage, |from| {
+            let left = match measured {
+                Some(end) => left_of_an_arj_the_reference_ends_at(from, end)?,
+                None => left_of_an_arj_the_reference_does_not_open(from)?,
+            };
+            Ok(match left {
+                LeftOfAnArj::Nothing => false,
+                LeftOfAnArj::PartsOfIt => true,
+                LeftOfAnArj::AnArchiveAt(at) => {
+                    let starts_at = find.starts_at.saturating_add(at);
+                    !types_found
+                        .iter()
+                        .any(|found| found.kind == find.found_kind && found.offset == starts_at)
+                }
+            })
+        })
+    }
+
+    fn note_what_is_left_of_a_find(
         &mut self,
         kind: ObjectKind,
         from: &Object<'_>,
+        cause: NotScannedCause,
+        is_left: impl FnOnce(&Object<'_>) -> Result<bool, InputError>,
     ) -> Result<(), ScanFailure> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        let Some(unopened) = kind_left_unopened(kind) else {
+        let Some(left) =
+            kind_left_unopened(kind).and_then(|unopened| unopened.named_where_not_opened(cause))
+        else {
             return Ok(());
         };
-        if let Some(left) = unopened.named_when_its_header_fails()
-            && shows_its_structure(unopened.shown_by(), from)?
-        {
-            self.record_left_unscanned(left);
+        let parent = self.current().id;
+        let read_apart = from
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        match is_left(&read_apart) {
+            Ok(true) => self.record_left_unscanned(left),
+            Ok(false) => {}
+            Err(failure) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(failure))?;
+                self.left_out_of_the_queue(limit, parent);
+            }
         }
         Ok(())
     }
@@ -2735,10 +2781,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         action: OffsetAction,
         description: &KindView<'m>,
+        kind: ObjectKind,
         passed_as: ObjectKind,
     ) {
         if self.content_left_unscanned_matters()
-            && self.would_act_past_the_count(action, description, passed_as)
+            && self.would_act_past_the_count(action, description, kind, passed_as)
         {
             self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
         }
@@ -2760,10 +2807,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &self,
         action: OffsetAction,
         description: &KindView<'m>,
+        kind: ObjectKind,
         passed_as: ObjectKind,
     ) -> bool {
         match action {
-            OffsetAction::Recorded => false,
+            OffsetAction::Recorded => kind_left_unopened(kind)
+                .and_then(|unopened| unopened.named_where_not_opened(NotScannedCause::NotBuilt))
+                .is_some(),
             OffsetAction::RetypesTheObject => {
                 description.acts_in(self.current().kind.unwrap_or(passed_as))
             }
@@ -3226,7 +3276,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Recording::NotRecorded => continue,
                     Recording::PastTheCount => {
                         if found.offset > last_taken {
-                            self.note_a_find_past_the_count(action, &description, passed_as);
+                            self.note_a_find_past_the_count(
+                                action,
+                                &description,
+                                found.kind,
+                                passed_as,
+                            );
                         }
                         continue;
                     }
@@ -3239,7 +3294,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             let current_kind = self.current().kind.unwrap_or(passed_as);
             match action {
-                OffsetAction::Recorded => {}
+                OffsetAction::Recorded => self.note_a_find_nothing_opens(found)?,
                 OffsetAction::RetypesTheObject => {
                     if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
                     {
@@ -3264,6 +3319,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         find,
                         u64::from(embedded.starts_before_the_match),
                         sought,
+                        types_found,
                         &mut last_taken,
                     )?;
                     if checked == Flow::Abort {
@@ -3280,6 +3336,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         find: EmbeddedFind,
         starts_before_the_match: u64,
         sought: TypesSought,
+        types_found: &[TypeFound],
         last_taken: &mut u64,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
@@ -3308,7 +3365,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = match check {
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => from,
             Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => {
-                self.note_a_find_whose_header_fails(find.found_kind, &from)?;
+                self.note_what_the_reference_leaves_of(find, &from, None, types_found)?;
                 return Ok(Flow::Continue);
             }
             Err(ModuleError::Input(error)) => return Err(error.into()),
@@ -3319,6 +3376,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return self.limit_reached(limit);
             }
             Ok(HeaderCheck::Holds { length }) => {
+                self.note_what_the_reference_leaves_of(find, &from, Some(length), types_found)?;
                 if !beyond_the_reference {
                     *last_taken = end_of_checked_header(find.starts_at, length);
                 }
@@ -4539,8 +4597,8 @@ fn shows_its_structure(
 ) -> Result<bool, ScanFailure> {
     Ok(match structure {
         None => true,
-        Some(Structure::ArjArchiveOfUnreadMembers) => {
-            starts_an_arj_archive_of_unread_members(from)?
+        Some(Structure::ArjArchiveNotOpened) => {
+            left_of_an_arj_the_reference_does_not_open(from)? != LeftOfAnArj::Nothing
         }
         Some(Structure::MbrPartitionTable) => holds_an_mbr_partition_table(from)?,
     })

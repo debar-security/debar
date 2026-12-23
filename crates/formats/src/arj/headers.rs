@@ -1,6 +1,7 @@
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
+use memchr::{memchr, memchr_iter, memmem};
 
 use crate::arj::digest::crc_of;
 use crate::little_endian::{Fields, read_within};
@@ -12,10 +13,12 @@ const MARK_BYTES: u64 = 2;
 const SIZE_BYTES: u64 = 2;
 const CHECK_BYTES: u64 = 4;
 const FIXED_FIELDS: usize = 30;
+const FIXED_BYTES: u64 = 30;
 const LARGEST_BASIC_HEADER: u16 = 2600;
-const UNITS_FOR_A_HEADER: u64 = 64;
-const UNITS_FOR_AN_EXTENDED_HEADER: u64 = 12;
-const UNITS_FOR_THE_CHECK_OF_AN_EXTENDED_HEADER: u64 = 24;
+const LONGEST_HEADER_AND_THE_NEXT_MARK: u64 = 2612;
+const UNITS_FOR_A_HEADER: u64 = 96;
+const UNITS_FOR_AN_EXTENDED_HEADER: u64 = 18;
+const UNITS_FOR_THE_CHECK_OF_AN_EXTENDED_HEADER: u64 = 30;
 const KIND_OF_AN_ARCHIVE_HEADER: u8 = 2;
 const GARBLED: u8 = 0x01;
 const GOES_ON_IN_THE_NEXT_VOLUME: u8 = 0x04;
@@ -143,11 +146,15 @@ fn basic_header_at(archive: &Object<'_>, at: u64) -> Result<Read<Basic>, InputEr
     }
     let size = u64::from(size);
     let left = archive.length().saturating_sub(after_the_size);
-    let wanted = size.saturating_add(CHECK_BYTES);
+    let wanted = size.saturating_add(CHECK_BYTES).max(FIXED_BYTES);
     if left < size.saturating_add(SIZE_BYTES) {
         return broken;
     }
-    let Some(header_and_check) = read_within(archive, after_the_size, wanted.min(left))? else {
+    let present = wanted.min(left);
+    archive
+        .work()
+        .charge_bytes_within_the_budget(ByteWork::Searched, present)?;
+    let Some(header_and_check) = read_within(archive, after_the_size, present)? else {
         return broken;
     };
     if header_and_check.len() < FIXED_FIELDS {
@@ -161,8 +168,7 @@ fn basic_header_at(archive: &Object<'_>, at: u64) -> Result<Read<Basic>, InputEr
 }
 
 fn up_to_a_zero(bytes: &[u8]) -> Option<&[u8]> {
-    let end = bytes.iter().position(|byte| *byte == 0)?;
-    bytes.get(..end)
+    bytes.get(..memchr(0, bytes)?)
 }
 
 fn length_of(bytes: &[u8]) -> u64 {
@@ -189,6 +195,9 @@ pub fn read_as_the_reference_reads_it(
     };
     if first_part < FIXED_FIELDS {
         return stopped_after(FIXED_FIELDS);
+    }
+    if first_part == size {
+        return stopped_after(size.saturating_add(1));
     }
     let texts_and_one_byte_more = basic
         .header_and_check
@@ -342,6 +351,43 @@ fn its_check_holds(archive: &Object<'_>, extended: ObjectWindow) -> Result<bool,
     Ok(crc_of(archive, extended)? == Fields::of(&check).u32_at(0))
 }
 
+pub struct HeaderFound {
+    pub at: u64,
+    pub describes_an_archive: bool,
+}
+
+pub fn first_header_that_holds_near(
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<HeaderFound>, InputError> {
+    let near = archive
+        .length()
+        .saturating_sub(from)
+        .min(LONGEST_HEADER_AND_THE_NEXT_MARK);
+    archive
+        .work()
+        .charge_bytes_within_the_budget(ByteWork::Searched, near)?;
+    let Some(bytes) = read_within(archive, from, near)? else {
+        return Ok(None);
+    };
+    for found in memmem::find_iter(&bytes, &MARK) {
+        let at = from.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
+        let Read::Header(basic) = basic_header_at(archive, at)? else {
+            continue;
+        };
+        archive
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Digested, basic.size)?;
+        if basic.check_holds() {
+            return Ok(Some(HeaderFound {
+                at,
+                describes_an_archive: basic.member(Vec::new(), at).describes_an_archive(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
 pub fn a_header_without_its_size_stands_at(
     archive: &Object<'_>,
     at: u64,
@@ -351,19 +397,18 @@ pub fn a_header_without_its_size_stands_at(
         .charge_within_the_budget(UNITS_FOR_A_HEADER)?;
     let most = u64::from(LARGEST_BASIC_HEADER).saturating_add(CHECK_BYTES);
     let left = archive.length().saturating_sub(at).min(most);
+    archive
+        .work()
+        .charge_bytes_within_the_budget(ByteWork::Searched, left)?;
     let Some(after) = read_within(archive, at, left)? else {
         return Ok(false);
     };
     let first_part = after.first().copied().map_or(0, usize::from);
-    let mut ends = after
-        .iter()
-        .enumerate()
-        .skip(first_part)
-        .filter(|(_, byte)| **byte == 0)
-        .map(|(index, _)| index.saturating_add(1));
-    let Some(size) = ends.nth(1).filter(|_| first_part >= FIXED_FIELDS) else {
+    let end_of_the_second_text = memchr_iter(0, after.get(first_part..).unwrap_or_default()).nth(1);
+    let Some(end) = end_of_the_second_text.filter(|_| first_part >= FIXED_FIELDS) else {
         return Ok(false);
     };
+    let size = first_part.saturating_add(end).saturating_add(1);
     let (Some(header), Some(check)) = (
         after.get(..size),
         after.get(size..).and_then(|after| after.first_chunk::<4>()),
@@ -376,6 +421,16 @@ pub fn a_header_without_its_size_stands_at(
     let mut crc = Crc::new();
     crc.update(header);
     Ok(crc.sum() == u32::from_le_bytes(*check))
+}
+
+pub fn end_mark_ending_at(archive: &Object<'_>, end: u64) -> Result<Option<u64>, InputError> {
+    let Some(at) = end.checked_sub(MARK_BYTES.saturating_add(SIZE_BYTES)) else {
+        return Ok(None);
+    };
+    Ok(match basic_header_at(archive, at)? {
+        Read::EndOfTheArchive { .. } => Some(at),
+        Read::Header(_) | Read::Broken { .. } => None,
+    })
 }
 
 pub fn archive_length_the_reference_measures(from: &Object<'_>) -> Result<Option<u64>, InputError> {

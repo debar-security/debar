@@ -26,6 +26,13 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 - An archive whose main header holds, with no file header that can be read behind it, leaves the file `incomplete`, naming `arj-archive` with the cause `damage`.
 - An archive of no files leaves no finding.
 
+## What An ARJ Behind A Program Holds Beyond The Reference's End Is Named
+
+- A file, or a file header without its size, behind the archive's end mark, and an archive there whose main header no type signature recognises, leave the file `incomplete`, naming `arj-archive` with the cause `damage`.
+- So does an archive whose own main header is damaged, when a header whose check holds starts within the length of one header behind it.
+- With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `not-built`.
+- With one byte of any header changed, a detection in a file is still made or the file is not `clean`, for an archive at the start of a file and behind a program, as long as a type signature recognises its main header.
+
 ## An ARJ File Debar Cannot Decode Is Named
 
 - An encrypted file leaves the archive `incomplete`, never `clean`, naming `encrypted` among the limits reached.
@@ -43,9 +50,10 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 
 - The comment of the archive and of each file, and the extended headers, are scanned.
 - A file behind one whose data ends before its packed size, or behind an unreadable one, is scanned when its size and check hold.
-- Another archive behind the end mark is opened too; other bytes there leave no finding.
+- Another archive behind the end mark is opened too. Where other bytes stand before a header whose check holds, within the length of one header, the archive names `damaged-structure`; other bytes there leave no finding.
 
 ## An ARJ File A Limit Refuses Is Named
 
 - A file larger than the file-size limit is not scanned and names `file-size`; the files after it are scanned.
 - The scan-size limit ends the archive, and is named.
+- What only Debar reads in an archive stops at the added-scan-time limit, which is named; the files the reference scanner reads are scanned all the same.

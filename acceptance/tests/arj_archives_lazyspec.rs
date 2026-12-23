@@ -63,6 +63,14 @@ impl Fixture {
         }
     }
 
+    fn without_arj(test: &str) -> Self {
+        let mut fixture = Self::new(test, "");
+        let databases = fixture.directory.join("databases");
+        write_file(&databases.join("local.cfg"), b"ARCHIVE:0x2fff:1:255\n").unwrap();
+        fixture.compiled = compile(&databases, &fixture.directory, "arj-off").unwrap();
+        fixture
+    }
+
     fn seen(&self, contents: &[u8]) -> Seen {
         self.seen_with(contents, &[], &[])
     }
@@ -306,6 +314,111 @@ fn an_arj_behind_a_program_is_opened_as_an_object_of_its_own() {
 }
 
 #[test]
+fn what_an_arj_behind_a_program_holds_beyond_the_reference_s_end_is_named() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-self-extracting-left", "");
+    let contents = unremarkable(900);
+    let entry = Entry::compressed("a", 1, &contents);
+    let whole = arj_archive(&[entry.clone(), entry.clone()]);
+    let second_file_at = main_header(b"").len() + entry.bytes().len();
+    let mut size_lost = whole.clone();
+    size_lost[second_file_at + 2..second_file_at + 4].fill(0);
+    let mut unmarked = whole.clone();
+    unmarked[4 + 5] = 3;
+    let mut check_changed = whole.clone();
+    check_changed[main_header(b"").len() - 3] ^= 1;
+    let mut size_changed_and_name_lost = check_changed.clone();
+    size_changed_and_name_lost[2] = 31;
+    let of_no_files = arj_archive(&[]);
+    let behind = |parts: &[&[u8]]| [&[&program()[..]], parts].concat().concat();
+    let main_length = main_header(b"").len();
+    let shifted = [&whole[..20], b"x", &whole[20..]].concat();
+    let cut_out = [&whole[..main_length - 4], &whole[main_length - 3..]].concat();
+    let mut runs_off = main_header(b"");
+    let extended_size_at = runs_off.len() - 2;
+    runs_off[extended_size_at] = 200;
+    for (left, how) in [
+        (
+            behind(&[&runs_off, &entry.bytes()]),
+            "extended headers past the end",
+        ),
+        (behind(&[&whole, &shifted]), "a byte too many in a second"),
+        (
+            behind(&[&whole, b"x", &entry.bytes()]),
+            "a file behind a byte",
+        ),
+        (behind(&[&cut_out]), "a byte of the check missing"),
+        (behind(&[&size_lost]), "a file header without its size"),
+        (behind(&[&whole, &entry.bytes(), &END_MARK]), "a file"),
+        (
+            behind(&[&whole, &unmarked]),
+            "an archive nothing recognises",
+        ),
+        (
+            behind(&[&of_no_files, &entry.bytes(), &END_MARK]),
+            "a file behind an archive of none",
+        ),
+        (
+            behind(&[&size_changed_and_name_lost]),
+            "an archive whose own header is damaged",
+        ),
+    ] {
+        let seen = fixture.seen(&left);
+        assert_eq!(
+            seen.content_named(),
+            [(&json!("arj-archive"), &json!("damage"))],
+            "{REQUIREMENT}: {how}"
+        );
+        assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}: {how}");
+    }
+    for (read, how) in [
+        (behind(&[&whole, &whole]), "a second archive"),
+        (behind(&[&whole, b"x", &whole]), "a byte before a second"),
+        (behind(&[&of_no_files, &of_no_files]), "two of no files"),
+        (behind(&[&whole, b"\x60\xea and words"]), "a mark alone"),
+    ] {
+        assert_eq!(
+            fixture.seen(&read).verdict(),
+            "clean",
+            "{REQUIREMENT}: {how}"
+        );
+    }
+    let switched_off = Fixture::without_arj("arj-switched-off");
+    let seen = switched_off.seen(&behind(&[&whole]));
+    assert_eq!(
+        seen.content_named(),
+        [(&json!("arj-archive"), &json!("not-built"))],
+        "{REQUIREMENT}"
+    );
+
+    let first = Entry::compressed("first.txt", 1, &first());
+    let archive = arj_archive(&[Entry::compressed("a", 1, &contents), first.clone()]);
+    let first_at = archive.len() - END_MARK.len() - first.bytes().len();
+    for host in [Vec::new(), program()] {
+        let headers = (0..main_header(b"").len()).chain(first_at..first_at + first.header_length());
+        for at in headers {
+            for value in [0, 1, archive[at] ^ 1, archive[at] ^ 0x80] {
+                let recognised_only_by =
+                    matches!(at, 0 | 1) || (!host.is_empty() && matches!(at, 9 | 10));
+                if value == archive[at] || recognised_only_by {
+                    continue;
+                }
+                let mut changed = archive.clone();
+                changed[at] = value;
+                let seen = fixture.seen(&[&host[..], &changed].concat());
+                assert_ne!(
+                    seen.verdict(),
+                    "clean",
+                    "{REQUIREMENT}: byte {at} as {value} behind {} bytes",
+                    host.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_arj_file_debar_cannot_decode_is_named() {
     const REQUIREMENT: &str = "An ARJ File Debar Cannot Decode Is Named";
     let fixture = Fixture::new("arj-not-decoded", "");
@@ -355,7 +468,23 @@ fn a_damaged_arj_is_never_clean() {
     for byte in &mut packed_damaged[before.len() + last.header_length()..][..40] {
         *byte = 0xff;
     }
+    let packed_of_another_check = arj_archive(&[
+        Entry::compressed("first.txt", 1, &first),
+        last.clone().listing_another_check(),
+    ]);
+    let mut extended_check_fails = arj_archive(&[
+        Entry::compressed("first.txt", 1, &first),
+        last.clone().extended_by(b"some text"),
+    ]);
+    let extended_at = extended_check_fails
+        .windows(9)
+        .position(|bytes| bytes == b"some text");
+    extended_check_fails[extended_at.unwrap()] ^= 1;
     let one_more = u32::try_from(contents.len() + 1).unwrap();
+    let packed_of_another_size = arj_archive(&[
+        Entry::compressed("first.txt", 1, &first),
+        last.clone().declaring(one_more - 2),
+    ]);
     let wrong_size = arj_archive(&[
         Entry::compressed("first.txt", 1, &first),
         Entry::stored("last", &contents).declaring(one_more),
@@ -369,6 +498,9 @@ fn a_damaged_arj_is_never_clean() {
         (&header_unread, "a header without its mark"),
         (&packed_damaged, "data that does not decode"),
         (&wrong_size, "a size that does not hold"),
+        (&packed_of_another_size, "a packed file of another size"),
+        (&packed_of_another_check, "a packed file of another check"),
+        (&extended_check_fails, "an extended header's check fails"),
     ] {
         let seen = fixture.seen(damaged);
         assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}: {how}");
@@ -416,6 +548,13 @@ fn what_an_arj_holds_beside_its_files_own_bytes_is_scanned() {
     assert_eq!(seen.found(), [FIRST], "{REQUIREMENT}");
     assert!(seen.limits().is_empty(), "{REQUIREMENT}");
 
+    let attributes = arj_archive(&[Entry::stored("a", &contents).extended_by(b"E packed")]);
+    assert_eq!(
+        fixture.seen(&attributes).limits(),
+        ["undecoded-compression"],
+        "{REQUIREMENT}"
+    );
+
     let second = Entry::compressed("second.txt", 3, &second());
     let padded = [
         arj_archive::huffman_coded(&arj_archive::tokens_of(&contents, 1_000)),
@@ -445,6 +584,17 @@ fn what_an_arj_holds_beside_its_files_own_bytes_is_scanned() {
             "{REQUIREMENT}: {how}"
         );
     }
+    let damaged_behind = [
+        arj_archive(&[Entry::stored("a", &contents)]),
+        b"x".to_vec(),
+        arj_archive(&[Entry::stored("a", &contents)]),
+    ]
+    .concat();
+    assert_eq!(
+        fixture.seen(&damaged_behind).limits(),
+        ["damaged-structure"],
+        "{REQUIREMENT}"
+    );
     let other_bytes = [
         arj_archive(&[Entry::stored("a", &contents)]),
         b"bytes of nothing Debar knows".to_vec(),
@@ -479,6 +629,72 @@ fn an_arj_file_a_limit_refuses_is_named() {
     assert!(ended.found_on(&second).is_empty(), "{REQUIREMENT}");
     assert!(
         ended.limits().contains(&"scan-size".to_owned()),
+        "{REQUIREMENT}"
+    );
+
+    let last_long = Entry::compressed("long", 4, &unremarkable(400_000));
+    let many_behind_the_end = |of_the_first: &[u8]| {
+        [
+            arj_archive(&[Entry::stored("a", of_the_first)]),
+            arj_archive(&vec![last_long.clone(); 8]),
+        ]
+        .concat()
+    };
+    let briefly = ["--limits.added-scan-time=1ms"];
+    let nothing_in_it = many_behind_the_end(&unremarkable(300));
+    let seen = fixture.seen_with(&nothing_in_it, &[], &briefly);
+    assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+    assert!(
+        seen.native["findings"]
+            .to_string()
+            .contains("added-scan-time"),
+        "{REQUIREMENT}"
+    );
+    let first_detected = many_behind_the_end(&first());
+    let seen = fixture.seen_with(&first_detected, &[], &briefly);
+    assert_eq!(seen.verdict(), "detected", "{REQUIREMENT}");
+}
+
+#[test]
+fn damaged_arj_archives_hold_what_the_reference_scanner_reads_in_them() {
+    const REQUIREMENT: &str = "A Damaged ARJ Is Never Clean";
+    const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
+        "ea8ac3620f0a14675f4e2e8dd9549f0b925d1bca746011c6c028f25e50a165cd";
+    let fixture = Fixture::new("arj-damaged-many", "");
+    let mut numbers = 0x2545_f491_u32;
+    let mut below = |bound: usize| {
+        numbers ^= numbers << 13;
+        numbers ^= numbers >> 17;
+        numbers ^= numbers << 5;
+        usize::try_from(numbers).unwrap() % bound
+    };
+    let mut read = Sha256::new();
+    for number in 0..400 {
+        let entries: Vec<Entry> = (0..3)
+            .map(|_| {
+                let contents = unremarkable(200 + below(3_000));
+                Entry::compressed("name", [1, 4, 2, 0][below(4)], &contents)
+            })
+            .collect();
+        let mut archive = arj_archive(&entries);
+        let first_data = main_header(b"").len() + entries[0].header_length();
+        for _ in 0..=below(3) {
+            let at = if number % 2 == 0 {
+                first_data + below(48)
+            } else {
+                below(archive.len())
+            };
+            archive[at] = u8::try_from(below(256)).unwrap();
+        }
+        let seen = fixture.seen(&archive);
+        for object in &seen.objects {
+            read.update(object["sha256"].as_str().unwrap());
+        }
+        read.update([u8::from(seen.verdict() == "clean")]);
+    }
+    assert_eq!(
+        lowercase_hex(&read.finalize()),
+        READ_ALIKE_BY_THE_REFERENCE_SCANNER,
         "{REQUIREMENT}"
     );
 }

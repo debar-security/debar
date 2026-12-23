@@ -283,6 +283,12 @@ impl Entry {
     }
 
     #[must_use]
+    pub const fn listing_another_check(mut self) -> Self {
+        self.header.crc ^= 1;
+        self
+    }
+
+    #[must_use]
     pub const fn packed_size(&self) -> usize {
         self.packed.len()
     }
