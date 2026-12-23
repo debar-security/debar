@@ -211,10 +211,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660, UDF and HFS+ file systems, DMG images and partition tables (MBR, GPT and APM).
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, the file is reported not wholly scanned, naming the image or table, such as `iso-9660-image` or `mbr-partition-table` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## Objects found in a file after ten others
+
+- **What**: An archive, executable or disk image inside a file, found by its mark after ten marks were found before it. Every mark counts, also one with no valid object behind it: a UDF image alone holds several UDF marks, so an archive after ten of them is past the count. ZIP archives, and executables inside an executable, are counted up to the scan's limit of files instead of ten.
+- **What Debar does instead**: The object's bytes are matched as part of the file, but it is not opened. The result names `object-found-past-the-recorded-count`, so a file with nothing detected is `incomplete`, never `clean`.
+- **Why**: The scanner the signatures were written for opens the first ten and says nothing of the rest. Opening more would find more than it does, which a comparison must prove first (Constitution §1).
+- **Status**: No. It is named in the result.
 
 ## Installers
 

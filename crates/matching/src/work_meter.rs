@@ -19,7 +19,7 @@ const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UN
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
-const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
+pub const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -41,6 +41,7 @@ const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
@@ -330,6 +331,7 @@ impl SetupWork {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
     Found { candidates: u64 },
+    TypeFound,
     Examined(Examined),
 }
 
@@ -339,6 +341,7 @@ impl CandidateWork {
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
+            Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
             Self::Examined(Examined {
                 searched,
                 compared,

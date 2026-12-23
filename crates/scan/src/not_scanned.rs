@@ -1,4 +1,4 @@
-use debar_formats::{EncryptedContent, Fact, MacroLanguage, Unsupported};
+use debar_formats::{EncryptedContent, Fact, FileSystemVolume, MacroLanguage, Unsupported};
 use debar_image::ObjectKind;
 
 use crate::report::LayerId;
@@ -180,6 +180,16 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
             ..content("compressed-flash-file")
         }),
     }
+}
+
+pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscanned {
+    not_built(match volume {
+        FileSystemVolume::HfsPlus => "hfs-plus-partition",
+        FileSystemVolume::Apfs => "apfs-volume",
+        FileSystemVolume::ExFat => "exfat-volume",
+        FileSystemVolume::Ntfs => "ntfs-volume",
+        FileSystemVolume::Fat => "fat-volume",
+    })
 }
 
 impl KindLeftUnopened {

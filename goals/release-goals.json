@@ -3,7 +3,7 @@
     "Reference pinned and studied",
     "Comparison harness",
     "Signature compiler: every line accounted for, image identical on amd64 and arm64",
-    "Matching engine: hash, pattern, logical, regex, byte compare, container, certificate, icon, URL",
+    "Matching engine: hash, pattern, logical, regex, byte compare, container, certificate, icon",
     "Scan core agrees object by object",
     "One gate per outside resource; unsafe only in the platform layer",
     "Encrypted spill",
@@ -42,7 +42,8 @@
         "Bounced messages"
       ],
       "gaps": [
-        "Every part of every message proven to be scanned or named"
+        "Every part of every message proven to be scanned or named",
+        "Links checked against the monitored and allowed addresses the databases list"
       ]
     },
     {
