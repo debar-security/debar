@@ -19,7 +19,7 @@ use debar_image::{
     IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
     ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    SectionRecord, SignatureProgram, SignatureProgramId, Subsignature,
+    SectionRecord, SignatureProgram, SignatureProgramId, Subsignature, X86InstructionRecord,
 };
 use debar_matching::{EmbeddedCertificate, MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
@@ -597,6 +597,7 @@ fn program_rules() -> ProgramRules {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 0,
         most_active_frames: 10_001,
         largest_frame: 65_535,

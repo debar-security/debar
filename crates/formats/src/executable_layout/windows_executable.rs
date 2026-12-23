@@ -25,6 +25,7 @@ const CHECKSUM_OFFSET: u64 = 64;
 const DATA_DIRECTORY_BYTES: u64 = 8;
 const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const CERTIFICATE_TABLE_INDEX: u32 = 4;
+const DEBUG_DIRECTORY_INDEX: u32 = 6;
 const MOST_DATA_DIRECTORIES: u32 = 16;
 const SECTION_HEADER_BYTES: usize = 40;
 const SECTION_CHARACTERISTICS_AT: usize = 36;
@@ -60,6 +61,7 @@ struct Headers {
     is_library: bool,
     resource_directory: Option<ResourceDirectory>,
     certificate_table: CertificateTableEntry,
+    debug_directory: Option<(u32, u32)>,
     section_table: Vec<SectionHeader>,
 }
 
@@ -176,14 +178,64 @@ pub fn program_resources(object: &dyn ObjectBytes) -> Result<Option<ProgramResou
     if parsed.headers.is_library {
         return Ok(None);
     }
-    Ok(parsed
+    Ok(resources_of(parsed))
+}
+
+fn resources_of(parsed: Parsed) -> Option<ProgramResources> {
+    parsed
         .headers
         .resource_directory
         .filter(|resources| resources.size != 0 && resources.address != 0)
         .map(|resources| ProgramResources {
             root: resources.address,
             addresses: parsed.addresses,
-        }))
+        })
+}
+
+pub struct DebugDirectory {
+    pub at: u64,
+    pub bytes: u64,
+}
+
+pub struct ProgramWithResources {
+    pub ends_at: u64,
+    pub bytes_declared: u64,
+    pub certificate_table_bytes: u64,
+    pub debug_directory: Option<DebugDirectory>,
+    pub resources: Option<ProgramResources>,
+}
+
+pub fn program_with_resources(
+    object: &dyn ObjectBytes,
+) -> Result<Option<ProgramWithResources>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    let ends_at = parsed
+        .sections
+        .iter()
+        .map(|section| u64::from(section.start).saturating_add(u64::from(section.length)))
+        .max()
+        .unwrap_or(0);
+    let bytes_declared = parsed
+        .headers
+        .section_table
+        .iter()
+        .map(|section| u64::from(section.raw_bytes))
+        .fold(u64::from(parsed.headers.header_bytes), u64::saturating_add);
+    let debug_directory = parsed.headers.debug_directory.and_then(|(address, bytes)| {
+        Some(DebugDirectory {
+            at: u64::from(parsed.addresses.file_offset(address)?),
+            bytes: u64::from(bytes),
+        })
+    });
+    Ok(Some(ProgramWithResources {
+        ends_at,
+        bytes_declared,
+        certificate_table_bytes: u64::from(parsed.headers.certificate_table.size),
+        debug_directory,
+        resources: resources_of(parsed),
+    }))
 }
 
 pub struct HashedSections {
@@ -436,18 +488,12 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         return Ok(None);
     }
     let data_directories_at = optional_header_at.saturating_add(shape.fixed_bytes);
-    let resource_directory = if data_directories > RESOURCE_DIRECTORY_INDEX {
-        resource_directory(object, data_directories_at)?
-    } else {
-        None
-    };
-    let certificate_table_entry_at = data_directories_at
-        .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(CERTIFICATE_TABLE_INDEX)));
-    let (offset, size) = if data_directories > CERTIFICATE_TABLE_INDEX {
-        data_directory(object, certificate_table_entry_at)?.unwrap_or_default()
-    } else {
-        (0, 0)
-    };
+    let directory_numbered =
+        |index| data_directory_numbered(object, data_directories_at, data_directories, index);
+    let (_, resource_directory) = directory_numbered(RESOURCE_DIRECTORY_INDEX)?;
+    let (_, debug_directory) = directory_numbered(DEBUG_DIRECTORY_INDEX)?;
+    let (certificate_table_entry_at, entry) = directory_numbered(CERTIFICATE_TABLE_INDEX)?;
+    let (offset, size) = entry.unwrap_or_default();
     let certificate_table = CertificateTableEntry {
         checksum_at: optional_header_at.saturating_add(CHECKSUM_OFFSET),
         entry_end: certificate_table_entry_at.saturating_add(DATA_DIRECTORY_BYTES),
@@ -473,19 +519,27 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
         is_library,
-        resource_directory,
+        resource_directory: resource_directory
+            .map(|(address, size)| ResourceDirectory { address, size }),
         certificate_table,
+        debug_directory,
         section_table: parsed_headers,
     }))
 }
 
-fn resource_directory(
+fn data_directory_numbered(
     object: &dyn ObjectBytes,
-    data_directories_at: u64,
-) -> Result<Option<ResourceDirectory>, InputError> {
-    let at = data_directories_at
-        .saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(RESOURCE_DIRECTORY_INDEX)));
-    Ok(data_directory(object, at)?.map(|(address, size)| ResourceDirectory { address, size }))
+    directories_at: u64,
+    directories: u32,
+    index: u32,
+) -> Result<(u64, Option<(u32, u32)>), InputError> {
+    let at = directories_at.saturating_add(DATA_DIRECTORY_BYTES.saturating_mul(u64::from(index)));
+    let entry = if directories > index {
+        data_directory(object, at)?
+    } else {
+        None
+    };
+    Ok((at, entry))
 }
 
 fn data_directory(object: &dyn ObjectBytes, at: u64) -> Result<Option<(u32, u32)>, InputError> {
