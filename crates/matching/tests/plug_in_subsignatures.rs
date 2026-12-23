@@ -27,6 +27,7 @@ use debar_matching::{
 use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
 use std::cell::Cell;
+use zerocopy::IntoBytes as _;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 
@@ -747,6 +748,179 @@ fn an_entrys_test_stopped_by_the_limit_keeps_what_it_had_found() {
         tested.ended,
         Err(ContainerEntryError::Input(InputError::WorkSpent))
     ));
+}
+
+fn named(expression: &str) -> Vec<u8> {
+    container_image(&[ContainerSignature {
+        entry_name: Some(hir(expression)),
+        ..rule("Test.Named")
+    }])
+}
+
+fn tested_by_name(image: &Image<'_>, name: &[u8], work: &WorkMeter) -> (bool, bool) {
+    let tested = ContainerSignatureTests::default().of_entry(image, &entry(name), true, work);
+    let ran_out = matches!(
+        tested.ended,
+        Err(ContainerEntryError::Input(InputError::WorkSpent))
+    );
+    assert!(ran_out || tested.ended.is_ok(), "{:?}", tested.ended);
+    (!tested.detections.is_empty(), ran_out)
+}
+
+fn charged_for_the_name(expression: &str, name: &[u8]) -> u64 {
+    let work = WorkMeter::unlimited();
+    tested_by_name(&Image::open(&named(expression)).unwrap(), name, &work);
+    work.spent()
+}
+
+#[test]
+fn an_entry_name_expression_no_automaton_in_the_image_can_stand_for_still_matches() {
+    let expression = format!("(a|b)*a{}Z", "(a|b)".repeat(15));
+    let image = named(&expression);
+    let opened = Image::open(&image).unwrap();
+    let signature = opened
+        .container_signatures()
+        .unwrap()
+        .unwrap()
+        .in_test_order()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        signature.entry_name.unwrap().automaton,
+        EntryNameAutomaton::TooLarge
+    ));
+
+    for (name, matches) in [
+        ("babbabbabbabbabbabbaZ", true),
+        ("aaaaaaaaaaaaaaaaZ", true),
+        ("bbbbbbbbbbbbbbbbbbbbZ", false),
+        ("babbabbabbabbabbabba", false),
+    ] {
+        assert_eq!(
+            tested_by_name(&opened, name.as_bytes(), &WorkMeter::unlimited()).0,
+            matches,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_optional_counted_group_in_a_large_entry_name_expression_stays_optional() {
+    let image = named("report([0-9]{2})?.{0,60}\\.exe$");
+    let opened = Image::open(&image).unwrap();
+
+    for name in ["report.exe", "report12.exe"] {
+        assert!(
+            tested_by_name(&opened, name.as_bytes(), &WorkMeter::unlimited()).0,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_long_name_that_keeps_little_of_an_expression_in_play_is_charged_by_its_length() {
+    let expression = "invoice.{0,200}[0-9]{4}.{0,200}\\.(exe|scr)$";
+    let charged = |filling: usize| {
+        let name = format!("invoice1234{}.exe", "x".repeat(filling));
+        charged_for_the_name(expression, name.as_bytes())
+    };
+
+    let for_each_byte = (charged(30_000) - charged(20_000)) / 10_000;
+
+    assert!(for_each_byte <= 1, "{for_each_byte}");
+}
+
+#[test]
+fn a_name_that_keeps_most_of_an_expression_in_play_is_charged_for_each_state_and_stopped() {
+    let expression = "(a.{255}){4}b";
+    let name = format!("{}b", "a".repeat(1_000));
+
+    let charged = charged_for_the_name(expression, name.as_bytes());
+
+    assert!(charged > 200_000, "{charged}");
+    let image = named(expression);
+    let work = WorkMeter::allowing(charged / 2);
+    let (found, ran_out) = tested_by_name(&Image::open(&image).unwrap(), name.as_bytes(), &work);
+    assert!(!found && ran_out);
+}
+
+#[test]
+fn each_container_signature_read_and_each_tested_is_charged() {
+    let charged = |signatures: usize| {
+        let rules: Vec<_> = (0..signatures)
+            .map(|_| ContainerSignature {
+                container: KindCondition::Kind(ObjectKind::Rar),
+                ..rule("Test.InTars")
+            })
+            .collect();
+        let image = container_image(&rules);
+        let opened = Image::open(&image).unwrap();
+        let mut tests = ContainerSignatureTests::default();
+        let mut of_an_entry = || {
+            let work = WorkMeter::unlimited();
+            tests
+                .of_entry(&opened, &entry(b"a"), true, &work)
+                .ended
+                .unwrap();
+            work.spent()
+        };
+        let (first, second) = (of_an_entry(), of_an_entry());
+        (first - second, second)
+    };
+
+    let (read, tested) = charged(7_000);
+    let (read_of_half, tested_of_half) = charged(3_500);
+
+    assert!((90_000..=110_000).contains(&read), "{read}");
+    assert!((3_900..=4_100).contains(&tested), "{tested}");
+    assert!((49_000..=51_000).contains(&read_of_half), "{read_of_half}");
+    assert!(
+        (1_900..=2_100).contains(&tested_of_half),
+        "{tested_of_half}"
+    );
+}
+
+#[test]
+fn an_automaton_copied_out_of_an_unaligned_image_is_charged_by_its_size_at_every_entry() {
+    let image = named("(parcel|letter|package)[0-9]{1,9}\\.exe$");
+    let mut shifted = vec![0u64; image.len().div_ceil(8) + 1];
+    let bytes = shifted.as_mut_bytes();
+    bytes[1..=image.len()].copy_from_slice(&image);
+    let unaligned = Image::open(&bytes[1..=image.len()]).unwrap();
+    let mut held = vec![0u64; image.len().div_ceil(8)];
+    held.as_mut_bytes()[..image.len()].copy_from_slice(&image);
+    let aligned = Image::open(&held.as_bytes()[..image.len()]).unwrap();
+    let automaton_bytes = |image: &Image<'_>| {
+        let signature = image
+            .container_signatures()
+            .unwrap()
+            .unwrap()
+            .in_test_order()
+            .next()
+            .unwrap()
+            .unwrap();
+        match signature.entry_name.unwrap().automaton {
+            EntryNameAutomaton::MatchesTheSame(automaton) => automaton.len() as u64,
+            other => panic!("{other:?}"),
+        }
+    };
+    let second_entry = |image: &Image<'_>| {
+        let mut tests = ContainerSignatureTests::default();
+        let mut charged = 0;
+        for _ in 0..2 {
+            let work = WorkMeter::unlimited();
+            let tested = tests.of_entry(image, &entry(b"parcel1.exe"), true, &work);
+            tested.ended.unwrap();
+            assert_eq!(tested.detections.len(), 1);
+            charged = work.spent();
+        }
+        charged
+    };
+
+    let copied = second_entry(&unaligned) - second_entry(&aligned);
+
+    assert!(copied >= automaton_bytes(&aligned) / 35, "{copied}");
 }
 
 #[test]

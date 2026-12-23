@@ -44,11 +44,14 @@ const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 6_500;
-const INSTRUCTIONS_FOR_AN_ENTRY_NAME_SEARCH: u64 = 150;
-const INSTRUCTIONS_FOR_AN_ENTRY_NAME_BYTE: u64 = 30;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
+const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
-const INSTRUCTIONS_FOR_A_STATE_STEPPED: u64 = 30;
+const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
@@ -369,10 +372,6 @@ impl CandidateWork {
 pub(crate) enum EntryWork {
     SignaturesRead { signatures: usize },
     SignaturesTested { signatures: usize },
-    AutomatonOpened,
-    NameSearched { bytes: usize },
-    AutomatonCopied { bytes: usize },
-    ExpressionCompiled { states: u32, name_bytes: usize },
 }
 
 impl EntryWork {
@@ -381,21 +380,52 @@ impl EntryWork {
             Self::SignaturesRead { signatures } => {
                 as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ)
             }
-            Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
             Self::SignaturesTested { signatures } => {
                 as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED)
             }
-            Self::NameSearched { bytes } => as_count(bytes)
-                .saturating_mul(INSTRUCTIONS_FOR_AN_ENTRY_NAME_BYTE)
-                .saturating_add(INSTRUCTIONS_FOR_AN_ENTRY_NAME_SEARCH),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpressionWork {
+    AutomatonOpened,
+    AutomatonCopied { bytes: usize },
+    TextCompiled { states: u32 },
+    SearchStarted,
+    Walked(Walked),
+    StateMade { of_states: u64 },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Walked {
+    pub stepped: u64,
+    pub leaps: u64,
+    pub stops: u64,
+}
+
+impl ExpressionWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
             Self::AutomatonCopied { bytes } => {
                 as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON)
             }
-            Self::ExpressionCompiled { states, name_bytes } => {
-                u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED.saturating_add(
-                    as_count(name_bytes).saturating_mul(INSTRUCTIONS_FOR_A_STATE_STEPPED),
-                ))
+            Self::TextCompiled { states } => {
+                u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)
             }
+            Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
+            Self::Walked(Walked {
+                stepped,
+                leaps,
+                stops,
+            }) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STEP)
+                .saturating_add(leaps.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP))
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STOP)),
+            Self::StateMade { of_states } => of_states
+                .saturating_mul(INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE)
+                .saturating_add(INSTRUCTIONS_FOR_A_STATE_MADE),
         })
     }
 }
@@ -722,6 +752,13 @@ impl WorkMeter {
         tested: EntryWork,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(tested.parts())
+    }
+
+    pub(crate) fn charge_expression_within_the_budget(
+        &self,
+        done: ExpressionWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(done.parts())
     }
 
     #[inline]

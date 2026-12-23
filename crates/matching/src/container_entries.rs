@@ -6,13 +6,15 @@ use debar_image::{
     compile_text_for_one_search,
 };
 use debar_platform::input::InputError;
-use regex_automata::Input;
-use regex_automata::dfa::Automaton;
 use zerocopy::IntoBytes;
 
+use crate::expression_search::{
+    ExpressionSearchFailure, HeldSubject, matches_in_place, matches_lazily,
+};
 use crate::pattern_scan::PatternDetection;
 use crate::plug_in_matching::aligned_copy;
-use crate::work_meter::{EntryWork, WorkMeter};
+use crate::searched_work::SearchedWork;
+use crate::work_meter::{EntryWork, ExpressionWork, WorkMeter};
 
 const HELD_BESIDE_EACH_ALLOCATION: usize = 16;
 
@@ -63,6 +65,15 @@ impl From<InputError> for ContainerEntryError {
 impl From<AutomatonMalformed> for ContainerEntryError {
     fn from(AutomatonMalformed: AutomatonMalformed) -> Self {
         Self::EntryNameExpression
+    }
+}
+
+impl From<ExpressionSearchFailure> for ContainerEntryError {
+    fn from(failure: ExpressionSearchFailure) -> Self {
+        match failure {
+            ExpressionSearchFailure::Unsearchable => Self::EntryNameExpression,
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
+        }
     }
 }
 
@@ -211,25 +222,32 @@ impl<'m> SignatureTest<'m> {
         name: &[u8],
         work: &WorkMeter,
     ) -> Result<bool, ContainerEntryError> {
-        work.charge_entry_within_the_budget(EntryWork::NameSearched { bytes: name.len() })?;
+        work.charge_expression_within_the_budget(ExpressionWork::SearchStarted)?;
         if self.opened.is_none() {
-            work.charge_entry_within_the_budget(EntryWork::AutomatonOpened)?;
+            work.charge_expression_within_the_budget(ExpressionWork::AutomatonOpened)?;
             self.opened = image.validated_automaton(bytes).ok().map(Box::new);
         }
         if let Some(opened) = &self.opened {
-            return found_in(opened, name);
+            return found_in(opened, name, work);
         }
-        work.charge_entry_within_the_budget(EntryWork::AutomatonCopied { bytes: bytes.len() })?;
+        work.charge_expression_within_the_budget(ExpressionWork::AutomatonCopied {
+            bytes: bytes.len(),
+        })?;
         let copy = aligned_copy(bytes);
-        found_in(&automaton_in_place(copy.as_bytes())?, name)
+        found_in(&automaton_in_place(copy.as_bytes())?, name, work)
     }
 }
 
-fn found_in(automaton: &InPlaceAutomaton<'_>, name: &[u8]) -> Result<bool, ContainerEntryError> {
-    automaton
-        .try_search_fwd(&Input::new(name).earliest(true))
-        .map(|found| found.is_some())
-        .map_err(|_| ContainerEntryError::EntryNameExpression)
+fn found_in(
+    automaton: &InPlaceAutomaton<'_>,
+    name: &[u8],
+    work: &WorkMeter,
+) -> Result<bool, ContainerEntryError> {
+    Ok(matches_in_place(
+        automaton,
+        &mut HeldSubject(name),
+        &mut SearchedWork::charging_each_step(work),
+    )?)
 }
 
 fn compiled_text_matches(
@@ -237,13 +255,15 @@ fn compiled_text_matches(
     name: &[u8],
     work: &WorkMeter,
 ) -> Result<bool, ContainerEntryError> {
-    work.charge_entry_within_the_budget(EntryWork::ExpressionCompiled {
+    work.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
         states: expression.states,
-        name_bytes: name.len(),
     })?;
     let text = expression
         .text()
         .map_err(|_| ImageError::ContainerSignaturesMalformed)?;
-    let compiled = compile_text_for_one_search(text)?;
-    Ok(compiled.is_match(&mut compiled.create_cache(), name))
+    Ok(matches_lazily(
+        &compile_text_for_one_search(text)?,
+        &mut HeldSubject(name),
+        &mut SearchedWork::charging_each_step(work),
+    )?)
 }

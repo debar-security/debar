@@ -114,7 +114,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 - Twice as many entries add at most twice the instructions that the work units they add to `limits.scan-time` stand for.
 - This holds for the entries of ZIP, TAR, cpio, CAB, 7z, RAR 4 and RAR 5 archives, and of ZIPs found inside another file.
-- This holds for entries with names of 4,000 bytes, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
+- This holds for entries with names of 4,000 bytes, for names that keep little and names that keep most of a signature's regular expression in play, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
 
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 

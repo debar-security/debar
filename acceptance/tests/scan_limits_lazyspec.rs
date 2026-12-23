@@ -2426,6 +2426,7 @@ mod container_entry_cost {
 Test.Double:*:*:\\.(pdf|doc)\\.(exe|scr)$:*:*:*:*:*:*
 Test.Counted:*:*:parcel.{0,50}\\.(exe|scr)$:*:*:*:*:*:*
 Test.Sized:*:*:setup[0-9]{1,9}\\.msi$:1000-9000000:*:*:*:*:*
+Test.Spread:*:*:([a-m](.?)){40}.{40}z{3}\\.exe$:*:*:*:*:*:*
 Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
 ";
 
@@ -2464,9 +2465,38 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
         zip_named(entries, ordinary)
     }
 
-    fn zip_of_long_names(entries: usize) -> Vec<u8> {
-        zip_named(entries, |number| {
+    fn seven_zip_named(entries: usize, name: impl Fn(usize) -> String) -> Vec<u8> {
+        let entries = (0..entries)
+            .map(|number| seven_zip_archive::Entry::file(&name(number), b"x", 0))
+            .collect();
+        let folder = seven_zip_archive::Folder::of(seven_zip_archive::Method::Copy);
+        seven_zip_archive::seven_zip_archive(&seven_zip_archive::Archive::new(&[folder], entries))
+            .unwrap()
+            .bytes
+    }
+
+    fn long_names(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
             format!("{number}{}", "parcel".repeat(LONG_NAME_BYTES / 6))
+        })
+    }
+
+    fn long_names_searched_with_few_states(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
+            format!("{number}parcel{}.exe", "x".repeat(LONG_NAME_BYTES))
+        })
+    }
+
+    fn names_searched_with_most_states(entries: usize) -> Vec<u8> {
+        seven_zip_named(entries, |number| {
+            let mut drawn = number + 1;
+            let mixed: String = (0..200)
+                .map(|_| {
+                    drawn = (drawn * 75 + 74) % 65_537;
+                    if drawn % 2 == 0 { 'm' } else { 'z' }
+                })
+                .collect();
+            format!("{number}{mixed}zzz.exe")
         })
     }
 
@@ -2511,13 +2541,7 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
     }
 
     fn seven_zip(entries: usize) -> Vec<u8> {
-        let entries = (0..entries)
-            .map(|number| seven_zip_archive::Entry::file(&ordinary(number), b"x", 0))
-            .collect();
-        let folder = seven_zip_archive::Folder::of(seven_zip_archive::Method::Copy);
-        seven_zip_archive::seven_zip_archive(&seven_zip_archive::Archive::new(&[folder], entries))
-            .unwrap()
-            .bytes
+        seven_zip_named(entries, ordinary)
     }
 
     fn rar(format: rar_archive::Format, entries: usize) -> Vec<u8> {
@@ -2560,7 +2584,7 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
     #[test]
     fn testing_an_archives_entries_against_container_signatures_never_costs_more_than_twice_what_it_is_charged()
      {
-        let by_a_few: [File; 11] = [
+        let by_a_few: [File; 13] = [
             ("ZIP", zip),
             ("TAR", tar),
             ("cpio", cpio),
@@ -2569,7 +2593,15 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
             ("RAR 4", rar4),
             ("RAR 5", rar5),
             ("ZIPs inside another file", zips_inside_another_file),
-            ("names of 4,000 bytes", zip_of_long_names),
+            ("names of 4,000 bytes", long_names),
+            (
+                "names of 4,000 bytes that keep little of an expression in play",
+                long_names_searched_with_few_states,
+            ),
+            (
+                "names that keep most of an expression in play",
+                names_searched_with_most_states,
+            ),
             ("names that nearly match", zip_of_nearly_matching_names),
             ("names that match", zip_of_matching_names),
         ];

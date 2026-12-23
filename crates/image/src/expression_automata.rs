@@ -1,5 +1,4 @@
 use regex_automata::dfa::{StartKind, dense};
-use regex_automata::nfa::thompson::pikevm::PikeVM;
 use regex_automata::nfa::thompson::{self, NFA, WhichCaptures};
 use regex_automata::util::syntax;
 use regex_automata::{MatchKind, hybrid, meta};
@@ -106,19 +105,32 @@ pub type LazyExpression = hybrid::regex::Regex;
 pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalformed> {
     hybrid::regex::Builder::new()
         .syntax(syntax::Config::new().unicode(false).utf8(false))
-        .thompson(
-            thompson::Config::new()
-                .utf8(false)
-                .which_captures(WhichCaptures::None)
-                .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION)),
-        )
-        .dfa(
-            hybrid::dfa::Config::new()
-                .match_kind(MatchKind::LeftmostFirst)
-                .byte_classes(true)
-                .minimum_cache_clear_count(None)
-                .skip_cache_capacity_check(true),
-        )
+        .thompson(lazily_compiled())
+        .dfa(lazily_built())
+        .build(text)
+        .map_err(|_| AutomatonMalformed)
+}
+
+fn lazily_compiled() -> thompson::Config {
+    thompson::Config::new()
+        .utf8(false)
+        .which_captures(WhichCaptures::None)
+        .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION))
+}
+
+fn lazily_built() -> hybrid::dfa::Config {
+    hybrid::dfa::Config::new()
+        .match_kind(MatchKind::LeftmostFirst)
+        .byte_classes(true)
+        .minimum_cache_clear_count(None)
+        .skip_cache_capacity_check(true)
+}
+
+pub fn compile_text_for_one_search(text: &str) -> Result<hybrid::dfa::DFA, AutomatonMalformed> {
+    hybrid::dfa::Builder::new()
+        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .thompson(lazily_compiled())
+        .configure(lazily_built())
         .build(text)
         .map_err(|_| AutomatonMalformed)
 }
@@ -195,17 +207,4 @@ fn with_repeats_unbounded(hir: &Hir) -> Hir {
             })
         }
     }
-}
-
-pub fn compile_text_for_one_search(text: &str) -> Result<PikeVM, AutomatonMalformed> {
-    PikeVM::builder()
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
-        .thompson(
-            thompson::Config::new()
-                .utf8(false)
-                .which_captures(WhichCaptures::None)
-                .nfa_size_limit(Some(LARGEST_COMPILED_EXPRESSION)),
-        )
-        .build(text)
-        .map_err(|_| AutomatonMalformed)
 }

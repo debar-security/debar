@@ -389,6 +389,7 @@ dependencies = [
  "debar-image",
  "debar-matching",
  "debar-platform",
+ "regex-syntax",
 ]
 
 [[package]]
