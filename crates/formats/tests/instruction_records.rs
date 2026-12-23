@@ -239,6 +239,28 @@ fn a_prefix_changes_the_sizes_it_names_and_the_last_segment_wins() {
             ],
         ),
     );
+    assert_decodes(
+        &[0x67, 0xa1, 0x34, 0xf2],
+        record(
+            Op::Mov,
+            WORD_ADDRESSES,
+            &[
+                register(EAX),
+                memory(DOUBLE, NO_REGISTER, 0, NO_REGISTER, 0xf234),
+            ],
+        ),
+    );
+    assert_decodes(
+        &[0x67, 0x66, 0xa3, 0x34, 0x12],
+        record(
+            Op::Mov,
+            [1, 1, NO_SEGMENT],
+            &[
+                memory(WORD, NO_REGISTER, 0, NO_REGISTER, 0x1234),
+                register(AX),
+            ],
+        ),
+    );
     assert_decodes(&[0x16], record(Op::Push, UNPREFIXED, &[register(SS)]));
     assert_decodes(&[0x1e], record(Op::Push, UNPREFIXED, &[register(DS)]));
     assert_decodes(&[0x60], record(Op::Pushad, UNPREFIXED, &[]));
@@ -252,6 +274,14 @@ fn an_operand_wider_than_a_register_gives_its_own_size() {
     assert_decodes(
         &[0x66, 0xff, 0x19],
         record(Op::Call, WORD_OPERANDS, &[at_ecx(DOUBLE)]),
+    );
+    assert_decodes(
+        &[0xff, 0xd9],
+        record(Op::Call, UNPREFIXED, &[register(ECX)]),
+    );
+    assert_decodes(
+        &[0x66, 0xff, 0xe9],
+        record(Op::Jmp, WORD_OPERANDS, &[register(AX + ECX)]),
     );
     assert_decodes(
         &[0x0f, 0xc7, 0x09],
