@@ -54,6 +54,48 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/lzfse/block_header.rs",
+        name: "LONGEST_PACKED_WEIGHT_BITS",
+        basis: Basis::Format {
+            fact: "the longest code of a weight in a bvx2 header has 14 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/block_header.rs",
+        name: "MOST_PACKED_WEIGHT_BYTES",
+        basis: Basis::Format {
+            fact: "a bvx2 header holds 360 weights of at most 14 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_LITERALS",
+        basis: Basis::Format {
+            fact: "an LZFSE block holds at most 40,000 literals",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_MATCHES",
+        basis: Basis::Format {
+            fact: "an LZFSE block holds at most 10,000 matches",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_BITS_FOR_A_MATCH",
+        basis: Basis::Format {
+            fact: "an LZFSE match takes at most 14 bits for its literal run, 17 for its length and 23 for its distance",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_PAYLOAD_BYTES",
+        basis: Basis::Format {
+            fact: "10,000 matches of 54 bits take 67,500 bytes, and one more byte may hold unused bits",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
         basis: Basis::Format {

@@ -39,6 +39,14 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_AN_LZFSE_STREAM: u64 = 3_000;
+const INSTRUCTIONS_FOR_AN_LZFSE_FILL: u64 = 500;
+const INSTRUCTIONS_FOR_AN_LZFSE_BLOCK_HEADER: u64 = 300;
+const INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT: u64 = 6;
+const INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT_UNPACKED: u64 = 40;
+const INSTRUCTIONS_FOR_AN_LZFSE_STATE: u64 = 28;
+const INSTRUCTIONS_FOR_AN_LZFSE_LITERAL: u64 = 23;
+const INSTRUCTIONS_FOR_AN_LZFSE_COMMAND: u64 = 370;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
@@ -192,6 +200,24 @@ pub enum SetupWork {
     LzmaModel {
         literal_coders: u64,
     },
+    LzfseStream,
+    LzfseFill,
+    LzfseBlockHeader,
+    LzfseWeights {
+        weights: usize,
+    },
+    LzfseWeightsUnpacked {
+        weights: usize,
+    },
+    LzfseStates {
+        states: usize,
+    },
+    LzfseLiterals {
+        literals: usize,
+    },
+    LzfseCommands {
+        commands: u32,
+    },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
     Ciphered {
@@ -339,6 +365,26 @@ impl SetupWork {
                 literal_coders
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            ),
+            Self::LzfseStream => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZFSE_STREAM),
+            Self::LzfseFill => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZFSE_FILL),
+            Self::LzfseBlockHeader => {
+                parts_for_instructions(INSTRUCTIONS_FOR_AN_LZFSE_BLOCK_HEADER)
+            }
+            Self::LzfseWeights { weights } => parts_for_instructions(
+                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT),
+            ),
+            Self::LzfseWeightsUnpacked { weights } => parts_for_instructions(
+                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT_UNPACKED),
+            ),
+            Self::LzfseStates { states } => parts_for_instructions(
+                as_count(states).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_STATE),
+            ),
+            Self::LzfseLiterals { literals } => parts_for_instructions(
+                as_count(literals).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_LITERAL),
+            ),
+            Self::LzfseCommands { commands } => parts_for_instructions(
+                u64::from(commands).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_COMMAND),
             ),
             Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),
             Self::CipherKeyed => parts_for_instructions(INSTRUCTIONS_FOR_A_CIPHER_KEYED),
