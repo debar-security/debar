@@ -490,6 +490,7 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
         "X-Mailer: words\nmime-version: 1.0\nno field\n",
         "\u{feff}X-Mailer: words\n",
         "\n\nX-Mailer: words\n",
+        "\u{feff}",
         "",
     ] {
         for line_end in ["\n", "\r\n", "\r"] {
@@ -558,20 +559,13 @@ fn text_naming_a_sender_over(body: &str) -> String {
     format!("Report: words\nFROM: June\nTO: July\n\n{body}")
 }
 
-#[test]
-fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
-    const REQUIREMENT: &str = "Text Is Handed On As It Is Written Only From Parts That Are Found";
-    let (directory, compiled) = databases("mail-text-as-written");
-    let scanned = |contents: &str| {
-        let found = objects(&directory, &compiled.image, contents.as_bytes());
-        assert_ne!(found[0]["type"], "CL_TYPE_MAIL", "{REQUIREMENT}");
-        assert_eq!(limits(&found[0]), Vec::<String>::new(), "{REQUIREMENT}");
-        found
-    };
-    let parts_of = |contents: &str| {
-        let found = scanned(contents);
-        sorted_hashes(&children_of(&found, &found[0]))
-    };
+fn quoting(message: &str) -> String {
+    text_naming_a_sender_over(&format!(
+        "words\nReceived: from x by y with words\n{message}"
+    ))
+}
+
+fn texts_that_hold_no_part() -> Vec<String> {
     let trains = repeated(|number| format!("Train: {number}\nFrom: Sydney\nTo: Perth\n\n"));
     let calls = repeated(|number| {
         format!("Name: call {number}\nContent-Type: multipart/form-data\nReturns: words\n\n")
@@ -586,15 +580,18 @@ fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
             )
         })
     };
-    let quoting = "words\nReceived: from x by y\nSubject: s\nFrom: a@b\n\nPARTBODY\n";
-    let quoting_a_request =
-        "words\nReceived: from x by y\nContent-Type: multipart/form-data; boundary=x\n\nPARTBODY\n";
-    for as_written in [
+    vec![
         text_naming_a_sender_over("PARTBODY of a table\n"),
         text_naming_a_sender_over(&"words of a table\n".repeat(200_000)),
         text_naming_a_sender_over(&trains),
-        text_naming_a_sender_over(quoting),
-        text_naming_a_sender_over(quoting_a_request),
+        quoting("Subject: s\nFrom: a@b\n\nPARTBODY\n"),
+        quoting("Content-Type: application/x-a\n\nPARTBODY\n"),
+        quoting("FROM: a@b.c\nContent-Type: application/x-a\n\nPARTBODY\n"),
+        quoting("Content-Type: multipart/x; boundary=x\n\nContent-Type: a/b\nPARTBODY\n"),
+        "Host: a.test\nContent-Type: multipart/mixed; boundary=x\n\n\
+         (This file must be converted with BinHex 4.0)\n\n:PARTBODY:\n"
+            .to_owned(),
+        "Host: a.test\nContent-Type: message/rfc822\n\nName: x\nContent-Type: text/html\n\nPARTBODY\n".to_owned(),
         text_naming_a_sender_over("Content-Transfer-Encoding: 8bit\n\nPARTBODY\n"),
         text_naming_a_sender_over("Content-Transfer-Encoding: chunked\n\nPARTBODY\n"),
         "X-Odd: 1\nContent-Transfer-Encoding: chunked\n\nPARTBODY\n".to_owned(),
@@ -606,14 +603,31 @@ fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
         "Host: a.test\nContent-Transfer-Encoding: quoted-printable\n\nPARTBODY as it is\n"
             .to_owned(),
         "Host: a.test\nContent-Type: multipart/form-data\n\nPARTBODY\n".to_owned(),
-        "Host: a.test\nContent-Type: multipart/mixed; boundary=\n\n----\nPARTBODY\n".to_owned(),
+        "Host: a.test\nContent-Type: multipart/mixed; boundary=\"\"\n\n----\n\nPARTBODY\n".to_owned(),
         "Host: a.test\nContent-Type: message/rfc822\n\nPARTBODY of a text\n".to_owned(),
         "Host: a.test\nContent-Type: message/http\n\nPARTBODY of a text\n".to_owned(),
         calls,
         calls_in("quoted-printable"),
         text_naming_a_sender_over(&calls_in("base64")),
         requests,
-    ] {
+    ]
+}
+
+#[test]
+fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
+    const REQUIREMENT: &str = "Text Is Handed On As It Is Written Only From Parts That Are Found";
+    let (directory, compiled) = databases("mail-text-as-written");
+    let scanned = |contents: &str| {
+        let found = objects(&directory, &compiled.image, contents.as_bytes());
+        assert_ne!(found[0]["type"], "CL_TYPE_MAIL", "{REQUIREMENT}");
+        assert_eq!(limits(&found[0]), Vec::<String>::new(), "{REQUIREMENT}");
+        found
+    };
+    let parts_of = |contents: &str| {
+        let found = scanned(contents);
+        sorted_hashes(&children_of(&found, &found[0]))
+    };
+    for as_written in texts_that_hold_no_part() {
         assert_eq!(
             parts_of(&as_written),
             Vec::<String>::new(),
@@ -632,8 +646,10 @@ fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
     let words = "words\n".repeat(300);
     let with_an_encoded_message =
         text_naming_a_sender_over(&format!("{words}From: a@b\nSubject: s\n{PART_IN_BASE64}"));
-    let with_a_message_of_parts =
-        text_naming_a_sender_over(&format!("{words}From: a@b\nSubject: s\n{in_parts}"));
+    let with_a_message_of_parts = quoting(in_parts);
+    let with_an_encoded_bounce = quoting(
+        "Content-Type: application/x-a\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkK\n",
+    );
     for (holding, contents) in [
         ("parts", format!("X-Odd: 1\n{in_parts}")),
         ("a message", format!("X-Odd: 1\n{in_a_message}")),
@@ -641,6 +657,7 @@ fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
         ("what follows a line stating an encoding", after_a_line),
         ("an encoded message", with_an_encoded_message),
         ("a message of parts", with_a_message_of_parts),
+        ("an encoded bounce", with_an_encoded_bounce),
     ] {
         let found = scanned(&contents);
         let handed_on = children_of(&found, &found[0]);

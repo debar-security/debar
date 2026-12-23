@@ -531,7 +531,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let mut lines = StoredLines::new(self.object, body, Reading::Again);
         while let Some(line) = lines.next_line()? {
             if starts_a_part(self.object, line.text(), boundary)? {
-                return Ok(!boundary.is_empty());
+                return Ok(true);
             }
         }
         Ok(false)
@@ -674,11 +674,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 continue;
             }
             if starts_a_part(self.object, line.text(), boundary)? {
-                return Ok(Some(if boundary.is_empty() {
-                    main.standing
-                } else {
-                    Standing::Part
-                }));
+                return Ok(Some(Standing::Part));
             }
             if markers.binhex_line == Some(line.mark.position) {
                 self.binhex_export(main)?;
