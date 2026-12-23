@@ -68,7 +68,8 @@ fn out(format: &str, name: &str, bytes: &[u8]) {
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
-use acceptance::lzx_compression::LzxBlocks;
+use acceptance::help_file::HelpFile;
+use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenArchive, Entry as SevenEntry, Folder as SevenFolder, Method as SevenMethod,
@@ -247,6 +248,41 @@ fn archives() {
         ])
         .bytes(),
     );
+}
+
+fn help_files() {
+    const FIRST_PAGE: &[u8] =
+        b"<html><body><h1>Notes</h1><a href=\"next.htm\">next</a></body></html>\r\n";
+    const NEXT_PAGE: &[u8] =
+        b"<html><body><p>The second page of a small book.</p></body></html>\r\n";
+    const CONTENTS: &[u8] =
+        b"<ul><li><object type=\"text/sitemap\"><param name=\"Local\" value=\"notes.htm\"></object></ul>\r\n";
+    let book = HelpFile::of(&[("/notes.htm", FIRST_PAGE), ("/next.htm", NEXT_PAGE)])
+        .with_stored("/contents.hhc", CONTENTS);
+    let of_many_pages = (0..12).fold(HelpFile::default(), |help, page| {
+        help.with_compressed(
+            &format!("/chapter/page{page:02}.htm"),
+            format!("<html><body>page {page}</body></html>\r\n").as_bytes(),
+        )
+    });
+    let aligned = book.clone().compressed_by(LzxSettings {
+        window_bits: 15,
+        blocks: LzxBlocks::Aligned,
+        translation_size: Some(1 << 20),
+    });
+    for (name, help) in [
+        ("two_pages.chm", book),
+        ("aligned_blocks.chm", aligned),
+        (
+            "a_directory_with_an_index.chm",
+            HelpFile {
+                chunk_bytes: 512,
+                ..of_many_pages
+            },
+        ),
+    ] {
+        out("help_file", name, &help.written().unwrap().bytes);
+    }
 }
 
 fn word(value: u16) -> [u8; 2] {
@@ -643,6 +679,7 @@ fn executables_from_builders() {
 
 fn main() {
     archives();
+    help_files();
     ole2();
     rtf();
     pdf_encrypted();
