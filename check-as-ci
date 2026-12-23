@@ -134,7 +134,7 @@ began_all="$(date +%s)"
 export DEBAR_PINNED_DATABASES="$own/pinned-databases"
 rm -rf "$DEBAR_PINNED_DATABASES".downloading.*
 export DEBAR_FUZZ_CORPUS="${DEBAR_FUZZ_CORPUS:-$shared/fuzz-corpus}"
-left_to_ci="the other architecture, the same image on both, CodeQL"
+left_to_ci="the other architecture, the same image on both, CodeQL, the release archives and the serverless recipe when their files change"
 token="${GH_TOKEN-}"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
     token=

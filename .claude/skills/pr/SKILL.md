@@ -27,7 +27,7 @@ By the names GitHub reports. Each that blocks must run and pass on the head comm
 
 CodeQL for Rust runs on `main` and every night, not on a pull request, and so does fuzzing from the kept corpus (ClusterFuzzLite, every night): neither is owed before a merge. What the night's fuzzing finds becomes an issue by itself; what CodeQL finds in the Rust code is an alert under the repository's Security tab. A false positive of `codeql (actions)` is left out in `code-scanning.yml`, with the owner's approval like any change there: dismissing its alert does not clear the job.
 
-A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name, one that says `not run on a draft`, its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
+A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name, one that says `not run on a draft` or holds the unfilled `matrix` expression, its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
 
 A CodeRabbit check reports under a hash of its `id`: editing its definition keeps the hash, and renaming its file or `id` is renaming a required check (below). CodeRabbit reviews every push on its own except one that only merges `main` in; after such a push, comment `@coderabbitai full review`.
 

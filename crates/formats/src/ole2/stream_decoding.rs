@@ -191,7 +191,9 @@ pub fn project_text_of<'o>(
             Some(production) => production,
             None => written.insert(context.produce()?),
         };
-        owed_for_the_text.get_or_insert_with(|| context.content_owed());
+        if decoding == Decoding::AsTheReference || losses.ascii_reads_otherwise {
+            owed_for_the_text.get_or_insert_with(|| context.content_owed());
+        }
         let mut reading = ProjectTextReading::new(&records.bytes, &sources);
         let most_written = context.most_written_before_admission();
         let refused_alike_past = context.length_past_which_every_length_is_refused_alike();
@@ -207,15 +209,16 @@ pub fn project_text_of<'o>(
     } else {
         AsciiInTheText::AsWritten
     };
-    if let Some((production, owed)) = written.zip(owed_for_the_text) {
-        if (decoding, ascii) == (Decoding::KeepingAscii, AsciiInTheText::AsWritten) {
-            released_unfinished(production);
-            owed.settled_by_the_scan();
-        } else if let Err(limit) = context.admit_a_view(length) {
-            context.left_out_under(limit).settles(owed);
-        } else {
-            pending.push_back(owed.handed_on_as(matched_as_a_script(production.finished())));
+    match (written, owed_for_the_text) {
+        (Some(production), Some(owed)) => {
+            if let Err(limit) = context.admit_a_view(length) {
+                context.left_out_under(limit).settles(owed);
+            } else {
+                pending.push_back(owed.handed_on_as(matched_as_a_script(production.finished())));
+            }
         }
+        (Some(production), None) => released_unfinished(production),
+        (None, _) => {}
     }
     if losses.codepage_is_not_decoded
         && decoding == Decoding::AsTheReference

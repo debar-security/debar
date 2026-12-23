@@ -287,7 +287,8 @@ fn it_passes_when_every_command_passes() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(result_line(&output).starts_with("PASSED after "));
     assert!(result_line(&output).ends_with(&format!(
-        " min on {}; left to CI: the other architecture, the same image on both, CodeQL",
+        " min on {}; left to CI: the other architecture, the same image on both, CodeQL, \
+         the release archives and the serverless recipe when their files change",
         checkout.head()
     )));
     for command in commands_the_script_runs() {
