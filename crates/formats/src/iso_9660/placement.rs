@@ -443,8 +443,9 @@ fn evidence_of_a_directory(
         } else if itself.names_itself() && itself.is_a_directory() && itself.fields_agree() {
             Some(RootEvidence::IsADirectory)
         } else {
-            (itself.length() >= SHORTEST_RECORD && itself.fields_agree())
-                .then_some(RootEvidence::IsARecord)
+            let has_room_for_its_name = itself.length() >= SHORTEST_RECORD
+                && itself.length() >= itself.length_up_to_its_name();
+            (has_room_for_its_name && itself.name_length() > 0).then_some(RootEvidence::IsARecord)
         },
     )
 }
