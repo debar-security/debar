@@ -429,7 +429,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded(_)) => Self::NotAny,
+            (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -1320,7 +1320,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::Part(part))) => {
                 let child = if matches!(
                     part.role,
-                    PartRole::Child { .. } | PartRole::NormalisedChild
+                    PartRole::Child { .. }
+                        | PartRole::OwnBytesOnlyBeyondTheReference
+                        | PartRole::NormalisedChild
                 ) && self.nested_in_a_certificate_table()
                 {
                     Child::Aborted
@@ -1402,7 +1404,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child {
                     found_by: FoundBy::DebarAlone,
                     ..
-                }
+                } | PartRole::OwnBytesOnlyBeyondTheReference
             )
     }
 
@@ -1731,7 +1733,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
         if let ModuleOutput::Part(Part {
-            role: PartRole::Child { .. } | PartRole::NormalisedChild,
+            role:
+                PartRole::Child { .. }
+                | PartRole::OwnBytesOnlyBeyondTheReference
+                | PartRole::NormalisedChild,
             ..
         }) = output
         {
@@ -2090,17 +2095,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
-        if let PartRole::Child {
-            kind,
-            found_by: FoundBy::DebarAlone,
-        } = part.role
+        let beyond_the_reference = match part.role {
+            PartRole::Child {
+                kind,
+                found_by: FoundBy::DebarAlone,
+            } => Some((Arrival::Part, kind)),
+            PartRole::OwnBytesOnlyBeyondTheReference => {
+                Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
+            }
+            PartRole::Child {
+                found_by: FoundBy::TheReference,
+                ..
+            }
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => None,
+        };
+        if let Some((arrival, kind)) = beyond_the_reference
             && self.content == Content::Required
         {
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            self.left_waiting(Arrival::Part, kind, bytes, None)?;
+            self.left_waiting(arrival, kind, bytes, None)?;
             return Ok(Child::Queued);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
@@ -2117,6 +2134,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 FoundChild {
                     arrival: Arrival::Part,
                     kind,
+                    bytes,
+                    held,
+                },
+            ),
+            PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
+                FoundBy::DebarAlone,
+                FoundChild {
+                    arrival: Arrival::OwnBytesOnly,
+                    kind: Some(ObjectKind::BinaryData),
                     bytes,
                     held,
                 },
@@ -2144,7 +2170,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         length: u64,
     ) -> Result<Option<Child>, ScanFailure> {
         let pushed = match role {
-            PartRole::Child { .. } | PartRole::NormalisedChild => {
+            PartRole::Child { .. }
+            | PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
                     return Ok(Some(Child::Aborted));
                 }
@@ -4754,7 +4782,12 @@ fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_),
         )
-        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+        | (
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. },
+            _,
+        ) => Vec::new(),
     }
 }
 

@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -11,7 +12,43 @@ use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
-const FINDERS_KEPT: usize = 16;
+const KEYWORDS_SOUGHT: [&[u8]; 32] = [
+    b"obj",
+    b"endobj",
+    b"stream",
+    b"endstream",
+    b"/Length",
+    b"/XRef",
+    b"/Type/ObjStm",
+    b"/First",
+    b"/N",
+    b"/JavaScript",
+    b"/JS",
+    b"/Encrypt",
+    b"%%EOF",
+    b"startxref",
+    b">",
+    b"~>",
+    b"/EncryptMetadata",
+    b"/ID",
+    b"/Standard",
+    b"/R",
+    b"/P",
+    b"/O",
+    b"/U",
+    b"/OE",
+    b"/UE",
+    b"/CF",
+    b"/CFM",
+    b"/StmF",
+    b"/StrF",
+    b"/EFF",
+    b"Identity",
+    b"false",
+];
+
+static FINDERS_OF_THE_KEYWORDS: LazyLock<[memmem::Finder<'static>; 32]> =
+    LazyLock::new(|| KEYWORDS_SOUGHT.map(memmem::Finder::new));
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -23,7 +60,6 @@ pub struct DocumentBytes<'o> {
     pages_held_beside: Option<Rc<RefCell<Vec<Page>>>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
-    finders: RefCell<Vec<memmem::Finder<'static>>>,
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
@@ -42,7 +78,6 @@ impl<'o> DocumentBytes<'o> {
             pages_held_beside: None,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
-            finders: RefCell::new(Vec::new()),
             bytes_examined_uncharged: Cell::new(0),
             reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
@@ -221,10 +256,11 @@ impl DocumentBytes<'_> {
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
         let mut at = from;
-        let kept = self.kept_finder(needle);
-        let finders = self.finders.borrow();
+        let of_a_keyword = FINDERS_OF_THE_KEYWORDS
+            .iter()
+            .find(|finder| finder.needle() == needle);
         let built;
-        let finder = if let Some(finder) = kept.and_then(|index| finders.get(index)) {
+        let finder = if let Some(finder) = of_a_keyword {
             finder
         } else {
             built = memmem::Finder::new(needle);
@@ -249,18 +285,6 @@ impl DocumentBytes<'_> {
             at = page_end;
         }
         None
-    }
-
-    fn kept_finder(&self, needle: &[u8]) -> Option<usize> {
-        let mut finders = self.finders.borrow_mut();
-        if let Some(index) = finders.iter().position(|finder| finder.needle() == needle) {
-            return Some(index);
-        }
-        if finders.len() >= FINDERS_KEPT {
-            return None;
-        }
-        finders.push(memmem::Finder::new(needle).into_owned());
-        Some(finders.len().saturating_sub(1))
     }
 
     fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {

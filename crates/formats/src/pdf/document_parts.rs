@@ -15,11 +15,11 @@ use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
 use crate::pdf::objects::{Home, Mark, ObjectTable, find_objects};
+use crate::pdf::objects_by_the_format::ObjectsByTheFormat;
 use crate::pdf::reading_by_the_format::{ReadByTheReference, is_read_by_the_format_too};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
-use crate::pdf::syntax::ObjectReader;
 
 const HEADER: &[u8] = b"%PDF-";
 const HEADER_SEARCHED_WITHIN: u64 = 1032;
@@ -44,8 +44,7 @@ pub struct OpenDocument<'o> {
     refused_walk_state_named: bool,
     read_by_the_reference: Option<ReadByTheReference>,
     to_be_read_by_the_format: Option<usize>,
-    by_the_format: ObjectReader,
-    read_again: Option<DocumentBytes<'o>>,
+    by_the_format: ObjectsByTheFormat<'o>,
 }
 
 enum Waiting<'o> {
@@ -160,8 +159,7 @@ fn open<'o>(
         refused_walk_state_named: false,
         read_by_the_reference: None,
         to_be_read_by_the_format: None,
-        by_the_format: ObjectReader::default(),
-        read_again: None,
+        by_the_format: ObjectsByTheFormat::default(),
     }))
 }
 
@@ -181,7 +179,7 @@ impl<'o> OpenDocument<'o> {
                 match page_text_bytes(page_text, context)? {
                     PageTextBytes::Kept(bytes) => {
                         self.waiting = Waiting::ForThePageText;
-                        return Ok(Next::Output(child(bytes, FoundBy::TheReference)));
+                        return Ok(Next::Output(child(bytes)));
                     }
                     PageTextBytes::Refused => return Ok(Next::Stopped),
                     PageTextBytes::NotWanted => {}
@@ -200,11 +198,19 @@ impl<'o> OpenDocument<'o> {
                     self.extraction()
                         .read_by_the_format(index, by_the_reference, context)?;
                 if let Some(stream) = stream {
-                    return Ok(Next::Output(child(stream, FoundBy::DebarAlone)));
+                    return Ok(Next::Output(ModuleOutput::Part(stream)));
                 }
             }
             if self.next >= self.table.len() {
-                return Ok(Next::Ended);
+                let missed = if self.still_encrypted() || !is_read_by_the_format_too(context) {
+                    None
+                } else {
+                    self.extraction()
+                        .next_object_the_reference_misses(context)?
+                };
+                return Ok(missed.map_or(Next::Ended, |missed| {
+                    Next::Output(ModuleOutput::Part(missed))
+                }));
             }
             let index = self.next;
             self.next = self.next.saturating_add(1);
@@ -216,7 +222,7 @@ impl<'o> OpenDocument<'o> {
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
                     self.waiting = Waiting::ForTheObject(page_text);
-                    return Ok(Next::Output(child(bytes, FoundBy::TheReference)));
+                    return Ok(Next::Output(child(bytes)));
                 }
                 Extracted::Refused => {
                     if self.read_by_the_reference.is_some_and(|read| read.damaged) {
@@ -250,7 +256,6 @@ impl<'o> OpenDocument<'o> {
             still_encrypted,
             read_by_the_reference: &mut self.read_by_the_reference,
             by_the_format: &mut self.by_the_format,
-            read_again: &mut self.read_again,
         }
     }
 
@@ -296,12 +301,12 @@ fn refused(context: &ModuleContext) -> bool {
     matches!(context.last_part(), Some(PartOutcome::Refused(_)))
 }
 
-fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> ModuleOutput<'_> {
+fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
         role: PartRole::Child {
             kind: None,
-            found_by,
+            found_by: FoundBy::TheReference,
         },
     })
 }

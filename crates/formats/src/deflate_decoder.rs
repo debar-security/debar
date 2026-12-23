@@ -330,6 +330,12 @@ impl DeflateDecoder {
         }
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub const fn has_read_its_last_block(&self) -> bool {
+        matches!(self.state, State::Trailer)
+    }
+
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
         self.adler_from = output.len();

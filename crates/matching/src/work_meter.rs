@@ -18,6 +18,9 @@ const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS: u64 =
+    INSTRUCTIONS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS * PARTS_OF_A_UNIT
+        / INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -72,6 +75,7 @@ const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS: u64 = 16;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -117,6 +121,7 @@ pub enum ByteWork {
     Digested,
     ConvertedAgain,
     Searched,
+    PassedBetweenPdfFilters,
 }
 
 impl ByteWork {
@@ -136,7 +141,8 @@ impl ByteWork {
             | Self::Decoded
             | Self::Digested
             | Self::ConvertedAgain
-            | Self::Searched => parts,
+            | Self::Searched
+            | Self::PassedBetweenPdfFilters => parts,
         }
     }
 
@@ -148,6 +154,7 @@ impl ByteWork {
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
+            Self::PassedBetweenPdfFilters => PARTS_FOR_A_BYTE_PASSED_BETWEEN_PDF_FILTERS,
         }
     }
 }

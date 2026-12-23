@@ -18,11 +18,11 @@ use crate::pdf::object_streams::{
     object_stream_layout,
 };
 use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
+use crate::pdf::objects_by_the_format::ObjectsByTheFormat;
 use crate::pdf::page_text::PageTextOf;
 use crate::pdf::reading_by_the_format::{ReadByTheReference, is_read_by_the_format_too};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
-use crate::pdf::syntax::ObjectReader;
 use crate::pulled::{Pull, PullFactory, Reading, WindowSource, pull_into};
 
 const CROSS_REFERENCE_STREAM_NAME: &[u8] = b"/XRef";
@@ -62,8 +62,7 @@ pub struct Extraction<'d, 'o> {
     pub decryption: Option<&'d Decryption>,
     pub still_encrypted: bool,
     pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
-    pub by_the_format: &'d mut ObjectReader,
-    pub read_again: &'d mut Option<DocumentBytes<'o>>,
+    pub by_the_format: &'d mut ObjectsByTheFormat<'o>,
 }
 
 impl<'o> Extraction<'_, 'o> {
@@ -130,8 +129,12 @@ impl<'o> Extraction<'_, 'o> {
         if damaged && !is_read_by_the_format_too(context) {
             context.reached_silently(Limit::DamagedStructure);
         }
-        *self.read_by_the_reference =
-            Some(ReadByTheReference::of(&window, &measured.verdict, damaged));
+        *self.read_by_the_reference = Some(ReadByTheReference::of(
+            &window,
+            filters.first().copied(),
+            &measured.verdict,
+            damaged,
+        ));
         let layout = layout.filter(|_| {
             matches!(
                 measured.verdict.object_stream,

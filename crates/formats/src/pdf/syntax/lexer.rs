@@ -3,6 +3,7 @@ use crate::pdf::tokens::{hex_pair, is_digit, is_structure_space};
 
 const BYTES_READ_AHEAD: u64 = 128;
 const NAME_BYTES_KEPT: usize = 32;
+pub const KEY_OF_AN_ATTACHED_FILE: &[u8] = b"EF";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Word {
@@ -27,18 +28,39 @@ impl Word {
         self.length = self.length.saturating_add(1);
     }
 
+    fn push_all(&mut self, bytes: &[u8]) {
+        let end = self.length.saturating_add(bytes.len());
+        if let Some(slots) = self.bytes.get_mut(self.length..end) {
+            slots.copy_from_slice(bytes);
+        }
+        self.length = end;
+    }
+
     fn as_a_count(&self) -> Option<u64> {
         let digits = self.bytes.get(..self.length)?;
         let unsigned = digits.strip_prefix(b"+").unwrap_or(digits);
         if unsigned.is_empty() {
             return None;
         }
-        unsigned.iter().try_fold(0u64, |count, digit| {
-            is_digit(*digit)
-                .then(|| digit.saturating_sub(b'0'))
-                .and_then(|digit| count.checked_mul(10)?.checked_add(u64::from(digit)))
-        })
+        whole_number(unsigned)
+            .iter()
+            .try_fold(0u64, |count, digit| {
+                is_digit(*digit)
+                    .then(|| digit.saturating_sub(b'0'))
+                    .and_then(|digit| count.checked_mul(10)?.checked_add(u64::from(digit)))
+            })
     }
+}
+
+fn whole_number(number: &[u8]) -> &[u8] {
+    let whole = number
+        .iter()
+        .position(|byte| *byte == b'.')
+        .and_then(|point| number.split_at_checked(point))
+        .filter(|(whole, fraction)| {
+            !whole.is_empty() && fraction.iter().skip(1).all(|digit| *digit == b'0')
+        });
+    whole.map_or(number, |(whole, _)| whole)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +80,7 @@ pub struct EndsInsideAToken;
 
 pub struct Lexer<'t, T: Searchable + ?Sized> {
     text: &'t T,
+    names_an_attached_file: bool,
     at: u64,
     end: u64,
     ahead: Vec<u8>,
@@ -75,6 +98,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     pub fn within(text: &'t T, from: u64, end: u64) -> Self {
         Self {
             text,
+            names_an_attached_file: false,
             at: from,
             end: end.min(text.length()),
             ahead: Vec::new(),
@@ -84,6 +108,10 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
 
     pub const fn at(&self) -> u64 {
         self.at
+    }
+
+    pub const fn names_an_attached_file(&self) -> bool {
+        self.names_an_attached_file
     }
 
     pub const fn go_back_to(&mut self, at: u64) {
@@ -99,7 +127,11 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         let token = match byte {
             b'[' => Token::ArrayOpen,
             b']' => Token::ArrayClose,
-            b'/' => Token::Name(self.name()),
+            b'/' => {
+                let name = self.name();
+                self.names_an_attached_file |= name.is(KEY_OF_AN_ATTACHED_FILE);
+                Token::Name(name)
+            }
             b'(' => self.literal_string()?,
             b'<' if self.taken(b'<') => Token::DictionaryOpen,
             b'<' => self.hex_string()?,
@@ -172,27 +204,49 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
 
     fn name(&mut self) -> Word {
         let mut name = Word::EMPTY;
-        while let Some(byte) = self.regular() {
+        loop {
+            self.regular_bytes_into(&mut name, |byte| byte != b'#');
+            if !self.taken(b'#') {
+                return name;
+            }
             let after = self.at;
-            let escaped = (byte == b'#')
-                .then(|| Some((self.regular()?, self.regular()?)))
-                .flatten()
+            let escaped = self
+                .regular()
+                .zip(self.regular())
                 .and_then(|(high, low)| hex_pair(high, low));
             if escaped.is_none() {
                 self.at = after;
             }
-            name.push(escaped.unwrap_or(byte));
+            name.push(escaped.unwrap_or(b'#'));
         }
-        name
     }
 
     fn word_from(&mut self, first: u8) -> Token {
         let mut word = Word::EMPTY;
         word.push(first);
-        while let Some(byte) = self.regular() {
-            word.push(byte);
-        }
+        self.regular_bytes_into(&mut word, |_| true);
         word.as_a_count().map_or(Token::Keyword(word), Token::Count)
+    }
+
+    fn regular_bytes_into(&mut self, word: &mut Word, takes: impl Fn(u8) -> bool) {
+        while self.peek().is_some() {
+            let held = self
+                .at
+                .checked_sub(self.ahead_from)
+                .and_then(|within| self.ahead.get(usize::try_from(within).ok()?..))
+                .unwrap_or_default();
+            let run = held
+                .iter()
+                .position(|byte| is_structure_space(*byte) || is_delimiter(*byte) || !takes(*byte))
+                .unwrap_or(held.len());
+            word.push_all(held.get(..run).unwrap_or_default());
+            self.at = self
+                .at
+                .saturating_add(u64::try_from(run).unwrap_or(u64::MAX));
+            if run < held.len() {
+                return;
+            }
+        }
     }
 
     fn regular(&mut self) -> Option<u8> {
@@ -274,9 +328,12 @@ mod tests {
                 ],
             ),
             (
-                b"+5 -5 1.5 true 99999999999999999999",
+                b"+5 40.0 7. .0 -5 1.5 true 99999999999999999999",
                 vec![
                     Token::Count(5),
+                    Token::Count(40),
+                    Token::Count(7),
+                    Token::Keyword(word(b".0")),
                     Token::Keyword(word(b"-5")),
                     Token::Keyword(word(b"1.5")),
                     Token::Keyword(word(b"true")),

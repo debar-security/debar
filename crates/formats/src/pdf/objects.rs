@@ -44,6 +44,7 @@ pub enum Mark {
     Page,
     Contents,
     Uri,
+    AttachesAFile,
 }
 
 impl Mark {
@@ -71,6 +72,7 @@ impl Mark {
             Self::Page => 0x8_0000,
             Self::Contents => 0x10_0000,
             Self::Uri => 0x20_0000,
+            Self::AttachesAFile => 0x40_0000,
         }
     }
 }
@@ -133,7 +135,8 @@ impl Filter {
             | Mark::LaunchAction
             | Mark::Page
             | Mark::Contents
-            | Mark::Uri => None,
+            | Mark::Uri
+            | Mark::AttachesAFile => None,
         }
     }
 }
@@ -164,7 +167,7 @@ pub struct PdfObject {
 }
 
 impl PdfObject {
-    fn new(id: u32, start: u64, size: u64, home: Home) -> Self {
+    pub fn new(id: u32, start: u64, size: u64, home: Home) -> Self {
         Self {
             id,
             start,

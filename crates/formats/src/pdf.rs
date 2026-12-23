@@ -14,6 +14,7 @@ mod names;
 mod object_dictionary;
 mod object_streams;
 mod objects;
+mod objects_by_the_format;
 mod page_text;
 mod reading_by_the_format;
 mod script_walk;

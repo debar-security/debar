@@ -1,4 +1,5 @@
 use crate::pdf::objects::{Filter, MOST_FILTERS, Mark, PdfObject};
+use crate::pdf::syntax::KEY_OF_AN_ATTACHED_FILE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameState {
@@ -197,6 +198,9 @@ pub fn name_read(
     signs: &mut DocumentSigns,
 ) {
     let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+    if name == KEY_OF_AN_ATTACHED_FILE {
+        object.marks.set(Mark::AttachesAFile);
+    }
     if name == b"URI" && *state == NameState::S {
         *state = NameState::None;
         return;

@@ -97,7 +97,13 @@ impl Inflater {
     }
 
     #[must_use]
-    pub fn ran_out_with_its_data_whole(&self) -> bool {
+    pub fn ran_out_with_its_data_whole(&mut self) -> bool {
+        if self.last_status == TINFLStatus::HasMoreOutput && self.window_held == 0 {
+            let _ = self.inflate(&[], &mut []);
+            if self.window_held != 0 {
+                return false;
+            }
+        }
         self.last_status == TINFLStatus::NeedsMoreInput
             && (self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum()
                 || self
@@ -454,6 +460,9 @@ mod tests {
                 Last::Stalled
             }
         };
+        if !zlib && decoder.has_read_its_last_block() {
+            return (output, Last::Ended);
+        }
         (output, last)
     }
 
@@ -462,15 +471,13 @@ mod tests {
             let mut inflater = Inflater::new(format_of(zlib), WorkMeter::unlimited());
             let ours = by_the_inflater(&mut inflater, stream, piece, rooms);
             let theirs = by_the_strict_decoder(stream, zlib);
-            let judged = if zlib && theirs.1 != Last::Stalled {
-                theirs
+            let refused_sooner = theirs.1 == Last::Stalled && ours.1 == Last::Corrupt;
+            let theirs = if refused_sooner {
+                (theirs.0, Last::Corrupt)
             } else {
-                (theirs.0, ours.1.clone())
+                theirs
             };
-            Self {
-                ours,
-                theirs: judged,
-            }
+            Self { ours, theirs }
         }
 
         fn whole_cut_or_damaged(
@@ -1053,6 +1060,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_flushed_stream_that_fills_the_window_has_its_data_whole() {
+        for length in [
+            WINDOW_BYTES - 1,
+            WINDOW_BYTES,
+            WINDOW_BYTES + 1,
+            2 * WINDOW_BYTES,
+        ] {
+            let flushed = deflated_and_flushed(&vec![b'a'; length], Compression::none());
+            for (stream, whole) in [(&flushed[..], true), (&flushed[..length / 2], false)] {
+                for room in [1000, WINDOW_BYTES, 3 * WINDOW_BYTES] {
+                    let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+                    by_the_inflater(&mut inflater, stream, stream.len(), &[room]);
+                    assert_eq!(
+                        inflater.ran_out_with_its_data_whole(),
+                        whole,
+                        "{length} bytes, {} given, {room} at a time",
+                        stream.len()
+                    );
+                }
+            }
+        }
+    }
+
+    fn deflated_and_flushed(body: &[u8], level: Compression) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), level);
+        encoder.write_all(body).unwrap();
+        encoder.flush().unwrap();
+        encoder.get_ref().clone()
     }
 
     #[test]

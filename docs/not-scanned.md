@@ -26,21 +26,21 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## PDFs encrypted with a password
 
-- **What**: The strings and streams of an encrypted PDF that does not open with an empty user password: one with a user password, one under a security handler other than the standard one, one whose `/Encrypt` reference or `/ID` cannot be read, or one whose last 2 KiB do not hold a `startxref` before its last `%%EOF`. Also, in a PDF that does open with an empty password, a stream with no filter and an object other than a stream or a script, which stay as stored.
+- **What**: The strings and streams of an encrypted PDF that does not open with an empty user password: one with a user password, one under a security handler other than the standard one, one whose `/Encrypt` reference or `/ID` cannot be read, or one whose last 2 KiB do not hold a `startxref` before its last `%%EOF`. Also, in a PDF that does open with an empty password, an object other than a stream or a script, and a stream with no filter that the document does not attach as a file, which stay as stored.
 - **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; its encrypted strings and streams are read as stored. A PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any bytes of it Debar reads, and does not open with an empty password, is recognised as encrypted. With nothing detected, it is reported not wholly scanned, naming `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). A PDF that opens with an empty password is decrypted (`specs/pdf-documents.lazyspec.md`, "An Encrypted PDF That Opens With An Empty Password Is Scanned Decrypted").
 - **Why**: There is no password to try, and signatures were written against the content of these PDFs as stored: their scanner opens only the empty password, and leaves unfiltered streams and other objects as stored even when it decrypts (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-22.
 
 ## PDF streams filtered only by LZWDecode or RunLengthDecode
 
-- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless its object is also marked as an embedded file, page contents, a script, an open action or a launch action. Those are child objects holding the stream decoded by its filters, or its stored bytes when the first filter fails to decode, as with malformed `RunLengthDecode` data.
+- **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless the document attaches it as a file or its object is also marked as an embedded file, page contents, a script, an open action or a launch action. Those are child objects holding the stream decoded by its filters, or its stored bytes when the first filter fails to decode, as with malformed `RunLengthDecode` data.
 - **What Debar does instead**: The stream is not an object of its own and is not decoded; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: Signatures were written against objects that do not include these streams, and Debar produces the same objects (Constitution §2). Adding them would change what a signature can match, which needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
 ## PDF image streams that are not JPEG
 
-- **What**: A PDF image stream with neither the `DCTDecode` filter (JPEG) nor the `JBIG2Decode` filter. An image stream with either is a child object holding the stream decoded by the filters before the image filter, `ASCIIHexDecode` for example, and its stored bytes when none precedes it.
+- **What**: A PDF image stream with neither the `DCTDecode` filter (JPEG) nor the `JBIG2Decode` filter, unless the document attaches it as a file: an attached file is scanned whatever it claims to be, in native mode. An image stream with either is a child object holding the stream decoded by the filters before the image filter, `ASCIIHexDecode` for example, and its stored bytes when none precedes it.
 - **What Debar does instead**: The stream is not an object of its own; its stored bytes stay part of the PDF, which is matched as its own bytes. No record is made: no signature observes such a stream as an object (`specs/pdf-documents.lazyspec.md`, "A PDF's Streams Are Scanned As Their Decoded Bytes").
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.

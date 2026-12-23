@@ -202,6 +202,7 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
+    OwnBytesOnlyBeyondTheReference,
     NormalisedChild,
     View {
         matched_as: ObjectKind,

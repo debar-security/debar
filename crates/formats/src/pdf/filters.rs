@@ -331,6 +331,19 @@ impl FilterStage<'_> {
         }
     }
 
+    fn charge(&self, consumed: usize, appended: usize) -> Result<(), InputError> {
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let work = &self.chain.work;
+        work.charge_bytes_within_the_budget(ByteWork::Decoded, bytes(appended.max(consumed)))?;
+        if self.position.saturating_add(1) < self.chain.places.len() {
+            work.charge_bytes_within_the_budget(
+                ByteWork::PassedBetweenPdfFilters,
+                bytes(appended),
+            )?;
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
         self.let_go_of_the_retry_input();
         self.replayed = false;
@@ -386,10 +399,7 @@ impl Pull for FilterStage<'_> {
                 self.read_again_from(offset);
             }
             let appended = decoded_in_this_step.len();
-            self.chain.work.charge_bytes_within_the_budget(
-                ByteWork::Decoded,
-                u64::try_from(appended.max(consumed)).unwrap_or(u64::MAX),
-            )?;
+            self.charge(consumed, appended)?;
             into.extend_from_slice(&decoded_in_this_step);
             if appended > 0 || !self.decoder.may_read_again() {
                 self.let_go_of_the_retry_input();

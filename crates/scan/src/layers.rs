@@ -22,6 +22,7 @@ pub(crate) enum Embedding {
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    OwnBytesOnly,
     NormalisedPart,
     View,
     Embedded(Embedding),
@@ -31,7 +32,7 @@ pub(crate) enum Arrival {
 impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
-            Self::Part | Self::NormalisedPart | Self::View => true,
+            Self::Part | Self::OwnBytesOnly | Self::NormalisedPart | Self::View => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }

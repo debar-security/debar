@@ -24,7 +24,7 @@ pub trait Inflater {
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 
-    fn ran_out_inside_its_data(&self) -> bool;
+    fn ran_out_inside_its_data(&mut self) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

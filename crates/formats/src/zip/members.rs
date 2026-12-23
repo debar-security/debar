@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::released_unfinished;
 use crate::charged_list::ChargedItems;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::{Fact, Unsupported};
@@ -205,8 +206,11 @@ impl<'o> Members<'o> {
         )?;
         let length = match decoded {
             Decoded::Failed { length } => {
-                drop(production);
+                released_unfinished(production);
                 name_the_damage_of(record, context);
+                if matches!(extent, Extent::Cut { .. }) {
+                    context.reached_silently(Limit::LargestFile);
+                }
                 let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
                 if worth_scanning
                     && record.says_its_data_is_compressed()
