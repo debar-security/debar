@@ -4,6 +4,7 @@ mod bytes_in_no_run;
 mod coded_text;
 mod disk_of_tables;
 mod encoding_names;
+mod fed_list;
 mod image_of_runs;
 mod list_characters;
 mod listed_data;
@@ -31,6 +32,7 @@ use crate::apple_disk_image::block_table::{BlockTable, TableBytes, TableRead};
 use crate::apple_disk_image::bytes_in_no_run::{BytesInNoRun, RunsOfTheTables};
 use crate::apple_disk_image::coded_text::{CodedText, ReadAs};
 use crate::apple_disk_image::disk_of_tables::{DiskOfTables, DiskSeen};
+use crate::apple_disk_image::fed_list::EndOfTheReading;
 use crate::apple_disk_image::image_of_runs::{ImageOfRuns, image_of_the_runs};
 use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
 use crate::apple_disk_image::partition_checksum::PartitionChecksum;
@@ -180,10 +182,17 @@ impl<'o> DiskImage<'o> {
                 list,
                 resource_fork,
             } => {
-                let data = Box::new(DataInTheList::of(&list)?);
-                if data.is_ill_formed() {
-                    context.reached_beyond_the_reference(Limit::DamagedStructure);
-                    self.runs_of_the_tables.a_table_was_met();
+                let data = Box::new(DataInTheList::of(&list, context.regenerated_reading())?);
+                match data.end_of_the_reading() {
+                    EndOfTheReading::AtItsEnd => {}
+                    EndOfTheReading::IllFormed => {
+                        context.reached_beyond_the_reference(Limit::DamagedStructure);
+                        self.runs_of_the_tables.a_table_was_met();
+                    }
+                    EndOfTheReading::ForWantOfRoom => {
+                        context.reached_silently(Limit::RegeneratedReadingMemory);
+                        self.runs_of_the_tables.a_table_was_met();
+                    }
                 }
                 Phase::DataInTheList {
                     data,
