@@ -33,6 +33,7 @@ pub enum NumbersOfReferences {
 pub struct Fault {
     pub construct_at: u64,
     pub seen_in: SeenIn,
+    pub is_in_character_data: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,7 +74,7 @@ struct OpenElement {
     prefixes_before_it: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Construct {
     Tag,
     Comment,
@@ -143,6 +144,7 @@ impl<'o> StrictReader<'o> {
                 return Ok(Event::Broken(Fault {
                     construct_at: 0,
                     seen_in: SeenIn::Push(0),
+                    is_in_character_data: false,
                 }));
             }
         }
@@ -164,6 +166,7 @@ impl<'o> StrictReader<'o> {
                 Ok(Event::Broken(Fault {
                     construct_at: self.construct_at,
                     seen_in,
+                    is_in_character_data: self.construct == Construct::CharacterData,
                 }))
             }
         }
@@ -171,7 +174,7 @@ impl<'o> StrictReader<'o> {
 
     fn fault_seen_in(&mut self) -> Result<SeenIn, InputError> {
         let fault_at = self.bytes.position();
-        if fault_at >= self.bytes.ends_at() {
+        if fault_at >= self.bytes.ends_at() && self.construct != Construct::Tag {
             return Ok(SeenIn::TheEnd);
         }
         let construct_at = self.construct_at;

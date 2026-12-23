@@ -151,6 +151,14 @@ pub fn pass_an_aside(bytes: &mut XmlBytes<'_>, asides: Asides) -> Result<(), Inp
     if bytes.pass_if_next(b"<?")? {
         return pass_until(bytes, b"?>", asides);
     }
+    let is_a_tag = asides == Asides::EndWhereTheyShould
+        && bytes
+            .at_least(2)?
+            .get(1)
+            .is_some_and(|byte| *byte == b'/' || byte.is_ascii_alphabetic());
+    if is_a_tag {
+        return pass_until(bytes, b">", asides);
+    }
     bytes.pass(1);
     Ok(())
 }
