@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{Link, LinkFoundIn, SetupWork, WorkMeter};
+use debar_matching::{Link, LinkFoundIn, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::output::Ready;
@@ -20,12 +20,6 @@ pub enum LinkEvent {
     MarkupOpens { at: usize },
     TagCloses { element: ClosedElement, at: usize },
     TagOpens { element: OpenedElement, at: usize },
-}
-
-impl LinkEvent {
-    const fn is_a_tag(&self) -> bool {
-        matches!(self, Self::TagCloses { .. } | Self::TagOpens { .. })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +49,6 @@ pub fn links_in(text: Vec<u8>, work: &WorkMeter) -> Result<Vec<Link>, InputError
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
-        work.charge_setup_within_the_budget(SetupWork::TagsReadForTheirLinks {
-            tags: u64::try_from(events.iter().filter(|event| event.is_a_tag()).count())
-                .unwrap_or(u64::MAX),
-        })?;
         collected.read(events, chunk);
         for view in View::ALL {
             chunks.output(view).let_go_of(Ready::Every);

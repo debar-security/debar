@@ -493,3 +493,32 @@ fn an_observer_reading_spilled_pages_changes_no_work_a_charged_read_of_them_spen
         without_an_observer.pages_opened_from_the_spill
     );
 }
+
+#[test]
+fn each_part_of_a_container_is_charged_for_being_taken_up_however_small() {
+    const PARTS: u64 = 100;
+    const LEAST_UNITS_FOR_A_PART: u64 = 8_000;
+    let spent_on = |parts: u64| {
+        let mut container = ContainerWriter::new();
+        for _ in 0..parts {
+            container = container.stored(b"a small part");
+        }
+        let image = test_container_image_builder().unwrap().finish().unwrap();
+        let report = scan_with_modules(
+            &Image::open(&image).unwrap(),
+            &Held(&container.end().finish()),
+            &ScanSettings::default(),
+            FormatModules::new(MODULES),
+            &mut Unobserved,
+        );
+        assert!(matches!(report.completion, Completion::Complete));
+        report.work_spent
+    };
+
+    let for_the_parts = spent_on(PARTS + 1) - spent_on(1);
+
+    assert!(
+        for_the_parts >= PARTS * LEAST_UNITS_FOR_A_PART,
+        "{for_the_parts} units for {PARTS} parts"
+    );
+}

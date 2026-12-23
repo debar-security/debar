@@ -1346,11 +1346,12 @@ fn what_was_detected_before_scripts_that_take_long_to_match_is_kept() {
         signature("Test.FirstScript", 0, "*", b"debar_first"),
         signature("Test.LastScript", 0, "*", b"debar_last"),
     ];
-    for number in 0..ALIKE {
+    for apart in 1..=ALIKE {
         signatures.push(format!(
-            "Test.Alike{number}:0:*:{}*{}\n",
+            "Test.Alike{apart}:0:*:{}{}{}\n",
             lowercase_hex(b"zzzzzzzzzzzzzzzz"),
-            lowercase_hex(format!("ends-in-{number:04}").as_bytes())
+            "??".repeat(apart),
+            lowercase_hex(b"!")
         ));
     }
     let (directory, compiled) = pattern_databases(

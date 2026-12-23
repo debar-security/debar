@@ -76,8 +76,8 @@ The scan core alone gives each object a residence. Format modules never see the 
 | --- | --- | --- |
 | **in place** | the scanned file | the scanned file, and a window of it |
 | **held** | memory | kept bytes, chunk by chunk, while `memory.produced-bytes` has room |
-| **spilled** | the scan's encrypted spill file | under `spill.mode = temp-file`, required chunks `memory.produced-bytes` cannot hold, and a stream's own bytes beyond `stream.memory` |
-| **regenerated** | produced again from its start | under `spill.mode = memory-only`, produced objects `memory.produced-bytes` cannot hold |
+| **spilled** | the scan's encrypted spill file | under `temp-file`, required chunks `memory.produced-bytes` cannot hold, and a stream's own bytes beyond `stream.memory` |
+| **regenerated** | produced again from its start | under `memory-only`, produced objects `memory.produced-bytes` cannot hold |
 | **stream window** | memory | a stream's last `stream.memory` bytes |
 | **gone** | nowhere | a stream's earlier bytes under `memory-only` |
 
@@ -238,11 +238,12 @@ Fuzz inputs are bounded in length, limits and run time.
 
 ### Settings and memory
 
+Every scan writes the required content it cannot hold to disk (`temp-file`). A setting to produce it again instead (`memory-only`) comes when that is built.
+
 The settings this design adds, each joining the settings table in the build step that adds it ([ROADMAP.md](./ROADMAP.md), "Where an object's bytes live: build order"), with the one statement of its default:
 
 | Setting | What it bounds or decides | Default |
 | --- | --- | --- |
-| `spill.mode` | whether a scan may write required content to disk (`temp-file`) or produces it again instead (`memory-only`); it becomes a setting when `memory-only` is built, and until then every scan is under `temp-file` | `temp-file` |
 | `spill.directory` | where the private spill directory is made | `/var/tmp`, which the filesystem standard keeps on disk, since `/tmp` is often memory |
 | `spill.space` | the spill all of one process's scans hold at once | one scan's worst case, `S_o + S_w` steps from the process's effective limits with `O` at `⌈max(0, limits.file-size − stream.memory) ÷ 128 KiB⌉` chunks, which scans run at once share through the spill wait; unbounded when a limit in `W` is |
 | `spill.wait` | how long one scan waits for spill space in all | 30 s, kept under callers' timeouts |
