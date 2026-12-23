@@ -182,12 +182,11 @@ impl HelpFile {
         let directory_at = FILE_HEADER_BYTES.checked_add(FIRST_HEADER_SECTION_BYTES)?;
         let stored_at = directory_at.checked_add(directory.len())?;
         let mut bytes = file_header(directory_at, directory.len(), stored_at)?;
-        let content_at = system.last()?.1.start.checked_add(stored_at)?;
-        let mut frame_at = content_at;
+        let mut starts = system.last()?.1.start.checked_add(stored_at)?;
         let mut frames_at = Vec::new();
         for frame in &frames {
-            frames_at.push(frame_at);
-            frame_at = frame_at.checked_add(frame.len())?;
+            frames_at.push(starts);
+            starts = starts.checked_add(frame.len())?;
         }
         let whole = [
             stored.len(),

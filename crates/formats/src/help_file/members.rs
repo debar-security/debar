@@ -529,7 +529,7 @@ impl<'o> Walk<'o> {
                 at,
                 end,
                 the_references_reading,
-            }) => return self.stretch(file, at, end, the_references_reading, beyond),
+            }) => return self.stretch(file, at, end, the_references_reading.as_ref(), beyond),
             None => {}
         }
         match self.beside_a_gap.pop() {
@@ -638,7 +638,7 @@ impl<'o> Walk<'o> {
         file: &Object<'o>,
         at: u64,
         end: u64,
-        the_references_reading: Option<Rc<dyn ObjectBytes>>,
+        the_references_reading: Option<&Rc<dyn ObjectBytes>>,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         let run = self.run.clone();
@@ -693,7 +693,7 @@ impl<'o> Walk<'o> {
             });
         }
         let whole = ObjectWindow { offset: 0, length };
-        let needs_no_scan = match &the_references_reading {
+        let needs_no_scan = match the_references_reading {
             Some(reading) => are_alike(reading.as_ref(), bytes.as_ref(), &beyond.work())?,
             None => is_one_byte_repeated(bytes.as_ref(), whole, &beyond.work())?,
         };
@@ -847,10 +847,10 @@ impl<'o> Walk<'o> {
         if let Some(run) = self.run.take() {
             run.was_decoded_from(lies, DecodingEnd::WhereTheFormatEndsIt);
         }
-        if let Some(handed_on) = &mut self.handed_on {
-            if handed_on.in_the_file.put_in_order(&work)? == Overlapping::Some {
-                beyond.reached_silently(Limit::DamagedStructure);
-            }
+        if let Some(handed_on) = &mut self.handed_on
+            && handed_on.in_the_file.put_in_order(&work)? == Overlapping::Some
+        {
+            beyond.reached_silently(Limit::DamagedStructure);
         }
         Ok(())
     }

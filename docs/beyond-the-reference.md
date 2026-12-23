@@ -124,6 +124,15 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content".
 - **Never a false positive because**: no detection is added. A document is named only on what its own tables and streams state.
 
+## What a help file holds beside its listed pages is scanned
+
+- **Debar reports**: in native mode, the detections in what a Windows help file (CHM) holds and the reference scanner does not hand on: the stretches of its two sections that no listed file covers, which most real help files have; the files its listing's reader passes over, such as those of the format's own; the data past the length the section declares, between the parts of the file and after them; and the bytes of a stored page after its last whole 512-byte piece. A page whose reading the reference scanner takes from a table that does not agree with the data is also scanned as its data gives it. A stretch is scanned alone, and again joined to the page before it and to the page after it, where it is not one byte repeated.
+- **Debar also names** `damaged-structure` where a page or part of the listing cannot be read, where two files are listed over the same bytes in part, and where the table of the section does not cover what the section declares; and `bytes-in-use` where a part was read by nothing. With nothing detected the file is then `incomplete`.
+- **The reference scanner reports**: only what the listed files match, and nothing about damage.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/help-files.lazyspec.md`, "What A Help File Holds Beside Its Listed Files Is Scanned In Native Mode" and "A Damaged Help File Keeps What Its Listing And Its Section Still Give".
+- **Never a false positive because**: the content is the file's own, decoded by the same decoder as its pages. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

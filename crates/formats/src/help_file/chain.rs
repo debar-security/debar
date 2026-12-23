@@ -127,8 +127,8 @@ impl<'o> SectionReading<'o> {
                 offset,
                 scanned_end: end.min(offset.saturating_add(room)),
             };
-            let decoded = self.decoded_to(file, &mut decoder, asked, context)?;
-            let (bytes, read_by, emitted_end, whole) = match decoded {
+            let outcome = self.decoded_to(file, &mut decoder, asked, context)?;
+            let (bytes, read_by, emitted_end, whole) = match outcome {
                 DecodedTo::HadEndedBefore => continue,
                 DecodedTo::LeftOutUnder(limit) => return Ok(MemberRead::LeftOutUnder(limit)),
                 DecodedTo::Emitted {
@@ -225,7 +225,7 @@ impl<'o> SectionReading<'o> {
                 return Ok(DecodedTo::LeftOutUnder(Limit::DamagedStructure));
             }
             Started::AtTheBeginning => {
-                return self.from_the_beginning(file, decoder, asked, context);
+                return self.decoded_from_the_beginning(file, decoder, asked, context);
             }
             Started::AtAnInterval {
                 interval,
@@ -262,18 +262,17 @@ impl<'o> SectionReading<'o> {
             } => (*interval, *compressed_at, Because::CallsAreTranslated),
         };
         let started_at = interval.saturating_mul(self.section.interval_bytes());
-        let replay = match decoder.replayed.take() {
-            Some(replay) => replay,
-            None => {
-                let window = match context.history(self.section.window.bytes()) {
-                    Ok(window) => window,
-                    Err(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
-                };
-                let length = decoder.length.saturating_sub(started_at);
-                match Replay::starting(file, &self.section, compressed_at, length, window)? {
-                    Some(replay) => Box::new(replay),
-                    None => return Ok(DecodedTo::LeftOutUnder(Limit::DamagedStructure)),
-                }
+        let replay = if let Some(replay) = decoder.replayed.take() {
+            replay
+        } else {
+            let window = match context.history(self.section.window.bytes()) {
+                Ok(window) => window,
+                Err(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
+            };
+            let length = decoder.length.saturating_sub(started_at);
+            match Replay::starting(file, &self.section, compressed_at, length, window)? {
+                Some(replay) => Box::new(replay),
+                None => return Ok(DecodedTo::LeftOutUnder(Limit::DamagedStructure)),
             }
         };
         let replay = decoder.replayed.insert(replay);
@@ -295,7 +294,7 @@ impl<'o> SectionReading<'o> {
         }
     }
 
-    fn from_the_beginning(
+    fn decoded_from_the_beginning(
         &mut self,
         file: &Object<'o>,
         decoder: &Decoder<'o>,

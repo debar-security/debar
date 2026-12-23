@@ -99,7 +99,7 @@ Everything one scan keeps at once, in memory and spill together, is at most its 
 | `limits.scan-size` again | content a format keeps while it walks an object, such as a PDF's decoded object streams | 419,430,400 |
 | `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate | 134,217,728 |
 | (`limits.depth` + 1) × 1 MiB | how far a decoder may write past a limit before it stops, once per level | 17,825,792 |
-| `limits.solid-blocks-kept` | solid archive folders (7z, LZX CAB), kept decoded while their files are scanned | 2,147,483,648 |
+| `limits.solid-blocks-kept` | solid archive folders (7z, LZX CAB) and the compressed sections of Windows help files, kept decoded while their files are scanned | 2,147,483,648 |
 | **total** | | **4,082,106,368** |
 
 The kept bound is the most that can be kept, not what a typical file keeps. Each term is the cap of one kind of content. A file built to reach every cap at once needs nesting the limits allow, such as a PDF holding a 7z archive holding web pages, so treat the sum as the worst case. It is unbounded when any term is.

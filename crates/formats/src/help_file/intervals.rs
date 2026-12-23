@@ -190,13 +190,11 @@ impl Intervals {
 
     fn room_for_one_more(&mut self, context: &ModuleContext) -> Result<(), Limit> {
         let memory = context.decoder_memory();
-        match &mut self.held {
-            Some(held) => memory.charged_more(held, HELD_FOR_AN_INTERVAL),
-            None => {
-                self.held = Some(memory.charged(HELD_FOR_AN_INTERVAL)?);
-                Ok(())
-            }
+        if let Some(held) = &mut self.held {
+            return memory.charged_more(held, HELD_FOR_AN_INTERVAL);
         }
+        self.held = Some(memory.charged(HELD_FOR_AN_INTERVAL)?);
+        Ok(())
     }
 
     fn interval(

@@ -209,10 +209,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
 - **Status**: Not yet. Roadmap piece 6.
 
+## Pages of a damaged help file moved off their place
+
+- **What**: A page of a Windows help file (CHM) whose listed place was changed by damage, so that the page's bytes lie in a stretch no listed file covers.
+- **What Debar does instead**: Every byte of it is scanned, in the stretch and in the stretch joined to its neighbours, but no object starts at the page's first byte where the listing no longer says where that is. A signature that asks for an offset from the start of the page, or for the hash of the whole page, can miss it, and nothing says so (`docs/beyond-the-reference.md`, "What a help file holds beside its listed pages is scanned").
+- **Why**: The format marks the start of a page only in the listing.
+- **Status**: Not yet. No issue.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
-- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
+- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `xar-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 

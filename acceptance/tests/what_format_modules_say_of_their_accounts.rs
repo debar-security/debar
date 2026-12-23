@@ -10,7 +10,16 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 1] = [(
     "ole2/stream_decoding.rs",
     "a dir stream that is no compressed container",
 )];
-const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
+const FREED_IN_A_DECODED_RUN: [(&str, &str); 2] = [
+    (
+        "help_file/members.rs",
+        "it is one byte repeated, or the reference's reading of it was handed on alike",
+    ),
+    (
+        "help_file/members.rs",
+        "it does not decode: past the section's end nothing need be there, and before it the damage is named",
+    ),
+];
 const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 20] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),

@@ -85,6 +85,7 @@
         "ZIP, gzip, bzip2, xz, TAR, CPIO",
         "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
         "CAB: stored, MSZIP, LZX",
+        "Windows help files (CHM)",
         "RAR 1.3 to 7: every method decoded"
       ],
       "gaps": [

@@ -112,8 +112,8 @@ fn compiled_image() -> &'static [u8] {
     })
 }
 
-fn numbers(numbers: &[u32]) -> Vec<u8> {
-    numbers
+fn numbers(values: &[u32]) -> Vec<u8> {
+    values
         .iter()
         .flat_map(|number| number.to_le_bytes())
         .collect()
@@ -149,7 +149,7 @@ struct Stored {
 }
 
 #[expect(clippy::unwrap_used)]
-fn stored(interval: u8, window: u8, table: &[u8], content: &[u8]) -> Stored {
+fn the_stored_section(interval: u8, window: u8, table: &[u8], content: &[u8]) -> Stored {
     let (table, _) = table.as_chunks::<TABLE_ENTRY_BYTES>();
     let decoded = table.len().saturating_mul(32_768);
     let mut bytes = numbers(&[6]);
@@ -230,7 +230,7 @@ fn wrapped(contents: &[u8]) -> Vec<u8> {
     let (entries, rest) = rest.split_at(entries.saturating_mul(ENTRY_BYTES).min(rest.len()));
     let frames = usize::from(*frames % 32);
     let (table, content) = rest.split_at(frames.saturating_mul(TABLE_ENTRY_BYTES).min(rest.len()));
-    let stored = stored(*interval, *window, table, content);
+    let stored = the_stored_section(*interval, *window, table, content);
     let chunk = listing(entries, &stored);
 
     let whole_directory = DIRECTORY_HEADER_BYTES.saturating_add(CHUNK_BYTES);

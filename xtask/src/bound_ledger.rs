@@ -1055,21 +1055,56 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx.rs",
+        path: "crates/formats/src/help_file/header.rs",
+        name: "LARGEST_CHUNK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/header.rs",
+        name: "LARGEST_CHUNK_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/header.rs",
+        name: "MOST_CHUNKS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/numbers.rs",
+        name: "MOST_BYTES",
+        basis: Basis::Format {
+            fact: "a number in a help file's listing holds seven bits a byte and at most 63 bits, so at most nine bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/help_file/section.rs",
+        name: "LARGEST_TABLE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-chm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzx.rs",
         name: "LONGEST_LENGTH_HEADER",
         basis: Basis::Format {
             fact: "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx.rs",
+        path: "crates/formats/src/lzx.rs",
         name: "LARGEST_EXTRA_BITS",
         basis: Basis::Format {
             fact: "an LZX position slot carries at most 17 extra bits",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/cabinet/lzx_codes.rs",
+        path: "crates/formats/src/lzx/codes.rs",
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "LZX code lengths run from 0 to 16 bits",

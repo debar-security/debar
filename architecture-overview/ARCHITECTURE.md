@@ -242,6 +242,8 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 OLE2 documents account for themselves this way.
 
+Windows help files do too: every byte after the header and beside the listing is in use, and each reset interval of the compressed section is a stretch of one decoded run, so a page the module forgets is named by the stretch nobody read.
+
 ### Compatibility mode
 
 - **A compatibility package cannot set `memory-only`,** and refuses caps that do not hold required content's worst case: start refuses `P` below `S_w + S_o` for the limits it maps, and so does each request whose limits it maps, with an error, never a verdict. So I1 holds for every compatibility scan, no limit of Debar's own room is ever reported to a compatibility client, and a shortage reaches it only by the failure rule.
