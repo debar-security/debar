@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use debar_formats::narrowed_unit;
 use debar_image::{
     ByteSet, FoundBy, Image, ImageError, KindsMalformed, MagicMalformed, MagicTable, ObjectKind,
     ObjectKinds, TypingRules,
@@ -11,11 +12,12 @@ use debar_matching::{
     scan_object_within,
 };
 
+use crate::marked_encoding::MarkedEncoding;
+
 const LITTLE_ENDIAN_MARK: [u8; 2] = [0xff, 0xfe];
 const BIG_ENDIAN_MARK: [u8; 2] = [0xfe, 0xff];
 const NOT_A_CHARACTER: u16 = 0xfffe;
 const NARROW_CHARACTERS: u16 = 128;
-const WIDE_HIGH_BYTE_SHIFT: u32 = 4;
 const KINDS_READ_FOR_PATTERNS: [ObjectKind; 5] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,
@@ -156,15 +158,18 @@ impl Recognition<'_, '_, '_> {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|[low, high]| {
-                let low = i32::from(i8::from_le_bytes([*low]));
-                let high = i32::from(*high).wrapping_shl(WIDE_HIGH_BYTE_SHIFT);
-                let [narrow, ..] = high.wrapping_add(low).to_le_bytes();
-                narrow
-            })
+            .map(|unit| narrowed_unit(u16::from_le_bytes(*unit)))
             .collect();
         let found = self.recognition_winner(kinds, &narrowed, ObjectKind::Text)?;
-        Ok((found == Some(retry.found)).then_some(retry.becomes))
+        if found == Some(retry.found) {
+            return Ok(Some(retry.becomes));
+        }
+        let Some(encoding) = MarkedEncoding::shown_by(first_bytes) else {
+            return Ok(None);
+        };
+        let narrowed = encoding.narrowed(first_bytes);
+        let found = self.recognition_winner(kinds, &narrowed, ObjectKind::Untyped)?;
+        Ok((found == Some(retry.found)).then_some(retry.in_a_marked_encoding_becomes))
     }
 
     fn recognised_in(

@@ -206,6 +206,9 @@ pub enum PartRole {
     View {
         matched_as: ObjectKind,
     },
+    AnotherForm {
+        read_as: ObjectKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

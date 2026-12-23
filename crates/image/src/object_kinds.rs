@@ -140,6 +140,7 @@ pub enum OwnBytes {
 pub struct WideTextRetry {
     pub found: ObjectKind,
     pub becomes: ObjectKind,
+    pub in_a_marked_encoding_becomes: ObjectKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +185,7 @@ struct KindsHeader {
     text_bytes: [u8; 32],
     wide_text_found: U16,
     wide_text_becomes: U16,
+    wide_text_in_a_marked_encoding_becomes: U16,
     most_found_at_offsets: U32,
     text_normalised_in_pieces_of: U32,
     kind_count: U32,
@@ -373,6 +375,9 @@ pub fn build(
         text_bytes: typing.map_or([0; 32], |rules| rules.text_bytes.0),
         wide_text_found: U16::new(code_or_none(retry.map(|retry| retry.found))),
         wide_text_becomes: U16::new(code_or_none(retry.map(|retry| retry.becomes))),
+        wide_text_in_a_marked_encoding_becomes: U16::new(code_or_none(
+            retry.map(|retry| retry.in_a_marked_encoding_becomes),
+        )),
         most_found_at_offsets: U32::new(typing.map_or(0, |rules| rules.most_found_at_offsets)),
         text_normalised_in_pieces_of: U32::new(
             text.map_or(NOT_NORMALISED, |text| text.normalised_in_pieces_of),
@@ -513,8 +518,15 @@ impl<'m> ObjectKinds<'m> {
         let wide_text_retry = match (
             kind_or_none(header.wide_text_found.get())?,
             kind_or_none(header.wide_text_becomes.get())?,
+            kind_or_none(header.wide_text_in_a_marked_encoding_becomes.get())?,
         ) {
-            (Some(found), Some(becomes)) => Some(WideTextRetry { found, becomes }),
+            (Some(found), Some(becomes), Some(in_a_marked_encoding_becomes)) => {
+                Some(WideTextRetry {
+                    found,
+                    becomes,
+                    in_a_marked_encoding_becomes,
+                })
+            }
             _ => None,
         };
         Ok(Self {

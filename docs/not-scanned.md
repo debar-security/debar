@@ -133,13 +133,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: The supported format stops there too, so no signature sees what follows; the finding says it went unmatched.
 - **Status**: Not planned. Decided 2026-12-17.
 
-## Views of a web page after one its databases trust
-
-- **What**: The views of a web page, and the files in its `data:` URIs, that come after a view whose hash the databases list as a false positive, in a page whose own hash is not listed.
-- **What Debar does instead**: Matching of the page ends at the trusted view, as the scanner whose signatures Debar supports ends it. With nothing detected, the file is reported not wholly scanned, naming `web-page-views-after-a-trusted-view` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). A page whose own hash is listed, or that lies in a file whose hash is, is trusted whole and names nothing.
-- **Why**: Not planned. A detection in a later view would be one that scanner does not make, and no comparison has proved such detections (Constitution §1).
-- **Status**: Not planned. Decided 2026-12-22.
-
 ## Images in a web page's style after data that does not decode
 
 - **What**: The images in a web page's style that come after `url(data:…;base64,…)` data that is not padded base64 free of whitespace.
@@ -281,12 +274,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
 
-## UTF-16 web pages
+## Big-endian UTF-16 web pages without a byte-order mark
 
-- **What**: Web pages encoded as UTF-16.
-- **What Debar does instead**: The page is matched as its own bytes; Debar does not decode it to text, so no view is made from what the page says. With nothing detected, the file is reported not wholly scanned, naming `utf-16-web-page` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: A web page in big-endian UTF-16 that neither starts with a byte-order mark nor with `<?`, and a page in UTF-32 whose bytes stand in an order that is neither big-endian nor little-endian.
+- **What Debar does instead**: The page is matched as its own bytes, and the UTF-16 page as text, with its tags and its words. No view of it as a page is made, so its scripts are not normalised. The result does not name it: nothing in the first bytes says the text is a page.
+- **Why**: The scanner whose signatures Debar supports does not read these as pages either, so no signature expects them. A browser does not take such a page for one unless its server names the encoding.
+- **Status**: By design.
 
 ## ZIP members whose sizes are ZIP64 fields
 

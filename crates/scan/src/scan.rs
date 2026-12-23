@@ -455,9 +455,8 @@ enum TableExamination {
 impl Child {
     const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
-            Self::Scanned => Some(PartOutcome::Scanned),
             Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
-            Self::Trusted => Some(PartOutcome::TrustedAlone),
+            Self::Scanned | Self::Trusted => Some(PartOutcome::Scanned),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
@@ -882,6 +881,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.popped_after(flow)
+    }
+
+    fn scan_in_another_form(
+        &mut self,
+        read_as: ObjectKind,
+        bytes: Object<'o>,
+    ) -> Result<Child, ScanFailure> {
+        if bytes.length() == 0 {
+            return Ok(Child::Scanned);
+        }
+        let of = self.current().id;
+        self.layers.push(Arrival::View, bytes);
+        self.current_mut().kind = Some(read_as);
+        self.observer.view_pushed(self.current().id, of);
+        let flow = self.run_modules(read_as, Stage::BeforeOwnBytes);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.popped_after(flow)
     }
@@ -2182,6 +2198,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     held,
                 },
             ),
+            PartRole::AnotherForm { read_as } => {
+                let child = self.scan_in_another_form(read_as, bytes);
+                drop(held);
+                child
+            }
             PartRole::View { matched_as } => {
                 let child = self.scan_view(matched_as, bytes, room);
                 drop(held);
@@ -2206,8 +2227,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.refused_at_the_push(length)
             }
-            PartRole::View { .. } if length == 0 => Ok(None),
-            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
+            PartRole::View { .. } | PartRole::AnotherForm { .. } if length == 0 => Ok(None),
+            PartRole::View { .. } | PartRole::AnotherForm { .. } => {
+                self.view_refused_at_the_push(length, room)
+            }
         }
     }
 
@@ -4803,7 +4826,9 @@ fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_),
         )
-        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+        | (PartRole::NormalisedChild | PartRole::View { .. } | PartRole::AnotherForm { .. }, _) => {
+            Vec::new()
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use acceptance::hostile_pages::{HOSTILE_PAGES, ordinary_code_among_packed_functions};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
@@ -265,6 +266,265 @@ fn a_hash_of_a_pages_view_detects_the_page() {
         sorted_detections(&scanned),
         unofficial(&["Test.WithoutCommentsHash", "Test.WithoutTagsHash"]),
         "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_view_of_a_web_page_a_database_trusts_loses_only_its_own_detections() {
+    const REQUIREMENT: &str =
+        "A View Of A Web Page A Database Trusts Loses Only Its Own Detections";
+    const SCRIPT_AS_NORMALISED: &[u8] = b"<script>var n000=\"ab\";</script>";
+    const DATA_FILE: &[u8] = b"what the data file holds";
+    const NO_DETECTION: &[&str] = &[];
+    let page_with_scripts = format!(
+        "<html><i>shown</i><script>var Payload = unescape('%41%42');</script><img src=\"data:image/png;base64,{}\"></html>",
+        Base64::encode_string(DATA_FILE)
+    );
+    let page_with_scripts = page_with_scripts.as_bytes();
+    let signatures = [
+        signature("Test.WithoutComments", 3, "*", b"alpha <b>beta"),
+        signature("Test.WithoutTags", 3, "*", b"alpha beta"),
+        signature("Test.Shown", 3, "*", b"<i>shown"),
+        signature("Test.ScriptsAsAPage", 3, "*", b"n000=\"ab\";"),
+        signature("Test.ScriptsAsText", 7, "*", b"n000=\"ab\";"),
+        signature("Test.DataFile", 0, "*", DATA_FILE),
+    ]
+    .concat();
+
+    for (trusted, page, reported) in [
+        (PAGE_WITHOUT_COMMENTS, PAGE, &["Test.WithoutTags"][..]),
+        (PAGE_WITHOUT_TAGS, PAGE, &["Test.WithoutComments"]),
+        (PAGE, PAGE, NO_DETECTION),
+        (
+            SCRIPT_AS_NORMALISED,
+            page_with_scripts,
+            &["Test.DataFile", "Test.Shown"],
+        ),
+        (page_with_scripts, page_with_scripts, NO_DETECTION),
+        (
+            b"nothing of either",
+            page_with_scripts,
+            &[
+                "Test.DataFile",
+                "Test.ScriptsAsAPage",
+                "Test.ScriptsAsText",
+                "Test.Shown",
+            ],
+        ),
+    ] {
+        let listed = format!(
+            "{}:{}:Test.Listed:73\n",
+            lowercase_hex(&Sha256::digest(trusted)),
+            trusted.len()
+        );
+        let (directory, compiled) = databases(
+            "web-pages-trusted-view",
+            &format!("{TYPED_WITH_MAIL}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n"),
+            &[("local.ndb", signatures.clone()), ("local.sfp", listed)],
+        );
+        for contents in [page.to_vec(), zip_archive(&[Member::stored("page", page)])] {
+            let every_match = &["--matching.every-match=true"];
+            let result = native_result(&directory, &compiled.image, every_match, &contents);
+            let named = String::from_utf8_lossy(trusted);
+            assert_eq!(
+                result.detections,
+                unofficial(reported),
+                "{REQUIREMENT}: {named}"
+            );
+            let verdict = if reported.is_empty() {
+                "clean"
+            } else {
+                "detected"
+            };
+            assert_eq!(result.verdict, verdict, "{REQUIREMENT}: {named}");
+            let first = native_result(&directory, &compiled.image, &[], &contents);
+            assert_eq!(first.verdict, verdict, "{REQUIREMENT}: {named}");
+        }
+    }
+}
+
+struct WidePage {
+    encoding: &'static str,
+    written: fn(&str) -> Vec<u8>,
+    read_without_a_mark: &'static [&'static str],
+    ideograph_in_the_views: &'static [u8],
+    own_bytes_matched: bool,
+}
+
+const WIDE_PAGES: [WidePage; 4] = [
+    WidePage {
+        encoding: "little-endian UTF-16",
+        written: |page| page.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        read_without_a_mark: &["", "<?xml version=\"1.0\"?>", "Words before "],
+        ideograph_in_the_views: b"1",
+        own_bytes_matched: true,
+    },
+    WidePage {
+        encoding: "big-endian UTF-16",
+        written: |page| page.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        read_without_a_mark: &["<?xml version=\"1.0\"?>"],
+        ideograph_in_the_views: b"\x8a\x91",
+        own_bytes_matched: false,
+    },
+    WidePage {
+        encoding: "little-endian UTF-32",
+        written: |page| {
+            page.chars()
+                .flat_map(|character| u32::from(character).to_le_bytes())
+                .collect()
+        },
+        read_without_a_mark: &["", "<?xml version=\"1.0\"?>"],
+        ideograph_in_the_views: b"\x91\x8a",
+        own_bytes_matched: false,
+    },
+    WidePage {
+        encoding: "big-endian UTF-32",
+        written: |page| {
+            page.chars()
+                .flat_map(|character| u32::from(character).to_be_bytes())
+                .collect()
+        },
+        read_without_a_mark: &["", "<?xml version=\"1.0\"?>"],
+        ideograph_in_the_views: b"\x8a\x91",
+        own_bytes_matched: false,
+    },
+];
+
+const PAGE_TO_WIDEN: &str = "<html><BODY>Alpha <B>Beta</B> caf\u{e9} \u{8a91} \
+<script>var a = 'Gam' + 'ma';</script></BODY></html>";
+
+#[test]
+fn a_web_page_in_utf_16_or_utf_32_is_matched_through_the_same_views() {
+    const REQUIREMENT: &str = "A Web Page In UTF-16 Or UTF-32 Is Matched Through The Same Views";
+    for wide in &WIDE_PAGES {
+        let own_bytes = (wide.written)("BODY");
+        let (directory, compiled) = pattern_databases(
+            "web-pages-wide",
+            FOUND_WHILE_MATCHED,
+            &[
+                signature("Test.WithoutComments", 3, "*", b"<body>alpha <b>beta</b>"),
+                signature("Test.WithoutTags", 3, "*", b" alpha beta "),
+                signature("Test.Scripts", 3, "*", b"=\"gamma\""),
+                signature("Test.ScriptsAsText", 7, "*", b"=\"gamma\""),
+                signature("Test.Accent", 3, "*", b"caf\xe9 "),
+                signature(
+                    "Test.Ideograph",
+                    3,
+                    "*",
+                    &[b"\xe9 ", wide.ideograph_in_the_views].concat(),
+                ),
+                signature("Test.OwnBytes", 0, "*", &own_bytes),
+                signature("Test.OwnBytesOfAPage", 3, "*", &own_bytes),
+            ],
+        );
+        let mut expected = unofficial(&[
+            "Test.WithoutComments",
+            "Test.WithoutTags",
+            "Test.Scripts",
+            "Test.ScriptsAsText",
+            "Test.Accent",
+            "Test.Ideograph",
+        ]);
+        if wide.own_bytes_matched {
+            expected.extend(unofficial(&["Test.OwnBytes"]));
+            expected.sort();
+        }
+        let starts = ["\u{feff}", "\u{feff}Words before "]
+            .into_iter()
+            .chain(wide.read_without_a_mark.iter().copied());
+        for start in starts {
+            let page = (wide.written)(&format!("{start}{PAGE_TO_WIDEN}"));
+            let every_match = ["--matching.every-match=true"];
+            let alone = native_result(&directory, &compiled.image, &every_match, &page);
+            assert_eq!(
+                alone.detections, expected,
+                "{REQUIREMENT}: {} after {start:?}",
+                wide.encoding
+            );
+            let archive = zip_archive(&[Member::deflated("page.html", &page)]);
+            let archived = native_result(&directory, &compiled.image, &every_match, &archive);
+            assert_eq!(
+                archived.detections, expected,
+                "{REQUIREMENT}: {} after {start:?}, in an archive",
+                wide.encoding
+            );
+        }
+        let mut cut_inside_its_last_character = (wide.written)(&format!("\u{feff}{PAGE_TO_WIDEN}"));
+        cut_inside_its_last_character.pop();
+        let cut = native_result(
+            &directory,
+            &compiled.image,
+            &["--matching.every-match=true"],
+            &cut_inside_its_last_character,
+        );
+        assert_eq!(
+            cut.detections, expected,
+            "{REQUIREMENT}: {} cut inside a character",
+            wide.encoding
+        );
+        let clean = (wide.written)("\u{feff}<html>Nothing to detect</html>");
+        let result = native_result(&directory, &compiled.image, &[], &clean);
+        assert_eq!(result.verdict, "clean", "{REQUIREMENT}: {}", wide.encoding);
+    }
+}
+
+#[test]
+fn a_file_in_a_little_endian_page_is_reported_two_levels_below_the_page() {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-wide-holding-a-file",
+        FOUND_WHILE_MATCHED,
+        &[signature("Test.InTheFile", 0, "0", b"From html-normalise")],
+    );
+    let page = "<html><img src=\"data:text/plain,FILEMARK of a file\">";
+    let wide: Vec<u8> = page.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (contents, depth) in [(page.as_bytes(), 1), (&wide, 2)] {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        let found =
+            comparison_report_objects(&compiled.image, EVERY_MATCH, &input, &directory).unwrap();
+        assert_eq!(found[1]["parent"], found[0]["id"], "{found:?}");
+        assert_eq!(found[1]["depth"], depth, "{found:?}");
+        assert_eq!(
+            detections(&found[0]),
+            ["Test.InTheFile.UNOFFICIAL"],
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_little_endian_page_is_trusted_and_never_detected_by_the_hash_of_its_one_byte_form() {
+    const PAGE: &str = "<html><body>Alpha in a page</body></html>";
+    let listing = format!(
+        "{}:{}:Test.OneByteForm:73\n",
+        lowercase_hex(&Sha256::digest(PAGE)),
+        PAGE.len()
+    );
+    let wide: Vec<u8> = PAGE.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let archive = zip_archive(&[Member::deflated("page.html", &wide)]);
+    let detected = |test: &str, listed_in: &str| {
+        let (directory, compiled) = databases(
+            test,
+            FOUND_WHILE_MATCHED,
+            &[
+                (
+                    "local.ndb",
+                    signature("Test.View", 3, "*", b"alpha in a page"),
+                ),
+                (listed_in, listing.clone()),
+            ],
+        );
+        [&wide, &archive]
+            .map(|file| native_result(&directory, &compiled.image, &[], file))
+            .map(|result| result.detections)
+    };
+
+    let trusted = detected("web-pages-wide-trusted", "local.sfp");
+    assert_eq!(trusted, [Vec::<String>::new(), Vec::new()]);
+    let listed = detected("web-pages-wide-listed", "local.hsb");
+    assert_eq!(
+        listed,
+        [unofficial(&["Test.View"]), unofficial(&["Test.View"])]
     );
 }
 
@@ -1062,15 +1322,15 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
         &[signature("Test.Absent", 0, "*", b"debar measurement")],
     );
     let input = directory.join("page");
-    let spent_and_charged = |page: &str| {
-        write_file(&input, page.as_bytes()).unwrap();
+    let spent_and_charged = |page: &[u8]| {
+        write_file(&input, page).unwrap();
         let spent =
             instructions_to_measure_scan(&compiled.image, std::slice::from_ref(&input), &directory)
                 .unwrap();
         (spent, work_units_to_scan(&compiled.image, &input))
     };
-    let (small_spent, small_charged) = spent_and_charged(SMALL_CLEAN_PAGE);
-    let beyond_a_small_page = |page: &str| {
+    let (small_spent, small_charged) = spent_and_charged(SMALL_CLEAN_PAGE.as_bytes());
+    let beyond_a_small_page = |page: &[u8]| {
         let (spent, charged) = spent_and_charged(page);
         (
             spent.saturating_sub(small_spent),
@@ -1080,20 +1340,25 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
 
     let mut measured = String::new();
     let mut undercharged = Vec::new();
-    for hostile in HOSTILE_PAGES {
-        let (spent, charged) = beyond_a_small_page(&hostile.page());
+    let hostile_pages =
+        HOSTILE_PAGES.map(|hostile| (hostile.name.to_owned(), hostile.page().into_bytes()));
+    let wide_pages = WIDE_PAGES.map(|wide| {
+        let page = format!("\u{feff}{}", ordinary_page());
+        (wide.encoding.to_owned(), (wide.written)(&page))
+    });
+    for (name, page) in hostile_pages.into_iter().chain(wide_pages) {
+        let (spent, charged) = beyond_a_small_page(&page);
         writeln!(
             measured,
-            "{}: {spent} instructions, charged as {charged}, {} hundredths",
-            hostile.name,
+            "{name}: {spent} instructions, charged as {charged}, {} hundredths",
             spent * 100 / charged.max(1)
         )
         .unwrap();
         if spent > charged * MOST_TIMES_WHAT_IS_CHARGED {
-            undercharged.push(hostile.name);
+            undercharged.push(name);
         }
     }
-    let (spent, charged) = beyond_a_small_page(&ordinary_page());
+    let (spent, charged) = beyond_a_small_page(ordinary_page().as_bytes());
     writeln!(
         measured,
         "an ordinary page: {spent} instructions, charged as {charged}"
@@ -1101,7 +1366,7 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
     .unwrap();
     assert_eq!(
         undercharged,
-        Vec::<&str>::new(),
+        Vec::<String>::new(),
         "{REQUIREMENT}:\n{measured}"
     );
     assert!(
