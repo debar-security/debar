@@ -151,3 +151,33 @@ impl<'o> ResourceFork<'o> {
 fn counted_less_one(count: [u8; 2]) -> u32 {
     u32::from(u16::from_be_bytes(count).wrapping_add(1))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn each_resource_is_charged_however_many_name_the_same_data() {
+        let mut fork = vec![0u8; 256];
+        fork.extend_from_slice(&[0; 4]);
+        fork[..4].copy_from_slice(&256u32.to_be_bytes());
+        fork[4..8].copy_from_slice(&260u32.to_be_bytes());
+        fork.resize(284, 0);
+        fork.extend_from_slice(&28u16.to_be_bytes());
+        fork.resize(288, 0);
+        fork.extend_from_slice(&0u16.to_be_bytes());
+        fork.extend_from_slice(b"TEXT\x01\xf3\x00\x0a");
+        fork.extend_from_slice(&[0; 12].repeat(500));
+        let work = WorkMeter::unlimited();
+        let mut resources = ResourceFork::of(Object::held(fork, work.clone())).unwrap();
+        for _ in 0..500 {
+            assert!(matches!(resources.next().unwrap(), NextResource::Found(_)));
+        }
+        assert!(matches!(resources.next().unwrap(), NextResource::NoMore));
+        assert!(work.spent() >= 500 * UNITS_FOR_A_RESOURCE);
+    }
+}

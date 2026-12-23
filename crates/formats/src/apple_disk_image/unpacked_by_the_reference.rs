@@ -181,7 +181,9 @@ fn run_unpacked(
     loop {
         let filled = decoder.fill(&mut piece)?;
         let is_a_whole_piece = filled.written == piece.len();
-        let ends = filled.decoding != Decoding::Going || !is_a_whole_piece;
+        let every_byte_was_taken =
+            run.holding == Holding::Zlib && decoder.bytes_taken() >= window.length;
+        let ends = filled.decoding != Decoding::Going || !is_a_whole_piece || every_byte_was_taken;
         if filled.decoding == Decoding::Failed
             || (run.holding == Holding::Adc && filled.decoding == Decoding::CutShort)
         {
@@ -198,10 +200,7 @@ fn run_unpacked(
             }
             if run.holding == Holding::Bzip2
                 && largest_file.is_some_and(|largest| {
-                    written
-                        .production
-                        .length()
-                        .saturating_add(u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX))
+                    produced.saturating_add(u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX))
                         > largest
                 })
             {

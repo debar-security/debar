@@ -21,7 +21,7 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 - A block table is the text of the `data` element after a `Data` key, inside the array or dictionary after the `blkx` key, inside the dictionary after a key of the list's own dictionary.
 - Its text is base64, and characters base64 does not use are passed over.
 - A block table too short for its header, without its mark, or shorter than the count of its blocks says is passed over, and the ones after it are read.
-- A property list that is not well formed gives the block tables some way before the damage; a table whose text ends less than about 512 bytes before the damage may be among those lost.
+- A property list that is not well formed gives the block tables some way before the damage; a table whose text ends less than about 512 bytes before the damage may be among those lost. A declaration at its start that the format allows, whatever its comments and quotes hold, loses none.
 - A property list is read in the encodings the reference scanner reads: the single-byte and multi-byte ones that agree with ASCII, UTF-16, big-endian UCS-4, and EBCDIC. One that declares an encoding its text is not in gives no block tables.
 
 ## A DMG Ends At The First Partition That Cannot Be Unpacked
@@ -40,7 +40,8 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 - A scan also scans, and `debar comparison-report` leaves out, each of these:
 - A partition with blocks compressed with LZFSE or LZMA, or with gaps between its blocks, or whose blocks unpack to another size than they declare, each block at the place its first sector says, or right after the block before it where the two overlap.
 - The partitions after the one that ends the image, and those of block tables the reference scanner does not read, in a damaged property list or in the image's resource fork.
-- The other data of the property list and of the resource fork, such as a licence, each once.
+- The disk that the partitions make up side by side, each at the first sector its block table states, when a volume or a partition of that disk is not one of the partitions, such as a file system that lies across two of them. An image whose partitions overlap on that disk names `damaged-structure`.
+- The other data of the property list and of the resource fork, such as a licence, each once, and a block table's data as a whole when it goes on behind its last block.
 - A partition's content as a file of its own, so that a file system or an archive it starts with is opened, or named when Debar does not open it.
 
 ## A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It
