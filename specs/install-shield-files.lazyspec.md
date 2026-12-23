@@ -48,4 +48,4 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 
 ## A File That Only Starts Like An InstallShield Cabinet Names Nothing
 
-- This holds for text or data that starts with `ISc(` without a known version after it, and for a program followed by bytes that form no record.
+- This holds for text or data that starts with `ISc(` without a known version after it, for a program followed by bytes that form no record, and for a program followed by its symbol table.

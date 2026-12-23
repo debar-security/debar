@@ -631,6 +631,12 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
     }
 }
 
+fn symbol_table() -> Vec<u8> {
+    let source_file = b".file\0\0\x005\0\0\0\xfe\xff\0\0\x67\x01crtexe.c\0\0\0\0\0\0\0\0\0\0";
+    let symbol = b"_start\0\0\x10\0\0\0\x01\0 \0\x03\0";
+    [source_file.as_slice(), &symbol.repeat(60)].concat()
+}
+
 #[test]
 fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
     const REQUIREMENT: &str = "A File That Only Starts Like An InstallShield Cabinet Names Nothing";
@@ -642,6 +648,7 @@ fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
         [b"ISc(".as_slice(), &[0x77; 16], &noise].concat(),
         behind_a_program(b"a\0b\0c\0twelve\0and text that follows a program"),
         behind_a_program(&noise),
+        behind_a_program(&symbol_table()),
     ] {
         let native = scanner.native(&lookalike, &[]);
         assert_eq!(

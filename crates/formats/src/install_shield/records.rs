@@ -29,6 +29,7 @@ pub enum NamedAs {
 
 pub struct Record {
     pub name: Vec<u8>,
+    says_where_it_belongs: bool,
     pub data: ObjectWindow,
 }
 
@@ -54,7 +55,10 @@ impl Record {
     }
 
     pub fn is_plausibly_a_file(&self) -> bool {
-        self.data.length > 0 && !self.name.is_empty() && self.name.iter().all(|byte| *byte >= b' ')
+        self.says_where_it_belongs
+            && self.data.length > 0
+            && !self.name.is_empty()
+            && self.name.iter().all(|byte| *byte >= b' ')
     }
 }
 
@@ -141,7 +145,7 @@ impl<'o> Records<'o> {
                 return Ok(None);
             }
         };
-        let [name_ends, _, version_ends, size_ends] = strings.ends;
+        let [name_ends, path_ends, version_ends, size_ends] = strings.ends;
         let strings_length = size_ends.saturating_add(1);
         self.charge_looking_at(strings_length)?;
         let held = self.ahead.as_much_as_is_held(at);
@@ -164,6 +168,7 @@ impl<'o> Records<'o> {
         self.next_at = at.saturating_add(end);
         Ok(Some(Record {
             name,
+            says_where_it_belongs: path_ends > name_ends.saturating_add(1),
             data: ObjectWindow {
                 offset: at.saturating_add(strings_length),
                 length,

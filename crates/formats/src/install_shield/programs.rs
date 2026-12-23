@@ -71,6 +71,7 @@ impl FormatModule for InstallShieldPrograms {
             position: 0,
             data_of_the_record: None,
             is_odd: false,
+            records_are: RecordsAre::OfAnything,
             left_to_the_format: false,
             awaiting_a_part: false,
             step,
@@ -106,6 +107,12 @@ enum Step<'o> {
     Finished,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordsAre {
+    OfAnything,
+    OfASetup,
+}
+
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
@@ -115,6 +122,7 @@ struct Carried<'o> {
     position: u64,
     data_of_the_record: Option<ObjectWindow>,
     is_odd: bool,
+    records_are: RecordsAre,
     left_to_the_format: bool,
     awaiting_a_part: bool,
     step: Step<'o>,
@@ -180,6 +188,9 @@ impl<'o> PartSource<'o> for Carried<'o> {
 
 impl<'o> Carried<'o> {
     fn entry_of(&mut self, record: Record, context: &mut ModuleContext) -> ModuleOutput<'o> {
+        if record.is_plausibly_a_file() || record.named_as() != NamedAs::AnyOtherFile {
+            self.records_are = RecordsAre::OfASetup;
+        }
         let kept = match record.named_as() {
             NamedAs::TheHeader if self.header.is_none() => {
                 self.header = Some(record.data);
@@ -215,7 +226,9 @@ impl<'o> Carried<'o> {
             self.step = Step::PlacesTheReferencePassesOver;
             return Ok(());
         }
-        if let Step::Records(records) = &self.step {
+        if let Step::Records(records) = &self.step
+            && self.records_are == RecordsAre::OfASetup
+        {
             let after_them = what_follows(
                 records.next_at(),
                 self.end_of_what_starts_at(records.next_at())?,
