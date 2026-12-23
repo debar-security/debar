@@ -132,9 +132,17 @@ pub fn directory(name: &str, sector: usize, sectors: usize) -> Vec<u8> {
 }
 
 pub fn listing(sector: usize, records: &[Vec<u8>]) -> Vec<u8> {
+    listing_inside(ROOT, sector, records)
+}
+
+pub fn listing_of_a_root(sector: usize, records: &[Vec<u8>]) -> Vec<u8> {
+    listing_inside(sector, sector, records)
+}
+
+fn listing_inside(parent: usize, sector: usize, records: &[Vec<u8>]) -> Vec<u8> {
     let itself = [
         record(&[0], sector, SECTOR, a_directory()),
-        record(&[1], ROOT, SECTOR, a_directory()),
+        record(&[1], parent, SECTOR, a_directory()),
     ];
     [itself.concat(), records.concat()].concat()
 }

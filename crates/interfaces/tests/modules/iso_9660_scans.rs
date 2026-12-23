@@ -1,8 +1,9 @@
 use debar_formats::FormatModule;
 use debar_image::{
-    ByteSet, Category, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder, KindDescription,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EngineAlert, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
+    Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding,
+    TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limits, NotScannedRecords, ObjectObserver,
@@ -10,6 +11,7 @@ use debar_scan::{
 };
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
+pub const LARGEST_FILE_PASSED: &str = "Test.Limits.FileSize";
 const MARK: &[u8] = b"\x01CD001";
 
 fn image_knowing_iso_9660_images() -> Vec<u8> {
@@ -54,6 +56,13 @@ fn image_knowing_iso_9660_images() -> Vec<u8> {
             },
         );
     }
+    builder
+        .name_engine_alert(
+            EngineAlert::FileSizeLimitExceeded,
+            LARGEST_FILE_PASSED,
+            Indicator::Strong,
+        )
+        .unwrap();
     builder
         .add_pattern_signature(&PatternSignature {
             group: RECOGNITION,
@@ -133,12 +142,27 @@ pub fn scanned_by(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
 }
 
 pub fn scanned_within(limits: &Limits, module: &dyn FormatModule, disc: &[u8]) -> Scanned {
+    let settings = ScanSettings {
+        limits: *limits,
+        ..ScanSettings::default()
+    };
+    scanned_with(&settings, module, disc)
+}
+
+pub fn scanned_alerting_on_limits(module: &dyn FormatModule, disc: &[u8]) -> Scanned {
+    let settings = ScanSettings {
+        alert_on_limits: true,
+        ..ScanSettings::default()
+    };
+    scanned_with(&settings, module, disc)
+}
+
+fn scanned_with(settings: &ScanSettings, module: &dyn FormatModule, disc: &[u8]) -> Scanned {
     let image = image_knowing_iso_9660_images();
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
-        limits: *limits,
-        ..ScanSettings::default()
+        ..*settings
     };
     let mut parts = Parts::default();
     let report = scan_with_modules(

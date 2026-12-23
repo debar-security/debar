@@ -24,15 +24,15 @@ use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, FLOPPY, FLOPPY_BYTES, HARD_DISK, HOLDS_A_DRIVER,
     INNER, JOLIET, NAMED, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry,
     descriptor, directory, file, first, holds, is_named_as_damaged, is_wholly_scanned, listing,
-    low, only_debar_opens, record, second, terminator, text, text_of,
+    listing_of_a_root, low, only_debar_opens, record, second, terminator, text, text_of,
 };
 use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
-use iso_9660_scans::scanned_within;
+use iso_9660_scans::{LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_within};
 
 const MOST_UNITS_FOR_A_RECORD_THAT_LEADS_WHERE_ONE_WAS_READ: u64 = 300;
 const LEAST_UNITS_FOR_A_SMALL_BLOCK_OF_ZISOFS: u64 = 160;
 const LEAST_UNITS_FOR_A_BLOCK_OF_ZISOFS: u64 = 32;
-const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 300;
+const LEAST_UNITS_FOR_AN_AREA_OF_FIELDS: u64 = 240;
 const LEAST_UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 const LEAST_UNITS_TO_BEGIN_A_PACKED_FILE: u64 = 4_000;
 const LEAST_UNITS_FOR_ZEROS_UP_TO_THE_LIMIT: u64 = 60_000;
@@ -164,7 +164,7 @@ fn two_sessions() -> Disc {
     let sessions_apart = 64;
     let root = sessions_apart + ROOT;
     Disc::of(&[first()])
-        .with(root, &listing(root, &[second()]))
+        .with(root, &listing_of_a_root(root, &[second()]))
         .described_at(
             sessions_apart + DESCRIPTORS,
             &[descriptor(PRIMARY, b"", root), terminator()],
@@ -216,6 +216,143 @@ fn damage_to_the_first_session_is_named_for_its_own_mark_alone() {
     is_named_as_damaged(&disc, &["first", "second"]);
 }
 
+fn a_second_session_read_from_its_own_mark_meets_a_length_of(bytes: usize) -> Disc {
+    let sessions_apart = 64;
+    two_sessions().with(
+        2 * sessions_apart + ROOT,
+        &file("JUNK", sessions_apart, bytes),
+    )
+}
+
+#[test]
+fn a_length_only_the_reference_meets_past_the_images_end_is_no_limit_reached() {
+    let disc = a_second_session_read_from_its_own_mark_meets_a_length_of(200 << 20);
+
+    is_wholly_scanned(&disc, &["first", "second"]);
+    let alerted = scanned_alerting_on_limits(&ISO_9660_IMAGES, &disc.0);
+    assert!(
+        alerted
+            .report
+            .reported
+            .iter()
+            .any(|found| found.name == LARGEST_FILE_PASSED)
+    );
+}
+
+#[test]
+fn a_listed_file_larger_than_the_limit_and_the_image_is_named() {
+    let disc = Disc::of(&[first(), file("CUT;1", SECOND, 200 << 20)]);
+
+    is_named_as_damaged(&disc, &["first", "second"]);
+}
+
+#[test]
+fn a_volume_of_a_partition_behind_the_terminator_is_read_for_its_own_mark() {
+    let partition_at = 4;
+    let root = 60;
+    let of_the_partition = Disc::of(&[first()])
+        .with(
+            root,
+            &listing_of_a_root(
+                root - partition_at,
+                &[file("SECOND.TXT;1", SECOND - partition_at, 60)],
+            ),
+        )
+        .described_at(
+            DESCRIPTORS + partition_at,
+            &[descriptor(PRIMARY, b"", root - partition_at), terminator()],
+        );
+
+    is_wholly_scanned(&of_the_partition, &["first", "second"]);
+
+    let where_the_root_would_lie_from_the_start = root - partition_at;
+    let beside_a_directory_there = of_the_partition
+        .with(
+            where_the_root_would_lie_from_the_start,
+            &listing(where_the_root_would_lie_from_the_start, &[]),
+        )
+        .with(
+            ROOT,
+            &listing(
+                ROOT,
+                &[
+                    first(),
+                    directory("INNER", where_the_root_would_lie_from_the_start, 1),
+                ],
+            ),
+        );
+    is_wholly_scanned(&beside_a_directory_there, &["first", "second"]);
+
+    let lost = beside_a_directory_there.with(root, &[0; SECTOR]);
+    is_named_as_damaged(&lost, &["first"]);
+}
+
+#[test]
+fn a_file_goes_on_over_the_sectors_of_a_directory_that_starts_within_one() {
+    let root = 48;
+    let block = SECTOR / 2;
+    let in_blocks = |sector: usize| sector * 2;
+    let of_the_root = |name: u8| record(&[name], in_blocks(root) + 1, 2 * block, a_directory());
+    let mut listed = [of_the_root(0), of_the_root(1)].concat();
+    let extent = |last: bool, sector: usize| {
+        let fields = Fields {
+            flags: if last { 0 } else { GOES_ON },
+            ..Fields::default()
+        };
+        record(b"FIRST.TXT;1", in_blocks(sector), 60, fields)
+    };
+    listed.extend(extent(false, FIRST));
+    listed.resize(block, 0);
+    listed.extend(extent(true, SECOND));
+    let mut described = iso_9660_image::descriptor(PRIMARY, b"", &of_the_root(0));
+    described[128..132].copy_from_slice(&[0, 4, 4, 0]);
+    let mut disc = Disc::of(&[]).described_at(DESCRIPTORS, &[described, terminator()]);
+    let at = root * SECTOR + block;
+    disc.0[at..at + listed.len()].copy_from_slice(&listed);
+
+    let found = disc.scanned();
+
+    let whole = [text("first"), text("second")].concat();
+    assert!(
+        found
+            .found_by(FoundBy::DebarAlone)
+            .contains(&whole.as_slice())
+    );
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_root_shorter_than_the_longest_record_may_end_the_image() {
+    let last = 60;
+    let shared = b"SP\x07\x01\xbe\xef\x0e";
+    let of_another_kind = [[b'A', b'B', 9, 1], [b'Z'; 4], [0; 4], [0; 4]].concat();
+    let records = |length: usize| {
+        [
+            with_system_use(record(&[0], last, length, a_directory()), shared),
+            record(&[1], last, length, a_directory()),
+            with_system_use(first(), &of_another_kind[..14]),
+        ]
+        .concat()
+    };
+    let length = records(0).len();
+    let disc = Disc::of(&[])
+        .with(last, &records(length))
+        .described_at(
+            DESCRIPTORS,
+            &[
+                iso_9660_image::descriptor(
+                    PRIMARY,
+                    b"",
+                    &record(&[0], last, length, a_directory()),
+                ),
+                terminator(),
+            ],
+        )
+        .cut_to(last * SECTOR + length);
+
+    is_wholly_scanned(&disc, &["first"]);
+}
+
 #[test]
 fn a_volume_is_read_for_its_second_descriptor_where_the_first_gives_no_mark() {
     let two = [
@@ -235,7 +372,7 @@ fn descriptors_behind_a_gap_are_read() {
     let root = 60;
     for gap in [2, 5, 6] {
         let disc = Disc::of(&[first()])
-            .with(root, &listing(root, &[second()]))
+            .with(root, &listing_of_a_root(root, &[second()]))
             .described_at(
                 DESCRIPTORS + gap,
                 &[descriptor(PRIMARY, b"", root), terminator()],
@@ -612,7 +749,7 @@ fn directories_past_the_blocks_the_reference_reads_are_read_beyond_it() {
     let length = u32::try_from((BLOCKS_THE_REFERENCE_READS + 1) * SECTOR).unwrap();
     describing[166..174].copy_from_slice(&stored_twice(length));
     let disc = Disc::of(&[])
-        .with(root, &listing(root, &[]))
+        .with(root, &listing_of_a_root(root, &[]))
         .with(root + BLOCKS_THE_REFERENCE_READS - 1, &first())
         .with(root + BLOCKS_THE_REFERENCE_READS, &second())
         .with(root + BLOCKS_THE_REFERENCE_READS + 1, &[0])
@@ -872,7 +1009,10 @@ fn a_directory_is_read_to_the_end_of_its_last_sector_and_as_far_as_the_longest_l
 fn a_volume_is_read_from_both_places_its_mark_may_stand_for() {
     let (mark, root, decoy) = (20, 40, 44);
     let disc = Disc(vec![0; 64 * SECTOR])
-        .with(root, &listing(root, &[file("SECOND.TXT;1", 50, 60)]))
+        .with(
+            root,
+            &listing_of_a_root(root, &[file("SECOND.TXT;1", 50, 60)]),
+        )
         .with(50, &text("second"))
         .with(
             decoy,
@@ -920,7 +1060,10 @@ fn a_descriptor_far_behind_the_others_is_read() {
 fn a_descriptor_that_is_there_in_part_is_named() {
     let root = 4;
     let disc = Disc::of(&[])
-        .with(root, &listing(root, &[file("FIRST.TXT;1", root + 1, 60)]))
+        .with(
+            root,
+            &listing_of_a_root(root, &[file("FIRST.TXT;1", root + 1, 60)]),
+        )
         .with(root + 1, &text("first"))
         .described_at(DESCRIPTORS, &[descriptor(PRIMARY, b"", root)])
         .cut_to(DESCRIPTORS * SECTOR + 1_000);

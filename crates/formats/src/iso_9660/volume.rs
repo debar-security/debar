@@ -91,6 +91,26 @@ impl Volume {
         Ok(true)
     }
 
+    pub fn read_what_is_there<'b>(
+        &self,
+        address: u64,
+        into: &'b mut [u8],
+        object: &Object<'_>,
+    ) -> Result<&'b [u8], InputError> {
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        let there = self
+            .run_from(address, wanted)
+            .length_before(self.object_length);
+        let read = into
+            .get_mut(..usize::try_from(there).unwrap_or(usize::MAX))
+            .unwrap_or_default();
+        Ok(if self.read_at_the_address(address, read, object)? {
+            read
+        } else {
+            &[]
+        })
+    }
+
     pub fn run_from(&self, address: u64, length: u64) -> Strided {
         if self.sector_bytes == SECTOR_DATA_BYTES {
             return Strided::contiguous(ObjectWindow {

@@ -19,8 +19,8 @@ const KIND_OF_FILE: u32 = 0o170_000;
 const DIRECTORY: u32 = 0o040_000;
 const AREA_BYTES: usize = 2048;
 const AREAS_A_SYSTEM_FOLLOWS: usize = 32;
-const UNITS_FOR_AN_AREA: u64 = 320;
-const BYTES_OF_FIELDS_READ_FOR_A_UNIT: u64 = 4;
+const UNITS_FOR_AN_AREA: u64 = 240;
+const UNITS_FOR_A_FIELD: u64 = 1;
 const SKIPPED_WHERE_NONE_IS_STATED: [u8; 2] = [0, 14];
 
 #[derive(Debug, Clone, Default)]
@@ -99,10 +99,7 @@ impl SaidOfAFile {
         volume: &Volume,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        object.work().charge_within_the_budget(
-            u64::try_from(fields.len()).unwrap_or(u64::MAX) / BYTES_OF_FIELDS_READ_FOR_A_UNIT,
-        )?;
-        let mut elsewhere = self.read_on_in(fields, volume);
+        let mut elsewhere = self.read_on_in(fields, volume, object)?;
         let mut area = [0u8; AREA_BYTES];
         for _ in 0..AREAS_A_SYSTEM_FOLLOWS {
             let Some(next) = elsewhere.take() else {
@@ -114,16 +111,22 @@ impl SaidOfAFile {
                 self.was_damaged = true;
                 return Ok(());
             }
-            elsewhere = self.read_on_in(bytes, volume);
+            elsewhere = self.read_on_in(bytes, volume, object)?;
         }
         self.was_damaged |= elsewhere.is_some();
         Ok(())
     }
 
-    fn read_on_in(&mut self, area: &[u8], volume: &Volume) -> Option<AreaElsewhere> {
+    fn read_on_in(
+        &mut self,
+        area: &[u8],
+        volume: &Volume,
+        object: &Object<'_>,
+    ) -> Result<Option<AreaElsewhere>, InputError> {
         let mut elsewhere = None;
         let mut left = area;
         let mut a_field_was_read = false;
+        let mut fields_read = 0u64;
         while let [first, second, length, ..] = *left {
             let Some((entry, rest)) = left
                 .split_at_checked(usize::from(length))
@@ -132,6 +135,7 @@ impl SaidOfAFile {
                 self.was_damaged |= a_field_was_read && left.iter().any(|byte| *byte != 0);
                 break;
             };
+            fields_read = fields_read.saturating_add(1);
             let body = entry.get(HEADER_BYTES..).unwrap_or_default();
             match [first, second] {
                 SHARING_IS_USED => {
@@ -185,7 +189,10 @@ impl SaidOfAFile {
             a_field_was_read |= first.is_ascii_uppercase() && second.is_ascii_uppercase();
             left = rest;
         }
-        elsewhere
+        object
+            .work()
+            .charge_within_the_budget(fields_read.saturating_mul(UNITS_FOR_A_FIELD))?;
+        Ok(elsewhere)
     }
 }
 

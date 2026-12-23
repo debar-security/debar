@@ -8,7 +8,9 @@ use crate::iso_9660::boot_catalog::{BootCatalog, BootImageThere};
 use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, SHORTEST_RECORD};
 use crate::iso_9660::files_listed::{FilesListed, Listed};
 use crate::iso_9660::path_tables::{PathTable, StoredFirst};
-use crate::iso_9660::placement::{Descriptor, Placed, begins_as_a_directory};
+use crate::iso_9660::placement::{
+    Descriptor, Placed, a_volume_of_its_own_starts_at, begins_as_a_directory,
+};
 use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
 use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
@@ -41,6 +43,7 @@ pub struct VolumeListing {
     left: LeftUnread,
     skipped: BytesSkippedInEachRecord,
     places_left: Vec<Placed>,
+    left_before_a_place_with_no_root: Option<LeftUnread>,
 }
 
 struct PathTablesRead {
@@ -115,6 +118,7 @@ struct DirectoryBeingRead {
     whole: Stretch,
     records_seen: u32,
     stretch: Option<(u64, u64)>,
+    read_up_to: Option<u64>,
     sector: Option<RecordsInASector>,
 }
 
@@ -152,6 +156,7 @@ impl VolumeListing {
             left: LeftUnread::default(),
             skipped: BytesSkippedInEachRecord::default(),
             places_left: Vec::new(),
+            left_before_a_place_with_no_root: None,
         };
         listing.read_a_volume(placed, object)?;
         Ok(listing)
@@ -162,18 +167,15 @@ impl VolumeListing {
         self.directories_read = StretchesRead::within(&self.memory);
         self.path_tables_read = PathTablesRead::within(&self.memory);
         self.skipped = BytesSkippedInEachRecord::default();
-        self.left.something_was_damaged |= placed.another_block_size_may_be_meant;
+        self.left.something_was_damaged |= placed.another_reading_may_be_meant;
         if let Some(first) = placed.first_session_before {
             self.add(StepLeft::Descriptors {
                 from_sector: first.first_descriptor,
             });
             if first.is_read_for_a_mark_of_its_own {
                 let left_before = self.left;
-                while self.next_file(object)?.is_some() {}
-                self.left = LeftUnread {
-                    for_want_of_room: self.left.for_want_of_room,
-                    ..left_before
-                };
+                while self.next_file_of_the_volume(object)?.is_some() {}
+                self.name_only_what_was_left_before(left_before);
             }
         }
         self.add(StepLeft::Descriptors {
@@ -187,7 +189,37 @@ impl VolumeListing {
         self.left
     }
 
+    fn name_only_what_was_left_before(&mut self, left_before: LeftUnread) {
+        self.left = LeftUnread {
+            for_want_of_room: self.left.for_want_of_room,
+            ..left_before
+        };
+    }
+
     pub fn next_file(&mut self, object: &Object<'_>) -> Result<Option<FileFound>, InputError> {
+        loop {
+            if let Some(found) = self.next_file_of_the_volume(object)? {
+                return Ok(Some(found));
+            }
+            if let Some(left_before) = self.left_before_a_place_with_no_root.take() {
+                self.name_only_what_was_left_before(left_before);
+            }
+            if self.left.for_want_of_room {
+                return Ok(None);
+            }
+            let Some(placed) = self.places_left.pop() else {
+                return Ok(None);
+            };
+            self.left_before_a_place_with_no_root =
+                placed.its_root_is_only_a_directory.then_some(self.left);
+            self.read_a_volume(&placed, object)?;
+        }
+    }
+
+    fn next_file_of_the_volume(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<Option<FileFound>, InputError> {
         loop {
             if let Some(found) = self.found.pop_front() {
                 return Ok(Some(found));
@@ -209,18 +241,15 @@ impl VolumeListing {
                         whole,
                         records_seen: 0,
                         stretch: None,
+                        read_up_to: None,
                         sector: None,
                     });
                 }
                 None => {
-                    if let Some(block) = self.boot_catalogs.pop() {
-                        self.read_a_boot_catalog(block, object)?;
-                        continue;
-                    }
-                    let Some(placed) = self.places_left.pop() else {
+                    let Some(block) = self.boot_catalogs.pop() else {
                         return Ok(None);
                     };
-                    self.read_a_volume(&placed, object)?;
+                    self.read_a_boot_catalog(block, object)?;
                 }
             }
         }
@@ -255,6 +284,9 @@ impl VolumeListing {
             if let Some(block) = BootCatalog::block_named_by(&descriptor) {
                 self.left.for_want_of_room |= !self.boot_catalogs.pushed(block);
                 continue;
+            }
+            if ended && a_volume_of_its_own_starts_at(object, &self.volume, sector)? {
+                break;
             }
             ended |= descriptor.kind() == TERMINATOR;
             match descriptor.kind() {
@@ -294,17 +326,14 @@ impl VolumeListing {
         let address = self
             .volume
             .address_of(u64::from(root.as_the_reference_reads_it().block));
-        if self
+        let there = self
             .volume
-            .read_at_the_address(address, &mut stored, object)?
-        {
-            self.skipped.learn_from_the_root_itself(
-                &DirectoryRecord::at_the_start_of(&stored),
-                &self.volume,
-                object,
-            )?;
-        }
-        Ok(())
+            .read_what_is_there(address, &mut stored, object)?;
+        self.skipped.learn_from_the_root_itself(
+            &DirectoryRecord::at_the_start_of(there),
+            &self.volume,
+            object,
+        )
     }
 
     fn name_what_its_own_record_contradicts(
@@ -364,13 +393,11 @@ impl VolumeListing {
     ) -> Result<(), InputError> {
         let mut stored = [0u8; LONGEST_RECORD_READ];
         let address = self.volume.address_of(u64::from(block));
-        if self
+        let there = self
             .volume
-            .read_at_the_address(address, &mut stored, object)?
-        {
-            let first = DirectoryRecord::at_the_start_of(&stored);
-            self.left.something_was_damaged |= first.fields_agree() && first.length_fits();
-        }
+            .read_what_is_there(address, &mut stored, object)?;
+        let first = DirectoryRecord::at_the_start_of(there);
+        self.left.something_was_damaged |= first.fields_agree() && first.length_fits();
         Ok(())
     }
 
@@ -473,7 +500,9 @@ impl VolumeListing {
             .filter(|(start, end)| start < end)
             .or_else(|| {
                 let next = self.next_stretch_of(directory);
-                self.a_file_that_goes_on_ends_here();
+                if next.is_none_or(|(start, _)| directory.read_up_to != Some(start)) {
+                    self.a_file_that_goes_on_ends_here();
+                }
                 next
             })
         else {
@@ -491,6 +520,7 @@ impl VolumeListing {
         if !self.volume.read_at_the_address(start, read, object)? {
             return Ok(false);
         }
+        directory.read_up_to = Some(sector_end);
         directory.stretch = Some((sector_end, end));
         directory.sector = Some(RecordsInASector::of(
             bytes,
