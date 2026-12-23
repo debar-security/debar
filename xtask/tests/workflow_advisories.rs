@@ -228,3 +228,29 @@ fn a_failure_names_the_workflows_whose_audit_was_refused_as_well() {
         "{failure}"
     );
 }
+
+#[test]
+fn links_to_folders_and_to_nothing_are_not_followed_or_audited() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("advisories-links");
+    let _ = fs::remove_dir_all(&folder);
+    let workflows = folder.join("workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("ok.yml"), "name: x\n").unwrap();
+    std::os::unix::fs::symlink(".", workflows.join("a")).unwrap();
+    std::os::unix::fs::symlink(".", workflows.join("b")).unwrap();
+    std::os::unix::fs::symlink(".", workflows.join("folder.yml")).unwrap();
+    std::os::unix::fs::symlink("nowhere", workflows.join("dangling.yml")).unwrap();
+    let counter = folder.join("runs");
+    let program = folder.join("zizmor");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\necho \"$1\" >> '{}'\n", counter.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let outcome = audit(&program, &workflows, true, false, LIMIT_USED_UP);
+
+    assert_eq!(outcome, Ok(Outcome::Audited));
+    assert_eq!(fs::read_to_string(counter).unwrap().lines().count(), 1);
+}

@@ -70,9 +70,14 @@ fn files_to_audit(workflows: &Path) -> Result<Vec<PathBuf>, String> {
 fn collect(folder: &Path, is_top: bool, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let cannot_list = |error: std::io::Error| format!("cannot list {}: {error}", folder.display());
     for entry in fs::read_dir(folder).map_err(cannot_list)? {
-        let path = entry.map_err(cannot_list)?.path();
-        if path.is_dir() {
+        let entry = entry.map_err(cannot_list)?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(cannot_list)?;
+        if kind.is_dir() {
             collect(&path, false, files)?;
+            continue;
+        }
+        if kind.is_symlink() && (path.is_dir() || !path.exists()) {
             continue;
         }
         let name = path
