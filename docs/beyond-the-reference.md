@@ -243,6 +243,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: LHA archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/lha-archives.lazyspec.md`, "An LHA File The Reference Scanner Loses Is Scanned" and "What An LHA Holds Beside Its Files' Own Bytes Is Scanned".
 - **Never a false positive because**: each such file is one an LHA extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own. A CRC-16 lets one in 65,536 damaged files through, when the size holds as well; the bytes scanned then are still bytes the archive's data decodes to.
+- **Admitted by**: the comparison harness's verified cause `lha-part` (its pull request 121): an extractor independent of Debar reads the archive's headers itself and has `lhasa` decode each file, keeping it only when its size and CRC-16 equal those its header lists, and finds the comments and header fields where a header's check or its file's holds; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. `lhasa` does not read `-lh2-` and `-lh3-`, so a detection only in such a file is not proved, and a person has to look at it.
 
 ## A RAR marker in the last bytes of the first 2 MiB is found
 
