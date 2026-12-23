@@ -481,9 +481,25 @@ impl UdfListing {
             &self.memory,
             &mut self.left,
         )?;
-        let Some(contents) = contents.map(Extents::without_a_missing_end) else {
+        let Some(contents) = contents else {
             return Ok(());
         };
+        if let Some(end) = contents.ends_as_its_extents_say_at {
+            match contents.whole.as_far_as(end, &self.memory) {
+                Some(shorter) => self.note_what_an_entry_holds(entry, shorter, read),
+                None => self.left.for_want_of_room = true,
+            }
+        }
+        self.note_what_an_entry_holds(entry, contents.whole.without_a_missing_end(), read);
+        Ok(())
+    }
+
+    fn note_what_an_entry_holds(
+        &mut self,
+        entry: &FileEntry,
+        contents: Extents,
+        read: &mut VolumeBeingRead,
+    ) {
         let runs = RunsOfExtents {
             extents: &contents,
             volume: &self.volume,
@@ -501,7 +517,6 @@ impl UdfListing {
             Listed::Before => {}
             Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
         }
-        Ok(())
     }
 
     pub fn files_listed(self) -> FilesListed {

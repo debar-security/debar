@@ -458,7 +458,7 @@ impl MapsRead<'_, '_> {
         Ok(contents.map(|contents| FileFound {
             is_read_by_every_system: tag.belongs_at(u64::from(block)),
             entry,
-            contents,
+            contents: contents.whole,
         }))
     }
 

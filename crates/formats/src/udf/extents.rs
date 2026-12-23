@@ -134,6 +134,23 @@ impl Extents {
         self.in_order.pushed(PlacedExtent { position, extent })
     }
 
+    pub fn as_far_as(&self, length: u64, memory: &BoundedMemory) -> Option<Self> {
+        let mut shorter = Self::within(memory);
+        for placed in self
+            .in_order
+            .as_slice()
+            .iter()
+            .take_while(|placed| placed.position < length)
+        {
+            if !shorter.in_order.pushed(*placed) {
+                return None;
+            }
+        }
+        shorter.length = self.length;
+        shorter.cut_to(length);
+        Some(shorter)
+    }
+
     pub fn cut_to(&mut self, length: u64) {
         while let Some(last) = self.in_order.last_mut() {
             let left = length.saturating_sub(last.position);

@@ -268,6 +268,17 @@ fn change(descriptor_at: usize, field: usize, bytes: Vec<u8>) -> Change {
 }
 
 fn twins_in(disc: &Disc) -> Vec<Twin> {
+    let mut twins = twins_of_the_anchors(disc);
+    twins.extend(twins_of_the_sequences(disc));
+    if disc.metadata_lies_at > 0 {
+        twins.extend(twins_of_the_metadata_files(disc));
+    }
+    twins.extend(twins_of_the_entries(disc));
+    twins.extend(twins_of_the_names(disc));
+    twins
+}
+
+fn twins_of_the_anchors(disc: &Disc) -> Vec<Twin> {
     let mut twins = Vec::new();
     let mut add = |of: String, states, changes, leads_to| {
         twins.push(Twin {
@@ -277,7 +288,6 @@ fn twins_in(disc: &Disc) -> Vec<Twin> {
             leads_to,
         });
     };
-    let in_a_metadata_file = disc.metadata_lies_at > 0;
     for (which, sector) in [("first", ANCHOR), ("last", disc.last_anchor())] {
         let at = sector * SECTOR;
         for (sequence, field) in [("main", 16), ("reserve", 24)] {
@@ -301,6 +311,19 @@ fn twins_in(disc: &Disc) -> Vec<Twin> {
             None,
         );
     }
+    twins
+}
+
+fn twins_of_the_sequences(disc: &Disc) -> Vec<Twin> {
+    let mut twins = Vec::new();
+    let mut add = |of: String, states, changes, leads_to| {
+        twins.push(Twin {
+            of,
+            states,
+            changes,
+            leads_to,
+        });
+    };
     for (which, sequence) in [("main", SEQUENCE), ("reserve", disc.reserve_sequence())] {
         let partition = (sequence + PARTITION_DESCRIPTOR) * SECTOR;
         let volume = (sequence + LOGICAL_VOLUME) * SECTOR;
@@ -352,7 +375,7 @@ fn twins_in(disc: &Disc) -> Vec<Twin> {
                 None,
             );
         }
-        if in_a_metadata_file {
+        if disc.metadata_lies_at > 0 {
             for (nth, field) in [486, 490].into_iter().enumerate() {
                 add(
                     format!("{which} volume's metadata file {nth}"),
@@ -363,35 +386,63 @@ fn twins_in(disc: &Disc) -> Vec<Twin> {
             }
         }
     }
-    if in_a_metadata_file {
-        for nth in 0..2 {
-            let entry = (PARTITION + nth) * SECTOR;
-            let other = (PARTITION + OTHER_METADATA_FILE) * SECTOR;
-            let from = disc.descriptors_of(other);
-            let stored = disc.bytes[from..from + 16].to_vec();
-            add(
-                format!("extents of metadata file {nth}"),
-                "the metadata",
-                vec![
-                    change(entry, disc.descriptors_of(entry) - entry, stored),
-                    change(entry, 56, disc.bytes[other + 56..other + 64].to_vec()),
-                    change(entry, 64, disc.bytes[other + 64..other + 72].to_vec()),
-                ],
-                Some("the other metadata"),
-            );
-            add(
-                format!("place of metadata file {nth}"),
-                "the metadata",
-                vec![change(entry, LOCATION_AT, low_32(9))],
-                None,
-            );
-        }
+    twins
+}
+
+fn twins_of_the_metadata_files(disc: &Disc) -> Vec<Twin> {
+    let mut twins = Vec::new();
+    let mut add = |of: String, states, changes, leads_to| {
+        twins.push(Twin {
+            of,
+            states,
+            changes,
+            leads_to,
+        });
+    };
+    for nth in 0..2 {
+        let entry = (PARTITION + nth) * SECTOR;
+        let other = (PARTITION + OTHER_METADATA_FILE) * SECTOR;
+        let from = disc.descriptors_of(other);
+        let stored = disc.bytes[from..from + 16].to_vec();
+        add(
+            format!("extents of metadata file {nth}"),
+            "the metadata",
+            vec![
+                change(entry, disc.descriptors_of(entry) - entry, stored),
+                change(entry, 56, disc.bytes[other + 56..other + 64].to_vec()),
+                change(entry, 64, disc.bytes[other + 64..other + 72].to_vec()),
+            ],
+            Some("the other metadata"),
+        );
+        add(
+            format!("place of metadata file {nth}"),
+            "the metadata",
+            vec![change(entry, LOCATION_AT, low_32(9))],
+            None,
+        );
     }
+    twins
+}
+
+fn twins_of_the_entries(disc: &Disc) -> Vec<Twin> {
+    let mut twins = Vec::new();
+    let mut add = |of: String, states, changes, leads_to| {
+        twins.push(Twin {
+            of,
+            states,
+            changes,
+            leads_to,
+        });
+    };
     let directory = disc.metadata_block(ROOT);
     let one = disc.metadata_block(disc.entry_named(0));
     for (which, entry, shorter, other_kind) in [("file", one, 200, 4), ("root", directory, 40, 5)] {
         let descriptors = disc.descriptors_of(entry) - entry;
-        for (length, value) in [("shorter", shorter), ("longer", 5_000)] {
+        for (length, value) in [
+            ("shorter", shorter),
+            ("slightly longer", 400),
+            ("longer", 5_000),
+        ] {
             add(
                 format!("{which}'s {length} length"),
                 "",
@@ -424,6 +475,19 @@ fn twins_in(disc: &Disc) -> Vec<Twin> {
             None,
         );
     }
+    twins
+}
+
+fn twins_of_the_names(disc: &Disc) -> Vec<Twin> {
+    let mut twins = Vec::new();
+    let mut add = |of: String, states, changes, leads_to| {
+        twins.push(Twin {
+            of,
+            states,
+            changes,
+            leads_to,
+        });
+    };
     let inner = disc.name_that_leads_to(6);
     let named_one = disc.name_that_leads_to(4);
     add(
@@ -455,7 +519,7 @@ fn holds(found: &Scanned, name: &str) -> bool {
     found
         .handed_on
         .iter()
-        .any(|part| part.contents == text(name))
+        .any(|part| part.contents.starts_with(&text(name)))
 }
 
 fn lost_in_silence(disc: &Disc, twins: &[&Twin]) -> Option<String> {
@@ -514,27 +578,36 @@ fn whatever_an_image_states_in_two_ways_is_read_in_both_or_named() {
     }
 }
 
-#[test]
-fn whatever_an_image_states_in_two_ways_beside_another_contradiction_is_read_or_named() {
-    let lost_in_pairs = |disc: Disc| {
-        let twins = twins_in(&disc);
-        let mut lost = Vec::new();
-        for (nth, one) in twins.iter().enumerate() {
-            for other in &twins[nth + 1..] {
-                if one.states.is_empty() || one.states != other.states {
-                    lost.extend(lost_in_silence(&disc, &[one, other]));
-                }
+#[track_caller]
+fn loses_nothing_in_silence_in_pairs(disc: &Disc) {
+    let twins = twins_in(disc);
+    let mut lost = Vec::new();
+    for (nth, one) in twins.iter().enumerate() {
+        for other in &twins[nth + 1..] {
+            if one.states.is_empty() || one.states != other.states {
+                lost.extend(lost_in_silence(disc, &[one, other]));
             }
         }
-        lost
-    };
-    let lost: Vec<_> = std::thread::scope(|scope| {
-        let each: Vec<_> = every_disc()
-            .map(|disc| scope.spawn(move || lost_in_pairs(disc)))
-            .collect();
-        each.into_iter()
-            .flat_map(|pairs| pairs.join().unwrap())
-            .collect()
-    });
+    }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn whatever_an_image_states_in_two_ways_beside_another_contradiction_is_read_or_named() {
+    loses_nothing_in_silence_in_pairs(&Disc::of(PartitionKind::Physical, false));
+}
+
+#[test]
+fn whatever_an_image_of_extended_entries_states_in_two_ways_twice_is_read_or_named() {
+    loses_nothing_in_silence_in_pairs(&Disc::of(PartitionKind::Physical, true));
+}
+
+#[test]
+fn whatever_an_image_with_metadata_files_states_in_two_ways_twice_is_read_or_named() {
+    loses_nothing_in_silence_in_pairs(&Disc::of(PartitionKind::Metadata, false));
+}
+
+#[test]
+fn whatever_an_image_of_extended_entries_in_metadata_files_states_twice_is_read_or_named() {
+    loses_nothing_in_silence_in_pairs(&Disc::of(PartitionKind::Metadata, true));
 }

@@ -1044,6 +1044,27 @@ fn two_files_over_the_same_blocks_with_their_holes_elsewhere_are_two_files() {
     }
 }
 
+#[test]
+fn a_file_that_goes_on_in_the_block_its_last_extent_ends_in_is_read_to_both_ends() {
+    let longer = 400;
+    let mut disc = Disc::of(&[file("one")]);
+    disc.sector(FIRST_FILE_SECTOR)[300..longer].fill(b'!');
+    disc.change(PARTITION + ENTRY_OF_ONE, |entry| {
+        entry[56..60].copy_from_slice(&low_32(longer));
+    });
+
+    let found = disc.scanned();
+
+    let mut handed_on: Vec<_> = found
+        .handed_on
+        .iter()
+        .map(|part| part.contents.len())
+        .collect();
+    handed_on.sort_unstable();
+    assert_eq!(handed_on, [300, longer]);
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
 const PACKET: usize = 32;
 
 fn sparable_map(table: usize) -> Vec<u8> {

@@ -22,6 +22,11 @@ pub struct ContentOf<'e> {
     pub every_partition_is: Option<u16>,
 }
 
+pub struct ContentsStated {
+    pub whole: Extents,
+    pub ends_as_its_extents_say_at: Option<u64>,
+}
+
 enum AfterAList {
     Ended,
     GoesOnAt(AllocationDescriptor),
@@ -34,6 +39,7 @@ struct Gathered<'g, 'o> {
     object: &'g Object<'o>,
     left: &'g mut LeftUnread,
     contents: Extents,
+    ends_as_its_extents_say_at: Option<u64>,
 }
 
 pub fn contents_of_an_entry(
@@ -43,7 +49,7 @@ pub fn contents_of_an_entry(
     object: &Object<'_>,
     memory: &BoundedMemory,
     left: &mut LeftUnread,
-) -> Result<Option<Extents>, InputError> {
+) -> Result<Option<ContentsStated>, InputError> {
     let Some(descriptors) = of.entry.descriptors_in(of.stored) else {
         left.something_was_damaged = true;
         return Ok(None);
@@ -55,6 +61,7 @@ pub fn contents_of_an_entry(
         object,
         left,
         contents: Extents::within(memory),
+        ends_as_its_extents_say_at: None,
     };
     match of.entry.form {
         Form::ContentItself => gathered.add_what_the_entry_holds(memory)?,
@@ -65,11 +72,17 @@ pub fn contents_of_an_entry(
         }
     }
     let Gathered {
-        mut contents, left, ..
+        mut contents,
+        left,
+        ends_as_its_extents_say_at,
+        ..
     } = gathered;
     left.something_was_damaged |= contents.length() < of.entry.content_length;
     contents.cut_to(of.entry.content_length);
-    Ok(Some(contents))
+    Ok(Some(ContentsStated {
+        whole: contents,
+        ends_as_its_extents_say_at,
+    }))
 }
 
 impl Gathered<'_, '_> {
@@ -218,7 +231,19 @@ impl Gathered<'_, '_> {
                     return Ok(AfterAList::GoesOnAt(descriptor));
                 }
                 Recorded::AsStored if wanted > 0 => {
-                    self.add(descriptor.place, u64::from(descriptor.length).min(wanted))?;
+                    let another_follows = descriptors.get(end..).is_some_and(|rest| {
+                        form.descriptor_of(rest, self.of.lies_in.partition).length > 0
+                    });
+                    let goes_on_in_its_last_block = !another_follows
+                        && stated < wanted
+                        && wanted <= stated.next_multiple_of(block_bytes);
+                    if goes_on_in_its_last_block {
+                        self.ends_as_its_extents_say_at =
+                            Some(self.contents.length().saturating_add(stated));
+                        self.add(descriptor.place, wanted)?;
+                    } else {
+                        self.add(descriptor.place, stated.min(wanted))?;
+                    }
                 }
                 Recorded::NotWritten if wanted > 0 => {
                     self.left.for_want_of_room |= !self.contents.read_on_in(Extent {
