@@ -160,7 +160,14 @@ fn a_jpeg_of_damaged_headers_allocates_no_more_than_the_least_memory_it_is_admit
                 let bytes = damaged_headers(&whole, number);
                 if admitted(&bytes, MOST_MEMORY_SEARCHED) {
                     let memory = least_memory_admitting(&bytes);
-                    decoded += u32::from(fingerprint_within(&bytes, memory).is_ok());
+                    let outcome = fingerprint_within(&bytes, memory);
+                    assert_ne!(
+                        outcome,
+                        Err(NoFingerprint::Refused(Refusal::MemoryLimit)),
+                        "{}",
+                        bytes.escape_ascii()
+                    );
+                    decoded += u32::from(outcome.is_ok());
                 }
             }
         }
