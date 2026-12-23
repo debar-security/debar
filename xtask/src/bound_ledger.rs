@@ -831,6 +831,34 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/arj/code_tables.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "an ARJ code is at most 16 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/code_tables.rs",
+        name: "MOST_BRANCHES_FOLLOWED",
+        basis: Basis::Format {
+            fact: "an ARJ code table has 1,019 branches, so a longer walk goes round in them",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/headers.rs",
+        name: "LARGEST_BASIC_HEADER",
+        basis: Basis::Format {
+            fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/arj/huffman_decoder.rs",
+        name: "LONGEST_SHORT_LENGTH",
+        basis: Basis::Format {
+            fact: "an ARJ code length up to 6 is written in 3 bits, and a longer one is counted out",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/instruction_decoding.rs",
         name: "LONGEST_INSTRUCTION",
         basis: Basis::Observed {

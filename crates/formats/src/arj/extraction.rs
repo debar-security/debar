@@ -16,6 +16,8 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 
+const UNITS_FOR_THE_WINDOW_AND_TABLES: u64 = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Stored,
@@ -55,6 +57,7 @@ pub fn extracted(
 ) -> Result<Extraction, ModuleError> {
     let work = archive.work();
     work.charge_setup_within_the_budget(SetupWork::CompressedMember)?;
+    work.charge_within_the_budget(UNITS_FOR_THE_WINDOW_AND_TABLES)?;
     let mut history = match context.history(WINDOW_BYTES) {
         Ok(history) => history,
         Err(limit) => return Ok(Extraction::LeftOutUnder(limit)),

@@ -14,7 +14,8 @@ const CHECK_BYTES: u64 = 4;
 const FIXED_FIELDS: usize = 30;
 const LARGEST_BASIC_HEADER: u16 = 2600;
 const UNITS_FOR_A_HEADER: u64 = 64;
-const UNITS_FOR_AN_EXTENDED_HEADER: u64 = 4;
+const UNITS_FOR_AN_EXTENDED_HEADER: u64 = 12;
+const UNITS_FOR_THE_CHECK_OF_AN_EXTENDED_HEADER: u64 = 24;
 const KIND_OF_AN_ARCHIVE_HEADER: u8 = 2;
 const GARBLED: u8 = 0x01;
 const GOES_ON_IN_THE_NEXT_VOLUME: u8 = 0x04;
@@ -332,6 +333,9 @@ fn extended_headers_from(
 }
 
 fn its_check_holds(archive: &Object<'_>, extended: ObjectWindow) -> Result<bool, InputError> {
+    archive
+        .work()
+        .charge_within_the_budget(UNITS_FOR_THE_CHECK_OF_AN_EXTENDED_HEADER)?;
     let Some(check) = read_within(archive, extended.end(), CHECK_BYTES)? else {
         return Ok(false);
     };
