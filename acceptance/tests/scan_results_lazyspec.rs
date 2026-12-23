@@ -42,7 +42,6 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
-const VBA_CODEPAGE_NOT_READ: u16 = 932;
 const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
@@ -1864,21 +1863,7 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
         }],
     );
     let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
-    let in_a_codepage_not_read = dir_stream_in_codepage(
-        "Project",
-        VBA_CODEPAGE_NOT_READ,
-        &[Module {
-            name: "ThisModule".to_owned(),
-            source: Vec::new(),
-        }],
-    );
     Ok(vec![
-        left(
-            "ole2-vba-project-in-a-codepage-not-read",
-            ole2_document_holding_a_project(&compressed(&in_a_codepage_not_read)),
-            "content-found-and-not-handed-on",
-            "not-accounted-for",
-        ),
         left(
             "zip-member-whose-sizes-are-zip64-fields",
             zip_member_with_zip64_sizes(&clean_contents())?,

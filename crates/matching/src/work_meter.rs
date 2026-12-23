@@ -21,6 +21,7 @@ const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UN
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 pub const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
+const INSTRUCTIONS_FOR_A_STEP_TO_THE_END_OF_BLOCK_CODE: u64 = 60;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
@@ -202,6 +203,9 @@ impl ByteWork {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupWork {
     InflatedBlock,
+    EndOfBlockLookedFor {
+        steps: usize,
+    },
     DeflateBlock,
     LzxBlock,
     QuantumBlock,
@@ -329,7 +333,7 @@ impl PictureCounts {
     };
 
     fn instructions(self) -> u64 {
-        [
+        all_of(&[
             (self.decoded_pixels, INSTRUCTIONS_FOR_A_DECODED_PIXEL),
             (self.picture_pixels, INSTRUCTIONS_FOR_A_PICTURE_PIXEL),
             (self.rows, INSTRUCTIONS_FOR_A_PICTURE_ROW),
@@ -371,10 +375,7 @@ impl PictureCounts {
                 INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY,
             ),
             (self.tiff_clear_codes, INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE),
-        ]
-        .iter()
-        .map(|(count, instructions)| count.saturating_mul(*instructions))
-        .fold(0, u64::saturating_add)
+        ])
     }
 }
 
@@ -386,6 +387,9 @@ impl SetupWork {
     fn instructions(self) -> u64 {
         match self {
             Self::InflatedBlock => INSTRUCTIONS_FOR_AN_INFLATED_BLOCK,
+            Self::EndOfBlockLookedFor { steps } => {
+                each(steps, INSTRUCTIONS_FOR_A_STEP_TO_THE_END_OF_BLOCK_CODE)
+            }
             Self::DeflateBlock => INSTRUCTIONS_FOR_A_DEFLATE_BLOCK,
             Self::LzxBlock => INSTRUCTIONS_FOR_AN_LZX_BLOCK,
             Self::QuantumBlock => INSTRUCTIONS_FOR_A_QUANTUM_BLOCK,
@@ -444,12 +448,11 @@ impl SetupWork {
                 objects_read,
                 bytes_examined,
                 searches,
-            } => objects_read
-                .saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ)
-                .saturating_add(
-                    bytes_examined.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED),
-                )
-                .saturating_add(searches.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH)),
+            } => all_of(&[
+                (objects_read, INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ),
+                (bytes_examined, INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED),
+                (searches, INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH),
+            ]),
             Self::XzBlock => INSTRUCTIONS_FOR_AN_XZ_BLOCK,
             Self::Lzma2Chunk => INSTRUCTIONS_FOR_AN_LZMA2_CHUNK,
             Self::Lzma2Decoder => INSTRUCTIONS_FOR_AN_LZMA2_DECODER,
@@ -470,18 +473,13 @@ impl SetupWork {
                 expressions_tried,
                 bytes_searched,
                 bytes_digested,
-            } => bytes_cleaned
-                .saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED)
-                .saturating_add(
-                    expressions_tried.saturating_mul(INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
-                )
-                .saturating_add(
-                    bytes_searched.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
-                )
-                .saturating_add(
-                    bytes_digested.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
-                )
-                .saturating_add(INSTRUCTIONS_FOR_A_LINK_CHECKED),
+            } => all_of(&[
+                (bytes_cleaned, INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED),
+                (expressions_tried, INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
+                (bytes_searched, INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
+                (bytes_digested, INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
+                (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
+            ]),
         }
     }
 }
@@ -668,6 +666,13 @@ const fn parts_for_instructions(instructions: u64) -> u64 {
     instructions
         .saturating_mul(PARTS_OF_A_UNIT)
         .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
+}
+
+fn all_of(counted: &[(u64, u64)]) -> u64 {
+    counted
+        .iter()
+        .map(|(count, instructions)| count.saturating_mul(*instructions))
+        .fold(0, u64::saturating_add)
 }
 
 fn each(count: usize, instructions: u64) -> u64 {
