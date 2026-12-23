@@ -1,5 +1,5 @@
 use debar_image::{
-    Category, DigestAlgorithm, HashPartition, HashPurpose, Image, ImageError, Indicator,
+    Category, DigestAlgorithm, HashPurpose, HeldHashPartition, Image, ImageError, Indicator,
     PartitionKey,
 };
 
@@ -34,46 +34,50 @@ pub fn whole_object_digest_need(
     image: &Image<'_>,
     size: u64,
     settings: HashSettings<'_>,
-) -> Result<DigestNeed, ImageError> {
-    Ok(whole_object_digest_needs(image, size, settings)?.detection_and_trust)
+) -> DigestNeed {
+    whole_object_digest_needs(image, size, settings).detection_and_trust
 }
 
 #[inline(never)]
+#[must_use]
 pub fn whole_object_digest_needs(
     image: &Image<'_>,
     size: u64,
     settings: HashSettings<'_>,
-) -> Result<WholeObjectDigestNeeds, ImageError> {
-    let detection = partitions(image, HashPurpose::WholeObjectDetection, settings)?;
-    if detection.is_empty() {
-        return Ok(WholeObjectDigestNeeds::default());
+) -> WholeObjectDigestNeeds {
+    let detecting = || live_partitions(image, HashPurpose::WholeObjectDetection, settings);
+    if detecting().next().is_none() {
+        return WholeObjectDigestNeeds::default();
     }
-    let trust = partitions(image, HashPurpose::WholeObjectTrust, settings)?;
-    Ok(WholeObjectDigestNeeds {
-        detection_and_trust: need_at(size, detection.iter().chain(&trust)),
-        trust: need_at(size, trust.iter()),
-    })
+    let trust = whole_object_trust_digest_need(image, size);
+    WholeObjectDigestNeeds {
+        detection_and_trust: need_at(size, detecting()).joined_with(trust),
+        trust,
+    }
 }
 
-pub fn whole_object_trust_digest_need(
-    image: &Image<'_>,
-    size: u64,
-) -> Result<DigestNeed, ImageError> {
-    let trust = partitions(
-        image,
-        HashPurpose::WholeObjectTrust,
-        HashSettings::default(),
-    )?;
-    Ok(need_at(size, trust.iter()))
+#[must_use]
+pub fn whole_object_trust_digest_need(image: &Image<'_>, size: u64) -> DigestNeed {
+    need_at(
+        size,
+        live_partitions(
+            image,
+            HashPurpose::WholeObjectTrust,
+            HashSettings::default(),
+        ),
+    )
 }
 
+#[must_use]
 pub fn executable_section_digest_need(
     image: &Image<'_>,
     size: u64,
     settings: HashSettings<'_>,
-) -> Result<DigestNeed, ImageError> {
-    let detection = partitions(image, HashPurpose::ExecutableSectionDetection, settings)?;
-    Ok(need_at(size, detection.iter()))
+) -> DigestNeed {
+    need_at(
+        size,
+        live_partitions(image, HashPurpose::ExecutableSectionDetection, settings),
+    )
 }
 
 #[inline(never)]
@@ -127,48 +131,22 @@ pub fn whole_object_trust(
     })
 }
 
-struct LivePartition<'m> {
-    algorithm: DigestAlgorithm,
-    category: Category,
-    table: HashPartition<'m>,
-}
-
-fn partitions<'m>(
-    image: &Image<'m>,
+fn live_partitions<'i, 'm>(
+    image: &'i Image<'m>,
     purpose: HashPurpose,
     settings: HashSettings<'_>,
-) -> Result<Vec<LivePartition<'m>>, ImageError> {
-    let mut live = Vec::new();
-    for algorithm in DigestAlgorithm::ALL {
-        for category in live_categories(settings) {
-            let key = PartitionKey {
-                purpose,
-                category,
-                algorithm,
-            };
-            if let Some(table) = image.hash_partition(key)? {
-                live.push(LivePartition {
-                    algorithm,
-                    category,
-                    table,
-                });
-            }
-        }
-    }
-    Ok(live)
-}
-
-fn live_categories(settings: HashSettings<'_>) -> Vec<Category> {
-    if settings.potentially_unwanted {
-        vec![Category::PotentiallyUnwanted, Category::Malware]
-    } else {
-        vec![Category::Malware]
-    }
+) -> impl Iterator<Item = &'i HeldHashPartition<'m>> {
+    image
+        .hash_partitions(purpose)
+        .filter(move |held| match held.key.category {
+            Category::Malware => true,
+            Category::PotentiallyUnwanted => settings.potentially_unwanted,
+        })
 }
 
 fn need_at<'p, 'm: 'p>(
     size: u64,
-    partitions: impl Iterator<Item = &'p LivePartition<'m>>,
+    partitions: impl Iterator<Item = &'p HeldHashPartition<'m>>,
 ) -> DigestNeed {
     let exact_size = u32::try_from(size).ok();
     let mut need = DigestNeed::default();
@@ -176,7 +154,7 @@ fn need_at<'p, 'm: 'p>(
         let needed = partition.table.has_any_size_entries()
             || exact_size.is_some_and(|size| partition.table.has_size(size));
         if needed {
-            match partition.algorithm {
+            match partition.key.algorithm {
                 DigestAlgorithm::Md5 => need.md5 = true,
                 DigestAlgorithm::Sha1 => need.sha1 = true,
                 DigestAlgorithm::Sha256 => need.sha256 = true,
@@ -201,17 +179,12 @@ fn detections(
     digests: &ObjectDigests,
     settings: HashSettings<'_>,
 ) -> Result<Vec<HashDetection>, ImageError> {
-    let live = partitions(image, purpose, settings)?;
     let exact_size = u32::try_from(size).ok();
     let mut found = Vec::new();
     for algorithm in DigestAlgorithm::ALL {
         let Some(digest) = digest_for(digests, algorithm) else {
             continue;
         };
-        let tables: Vec<&LivePartition<'_>> = live
-            .iter()
-            .filter(|partition| partition.algorithm == algorithm)
-            .collect();
         let malformed = |reason| ImageError::HashPartitionMalformed {
             key: PartitionKey {
                 purpose,
@@ -220,16 +193,22 @@ fn detections(
             },
             reason,
         };
-        let admitted = |partition: &LivePartition<'_>, name| -> Result<bool, ImageError> {
-            if partition.category == Category::PotentiallyUnwanted {
-                settings.unwanted_categories.admit(image, name)
-            } else {
-                Ok(true)
+        let admitted = |partition: &HeldHashPartition<'_>, name| -> Result<bool, ImageError> {
+            match partition.key.category {
+                Category::PotentiallyUnwanted => settings.unwanted_categories.admit(image, name),
+                Category::Malware => Ok(true),
             }
         };
+        let unwanted_before_malware = [Category::PotentiallyUnwanted, Category::Malware]
+            .into_iter()
+            .flat_map(|category| {
+                live_partitions(image, purpose, settings).filter(move |held| {
+                    held.key.algorithm == algorithm && held.key.category == category
+                })
+            });
         let mut at_exact_size = None;
         let mut at_any_size = None;
-        for partition in &tables {
+        for partition in unwanted_before_malware {
             if at_exact_size.is_none()
                 && let Some(size) = exact_size
                 && let Some(name) = partition

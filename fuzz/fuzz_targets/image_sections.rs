@@ -10,6 +10,7 @@ use debar_image::{
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
     RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, SignaturePrograms,
     TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    X86InstructionRecord,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -78,6 +79,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         },
         facts: Vec::new(),
         section_record: SectionRecord::default(),
+        instruction_record: X86InstructionRecord::default(),
         largest_buffer: 1 << 30,
         most_active_frames: 16,
         largest_frame: 1_024,
@@ -365,7 +367,7 @@ fn fuzzed(data: &[u8]) {
         }
         let _ = scan.finish();
     }
-    if let Ok(Some(partition)) = image.hash_partition(key) {
+    if let Some(partition) = image.hash_partition(key) {
         for index in 0..SIGNATURE_COUNT {
             if let Ok(Some(name)) =
                 partition.lookup_exact_size(u32::from(index % 4) + 1, &digest(index))
