@@ -1194,7 +1194,7 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
         assert_eq!(
             spent_beyond_the_default,
             spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
-            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default, other than one opening of each page it spilled",
+            "{REQUIREMENT}: {test} spent {} of its scan work limit at 0B and {} at the default, other than one opening of each page it spilled",
             spilled.work_spent,
             held.work_spent
         );
@@ -2014,7 +2014,7 @@ fn decoded_once(
     assert_eq!(
         scanned.work_spent - whole.work_spent,
         scanned.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
-        "{requirement}: {test} spent {} of its time limit and {} holding the whole stream, other than one opening of each page it spilled",
+        "{requirement}: {test} spent {} of its scan work limit and {} holding the whole stream, other than one opening of each page it spilled",
         scanned.work_spent,
         whole.work_spent
     );

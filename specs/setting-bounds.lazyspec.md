@@ -68,14 +68,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
-- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
+- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its scan work limit than at the default but for the pages it opens from the spill.
 - Content inside it that is produced again, such as a web page's views that do not fit, is charged to `limits.scan-work` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Work Limit
 
 - Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan work limit, on top of the read's own share; a page the store already has open counts nothing more.
 - A scan that spills nothing is charged as if there were no spill.
-- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
+- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its scan work limit within twice the limit in wall-clock time.
 
 ## memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds
 
@@ -179,7 +179,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan work limit is reached.
 - An object stream is decoded once and kept in the scan's byte store, its bytes past `memory.produced-bytes` sealed in the spill, however many objects and indirect lengths it holds, and none of its objects is left out.
-- At any value the scan reads no more of the file than holding the whole stream, and spends no more of its time limit but for the pages it opens from the spill.
+- At any value the scan reads no more of the file than holding the whole stream, and spends no more of its scan work limit but for the pages it opens from the spill.
 - Finding and reading its objects is charged to `limits.scan-work`; a scan that reaches the limit doing so names it.
 
 ## memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With

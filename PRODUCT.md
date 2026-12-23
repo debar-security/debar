@@ -200,7 +200,7 @@ What the updater takes from a folder another tool fills, or fetches from the ope
 The settings file, the environment and the command line, and the settings a request carries. **Who:** the operator; a request may carry settings. **Wants:** evasion through a value that switches scanning off, exhaustion through one that lifts a bound, crash, tampering by another user who can write the settings file.
 
 - **Bounded reading.** "A Settings File Larger Than 1 MiB Is Refused"; no settings file, environment or command line makes Debar panic while reading it (piece 9).
-- **Lifting a bound is the operator's.** A value such as `unbounded` or a time limit of 0 lifts a bound only because the operator set it (§20), and a request does so only for a setting marked per request.
+- **Lifting a bound is the operator's.** A value such as `unbounded` or a scan work limit of 0 lifts a bound only because the operator set it (§20), and a request does so only for a setting marked per request.
 - **Refused, never guessed.** "An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It"; "A Value Too Large For Its Setting Is Refused With The Largest It Takes".
 - **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned other than as the scan's mode reports a limit; in compatibility mode that is the reference scanner's default, which reports nothing unless alerts are asked for (§20; "Limits reported as each mode reports them" above).
 - **Per request only where marked.** Each setting says whether a request may set it ("Every Setting Has A Scoped Name, A Type, A Default, A Unit And A Description"); a request setting one that does not is refused (piece 9).
@@ -272,7 +272,7 @@ Content a scan sets aside on disk, through the filesystem gate. **Who:** only th
 Where one hostile file meets the scans beside it. **Wants:** exhaustion of what scans share, evasion or disclosure through shared state, a race that changes a verdict.
 
 - **Independent.** "Every File Gets The Same Verdict And Detections However Many Files Are Scanned At Once"; time, randomness and scheduling never change a verdict (§16).
-- **Bounded each.** Each scan keeps its own time limit ("A Scan's Time Limit Gives The Same Verdict At Any Machine Speed") and its own memory, accounted per scan so that one scan's use never takes another's, while spill space is shared through waits in a strict order that change timing, or end in a retryable load failure (#98's design, built in piece 9), and threads are started only through the platform crate's threads gate, which `clippy.toml` enforces.
+- **Bounded each.** Each scan keeps its own scan work limit ("A Scan's Time Limit Gives The Same Verdict At Any Machine Speed") and its own memory, accounted per scan so that one scan's use never takes another's, while spill space is shared through waits in a strict order that change timing, or end in a retryable load failure (#98's design, built in piece 9), and threads are started only through the platform crate's threads gate, which `clippy.toml` enforces.
 - **No shared memory changes.** Nothing reads memory that changes beneath a shared reference (§18).
 
 ### Contributions and the agents that act on them
