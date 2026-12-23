@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T00:29:36Z",
+ "generatedAt": "2026-12-23T00:34:07Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -687,11 +687,11 @@
     "Large real-file corpus comparison"
    ],
    "label": "goal: Same detections proven by the harness",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 14,
     "closed14d": 1,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -832,8 +832,11 @@
      "url": "https://github.com/debar-security/debar/issues/810",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "t3/matching-cost-of-shared-beginnings",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1030,7 +1033,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "stale"
       }
@@ -1304,7 +1307,7 @@
    "counts": {
     "open": 39,
     "closed14d": 3,
-    "active": 13,
+    "active": 14,
     "waiting": 2
    },
    "measurement": null,
@@ -1629,8 +1632,11 @@
      "url": "https://github.com/debar-security/debar/issues/790",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "t3/matching-cost-of-shared-beginnings",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -2105,9 +2111,9 @@
    "label": "goal: debar scan and the library",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 1,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -2171,6 +2177,18 @@
      "number": 828,
      "title": "Leave out settings that decide nothing, and take the rest from what they follow",
      "url": "https://github.com/debar-security/debar/pull/828",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 829,
+     "title": "Name settings for what they bound, and the limits in results after them",
+     "url": "https://github.com/debar-security/debar/pull/829",
      "draft": true,
      "conflicts": false,
      "gates": {
