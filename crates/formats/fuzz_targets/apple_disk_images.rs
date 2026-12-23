@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, FoundAtAnOffset, Hosts, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, FoundAtAnOffset, Hosts, Image, ImageBuilder, Indicator, KindDescription,
+    MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
@@ -155,15 +155,18 @@ fn run_named_by(chosen: &[u8], data: &[u8]) -> Vec<u8> {
         2 => 2,
         3 => 0x7fff_fffe,
         4 => 0xffff_ffff,
-        method => 0x8000_0000 + u32::from(method) - 1,
+        method => 0x7fff_ffffu32.saturating_add(u32::from(method)),
     };
-    let offset = usize::from(byte(3)) * data.len() / 256;
+    let offset = usize::from(byte(3)).saturating_mul(data.len()) / 256;
     let mut run = narrow_bytes(kind);
     for field in [
         u64::from(byte(1)),
         u64::from(byte(2)),
         wide(offset),
-        wide((usize::from(byte(4)) * data.len() / 255).min(data.len() - offset)),
+        wide(
+            (usize::from(byte(4)).saturating_mul(data.len()) / 255)
+                .min(data.len().saturating_sub(offset)),
+        ),
     ] {
         run.extend_from_slice(&field.to_be_bytes());
     }
@@ -183,7 +186,11 @@ fn base64(bytes: &[u8]) -> String {
         for (symbol, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
             let index = usize::try_from((bits >> shift) & 63).unwrap_or(0);
             let held = SYMBOLS.get(index).copied().unwrap_or(b'A');
-            text.push(if symbol > group.len() { '=' } else { char::from(held) });
+            text.push(if symbol > group.len() {
+                '='
+            } else {
+                char::from(held)
+            });
         }
     }
     text
