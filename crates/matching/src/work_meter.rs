@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 use debar_platform::spill::PAGE_BYTES;
 
 use crate::scan_stop::{ScanStop, StopReason};
-use crate::verification::Examined;
+use crate::verification::{Examined, Kept};
 
 const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
@@ -41,6 +41,10 @@ const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
+const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
+const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
+const INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER: u64 = 80;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
@@ -331,6 +335,7 @@ impl SetupWork {
 pub(crate) enum CandidateWork {
     Found { candidates: u64 },
     Examined(Examined),
+    Kept(Kept),
 }
 
 impl CandidateWork {
@@ -349,6 +354,24 @@ impl CandidateWork {
                     .div_ceil(BYTES_IN_A_SEARCHED_WORD)
                     .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
                     .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
+            ),
+            Self::Kept(Kept {
+                parts_chained,
+                part_ends_weighed,
+                places_moved,
+                waits,
+            }) => parts_for_instructions(
+                parts_chained
+                    .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
+                    .saturating_add(
+                        part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED),
+                    )
+                    .saturating_add(
+                        places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER),
+                    )
+                    .saturating_add(
+                        waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING),
+                    ),
             ),
         }
     }

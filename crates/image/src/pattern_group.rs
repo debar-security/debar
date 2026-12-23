@@ -231,6 +231,8 @@ impl PlacedByAnchorEntry {
     }
 }
 
+const LONGEST_ANCHOR_BYTES: u64 = 4;
+const _: () = assert!(LONG_ANCHOR_LENGTH == 4);
 const ANCHOR_CASE_EXACT: u8 = 0;
 const ANCHOR_CASE_FOLDED: u8 = 1;
 
@@ -1187,24 +1189,44 @@ impl<'m> AnchorTables<'m> {
         }
     }
 
-    pub fn each_short_anchored_in(
+    #[must_use]
+    pub fn short_entries(&self, bucket: ShortAnchorBucket) -> ShortAnchorEntriesView<'m> {
+        ShortAnchorEntriesView {
+            unchecked: self
+                .short_anchors
+                .get(bucket.first..bucket.first_checked)
+                .unwrap_or_default(),
+            checked: self
+                .short_anchors
+                .get(bucket.first_checked..bucket.end)
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn everywhere(&self) -> impl Iterator<Item = ProgramId> + 'm {
+        self.everywhere
+            .iter()
+            .map(|program| ProgramId(program.get()))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ShortAnchorEntriesView<'e> {
+    unchecked: &'e [ShortAnchorEntry],
+    checked: &'e [ShortAnchorEntry],
+}
+
+impl ShortAnchorEntriesView<'_> {
+    pub fn each_anchored(
         &self,
-        bucket: ShortAnchorBucket,
         byte_at: impl Fn(i8) -> Option<u8>,
         search: &mut ShortAnchorSearch,
         mut found: impl FnMut(AnchoredProgram),
     ) {
-        let always = self
-            .short_anchors
-            .get(bucket.first..bucket.first_checked)
-            .unwrap_or_default();
-        for entry in always {
+        for entry in self.unchecked {
             found(entry.anchored());
         }
-        let mut checked = self
-            .short_anchors
-            .get(bucket.first_checked..bucket.end)
-            .unwrap_or_default();
+        let mut checked = self.checked;
         while let Some(offset) = checked.first().map(|entry| entry.check_offset) {
             let group_length = search.partition(checked, |entry| entry.check_offset <= offset);
             let (group, rest) = checked.split_at(group_length);
@@ -1224,10 +1246,44 @@ impl<'m> AnchorTables<'m> {
         }
     }
 
-    pub fn everywhere(&self) -> impl Iterator<Item = ProgramId> + 'm {
-        self.everywhere
-            .iter()
-            .map(|program| ProgramId(program.get()))
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.unchecked.len().saturating_add(self.checked.len())
+    }
+
+    #[must_use]
+    pub fn only(&self, kept: impl Fn(ProgramId) -> bool) -> ShortAnchorEntries {
+        let of = |entries: &[ShortAnchorEntry]| {
+            entries
+                .iter()
+                .filter(|entry| kept(ProgramId(entry.program.get())))
+                .copied()
+                .collect()
+        };
+        ShortAnchorEntries {
+            unchecked: of(self.unchecked),
+            checked: of(self.checked),
+        }
+    }
+}
+
+pub struct ShortAnchorEntries {
+    unchecked: Vec<ShortAnchorEntry>,
+    checked: Vec<ShortAnchorEntry>,
+}
+
+impl ShortAnchorEntries {
+    #[must_use]
+    pub fn view(&self) -> ShortAnchorEntriesView<'_> {
+        ShortAnchorEntriesView {
+            unchecked: &self.unchecked,
+            checked: &self.checked,
+        }
+    }
+
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.view().count()
     }
 }
 
@@ -1343,9 +1399,26 @@ impl<'m> PatternGroup<'m> {
 
     #[must_use]
     pub fn placed_anchors_end(&self) -> u64 {
-        self.placed_by_anchor.last().map_or(0, |last| {
-            u64::from(last.anchor_position.get()).saturating_add(u64::from(last.anchor_length))
-        })
+        let last_position = self
+            .placed_by_anchor
+            .last()
+            .map_or(0, |last| u64::from(last.anchor_position.get()));
+        self.placed_by_anchor
+            .iter()
+            .rev()
+            .map(|entry| {
+                let position = u64::from(entry.anchor_position.get());
+                (
+                    position,
+                    position.saturating_add(u64::from(entry.anchor_length)),
+                )
+            })
+            .take_while(|(position, _)| {
+                position.saturating_add(LONGEST_ANCHOR_BYTES) > last_position
+            })
+            .map(|(_, end)| end)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn placed_by_anchor_that_may_match(

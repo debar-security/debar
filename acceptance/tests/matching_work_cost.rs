@@ -350,3 +350,89 @@ fn comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time() {
         "{spent} instructions past a small file's {scanning_small}, at most {allowed}"
     );
 }
+
+const FEW_BEGINNING_ALIKE: u32 = 100;
+const MANY_BEGINNING_ALIKE: u32 = 1_600;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_HOWEVER_MANY_SIGNATURES: u64 = 70;
+
+struct SharedBeginning {
+    name: &'static str,
+    signature: fn(u32) -> String,
+    object: fn() -> Vec<u8>,
+}
+
+const SHARED_BEGINNINGS: [SharedBeginning; 4] = [
+    SharedBeginning {
+        name: "a short first part",
+        signature: |index| format!("4142??*42{index:04x}4344"),
+        object: || b"AB".repeat(OBJECT_LENGTH / 2),
+    },
+    SharedBeginning {
+        name: "a long first part",
+        signature: |index| format!("41414141*42{index:04x}4344"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    SharedBeginning {
+        name: "a first part within reach of the next",
+        signature: |index| format!("41414141{{0-400}}42{index:04x}4344"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    SharedBeginning {
+        name: "a later part",
+        signature: |index| format!("{index:08x}42*41414141{index:04x}"),
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+];
+
+fn beginning_alike(shared: &SharedBeginning, count: u32) -> Databases {
+    let mut signatures = String::new();
+    for index in 0..count {
+        writeln!(
+            signatures,
+            "Test.Alike{index}:0:*:{}",
+            (shared.signature)(index)
+        )
+        .unwrap();
+    }
+    patterns(signatures)
+}
+
+#[test]
+fn matching_costs_what_it_is_charged_however_many_signatures_begin_alike() {
+    let mut mischarged = Vec::new();
+    for (index, shared) in SHARED_BEGINNINGS.iter().enumerate() {
+        let mut spent = Vec::new();
+        for count in [FEW_BEGINNING_ALIKE, MANY_BEGINNING_ALIKE] {
+            let directory =
+                scratch_directory(&format!("shared-beginning-{index}-{count}")).unwrap();
+            let image = compiled(&directory, &beginning_alike(shared, count));
+            let object = directory.join("object");
+            write_file(&object, &(shared.object)()).unwrap();
+            let small = directory.join("small");
+            write_file(&small, SMALL_CLEAN_FILE).unwrap();
+
+            let (scanning, report) = measured(&image, &object, &directory);
+            let (scanning_small, small_report) = measured(&image, &small, &directory);
+
+            let units = report["work_units"].as_u64().unwrap()
+                - small_report["work_units"].as_u64().unwrap();
+            let instructions = scanning.saturating_sub(scanning_small);
+            let per_unit = instructions / units.max(1);
+            println!(
+                "{}, {count} signatures: {instructions} instructions, {units} units, {per_unit} a unit",
+                shared.name
+            );
+            if per_unit > MOST_INSTRUCTIONS_FOR_A_UNIT_HOWEVER_MANY_SIGNATURES {
+                mischarged.push(format!("{}, {count}: {per_unit}", shared.name));
+            }
+            spent.push(instructions);
+        }
+        if spent[1] > spent[0].saturating_mul(2) {
+            mischarged.push(format!(
+                "{} grows with their number: {spent:?}",
+                shared.name
+            ));
+        }
+    }
+    assert!(mischarged.is_empty(), "{mischarged:?}");
+}

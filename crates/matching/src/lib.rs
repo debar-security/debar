@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod awake_programs;
 mod backtracking_search;
 mod byte_values;
 mod certificate_rules;
@@ -51,7 +52,10 @@ pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
     SubsignatureFacts, UnwantedCategories,
 };
-pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
+pub use matching_bounds::{
+    BYTES_FOR_A_WAITING_CANDIDATE, DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES,
+    MatchingBounds,
+};
 pub use matching_state_bound::{
     DEFAULT_MATCHING_STATE_BYTES, MatchingStateUnreadable, largest_matching_state_bytes,
     one_pass_hits_bytes,
