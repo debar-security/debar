@@ -28,7 +28,12 @@ What a scan finds inside a UDF disk image, and how each file is tested, as a use
 - `damaged-structure` is named, and the scan is not wholly scanned.
 - An image that ends before its volume is described names it too.
 - A field no system reads as it stands is named too: a map of another length than its kind has, a spared packet that begins inside another, a metadata file in another form than the standard's, an extent that ends inside a block with another after it.
-- Two descriptions of one thing that contradict each other, such as two places for one partition or two tables of spared packets, are never chosen between in silence: the files of each are scanned, or the contradiction is named.
+
+## What A UDF Image States In Several Ways Is Read In Each Or Named
+
+- Where the two sequences that describe a volume place its partition differently, the files of both places are scanned.
+- So are those of a metadata file and of its mirror, and of each virtual allocation table an image can be read by.
+- A contradiction that is not read both ways is named `damaged-structure`: a name that calls a file a directory, a file of another length than its extents have, or two of these things that each have several descriptions.
 
 ## A File An ISO 9660 Volume And A UDF One In One Image Both List Is Scanned Once
 

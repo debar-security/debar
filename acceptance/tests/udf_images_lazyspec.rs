@@ -22,8 +22,8 @@ use iso_9660_image::{Contents, FIRST_DESCRIPTOR_AT, Fields, Node, SECTOR_BYTES, 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use udf_image::{
-    DELETED, Extent, FIRST_FILE_SECTOR, Form, HIDDEN, PartitionKind, UdfFile, UdfNode, Volume,
-    udf_image, udf_volume_put_on,
+    DELETED, DIRECTORY, Extent, FIRST_FILE_SECTOR, Form, HIDDEN, PartitionKind, UdfFile, UdfNode,
+    Volume, sealed_again, udf_image, udf_volume_put_on,
 };
 
 const FILE_TYPES: &str = "\
@@ -270,6 +270,65 @@ fn damage_to_a_udf_image_is_named_and_what_is_left_of_it_is_scanned() {
         "{REQUIREMENT}"
     );
     assert_eq!(cut_before_the_volume, (Vec::new(), damage), "{REQUIREMENT}");
+}
+
+fn descriptors_of(disc: &[u8], identifier: u16) -> Vec<usize> {
+    disc.as_chunks::<SECTOR_BYTES>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(nth, sector)| {
+            sector[..2] == identifier.to_le_bytes()
+                && sector[12..16] == u32::try_from(*nth).unwrap().to_le_bytes()
+        })
+        .map(|(nth, _)| nth * SECTOR_BYTES)
+        .collect()
+}
+
+#[test]
+fn what_a_udf_image_states_in_several_ways_is_read_in_each_or_named() {
+    const REQUIREMENT: &str = "What A UDF Image States In Several Ways Is Read In Each Or Named";
+    const PRIMARY_DESCRIPTOR: u16 = 1;
+    const PARTITION_DESCRIPTOR: u16 = 5;
+    const STARTS_AT: usize = 188;
+    const PARTITION: usize = 257;
+    let first = text_holding(FIRST_BODY, "a file where one sequence says", 9);
+    let second = text_holding(SECOND_BODY, "a file where the other says", 9);
+    let with = |file: UdfNode| udf_image(Volume::default(), &[file]);
+    let mut disc = with(UdfNode::file("first", &first));
+    let of_the_other_place = with(UdfNode::file("second", &second));
+    let other_place = disc.len() / SECTOR_BYTES;
+    let end_of_the_other = descriptors_of(&of_the_other_place, PRIMARY_DESCRIPTOR)
+        .pop()
+        .unwrap();
+    disc.extend(&of_the_other_place[PARTITION * SECTOR_BYTES..end_of_the_other]);
+    let of_the_reserve = descriptors_of(&disc[..other_place * SECTOR_BYTES], PARTITION_DESCRIPTOR)
+        .pop()
+        .unwrap();
+    let descriptor = &mut disc[of_the_reserve..of_the_reserve + SECTOR_BYTES];
+    descriptor[STARTS_AT..STARTS_AT + 4]
+        .copy_from_slice(&u32::try_from(other_place).unwrap().to_le_bytes());
+    sealed_again(descriptor);
+    let (directory, compiled) = databases("udf-stated-in-several-ways");
+
+    let two_places = detected_natively(&directory, &compiled.image, &disc);
+
+    let both = vec![
+        "Test.First.UNOFFICIAL".to_owned(),
+        "Test.Second.UNOFFICIAL".to_owned(),
+    ];
+    assert_eq!(two_places, (both, json!([])), "{REQUIREMENT}");
+
+    let called_a_directory = with(UdfNode::File(UdfFile {
+        characteristics: DIRECTORY,
+        ..UdfFile::new("first", &first)
+    }));
+
+    let named = detected_natively(&directory, &compiled.image, &called_a_directory);
+
+    let damage = json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]);
+    let only_the_first = vec!["Test.First.UNOFFICIAL".to_owned()];
+    assert_eq!(named, (only_the_first, damage), "{REQUIREMENT}");
 }
 
 #[test]

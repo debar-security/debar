@@ -296,14 +296,15 @@ impl UdfListing {
         object: &Object<'_>,
     ) -> Result<Option<Vec<u8>>, InputError> {
         let length = usize::try_from(read.partitions.block_bytes()).unwrap_or(0);
-        object
-            .work()
-            .charge_within_the_budget(UNITS_FOR_A_BLOCK.saturating_add(units_to_check(length)))?;
+        object.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
         let mut stored = vec![0u8; length];
         let there =
             read.partitions
                 .read_a_block(wanted.at.place, &mut stored, &self.volume, object)?;
         if there == ReadHere::Whole {
+            object
+                .work()
+                .charge_within_the_budget(units_to_check(length))?;
             return Ok(Some(stored));
         }
         self.left.something_was_damaged |= match wanted.missing {

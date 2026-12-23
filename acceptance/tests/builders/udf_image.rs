@@ -1,6 +1,6 @@
 pub const DELETED: u8 = 4;
 pub const HIDDEN: u8 = 1;
-const DIRECTORY: u8 = 2;
+pub const DIRECTORY: u8 = 2;
 const PARENT: u8 = 8;
 const MARK_AT: usize = 32_768;
 const RECOGNITION_BYTES: usize = 2048;
