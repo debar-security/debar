@@ -1,0 +1,81 @@
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
+use crate::module::ObjectWindow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptCabinet {
+    pub number: u32,
+    pub window: ObjectWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Yes,
+    TurnedAway,
+    NoRoom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondOfANumber {
+    IsTurnedAwayAsTheReferenceDoes,
+    IsKept,
+}
+
+pub struct KeptCabinets {
+    cabinets: ChargedList<KeptCabinet>,
+    second_of_a_number: SecondOfANumber,
+    one_lies_at_its_own_number: bool,
+}
+
+impl KeptCabinets {
+    pub fn none_yet(memory: &BoundedMemory, second_of_a_number: SecondOfANumber) -> Self {
+        Self {
+            cabinets: ChargedList::within(memory),
+            second_of_a_number,
+            one_lies_at_its_own_number: false,
+        }
+    }
+
+    pub fn keep(&mut self, cabinet: KeptCabinet) -> Kept {
+        if self.one_lies_at_its_own_number
+            && self.second_of_a_number == SecondOfANumber::IsTurnedAwayAsTheReferenceDoes
+        {
+            return Kept::TurnedAway;
+        }
+        let place = u32::try_from(self.cabinets.len()).unwrap_or(u32::MAX);
+        self.one_lies_at_its_own_number |= place == cabinet.number;
+        if self.cabinets.pushed(cabinet) {
+            Kept::Yes
+        } else {
+            Kept::NoRoom
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.cabinets.len()
+    }
+
+    pub fn put_in_order_of_their_numbers(&mut self) {
+        self.cabinets.sort_by_key(|cabinet| cabinet.number);
+    }
+
+    pub fn put_in_order_of_their_places(&mut self) {
+        self.cabinets.sort_by_key(|cabinet| cabinet.window.offset);
+    }
+
+    pub fn first_of_the_number(&self, number: u32) -> Option<ObjectWindow> {
+        let cabinets = self.cabinets.as_slice();
+        let at = cabinets.partition_point(|cabinet| cabinet.number < number);
+        cabinets
+            .get(at)
+            .filter(|cabinet| cabinet.number == number)
+            .map(|cabinet| cabinet.window)
+    }
+
+    pub fn at(&self, place: usize) -> Option<ObjectWindow> {
+        self.cabinets
+            .as_slice()
+            .get(place)
+            .map(|cabinet| cabinet.window)
+    }
+}

@@ -23,6 +23,12 @@ impl History {
         self.handed_out = 0;
     }
 
+    pub fn start_again(&mut self) {
+        self.window.clear();
+        self.handed_out = 0;
+        self.produced = 0;
+    }
+
     pub fn reachable(&self) -> u64 {
         self.produced.min(as_count(HISTORY_BYTES))
     }

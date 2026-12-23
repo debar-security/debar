@@ -1,7 +1,14 @@
+mod chunks;
 mod encoded_files;
 mod gaps;
+mod kept_cabinets;
 mod packages;
+mod programs;
+mod read_ahead;
+mod records;
 mod scrambled_names;
+mod set_as_the_reference_reads;
+mod setup_stream;
 
 use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::InputError;
@@ -14,6 +21,8 @@ use crate::facts::Unsupported;
 use crate::install_shield::packages::Package;
 use crate::module::{FeatureSwitch, FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+
+pub use programs::{INSTALL_SHIELD_PROGRAMS, InstallShieldPrograms};
 
 pub struct InstallShieldPackages;
 

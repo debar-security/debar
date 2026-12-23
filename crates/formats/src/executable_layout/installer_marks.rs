@@ -4,13 +4,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
 use crate::executable_layout::windows_executable::{
-    DebugDirectory, ProgramResources, ProgramWithResources, program_with_resources,
+    DebugDirectory, ProgramResources, program_with_resources,
 };
 use crate::facts::Unsupported;
 use crate::little_endian::{Fields, read_within};
 
-const INSTALL_SHIELD_MARKS: [&[u8]; 2] = [b"ISSetupStream\0", b"InstallShield\0"];
-const INSTALL_SHIELD_MARK_BYTES: u64 = 14;
 const DEBUG_ENTRY_BYTES: usize = 28;
 const DEBUG_ENTRIES_READ_AT_ONCE: u64 = 64 * 28;
 const DEBUG_DATA_BYTES_AT: usize = 16;
@@ -69,18 +67,15 @@ pub fn installer_carrying_its_files(
     if carries_an_inno_setup {
         return Ok(Some(Unsupported::InnoSetupInstaller));
     }
-    for at in places_an_install_shield_setup_is_looked_for(object, &program)? {
-        if install_shield_setup_starts_at(object, at)? {
-            return Ok(Some(Unsupported::InstallShieldInstaller));
-        }
-    }
     Ok(None)
 }
 
-fn places_an_install_shield_setup_is_looked_for(
+pub fn places_an_install_shield_setup_is_looked_for(
     object: &dyn ObjectBytes,
-    program: &ProgramWithResources,
-) -> Result<[u64; 5], InputError> {
+) -> Result<Vec<u64>, InputError> {
+    let Some(program) = program_with_resources(object)? else {
+        return Ok(Vec::new());
+    };
     let declared = program.bytes_declared;
     let with_debug_data = match &program.debug_directory {
         Some(directory) => {
@@ -89,7 +84,7 @@ fn places_an_install_shield_setup_is_looked_for(
         None => declared,
     };
     let certificates = program.certificate_table_bytes;
-    Ok([
+    Ok(vec![
         program.ends_at,
         declared,
         declared.saturating_add(certificates),
@@ -125,17 +120,6 @@ fn debug_data_reaching_past(
         at = at.saturating_add(length);
     }
     Ok(bytes_past)
-}
-
-fn starts_with_an_install_shield_mark(bytes: &[u8]) -> bool {
-    INSTALL_SHIELD_MARKS
-        .iter()
-        .any(|mark| bytes.starts_with(mark))
-}
-
-fn install_shield_setup_starts_at(object: &dyn ObjectBytes, at: u64) -> Result<bool, InputError> {
-    let start = read_within(object, at, INSTALL_SHIELD_MARK_BYTES)?;
-    Ok(start.is_some_and(|start| starts_with_an_install_shield_mark(&start)))
 }
 
 fn inno_setup_table_pointed_at_by_the_header(object: &dyn ObjectBytes) -> Result<bool, InputError> {

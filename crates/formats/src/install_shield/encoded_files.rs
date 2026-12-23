@@ -12,6 +12,8 @@ pub const PACKAGE_HEADER_BYTES: u64 = 32;
 pub const FILE_HEADER_BYTES: u64 = 312;
 const FIRST_ZERO_AT: usize = 8;
 const DATA_LENGTH_AT: usize = 268;
+const MARK_GOES_ON_AT: u64 = 14 + 292;
+const MARK_GOES_ON_FOR: u64 = 21;
 const PIECE_BYTES: usize = 8192;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
 const UNITS_FOR_A_FILE: u64 = 64;
@@ -34,6 +36,18 @@ pub fn package_header(object: &Object<'_>) -> Result<PackageHeader, InputError> 
     } else {
         PackageHeader::WithFieldsTheReferenceRefuses { count }
     })
+}
+
+pub fn is_opened_by_the_reference_at(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    let Some(start) = read_within(object, at.saturating_add(MARK_GOES_ON_AT), MARK_GOES_ON_FOR)?
+    else {
+        return Ok(false);
+    };
+    let fields = Fields::of(&start);
+    Ok(fields.u32_at(0) == 6
+        && fields.u32_at(4) == 0
+        && fields.u32_at(16) == 0
+        && start.last() == Some(&1))
 }
 
 pub struct EncodedFile {

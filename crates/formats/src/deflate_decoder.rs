@@ -333,6 +333,17 @@ impl DeflateDecoder {
         Self::starting_in(State::BlockHeader, Wrapping::None, history, work)
     }
 
+    pub fn start_the_next_raw_stream(&mut self) {
+        self.wrapping = Wrapping::None;
+        self.held.clear();
+        self.bit_at = 0;
+        self.state = State::BlockHeader;
+        self.last_block = false;
+        self.pending = None;
+        self.history.start_again();
+        self.stopped = None;
+    }
+
     const fn starting_in(
         state: State,
         wrapping: Wrapping,
@@ -981,6 +992,23 @@ mod tests {
         assert_eq!(output, b"first second");
         assert_eq!(decoded.stop, DeflateStop::StreamEnd);
         assert_eq!(decoded.used, stream.len());
+    }
+
+    #[test]
+    fn the_next_stream_with_no_wrapping_reaches_nothing_of_the_one_before_it() {
+        let copy_first = [0b0000_0011, 0b0000_0010, 0];
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        for last in [true, false] {
+            let decoded = decoder.decode(&stored(b"first", last), &mut output, usize::MAX);
+            assert_ne!(decoded.stop, DeflateStop::Corrupt);
+            decoder.start_the_next_raw_stream();
+            output.clear();
+            let decoded = decoder.decode(&copy_first, &mut output, usize::MAX);
+            assert_eq!(output, b"");
+            assert_eq!(decoded.stop, DeflateStop::Corrupt);
+            decoder.start_the_next_raw_stream();
+        }
     }
 
     #[test]
