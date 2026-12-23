@@ -12,7 +12,9 @@ use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, decode, first_line_of,
 };
-use crate::mail::encoded_blocks::{BlockEnded, BlockSearch, EncodedBlock, starts_a_block};
+use crate::mail::encoded_blocks::{
+    BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
+};
 use crate::mail::generous_headers::{
     BINHEX_FILE, ENCRYPTED_PART, Encodings, HeadersRead, Stated, StatedType,
     changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
@@ -69,7 +71,7 @@ struct PossibleMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineEnd {
     LikeTheOneBefore,
-    ALoneReturnAmongOthers,
+    AReturnOutOfPlace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,8 +310,13 @@ impl<'o> GenerousReader<'o> {
             }
             return Ok(());
         }
-        self.line_end = if line.ended_by == b"\r" && previous_ended_by.ends_with(b"\n") {
-            LineEnd::ALoneReturnAmongOthers
+        let out_of_place = match line.ended_by {
+            b"\r" => previous_ended_by.ends_with(b"\n"),
+            b"\n" => previous_ended_by.ends_with(b"\r"),
+            _ => false,
+        };
+        self.line_end = if out_of_place {
+            LineEnd::AReturnOutOfPlace
         } else {
             LineEnd::LikeTheOneBefore
         };
@@ -318,6 +325,7 @@ impl<'o> GenerousReader<'o> {
             self.goes_on(&line);
         } else {
             self.a_line(&line, context)?;
+            self.look_for_blocks(&line, context)?;
             self.after_a_blank_line = line.text.trim_ascii().is_empty();
         }
         self.previous_ends = line.ends;
@@ -325,14 +333,14 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn goes_on(&mut self, line: &RawLine) {
+        self.blocks.goes_on(line);
         match &mut self.at {
             At::Headers(headers) => headers.read.goes_on(&line.text),
             At::Content(content) => {
                 content.irregular.note(line);
-                self.blocks.goes_on();
             }
-            At::OutsideEveryPart { .. } => self.blocks.goes_on(),
-            At::Start
+            At::OutsideEveryPart { .. }
+            | At::Start
             | At::Preface
             | At::ScannedAsAnObject { .. }
             | At::LeftUntilTheNextDelimiter
@@ -482,17 +490,16 @@ impl<'o> GenerousReader<'o> {
                         part.holds == Holds::AMessage && is_a_header(&line.text);
                     self.sections.text_before_a_delimiter();
                 }
-                let encodings = part.encodings;
                 self.at = At::Content(part);
-                self.look_for_a_block(line, encodings, context)
+                Ok(())
             }
             At::OutsideEveryPart { after } => {
                 if after != After::Text && is_a_content_header(&line.text) {
                     if after == After::AnUndeclaredDelimiter {
                         context.reached_silently(Limit::DamagedStructure);
                     }
-                    let ended = self.blocks.end(line.start);
-                    self.block_ended(ended, context)?;
+                    self.blocks.end(line.start);
+                    self.blocks_ended(context)?;
                     let level = self.sections.innermost().map_or(0, |section| section.level);
                     self.at = At::Headers(self.headers(
                         HeadersOf::APart,
@@ -516,7 +523,7 @@ impl<'o> GenerousReader<'o> {
                         After::Text
                     },
                 };
-                self.look_for_a_block(line, AS_WRITTEN, context)
+                Ok(())
             }
             At::ScannedAsAnObject { up_to } => {
                 if !blank && (line.ends > up_to || line.is_not_kept_as_written()) {
@@ -576,7 +583,7 @@ impl<'o> GenerousReader<'o> {
                 self.at = At::Headers(headers);
             } else if text.is_empty() {
                 self.headers_ended(headers, self.read_up_to, context)?;
-                if self.line_end == LineEnd::ALoneReturnAmongOthers {
+                if self.line_end == LineEnd::AReturnOutOfPlace {
                     self.headers_broken_off = BrokenOff::AtTheLineBefore;
                 }
             } else {
@@ -796,8 +803,8 @@ impl<'o> GenerousReader<'o> {
         content_ends: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        let ended = self.blocks.end(at);
-        self.block_ended(ended, context)?;
+        self.blocks.end(at);
+        self.blocks_ended(context)?;
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
             At::Headers(headers) => {
                 self.headers_ended(headers, at, context)?;
@@ -867,32 +874,64 @@ impl<'o> GenerousReader<'o> {
                 scanned.filter(|_| !read_another_way && !left_as_text),
                 context,
             )?;
-            if decoded == Decoded::Base64 && part.irregular.goes_on_after_padding() {
-                for decoded in [
-                    Decoded::Base64StartedAgainAfterPadding,
-                    Decoded::Base64WithPaddingPassedOver,
-                ] {
-                    self.account_for(ContentLeft { decoded, ..found }, None, context)?;
-                }
+            if part.irregular.goes_on_after_padding() {
+                self.account_for_what_goes_on_after_padding(found, context)?;
             }
         }
         Ok(())
     }
 
-    fn look_for_a_block(
+    fn look_for_blocks(
         &mut self,
         line: &RawLine,
-        encodings: Encodings,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
+        let encodings = match &self.at {
+            At::Content(part) => part.encodings,
+            At::ScannedAsAnObject { .. }
+            | At::Start
+            | At::Preface
+            | At::Headers(_)
+            | At::OutsideEveryPart { .. }
+            | At::LeftUntilTheNextDelimiter
+            | At::TheEnd => AS_WRITTEN,
+        };
         if line.text.is_empty() && self.blocks.a_blank_line_changes_nothing() {
             return Ok(());
         }
-        let is_a_binhex_notice = is_a_binhex_notice(&self.object, &line.text)?;
-        let ended = self
-            .blocks
+        let unquoted = without_marks_of_a_quoted_line(&line.text);
+        let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;
+        self.blocks
             .next(line, line.after(), encodings, is_a_binhex_notice);
-        self.block_ended(ended, context)
+        let read_in_more_than_one_way =
+            self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
+        if read_in_more_than_one_way && self.blocks.any_block_is_open() {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        self.blocks_ended(context)
+    }
+
+    fn blocks_ended(&mut self, context: &mut ModuleContext) -> Result<(), InputError> {
+        for ended in self.blocks.take_ended() {
+            self.block_ended(ended, context)?;
+        }
+        Ok(())
+    }
+
+    fn account_for_what_goes_on_after_padding(
+        &mut self,
+        found: ContentLeft,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        if found.decoded == Decoded::Base64 {
+            for decoded in [
+                Decoded::Base64StartedAgainAfterPadding,
+                Decoded::Base64WithPaddingPassedOver,
+            ] {
+                self.account_for(ContentLeft { decoded, ..found }, None, context)?;
+            }
+        }
+        Ok(())
     }
 
     fn account_for(
@@ -902,16 +941,21 @@ impl<'o> GenerousReader<'o> {
         context: &ModuleContext,
     ) -> Result<(), InputError> {
         let left = self.accounts.found(found);
+        let is_an_object_of_its_own = scanned.is_none();
         match scanned {
             Some(scanned) => left.already_scanned(scanned),
             None => self.left.push_back(left),
         }
-        let its_text_is_read_here = found.decoded == Decoded::AsWritten;
-        if !its_text_is_read_here
-            && !found.is_a_message
-            && announces_an_encoded_block(&self.object, &found)?
-            && !self.typed_as_mail(&found, context)?
+        let its_lines_are_searched_here = found.decoded == Decoded::AsWritten;
+        if its_lines_are_searched_here
+            || found.is_a_message
+            || !announces_an_encoded_block(&self.object, &found)?
         {
+            return Ok(());
+        }
+        let opened_as_the_mail_it_is_typed_as =
+            is_an_object_of_its_own && self.typed_as_mail(&found, context)?;
+        if !opened_as_the_mail_it_is_typed_as {
             self.left.push_back(self.accounts.found(ContentLeft {
                 is_a_message: true,
                 ..found
@@ -926,10 +970,9 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         match ended {
-            BlockEnded::Nothing => {}
             BlockEnded::BinhexFile => self.facts.note(BINHEX_FILE),
             BlockEnded::EncryptedText => self.facts.note(ENCRYPTED_PART),
-            BlockEnded::UuencodedTextNotDecoded => self
+            BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
             BlockEnded::Damaged => context.reached_silently(Limit::DamagedStructure),
@@ -950,9 +993,18 @@ impl<'o> GenerousReader<'o> {
             decoded: block.decoded,
             is_a_message: false,
         };
-        let scanned = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from)
-            .filter(|_| !block.has_another_reading);
-        self.account_for(found, scanned, context)
+        let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
+        let left_in_the_object_around_it =
+            taken_out.is_none() && matches!(self.at, At::ScannedAsAnObject { .. });
+        if left_in_the_object_around_it {
+            return Ok(());
+        }
+        let scanned = taken_out.filter(|_| !block.has_another_reading);
+        self.account_for(found, scanned, context)?;
+        if block.goes_on_after_padding {
+            self.account_for_what_goes_on_after_padding(found, context)?;
+        }
+        Ok(())
     }
 }
 

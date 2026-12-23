@@ -525,6 +525,31 @@ fn yenc_block(content: &[u8], header: &[u8]) -> Vec<u8> {
     [header, shifted.as_slice(), b"\n=yend size=8\n"].concat()
 }
 
+fn messages_with_a_block_or_a_section_gone_past() -> Vec<(String, Vec<u8>)> {
+    [
+            (
+                "a block behind the opening line of another",
+                mail(&format!(
+                    "Content-Type: text/plain\n\nbegin 644 b\n=ybegin line=1 size=1 name=b\n{UUENCODED_PARTBODY}"
+                )),
+            ),
+            (
+                "a block among what looks like headers",
+                mail(&multipart(
+                    "mixed",
+                    &[&format!("words\n{UUENCODED_PARTBODY}Note: words\n\nwords\n")],
+                )),
+            ),
+            (
+                "a section of no subtype",
+                mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
+                    .replace("multipart/mixed", "multipart"),
+            ),
+    ]
+    .map(|(name, message): (&str, String)| (name.to_owned(), message.into_bytes()))
+    .into()
+}
+
 fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
     let mut messages: Vec<(String, Vec<u8>)> = [
         "html", "plain", "enriched", "richtext", "signed", "parallel",
@@ -778,7 +803,8 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     const REQUIREMENT: &str = "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean";
     let (directory, compiled) = databases("mail-every-part");
 
-    let gone_past = messages_with_an_encoded_partbody_gone_past();
+    let mut gone_past = messages_with_an_encoded_partbody_gone_past();
+    gone_past.extend(messages_with_a_block_or_a_section_gone_past());
     for ((name, contents), result) in
         gone_past
             .iter()
@@ -855,7 +881,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 16] {
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 20] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -888,6 +914,22 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 16] {
         (
             "uuencoded-file",
             text(&format!("> {}", UUENCODED_PARTBODY.replace('\n', "\n> "))),
+        ),
+        (
+            "uuencoded-file",
+            text("> begin-base64 644 a.bin\n> d29yZHM=\n> ====\n"),
+        ),
+        (
+            "uuencoded-file",
+            text("> =ybegin line=128 size=1 name=a\n> k\n> =yend size=1\n"),
+        ),
+        (
+            "encrypted-mail-part",
+            text("-----BEGIN PGP MESSAGE-----\nVersion: words\n\nwords\n"),
+        ),
+        (
+            "encrypted-mail-part",
+            text("> -----BEGIN PGP MESSAGE-----\n>\n> words\n"),
         ),
         (
             "encrypted-mail-part",

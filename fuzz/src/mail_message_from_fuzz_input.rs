@@ -488,7 +488,7 @@ fn quoted_printable_on_a_long_line(content: &[u8], fewer: usize) -> Vec<u8> {
     [before.as_slice(), &encoded, b"\r\n"].concat()
 }
 
-fn uuencoded(content: &[u8]) -> Vec<u8> {
+pub fn uuencoded(content: &[u8]) -> Vec<u8> {
     let digit = |value: u32| match u8::try_from(value & 0x3f).unwrap_or(0) {
         0 => b'`',
         value => value.saturating_add(b' '),
@@ -508,7 +508,7 @@ fn uuencoded(content: &[u8]) -> Vec<u8> {
     lines
 }
 
-fn yenc(content: &[u8]) -> Vec<u8> {
+pub fn yenc(content: &[u8]) -> Vec<u8> {
     let mut lines = b"=ybegin line=128 size=71 name=a.bin\r\n".to_vec();
     for byte in content {
         let shifted = byte.wrapping_add(42);

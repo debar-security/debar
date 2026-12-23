@@ -15,7 +15,7 @@ use debar_scan::{
 };
 use mail_message_from_fuzz_input::{
     MAIL_MARKER, MailShape, STARTS_OF_MAIL, base64, mail_message_with_a_marker_from,
-    quoted_printable,
+    quoted_printable, uuencoded, yenc as in_yenc,
 };
 
 const MESSAGES_TRIED: u64 = 20_000;
@@ -689,6 +689,451 @@ fn an_encoded_block_is_found_in_every_text_a_message_yields() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn in_lines(text: Vec<u8>) -> String {
+    String::from_utf8(text).unwrap().replace('\r', "")
+}
+
+fn uuencoded_marker() -> String {
+    let marked = format!("words {} words", String::from_utf8_lossy(MAIL_MARKER));
+    in_lines(uuencoded(marked.as_bytes()))
+}
+
+fn yenc_marker() -> String {
+    format!("{}\n", yenc("zvkx~onwk|uo|"))
+}
+
+fn base64_marker() -> String {
+    format!("begin-base64 644 x\n{MARKER_IN_BASE64}\n====\n")
+}
+
+fn whole_blocks() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Detected};
+    let uuencoded_marker = uuencoded_marker();
+    let base64_marker = base64_marker();
+    let harmless = in_lines(uuencoded(b"words"));
+    vec![
+        ("whole uuencoded", uuencoded_marker.clone(), Detected),
+        (
+            "uuencoded behind a mark",
+            format!("\u{feff}{uuencoded_marker}"),
+            Detected,
+        ),
+        (
+            "an encoded name",
+            uuencoded_marker.replace("begin 644 a.bin", "begin-encoded 644 YQ=="),
+            Detected,
+        ),
+        (
+            "a base64 block of an encoded name",
+            base64_marker.replace("begin-base64 644 x", "begin-base64-encoded 644 YQ=="),
+            Detected,
+        ),
+        (
+            "a base64 block behind a tab",
+            base64_marker.replace("begin-base64 ", "begin-base64\t"),
+            Detected,
+        ),
+        (
+            "a base64 block that goes on after its padding",
+            format!("begin-base64 644 x\naGk=\n{MARKER_IN_BASE64}\n====\n"),
+            Detected,
+        ),
+        (
+            "a base64 block with padding inside its data",
+            base64_marker.replace("bW9yZ", "bW9yZ="),
+            Detected,
+        ),
+        (
+            "a base64 block of one long line that goes on after its padding",
+            format!(
+                "begin-base64 644 x\n{}bQ=={MARKER_IN_BASE64}\n====\n",
+                "bW9y".repeat(50_000)
+            ),
+            Detected,
+        ),
+        (
+            "a signature after uuencoded data",
+            format!("{harmless}-- \nJOHN\n"),
+            Clean,
+        ),
+        (
+            "capitals after uuencoded data",
+            format!("{harmless}\nREGARDS\n"),
+            Clean,
+        ),
+    ]
+}
+
+fn damaged_blocks() -> Vec<(&'static str, String, Found)> {
+    use Found::{DetectedAndNamed, Named};
+    let uuencoded_marker = uuencoded_marker();
+    let base64_marker = base64_marker();
+    let yenc_marker = yenc_marker();
+    let data = uuencoded_marker.lines().nth(1).unwrap();
+    vec![
+        (
+            "a base64 block holding the opening line of another",
+            format!("begin-base64 644 x\nbegin 644 b\nend\n{MARKER_IN_BASE64}\n====\n"),
+            Named,
+        ),
+        (
+            "a lone return in the opening line of a base64 block",
+            base64_marker.replace("644 x\n", "644 x\rab\n"),
+            Named,
+        ),
+        (
+            "a return after the opening line",
+            uuencoded_marker.replace("a.bin\n", "a.bin\n\r"),
+            DetectedAndNamed,
+        ),
+        (
+            "data after the end of the data",
+            format!("begin 644 x\n`\n{data}\n`\nend\n"),
+            DetectedAndNamed,
+        ),
+        (
+            "data that ends behind a line of another kind",
+            format!("begin 644 x\nno data\nno data\n{data}\n`\nend\n"),
+            DetectedAndNamed,
+        ),
+        (
+            "data of a count no letter gives",
+            format!("begin 644 x\n\u{1}{}\n`\nend\n", data.get(1..).unwrap()),
+            Named,
+        ),
+        (
+            "a lone return in a block",
+            uuencoded_marker.replace("a.bin\n", "a.b\rin\n"),
+            DetectedAndNamed,
+        ),
+        (
+            "a NUL in a block",
+            uuencoded_marker.replace(data, &format!("\0{data}")),
+            DetectedAndNamed,
+        ),
+        (
+            "a yEnc block that never ends",
+            yenc_marker.replace("=yend", "yend"),
+            DetectedAndNamed,
+        ),
+        (
+            "a yEnc block of a bare end",
+            yenc_marker.replace("=yend size", "=yend_size"),
+            DetectedAndNamed,
+        ),
+        (
+            "a yEnc block cut by another",
+            format!("=ybegin line=1 size=1 name=b\nk\n{yenc_marker}"),
+            DetectedAndNamed,
+        ),
+        (
+            "a base64 block that never ends",
+            base64_marker.replace("====\n", ""),
+            DetectedAndNamed,
+        ),
+        (
+            "a base64 block cut by words",
+            base64_marker.replace("====", "words, words"),
+            DetectedAndNamed,
+        ),
+        (
+            "a base64 block cut by a uuencoded one",
+            format!("begin-base64 644 x\naGk=\n{uuencoded_marker}"),
+            DetectedAndNamed,
+        ),
+    ]
+}
+
+fn quoted_and_encrypted_text() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Named};
+    let uuencoded_marker = uuencoded_marker();
+    let base64_marker = base64_marker();
+    let yenc_marker = yenc_marker();
+    let quoted = |text: &str| {
+        text.lines()
+            .fold(String::new(), |all, line| all + "> " + line + "\n")
+    };
+    let pgp = |start: &str| format!("{start}\nVersion: 1\n\nabc\n");
+    vec![
+        (
+            "PGP cut short",
+            "words\n-----BEGIN PGP MESSAGE-----".to_owned(),
+            Named,
+        ),
+        ("quoted uuencoded", quoted(&uuencoded_marker), Named),
+        ("quoted base64", quoted(&base64_marker), Named),
+        ("quoted yEnc", quoted(&yenc_marker), Named),
+        (
+            "a quoted start of nothing",
+            quoted("begin 644 x\nwords, words\n"),
+            Clean,
+        ),
+        ("PGP", pgp("-----BEGIN PGP MESSAGE-----"), Named),
+        ("quoted PGP", pgp("> -----BEGIN PGP MESSAGE-----"), Named),
+        (
+            "a part of PGP",
+            pgp("-----BEGIN PGP MESSAGE, PART 1/2-----"),
+            Named,
+        ),
+        (
+            "PGP before a control",
+            pgp("-----BEGIN PGP MESSAGE-----\u{b}"),
+            Named,
+        ),
+        (
+            "a PGP signature",
+            pgp("-----BEGIN PGP SIGNATURE-----"),
+            Clean,
+        ),
+        (
+            "quoted BinHex",
+            "> (This file must be converted with BinHex 4.0)\n>\n> :abc:\n".to_owned(),
+            Named,
+        ),
+    ]
+}
+
+#[test]
+fn a_whole_block_is_decoded_and_a_damaged_or_quoted_one_is_named() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut wrong = Vec::new();
+    for (block, text, expected) in [
+        whole_blocks(),
+        damaged_blocks(),
+        quoted_and_encrypted_text(),
+    ]
+    .concat()
+    {
+        for (place, message) in [
+            ("a body", format!("{HEAD}\n{text}")),
+            (
+                "base64",
+                in_one_part(
+                    "base64",
+                    &String::from_utf8(base64(text.as_bytes())).unwrap(),
+                ),
+            ),
+        ] {
+            let found = found_in(&image, message.as_bytes());
+            if found != expected {
+                wrong.push(format!("{block} in {place}: {found:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_block_is_found_whoever_takes_its_lines_out_of_the_text_around_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let within_uuencoded = (0..200)
+        .map(|letters| {
+            let content = "z".repeat(letters) + &String::from_utf8_lossy(MAIL_MARKER);
+            let encoded = in_lines(base64(content.as_bytes()));
+            let block = format!("begin-base64 644 x\n{encoded}\n====\n");
+            in_lines(uuencoded(block.as_bytes()))
+        })
+        .find(|text| !text.contains('='))
+        .unwrap();
+    let uuencoded_marker = in_lines(uuencoded(MAIL_MARKER));
+    let in_quoted_printable = |text: &str| text.replace('=', "=3D");
+    let messages = [
+        (
+            "a block taken out of an attached message",
+            format!("{HEAD}Content-Type: message/rfc822\n\n{HEAD}\nwords\n{within_uuencoded}"),
+        ),
+        (
+            "a block taken out of text that starts like mail",
+            format!(
+                "{HEAD}Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+                in_quoted_printable(&format!("Subject: s\nend\n{within_uuencoded}"))
+            ),
+        ),
+        (
+            "a block whose end of data is written as an escape",
+            in_one_part(
+                "quoted-printable",
+                &in_quoted_printable(&uuencoded_marker).replace("\n`\n", "\n=20\n"),
+            ),
+        ),
+        (
+            "a block of lines ended by a line feed and a return",
+            format!("{HEAD}\nwords\n{uuencoded_marker}").replace('\n', "\n\r"),
+        ),
+        (
+            "a soft break before two line ends",
+            format!(
+                "{HEAD}Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\nwords PLANTED=\nMARKER\n"
+            )
+            .replace('\n', "\r\r\n"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, message) in messages {
+        let found = found_in(&image, message.as_bytes());
+        if found != Found::Detected {
+            wrong.push(format!("{name}: {found:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_block_taken_out_of_an_attached_message_handed_on_whole_is_searched() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let base64_block = format!("begin-base64 644 x\n{MARKER_IN_BASE64}\n====\n");
+    let block = String::from_utf8(uuencoded(base64_block.as_bytes())).unwrap();
+    let message = format!(
+        "{HEAD}Content-Type: message/rfc822\nContent-Type: text/plain\n\n{HEAD}\nwords\n{}",
+        block.replace('\r', "")
+    );
+    assert!(matches!(
+        found_in(&image, message.as_bytes()),
+        Found::Detected | Found::DetectedAndNamed
+    ));
+}
+
+#[test]
+fn a_section_that_states_no_subtype_is_read_as_a_section() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let whole = section(&format!(
+        "--abcd\nContent-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--abcd--\n"
+    ));
+    let without_a_subtype = whole.replace("multipart/mixed", "multipart");
+    assert_ne!(whole, without_a_subtype);
+    assert_eq!(
+        found_in(&image, without_a_subtype.as_bytes()),
+        Found::Detected
+    );
+}
+
+const LINES_AROUND_BLOCKS: [&[u8]; 20] = [
+    b"words here\r\n",
+    b"\r\n",
+    b"P I 1\r\n",
+    b"\xef\xbb\xbf",
+    b"Subject: words\r\n",
+    b"Attached:\r\n",
+    b"stray line\r\nNote: words\r\n",
+    b"From here on\r\n",
+    b"-- \r\n",
+    b"THE END\r\n",
+    b"1. begin 2 things\r\n",
+    b"BEGIN\r\n",
+    b"`\r\n",
+    b"end\r\n",
+    b"====\r\n",
+    b"=yend\r\n",
+    b"> quoted\r\n",
+    b"begin 644 b\r\n",
+    b"begin-base64 644 b\r\n",
+    b"=ybegin line=128 size=1 name=b\r\n",
+];
+
+struct Draws(std::vec::IntoIter<u8>);
+
+impl Draws {
+    fn below(&mut self, count: usize) -> usize {
+        let drawn = usize::from(self.0.next().unwrap_or(0));
+        drawn.checked_rem(count).unwrap_or(0)
+    }
+
+    fn a_block_of(&mut self, content: &[u8]) -> Vec<u8> {
+        match self.below(3) {
+            0 => uuencoded(content),
+            1 => in_yenc(content),
+            _ => [
+                b"begin-base64 644 a.bin\r\n",
+                base64(content).as_slice(),
+                b"\r\n====\r\n",
+            ]
+            .concat(),
+        }
+    }
+
+    fn something_else(&mut self) -> Vec<u8> {
+        let lines = LINES_AROUND_BLOCKS
+            .get(self.below(LINES_AROUND_BLOCKS.len().saturating_add(8)))
+            .copied();
+        lines.map_or_else(
+            || {
+                self.a_block_of(
+                    &b"harmless words of another block, of more than one line. ".repeat(2),
+                )
+            },
+            <[u8]>::to_vec,
+        )
+    }
+
+    fn a_marker_in_blocks(&mut self) -> Vec<u8> {
+        let mut text = [b"words before ", MAIL_MARKER, b" and words after"].concat();
+        for _ in 0..=self.below(3) {
+            let block = self.a_block_of(&text);
+            let other = self.something_else();
+            text = match self.below(3) {
+                0 => [other, block].concat(),
+                1 => [block, other].concat(),
+                _ => {
+                    let lines: Vec<&[u8]> = other.split_inclusive(|byte| *byte == b'\n').collect();
+                    let (before, after) = lines.split_at(self.below(lines.len().saturating_add(1)));
+                    [before.concat(), block, after.concat()].concat()
+                }
+            };
+        }
+        text
+    }
+
+    fn a_message_yielding(&mut self, text: &[u8]) -> Vec<u8> {
+        let head = b"From: a@b.c\r\nSubject: s\r\nMIME-Version: 1.0\r\n".as_slice();
+        let in_parts = b"Content-Type: multipart/mixed; boundary=abcd\r\n\r\n".as_slice();
+        let harmless = b"--abcd\r\n\r\nwords\r\n".as_slice();
+        let closed = b"--abcd--\r\n".as_slice();
+        let in_base64 = b"Content-Transfer-Encoding: base64\r\n\r\n".as_slice();
+        let in_quoted_printable = b"Content-Transfer-Encoding: quoted-printable\r\n\r\n".as_slice();
+        let attached = b"Content-Type: message/rfc822\r\n\r\n".as_slice();
+        match self.below(8) {
+            0 => [head, b"\r\n", text].concat(),
+            1 => [head, in_base64, &base64(text)].concat(),
+            2 => [head, in_quoted_printable, &quoted_printable(text)].concat(),
+            3 => [head, in_parts, text, harmless, closed].concat(),
+            4 => [head, in_parts, harmless, closed, text].concat(),
+            5 => [head, in_parts, b"--abcd\r\n\r\n", text, b"\r\n", closed].concat(),
+            6 => [head, attached, head, b"\r\n", text].concat(),
+            _ => [
+                head,
+                in_parts,
+                b"--abcd\r\n",
+                in_base64,
+                &base64(text),
+                b"\r\n",
+                closed,
+            ]
+            .concat(),
+        }
+    }
+}
+
+#[test]
+fn a_block_is_found_before_after_inside_and_in_the_middle_of_anything_else() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut missed = Vec::new();
+    for number in 0..MESSAGES_TRIED {
+        let mut draws = Draws(choices_numbered(number).into_iter());
+        let text = draws.a_marker_in_blocks();
+        let message = draws.a_message_yielding(&text);
+        if matches!(found_in(&image, &message), Found::Clean | Found::Named) {
+            missed.push(message.escape_ascii().to_string());
+        }
+    }
+    missed.sort_by_key(String::len);
+    assert_eq!(missed.first(), None, "of {}", missed.len());
 }
 
 fn found_in(image: &Image<'_>, message: &[u8]) -> Found {

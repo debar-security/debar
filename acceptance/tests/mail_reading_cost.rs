@@ -100,8 +100,35 @@ fn hostile_boundaries() -> [Hostile; 4] {
     ]
 }
 
+const TEXT: &str = "Content-Type: text/plain\n\n";
+
+fn messages_of_encoded_blocks() -> Vec<Hostile> {
+    vec![
+        hostile("yEnc starts", TEXT, "=ybegin a\nkk\n"),
+        hostile("yEnc blocks", TEXT, "=ybegin a\nkkkkkkkkkk\n=yend\n"),
+        hostile("uuencoded starts", TEXT, "begin 644 a\n"),
+        hostile(
+            "starts of every kind",
+            TEXT,
+            "begin 644 a\nbegin-base64 644 a\n=ybegin a\nk\n",
+        ),
+        hostile(
+            "quoted starts",
+            TEXT,
+            "> begin 644 a\n> #86)C\n> =ybegin a\n",
+        ),
+        hostile("blocks among headers", "", "X-A: a\nbegin 644 a\n#86)C\n"),
+        hostile("uuencoded blocks", TEXT, "begin 644 a\n#86)C\n`\nend\n"),
+        hostile("loose uuencoded starts", TEXT, "Begin 1\n#86)C\n"),
+        hostile(
+            "base64 blocks",
+            TEXT,
+            "begin-base64 644 a\nQUJDREVGR0g=\n====\n",
+        ),
+    ]
+}
+
 fn hostile_messages() -> Vec<Hostile> {
-    const TEXT: &str = "Content-Type: text/plain\n\n";
     let long_boundary = "Q".repeat(950);
     let mut many_boundaries = String::new();
     for index in 0..400 {
@@ -116,16 +143,6 @@ fn hostile_messages() -> Vec<Hostile> {
         .unwrap();
     }
     vec![
-        hostile("yEnc starts", TEXT, "=ybegin a\nkk\n"),
-        hostile("yEnc blocks", TEXT, "=ybegin a\nkkkkkkkkkk\n=yend\n"),
-        hostile("uuencoded starts", TEXT, "begin 644 a\n"),
-        hostile("uuencoded blocks", TEXT, "begin 644 a\n#86)C\n`\nend\n"),
-        hostile("loose uuencoded starts", TEXT, "Begin 1\n#86)C\n"),
-        hostile(
-            "base64 blocks",
-            TEXT,
-            "begin-base64 644 a\nQUJDREVGR0g=\n====\n",
-        ),
         hostile(
             "attached messages with a stray line",
             "",
@@ -268,6 +285,7 @@ fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_i
     let mut too_costly = Vec::new();
     let messages = hostile_messages()
         .into_iter()
+        .chain(messages_of_encoded_blocks())
         .chain(hostile_boundaries())
         .chain(hostile_mailboxes());
     for message in messages {
@@ -330,10 +348,19 @@ YW4gYXR0YWNobWVudCBjYXJyeWluZyBQQVJUQk9EWSBpbnNpZGUK\n--{boundary}--\n",
 fn a_chain_of_attached_messages_gives_no_more_objects_than_it_has_messages() {
     let (directory, compiled) = image("mail-reading-chain");
     let input = directory.join("message");
-    for between in ["", "stray\n"] {
+    let in_base64 = "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n";
+    for (between, innermost) in [
+        ("", format!("{in_base64}d29yZHMgd29yZHMgd29yZHMK\n")),
+        ("stray\n", format!("{in_base64}d29yZHMgd29yZHMgd29yZHMK\n")),
+        (
+            "",
+            format!("{in_base64}RnJvbTogYQoKYmVnaW4gNjQ0IGEKIzg2KUMKYAplbmQK\n"),
+        ),
+        ("", "\nbegin-base64 644 a\nQUJDREVGR0g=\n====\n".to_owned()),
+    ] {
         for messages in [4usize, 8, 14] {
             let message = headed(&format!(
-                "{}Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nd29yZHMgd29yZHMgd29yZHMK\n",
+                "{}{innermost}",
                 format!("Content-Type: message/rfc822\n\n{between}From: a\n").repeat(messages)
             ));
             write_file(&input, message.as_bytes()).unwrap();

@@ -314,7 +314,7 @@ fn states_its_type_plainly(value: &[u8]) -> bool {
             named.get(..slash).unwrap_or_default(),
             named.get(slash.saturating_add(1)..).unwrap_or_default(),
         ),
-        None => return false,
+        None => return named.eq_ignore_ascii_case(b"multipart"),
     };
     let known = [
         b"multipart".as_slice(),
