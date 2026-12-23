@@ -35,9 +35,10 @@ use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::signatures_left_out::{self, SignaturesLeftOut};
+use crate::top_level_domains::TopLevelDomains;
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
-use crate::url_rules::UrlRules;
+use crate::url_rules::{UrlList, UrlRules};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImageError {
@@ -522,6 +523,28 @@ impl<'m> Image<'m> {
             .map_err(|_| ImageError::CarriedSectionMalformed(kind))
     }
 
+    pub fn top_level_domains(&self) -> Result<Option<TopLevelDomains<'m>>, ImageError> {
+        let kind = SectionKind::TopLevelDomains;
+        self.optional_section_bytes(kind, 0)
+            .map(TopLevelDomains::read)
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(kind))
+    }
+
+    pub fn monitors_addresses(&self) -> Result<bool, ImageError> {
+        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::UrlRules);
+        let Some(rules) = self.url_rules()? else {
+            return Ok(false);
+        };
+        for rule in rules.rules() {
+            let rule = rule.map_err(malformed)?;
+            if rule.list == UrlList::Monitored && !rule.never_matches {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn url_rules(&self) -> Result<Option<UrlRules<'m>>, ImageError> {
         let kind = SectionKind::UrlRules;
         self.optional_section_bytes(kind, 0)
@@ -569,6 +592,7 @@ impl<'m> Image<'m> {
                     None => false,
                 },
                 SectionKind::ContainerSignatures => section.item_count > 0,
+                SectionKind::UrlRules => self.monitors_addresses()?,
                 SectionKind::Databases
                 | SectionKind::HashSizes
                 | SectionKind::HashFilter
@@ -582,10 +606,10 @@ impl<'m> Image<'m> {
                 | SectionKind::EngineFeatures
                 | SectionKind::CertificateRules
                 | SectionKind::IconSignatures
-                | SectionKind::UrlRules
                 | SectionKind::SignaturePrograms
                 | SectionKind::EngineAlerts
-                | SectionKind::SignaturesLeftOut => false,
+                | SectionKind::SignaturesLeftOut
+                | SectionKind::TopLevelDomains => false,
             };
             if detects {
                 return Ok(true);
@@ -798,7 +822,12 @@ const AUTOMATA_PER_EXPRESSION: u64 = 2;
 fn most_automata(sections: &[SectionExtent]) -> usize {
     sections
         .iter()
-        .filter(|section| section.kind == SectionKind::PlugInSubsignatures)
+        .filter(|section| {
+            matches!(
+                section.kind,
+                SectionKind::PlugInSubsignatures | SectionKind::UrlRules
+            )
+        })
         .map(|section| {
             let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
             let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);

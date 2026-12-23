@@ -377,6 +377,7 @@ mod tests {
             Some(typing),
             None,
             64,
+            crate::context::LinksInMail::NotChecked,
             &crate::held_bytes::BoundedMemory::bounded_by(None),
         )
         .walk(message, None)

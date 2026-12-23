@@ -452,7 +452,6 @@ mod tests {
                 kind: "logical signatures",
                 lines: vec![LineOutcome::Compiled, LineOutcome::NotYetCompiled],
                 signed,
-                matched_by_scans: true,
                 detects: Some(DetectedBy::ASignature),
             }],
             ..Account::default()
@@ -489,7 +488,6 @@ mod tests {
             kind: "",
             lines: vec![LineOutcome::Compiled],
             signed,
-            matched_by_scans: true,
             detects,
         }
     }

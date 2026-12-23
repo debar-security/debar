@@ -3,6 +3,7 @@ use regex_syntax::hir::Hir;
 use crate::expression_automata::{ExpressionNotCompiled, build_search};
 use crate::record_codec::{FieldReader, RecordFields, RecordMalformed, RecordWriter, Records};
 
+const RECORDED_AUTOMATON_ALIGNMENT: u8 = 8;
 const LIST_MONITORED: u8 = 1;
 const LIST_ALLOWED: u8 = 2;
 const PATTERN_HOST: u8 = 1;
@@ -98,7 +99,13 @@ pub fn build(rules: &[UrlRule]) -> Result<Vec<u8>, UrlRulesNotBuilt> {
                     .byte(PATTERN_EXPRESSION)
                     .bytes(text)
                     .and_then(|fields| fields.bytes(built.text.as_bytes()))
-                    .and_then(|fields| fields.bytes(built.automaton.as_deref().unwrap_or_default()))
+                    .map_err(too_large)?;
+                fields
+                    .bytes_aligned_to(
+                        RECORDED_AUTOMATON_ALIGNMENT,
+                        writer.next_fields_start_at(),
+                        built.automaton.as_deref().unwrap_or_default(),
+                    )
                     .map_err(too_large)?;
             }
             UrlPattern::Digest { digest, verdict } => {
@@ -180,7 +187,7 @@ fn rule_of<'m>(fields: &mut FieldReader<'m>) -> Result<UrlRuleRecord<'m>, Record
         PATTERN_EXPRESSION => {
             let text = fields.bytes()?;
             let engine_text = fields.text()?;
-            let automaton = fields.bytes()?;
+            let automaton = fields.aligned_bytes()?;
             RecordedUrlPattern::Expression {
                 text,
                 engine_text,

@@ -14,7 +14,8 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.cdb` | signatures on the entries of archives and other containers |
 | `.cbc` | signature programs; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
-| `.fp`, `.sfp`, `.ign`, `.ign2`, `.wdb` | false positives, signatures to leave out, allowed URLs |
+| `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
+| `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | engine switches; file types |
 
 ## Not supported
@@ -22,7 +23,6 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.pdb`, `.gdb` | lists of monitored URLs: Debar has no phishing check yet ([`not-scanned.md`](not-scanned.md)), so nothing matches them |
 | `.sdb`, `.db` | script signatures; signatures of the oldest form |
 | `.imp` | hashes of import tables |
 | `.ioc` | indicators of compromise |
@@ -36,7 +36,7 @@ A scanner without these would call a file clean that they would detect. So a com
 
 Every scan result then says so in `signatures_left_out`, whatever its verdict: how many files and lines were left out, and the first three files. The full list is in the account written when the image was compiled, under the same name: the file `debar-compiler --account` names, or `compiled/account.json` in the published generation's folder, under `generations` in `update.directory`.
 
-A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, and every scan result counts it. None is today. The publisher's own lists of monitored URLs are not matched either; results do not say so, and [`not-scanned.md`](not-scanned.md) does.
+A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, and every scan result counts it. None is today.
 
 ## Lines that load but never detect
 

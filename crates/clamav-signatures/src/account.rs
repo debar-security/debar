@@ -43,21 +43,13 @@ pub struct FileAccount {
     pub kind: &'static str,
     pub lines: Vec<LineOutcome>,
     pub signed: bool,
-    pub matched_by_scans: bool,
     pub detects: Option<DetectedBy>,
 }
 
 impl FileAccount {
     #[must_use]
     pub fn signatures_left_out(&self) -> Option<SignaturesLeftOut> {
-        let compiled_but_never_matched = if self.matched_by_scans || self.signed {
-            0
-        } else {
-            self.count(LineOutcome::Compiled)
-        };
-        let lines = self
-            .count(LineOutcome::NotYetCompiled)
-            .saturating_add(compiled_but_never_matched);
+        let lines = self.count(LineOutcome::NotYetCompiled);
         (lines > 0).then(|| SignaturesLeftOut {
             file: self.file.clone(),
             member: self.member.clone(),

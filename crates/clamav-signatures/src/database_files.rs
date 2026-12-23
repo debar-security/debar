@@ -36,6 +36,7 @@ use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
 };
+use crate::top_level_domains::top_level_domains;
 use crate::type_names::{
     GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
     TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
@@ -373,7 +374,7 @@ fn detects(kind: FileKind) -> Option<DetectedBy> {
         | FileKind::IgnoreList
         | FileKind::Switches
         | FileKind::Icons
-        | FileKind::UrlRules(_)
+        | FileKind::UrlRules(UrlFile::Allowed)
         | FileKind::FileTypes => None,
         FileKind::Hashes(HashFile { category, .. })
         | FileKind::Extended(category)
@@ -384,6 +385,7 @@ fn detects(kind: FileKind) -> Option<DetectedBy> {
         FileKind::Programs => Some(DetectedBy::ASignatureProgram),
         FileKind::CertificateRules
         | FileKind::ContainerSignatures
+        | FileKind::UrlRules(UrlFile::Monitored)
         | FileKind::NotYetCompiled(_) => Some(DetectedBy::ASignature),
     }
 }
@@ -650,6 +652,11 @@ impl Loader<'_> {
         }
         if let Some(groups) = self.icon_groups.take() {
             self.image.set_icon_groups(groups);
+        }
+        if !self.url_rules.is_empty() {
+            self.image
+                .set_top_level_domains(&top_level_domains())
+                .map_err(DatabaseError::Image)?;
         }
         for rule in self.url_rules.drain(..) {
             self.image.add_url_rule(rule);
@@ -1494,7 +1501,6 @@ impl Loader<'_> {
             kind: kind.map_or(NOT_SIGNATURES, kind_description),
             lines,
             signed: source.signed,
-            matched_by_scans: kind != Some(FileKind::UrlRules(UrlFile::Monitored)),
             detects: kind.and_then(detects),
         });
     }
