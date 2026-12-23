@@ -7,8 +7,9 @@ use debar_formats::{
     ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
     SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
-    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
+    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -55,7 +56,7 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ACCOUNT_NOT_CHECKED, ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
     NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
-    WhatWasNotScanned, kind_left_unopened, left_unscanned_by,
+    WhatWasNotScanned, kind_left_unopened, left_unscanned_by, volume_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -2600,6 +2601,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
+        if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
+            && let Some(volume) = file_system_volume(&self.current().bytes)?
+        {
+            self.record_left_unscanned(volume_left_unopened(volume));
+            return Ok(());
+        }
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
@@ -4511,6 +4518,8 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
+const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
+    [ObjectKind::BinaryData, ObjectKind::MasterBootRecord];
 const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
 
 #[derive(Clone, Copy)]
