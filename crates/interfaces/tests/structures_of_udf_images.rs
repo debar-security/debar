@@ -687,6 +687,26 @@ fn a_udf_volume_is_read_whatever_became_of_the_iso_9660_one_beside_it() {
 }
 
 #[test]
+fn a_udf_volume_marked_before_the_iso_9660_one_is_read_for_its_own_mark_alone() {
+    let whole = iso_9660_and_udf();
+    let mut udf_first = Disc(whole.0.clone());
+    for (from, to) in [(18, 16), (19, 17), (20, 18), (16, 19), (17, 20)] {
+        let mark = Disc(whole.0.clone()).sector(from).to_vec();
+        udf_first.put(to, &mark);
+    }
+
+    let for_the_udf_mark = udf_first.scanned();
+    let for_the_iso_9660_mark = scanned_by(&ISO_9660_IMAGES, &udf_first.0);
+
+    holds_once(&for_the_udf_mark, &["one", "two"]);
+    assert_eq!(
+        for_the_iso_9660_mark.found_by(FoundBy::DebarAlone),
+        Vec::<&[u8]>::new()
+    );
+    assert_eq!(for_the_iso_9660_mark.left(), Vec::<String>::new());
+}
+
+#[test]
 fn a_udf_volume_beside_an_earlier_session_that_lost_its_mark_is_read() {
     let mut disc = iso_9660_and_udf();
     disc.sector(16)[4] = b'X';

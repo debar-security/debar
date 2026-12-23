@@ -145,6 +145,7 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
         let mut listing = Self::with_no_steps(placed.volume, files, memory);
+        listing.pass_over_the_files_read_for_a_udf_mark(object)?;
         match placed.first_session_before {
             Some(first) if first.is_read_for_a_mark_of_its_own => {
                 listing.add(StepLeft::Descriptors {
@@ -279,6 +280,34 @@ impl VolumeListing {
         }
     }
 
+    fn a_udf_volume_is_read_for_its_own_mark(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        Ok(self.volume.starts_at == 0 && is_marked_as_a_udf_image(object)?)
+    }
+
+    fn pass_over_the_files_read_for_a_udf_mark(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        if !self.a_udf_volume_is_read_for_its_own_mark(object)? {
+            return Ok(());
+        }
+        let files = std::mem::replace(&mut self.files, FilesListed::within(&self.memory));
+        let mut udf = UdfListing::of(
+            self.volume,
+            SYSTEM_AREA_SECTORS,
+            files,
+            &self.memory,
+            object,
+        )?;
+        while udf.next_file(object)?.is_some() {}
+        self.left.for_want_of_room |= udf.left_unread().for_want_of_room;
+        self.files = udf.files_listed();
+        Ok(())
+    }
+
     fn look_for_a_udf_volume(&mut self, object: &Object<'_>) -> Result<(), InputError> {
         let UdfBeside::NotLookedFor {
             session_starts_at_sector,
@@ -289,8 +318,7 @@ impl VolumeListing {
         };
         self.udf = UdfBeside::NotThere;
         if session_starts_at_sector == SYSTEM_AREA_SECTORS
-            && self.volume.starts_at == 0
-            && is_marked_as_a_udf_image(object)?
+            && self.a_udf_volume_is_read_for_its_own_mark(object)?
         {
             return Ok(());
         }
