@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
-use crate::accounts::{DecodedFrom, DecodedRun, DecodingEnd, WhereItLies};
+use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
@@ -53,7 +53,7 @@ pub struct FolderToDecode<'o> {
     pub decoder_memory: DecoderMemory,
     pub length: u64,
     pub check: Option<u32>,
-    pub run: DecodedRun,
+    pub run: Option<DecodedRun>,
     pub read_apart: Option<Object<'o>>,
     pub members: Vec<Member>,
     pub starts_failed: bool,
@@ -142,12 +142,6 @@ impl<'o> FolderOnDemand<'o> {
         )?
         .accounting_for_its_end_through(folder.read_apart.clone());
         let member_crcs = folder.members.iter().map(|_| Crc::new()).collect();
-        if folder.source.packed_as_its_bytes().is_none() {
-            folder.run.is_in_use(ObjectWindow {
-                offset: 0,
-                length: folder.length,
-            });
-        }
         Ok(Self {
             object: object.clone(),
             kept_until: end_of_the_last(&folder.members),
@@ -241,14 +235,14 @@ impl<'o> FolderOnDemand<'o> {
     }
 
     fn account_for(&self, packed_read: &PackedRead, context: &ModuleContext) {
-        if self.folder.source.packed_as_its_bytes().is_some() {
+        let Some(run) = &self.folder.run else {
             return;
-        }
+        };
         let mut lies = WhereItLies::noted_in(context.accounts());
         for window in &packed_read.windows {
             lies.read_on_from(*window);
         }
-        self.folder.run.was_decoded_from(lies, packed_read.ended);
+        run.was_decoded_from(lies, packed_read.ended);
     }
 
     fn starting_member_fails(&mut self, context: &mut ModuleContext) -> bool {
@@ -345,16 +339,19 @@ impl<'o> FolderOnDemand<'o> {
                     length: size,
                 }],
             },
-            None => PartBytes::Decoded {
-                kept,
-                from: DecodedFrom::ARun {
-                    run: self.folder.run.clone(),
-                    window: ObjectWindow {
-                        offset,
-                        length: size,
+            None => match &self.folder.run {
+                Some(run) => PartBytes::Decoded {
+                    kept,
+                    from: ReadFrom::ARun {
+                        run: run.clone(),
+                        window: ObjectWindow {
+                            offset,
+                            length: size,
+                        },
                     },
+                    ended: DecodingEnd::WhereTheFormatEndsIt,
                 },
-                ended: DecodingEnd::WhereTheFormatEndsIt,
+                None => PartBytes::Kept(kept),
             },
         }
     }
@@ -786,7 +783,7 @@ mod tests {
                 decoder_memory: crate::decoder_history::DecoderMemory::of_its_own(LARGEST_HISTORY),
                 length,
                 check: None,
-                run: context(&held).decoded_run(),
+                run: Some(context(&held).decoded_run(length)),
                 read_apart: None,
                 members: members.clone(),
                 starts_failed: false,

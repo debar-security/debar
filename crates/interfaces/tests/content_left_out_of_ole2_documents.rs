@@ -385,6 +385,104 @@ fn many_heads_into_one_table_left_behind_are_each_judged_once() {
     assert!(scanned(&document).work_spent <= one_chain + 1_000);
 }
 
+fn with_the_tail_of_a_streams_chain_unread(filler: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let (mut document, layout) =
+        ole2_document_with_layout(&[Node::stream("Seen", &text(40 * SECTOR))]);
+    let entry = directory_entry_offset(layout, 1);
+    let chain = chain_from(&document, number_at(&document, entry + START_AT));
+    let read = 20;
+    put(
+        &mut document,
+        entry + SIZE_AT,
+        u32::try_from(read * SECTOR).unwrap(),
+    );
+    for (at, sector) in chain.iter().enumerate().skip(read) {
+        let from = sector_offset(*sector);
+        document[from..from + SECTOR].copy_from_slice(&filler(at - read));
+    }
+    document
+}
+
+#[test]
+fn a_gap_is_read_to_its_end_before_it_is_taken_for_padding() {
+    const SECTORS_IN_THE_FIRST_READ: usize = 8;
+    let padding = with_the_tail_of_a_streams_chain_unread(|_| vec![0; SECTOR]);
+    assert_eq!(named(&scanned(&padding)), Vec::<String>::new());
+    for sectors_of_padding in [SECTORS_IN_THE_FIRST_READ, 19] {
+        let content = with_the_tail_of_a_streams_chain_unread(|at| {
+            if at < sectors_of_padding {
+                vec![0; SECTOR]
+            } else {
+                text(SECTOR)
+            }
+        });
+        assert_eq!(named(&scanned(&content)), [BYTES_IN_USE]);
+    }
+}
+
+#[test]
+fn a_gap_of_padding_does_not_end_the_search_for_content() {
+    let (mut document, layout) = ole2_document_with_layout(&[
+        Node::stream("Padding", &vec![0; 5_120]),
+        Node::stream("Seen", &text(5_120)),
+        Node::stream("Lost", &text(9_000)),
+    ]);
+    for entry in [1, 3] {
+        document[directory_entry_offset(layout, entry) + TYPE_AT] = 3;
+    }
+    let root = directory_entry_offset(layout, 0);
+    put(&mut document, root + RIGHT_AT + 4, 2);
+    for link in [RIGHT_AT - 4, RIGHT_AT, RIGHT_AT + 4] {
+        put(
+            &mut document,
+            directory_entry_offset(layout, 2) + link,
+            FREE,
+        );
+    }
+    assert_eq!(named(&scanned(&document)), [BYTES_IN_USE]);
+    document[directory_entry_offset(layout, 3)..][..128].fill(0);
+    let lost = chain_from(&document, {
+        let (document, layout) = (&document, layout);
+        let seen = number_at(document, directory_entry_offset(layout, 2) + START_AT);
+        chain_from(document, seen).last().unwrap() + 1
+    });
+    for sector in lost {
+        put(&mut document, table_entry_at(sector), FREE);
+    }
+    assert_eq!(named(&scanned(&document)), Vec::<String>::new());
+}
+
+#[test]
+fn structure_that_loops_is_not_believed_and_costs_no_more_than_the_document() {
+    let work_of = |sectors: usize| {
+        let mut document = document_of_scattered_sectors(sectors, 1);
+        let directory = number_at(&document, DIRECTORY_AT);
+        let first = directory + 1;
+        let half = u32::try_from(sectors / 2).unwrap();
+        for (from, to) in [(first, first + half), (first + half, first + 2 * half)] {
+            for sector in from..to {
+                let next = if sector + 1 < to { sector + 1 } else { from };
+                put(&mut document, table_entry_at(sector), next);
+                let words = if from == first { END } else { 0 };
+                for word in 0..ENTRIES {
+                    put(&mut document, sector_offset(sector) + word * 4, words);
+                }
+            }
+        }
+        put(&mut document, SMALL_SECTOR_TABLE_AT, first);
+        let root = sector_offset(directory);
+        put(&mut document, root + START_AT, first + half);
+        put(&mut document, root + SIZE_AT, 1 << 30);
+        put(&mut document, root + 128 + START_AT, 0);
+        put(&mut document, root + 128 + SIZE_AT, 64);
+        let report = scanned(&document);
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned);
+        report.work_spent
+    };
+    let (once, twice) = (work_of(4_000), work_of(8_000));
+    assert!(twice < once * 3, "{once} units, then {twice}");
+}
+
 fn project(modules: &[(&str, Vec<u8>)], codepage: u16, named: &[&str]) -> (Vec<u8>, Layout) {
     let listed: Vec<Module> = named
         .iter()

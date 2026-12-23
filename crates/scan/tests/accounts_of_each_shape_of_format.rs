@@ -12,10 +12,10 @@ mod test_container;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, AfterTheWindow, BytesInUse, ContentOwed, DecodedFrom, DecodingEnd, Fact,
-    FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage, StoreFault, TrustJudged,
-    TrustJudgement, Unsupported, WhereItLies, nothing_left_unopened,
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
+    Fact, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadFrom, Stage, StatesBytesInUse,
+    StoreFault, TrustJudged, TrustJudgement, Unsupported, WhereItLies, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
@@ -52,7 +52,12 @@ enum Shape {
     StreamDataAmongDictionaries { forgotten: Option<usize> },
     TrustedPartWay,
     KeptWithoutAPlace,
-    KeptByAFormatThatStatesNothing,
+    KeptByAFormatNotYetOnTheAccounts,
+    OwedByAFormatNotYetOnTheAccounts,
+    OwedAndHeldByAPartThatWaits,
+    RunWithoutAPart,
+    RunHeldByAPartThatWaits,
+    RunPartlyFree,
     OwedAndHandedOn,
     OwedInAPartRefused,
     OwedAndNamedByAFactThatNamesNothing,
@@ -100,7 +105,37 @@ fn child(bytes: PartBytes<'_>) -> Part<'_> {
     }
 }
 
-fn decoded<'o>(from: DecodedFrom) -> Part<'o> {
+struct Holding {
+    _run: Option<DecodedRun>,
+    _owed: Option<ContentOwed>,
+}
+
+impl ObjectBytes for Holding {
+    fn length(&self) -> u64 {
+        40
+    }
+
+    fn read_at(&self, _: u64, into: &mut [u8]) -> Result<(), InputError> {
+        into.fill(b'a');
+        Ok(())
+    }
+}
+
+fn waiting<'o>(holding: Holding, from: ReadFrom) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept: Rc::new(holding),
+            from,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::DebarAlone,
+        },
+    }
+}
+
+fn decoded<'o>(from: ReadFrom) -> Part<'o> {
     child(PartBytes::Decoded {
         kept: Rc::new(&b"a member decoded from its archive"[..]),
         from,
@@ -115,6 +150,28 @@ impl FormatModule for Toy {
 
     fn stage(&self) -> Stage {
         Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        match self.0 {
+            Shape::KeptByAFormatNotYetOnTheAccounts | Shape::OwedByAFormatNotYetOnTheAccounts => {
+                AccountsForItself::NotYet {
+                    listed_as: "a module of a test",
+                }
+            }
+            Shape::KeptWithoutAPlace
+            | Shape::MemberCutShort
+            | Shape::OwedAndHandedOn
+            | Shape::OwedInAPartRefused
+            | Shape::OwedAndNamedByAFactThatNamesNothing
+            | Shape::OwedAndNamedByAFact
+            | Shape::OwedAndLeftOutUnderALimit
+            | Shape::OwedAndNeverOfThisFormat
+            | Shape::OwedAndHeldToTheEnd
+            | Shape::OwedAndHeldByAPartThatWaits
+            | Shape::OwedAndForgotten => AccountsForItself::ByItsParts,
+            _ => AccountsForItself::ByItsPartsAndItsBytesInUse(self),
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -141,7 +198,9 @@ impl FormatModule for Toy {
             held_to_the_end: None,
         }))
     }
+}
 
+impl StatesBytesInUse for Toy {
     fn bytes_in_use(
         &self,
         object: &Object<'_>,
@@ -151,36 +210,16 @@ impl FormatModule for Toy {
         match self.0 {
             Shape::NoRoomToLearnWhatIsInUse => return Ok(BytesInUse::NotLearnedForWantOfRoom),
             Shape::ContainerOfATrustedObject if holds_another(object) => {}
-            Shape::StoredMembers { .. }
-            | Shape::ContainerOfATrustedObject
-            | Shape::TrustDeclinedAndAForgottenMember
-            | Shape::CopiedPieces
-            | Shape::SolidRun { .. }
-            | Shape::SolidRunRefusedPart
-            | Shape::SolidRunCutShort
-            | Shape::TrustedPartWay
-            | Shape::AFactOfAnotherKindAndAForgottenMember => {
+            Shape::StreamDataAmongDictionaries { .. } => {
+                each(piece_of(object, 1));
+            }
+            _ => {
                 for piece in 0..PIECES {
                     if each(piece_of(object, piece)) == AfterTheWindow::Stop {
                         break;
                     }
                 }
             }
-            Shape::StreamDataAmongDictionaries { .. } => {
-                each(piece_of(object, 1));
-            }
-            Shape::KeptWithoutAPlace
-            | Shape::MemberCutShort
-            | Shape::RunInMorePiecesThanItsAccountHasRoomFor => {}
-            Shape::KeptByAFormatThatStatesNothing
-            | Shape::OwedAndHandedOn
-            | Shape::OwedInAPartRefused
-            | Shape::OwedAndNamedByAFactThatNamesNothing
-            | Shape::OwedAndNamedByAFact
-            | Shape::OwedAndLeftOutUnderALimit
-            | Shape::OwedAndNeverOfThisFormat
-            | Shape::OwedAndHeldToTheEnd
-            | Shape::OwedAndForgotten => return Ok(BytesInUse::NotStatedByThisFormat),
         }
         Ok(BytesInUse::Stated)
     }
@@ -210,13 +249,23 @@ impl<'o> Outputs<'o> {
             .collect()
     }
 
+    fn decoded_run(&self, length: u64, context: &ModuleContext) -> DecodedRun {
+        let run = context.decoded_run(length);
+        let mut lies = WhereItLies::noted_in(context.accounts());
+        for piece in 0..PIECES {
+            lies.read_on_from(piece_of(&self.object, piece));
+        }
+        run.was_decoded_from(lies, DecodingEnd::WhereTheFormatEndsIt);
+        run
+    }
+
     fn solid_run(
         &self,
         forgotten: Option<usize>,
         ended: DecodingEnd,
         context: &ModuleContext,
     ) -> Vec<ModuleOutput<'o>> {
-        let run = context.decoded_run();
+        let run = context.decoded_run(PIECES * 100);
         let mut lies = WhereItLies::noted_in(context.accounts());
         for piece in 0..PIECES {
             lies.read_on_from(piece_of(&self.object, piece));
@@ -228,12 +277,10 @@ impl<'o> Outputs<'o> {
         });
         members
             .zip(0usize..)
-            .filter_map(|(window, number)| {
-                run.is_in_use(window);
-                (Some(number) != forgotten).then(|| {
-                    let run = run.clone();
-                    ModuleOutput::Part(decoded(DecodedFrom::ARun { run, window }))
-                })
+            .filter(|(_, number)| Some(*number) != forgotten)
+            .map(|(window, _)| {
+                let run = run.clone();
+                ModuleOutput::Part(decoded(ReadFrom::ARun { run, window }))
             })
             .collect()
     }
@@ -278,19 +325,9 @@ impl<'o> Outputs<'o> {
             Shape::TrustedPartWay | Shape::ContainerOfATrustedObject => {
                 self.trusted_before_its_first_member()
             }
-            Shape::RunInMorePiecesThanItsAccountHasRoomFor => {
-                let run = context.decoded_run();
-                for piece in 0..100_000 {
-                    run.is_in_use(ObjectWindow {
-                        offset: piece * 100,
-                        length: 50,
-                    });
-                }
-                Vec::new()
-            }
             Shape::MemberCutShort => vec![ModuleOutput::Part(child(PartBytes::Decoded {
                 kept: Rc::new(&b"the first half of a member"[..]),
-                from: DecodedFrom::BytesOtherPartsHold,
+                from: ReadFrom::BytesOtherPartsHold,
                 ended: DecodingEnd::BeforeIt,
             }))],
             Shape::NoRoomToLearnWhatIsInUse => Vec::new(),
@@ -298,7 +335,7 @@ impl<'o> Outputs<'o> {
                 context.trust_declined_for(Limit::SignatureTrustMemory);
                 self.members(Some(1))
             }
-            Shape::KeptWithoutAPlace | Shape::KeptByAFormatThatStatesNothing => {
+            Shape::KeptWithoutAPlace | Shape::KeptByAFormatNotYetOnTheAccounts => {
                 vec![ModuleOutput::Part(child(PartBytes::Kept(Rc::new(
                     &b"a member that says nothing of its end"[..],
                 ))))]
@@ -317,7 +354,62 @@ impl<'o> Outputs<'o> {
             | Shape::OwedAndNamedByAFact
             | Shape::OwedAndLeftOutUnderALimit
             | Shape::OwedAndNeverOfThisFormat
+            | Shape::OwedAndHeldByAPartThatWaits
+            | Shape::OwedByAFormatNotYetOnTheAccounts
             | Shape::OwedAndForgotten => self.outputs_settling_what_is_owed(context),
+            Shape::RunInMorePiecesThanItsAccountHasRoomFor
+            | Shape::RunWithoutAPart
+            | Shape::RunPartlyFree
+            | Shape::RunHeldByAPartThatWaits => self.outputs_of_one_run(context),
+        }
+    }
+
+    fn outputs_of_one_run(&self, context: &ModuleContext) -> Vec<ModuleOutput<'o>> {
+        match self.shape {
+            Shape::RunInMorePiecesThanItsAccountHasRoomFor => {
+                let run = self.decoded_run(10_000_000, context);
+                for piece in 0..100_000 {
+                    run.was_scanned(ObjectWindow {
+                        offset: piece * 100,
+                        length: 50,
+                    });
+                }
+                Vec::new()
+            }
+            Shape::RunWithoutAPart => {
+                drop(self.decoded_run(100, context));
+                Vec::new()
+            }
+            Shape::RunPartlyFree => {
+                let run = self.decoded_run(100, context);
+                run.is_free(
+                    ObjectWindow {
+                        offset: 0,
+                        length: 40,
+                    },
+                    "an index the toy read",
+                );
+                let window = ObjectWindow {
+                    offset: 40,
+                    length: 60,
+                };
+                vec![ModuleOutput::Part(decoded(ReadFrom::ARun { run, window }))]
+            }
+            Shape::RunHeldByAPartThatWaits => {
+                let run = self.decoded_run(100, context);
+                let window = ObjectWindow {
+                    offset: 0,
+                    length: 100,
+                };
+                vec![ModuleOutput::Part(waiting(
+                    Holding {
+                        _run: Some(run.clone()),
+                        _owed: None,
+                    },
+                    ReadFrom::ARun { run, window },
+                ))]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -326,6 +418,20 @@ impl<'o> Outputs<'o> {
         context: &mut ModuleContext,
     ) -> Vec<ModuleOutput<'o>> {
         match self.shape {
+            Shape::OwedAndHeldByAPartThatWaits => {
+                let owed = context.content_owed();
+                vec![ModuleOutput::Part(waiting(
+                    Holding {
+                        _run: None,
+                        _owed: Some(owed),
+                    },
+                    ReadFrom::BytesOtherPartsHold,
+                ))]
+            }
+            Shape::OwedByAFormatNotYetOnTheAccounts => {
+                drop(context.content_owed());
+                Vec::new()
+            }
             Shape::OwedAndHeldToTheEnd => {
                 self.held_to_the_end = Some(context.content_owed());
                 Vec::new()
@@ -334,14 +440,14 @@ impl<'o> Outputs<'o> {
                 vec![
                     context
                         .content_owed()
-                        .handed_on_as(decoded(DecodedFrom::BytesOtherPartsHold)),
+                        .handed_on_as(decoded(ReadFrom::BytesOtherPartsHold)),
                 ]
             }
             Shape::OwedInAPartRefused => {
                 drop(
                     context
                         .content_owed()
-                        .handed_on_as(decoded(DecodedFrom::BytesOtherPartsHold)),
+                        .handed_on_as(decoded(ReadFrom::BytesOtherPartsHold)),
                 );
                 Vec::new()
             }
@@ -503,6 +609,9 @@ fn each_shape_of_format_accounts_for_all_of_itself_or_is_named() {
         (Shape::SolidRunRefusedPart, under(Limit::LargestFile)),
         (Shape::SolidRunCutShort, naming(NOT_HANDED_ON)),
         (Shape::MemberCutShort, naming(NOT_HANDED_ON)),
+        (Shape::RunWithoutAPart, naming(NOT_HANDED_ON)),
+        (Shape::RunHeldByAPartThatWaits, naming(NOT_HANDED_ON)),
+        (Shape::RunPartlyFree, clean()),
         (
             Shape::RunInMorePiecesThanItsAccountHasRoomFor,
             naming(NOT_CHECKED),
@@ -544,7 +653,7 @@ fn a_part_that_does_not_say_where_it_lies_is_named_once_its_format_states_what_i
         naming(NOT_HANDED_ON)
     );
     assert_eq!(
-        scanned_holding(Shape::KeptByAFormatThatStatesNothing, b""),
+        scanned_holding(Shape::KeptByAFormatNotYetOnTheAccounts, b""),
         clean()
     );
 }
@@ -569,6 +678,11 @@ fn content_owed_is_settled_only_by_what_reached_the_scan() {
         (Shape::OwedAndNeverOfThisFormat, clean()),
         (Shape::OwedAndForgotten, naming(NOT_HANDED_ON)),
         (Shape::OwedAndHeldToTheEnd, naming(NOT_HANDED_ON)),
+        (Shape::OwedAndHeldByAPartThatWaits, naming(NOT_HANDED_ON)),
+        (
+            Shape::OwedByAFormatNotYetOnTheAccounts,
+            naming(NOT_HANDED_ON),
+        ),
     ] {
         assert_eq!(scanned_holding(shape, b""), expected, "{shape:?}");
     }

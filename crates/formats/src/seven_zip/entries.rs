@@ -86,7 +86,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if let Some(output) = self.pending.pop_front() {
-            self.awaiting_the_file = matches!(output, ModuleOutput::Part(_));
+            self.awaiting_the_file = output.hands_a_part_on();
             return Ok(Some(output));
         }
         if std::mem::take(&mut self.awaiting_the_file)
@@ -425,7 +425,10 @@ impl<'o> Walking<'o> {
                 decoder_memory: context.decoder_memory(),
                 length,
                 check: folder.check,
-                run: context.decoded_run(),
+                run: source
+                    .packed_as_its_bytes()
+                    .is_none()
+                    .then(|| context.decoded_run(length)),
                 read_apart: context
                     .accounts()
                     .map(|accounts| accounts.read_apart(object)),

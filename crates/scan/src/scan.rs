@@ -1239,7 +1239,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.uncounted_outputs()
             .allow_for_an_object_of(object.length());
         let trust_work = trust.as_ref().map(|trust| trust.work.clone());
-        self.start_an_account_of_the_current();
+        self.start_an_account_of_the_current(module);
         let context = self.module_context(None, trust.as_ref(), &room)?;
         let opened = self.module_opened(module, object, context);
         self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
@@ -2094,15 +2094,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(child)
     }
 
-    fn start_an_account_of_the_current(&mut self) {
+    fn start_an_account_of_the_current(&mut self, module: &dyn FormatModule) {
         if self.settings.not_scanned != NotScannedRecords::Kept
             || self.ledger.charges_signature_trust()
-            || self.current().account.is_some()
         {
             return;
         }
         let accounts = self.accounts.of_one_more_object();
-        self.current_mut().account = Some(AccountOfAnObject::kept_in(accounts));
+        self.current_mut().account = Some(AccountOfAnObject::kept_in(
+            accounts,
+            &module.accounts_for_itself(),
+        ));
     }
 
     fn accounts_of_the_current(&self) -> Option<Accounts> {
@@ -2121,7 +2123,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         };
         let bytes = self.current().bytes.clone();
-        let closed = account.closed_with(module, &bytes);
+        let closed = account.closed_with(&module.accounts_for_itself(), &bytes);
         self.current_mut().account = Some(account);
         match closed {
             Ok(None) => {}

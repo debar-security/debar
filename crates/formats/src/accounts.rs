@@ -22,6 +22,7 @@ struct AccountOfOneObject {
     memory: BoundedMemory,
     work: WorkMeter,
     content_left_unsaid: Cell<bool>,
+    debts_and_runs_open: Cell<u64>,
     a_run_was_not_checked: Cell<bool>,
     scanned: RefCell<Covered>,
 }
@@ -34,6 +35,7 @@ impl Accounts {
             memory,
             work,
             content_left_unsaid: Cell::new(false),
+            debts_and_runs_open: Cell::new(0),
             a_run_was_not_checked: Cell::new(false),
         }))
     }
@@ -61,8 +63,37 @@ impl Accounts {
     }
 
     #[must_use]
-    pub fn content_was_left_unsaid(&self) -> bool {
-        self.0.content_left_unsaid.get()
+    pub fn content_is_owed_or_was_left_unsaid(&self) -> bool {
+        self.0.content_left_unsaid.get() || self.0.debts_and_runs_open.get() > 0
+    }
+
+    pub fn a_decoding_ended_early(&self) {
+        self.0.content_left_unsaid.set(true);
+    }
+
+    fn one_more_is_open(&self) {
+        let open = &self.0.debts_and_runs_open;
+        open.set(open.get().saturating_add(1));
+    }
+
+    fn one_fewer_is_open(&self) {
+        let open = &self.0.debts_and_runs_open;
+        open.set(open.get().saturating_sub(1));
+    }
+
+    fn content_owed(&self) -> ContentOwed {
+        self.one_more_is_open();
+        ContentOwed(Some(self.clone()))
+    }
+
+    fn decoded_run(&self, length: u64) -> DecodedRun {
+        self.one_more_is_open();
+        DecodedRun(Some(Rc::new(AccountOfOneRun {
+            accounts: self.clone(),
+            length,
+            scanned_or_free: RefCell::new(Covered::within(&self.0.memory)),
+            decoded_from: RefCell::new(None),
+        })))
     }
 
     #[must_use]
@@ -97,18 +128,14 @@ impl Accounts {
 
 impl ModuleContext<'_> {
     pub fn content_owed(&self) -> ContentOwed {
-        ContentOwed(self.accounts().cloned())
+        self.accounts()
+            .map_or(ContentOwed(None), Accounts::content_owed)
     }
 
     #[must_use]
-    pub fn decoded_run(&self) -> DecodedRun {
-        DecodedRun(self.accounts().map(|accounts| {
-            Rc::new(AccountOfOneRun {
-                in_use: RefCell::new(Covered::within(&accounts.0.memory)),
-                scanned: RefCell::new(Covered::within(&accounts.0.memory)),
-                accounts: accounts.clone(),
-            })
-        }))
+    pub fn decoded_run(&self, length: u64) -> DecodedRun {
+        self.accounts()
+            .map_or(DecodedRun(None), |accounts| accounts.decoded_run(length))
     }
 
     pub fn left_out_under(&mut self, limit: Limit) -> Named {
@@ -162,7 +189,9 @@ impl ContentOwed {
     }
 
     pub fn settled_by_the_scan(mut self) {
-        self.0 = None;
+        if let Some(accounts) = self.0.take() {
+            accounts.one_fewer_is_open();
+        }
     }
 }
 
@@ -170,6 +199,7 @@ impl Drop for ContentOwed {
     fn drop(&mut self) {
         if let Some(accounts) = &self.0 {
             accounts.0.content_left_unsaid.set(true);
+            accounts.one_fewer_is_open();
         }
     }
 }
@@ -195,7 +225,7 @@ pub enum DecodingEnd {
     BeforeIt,
 }
 
-pub enum DecodedFrom {
+pub enum ReadFrom {
     TheObject(Box<WhereItLies>),
     ARun {
         run: DecodedRun,
@@ -204,82 +234,65 @@ pub enum DecodedFrom {
     BytesOtherPartsHold,
 }
 
-pub enum WhereAPartLies {
-    NotSaid,
-    InItsOwnWindows,
-    InTheObject(Box<WhereItLies>),
-    InARun {
-        run: DecodedRun,
-        window: ObjectWindow,
-    },
-    InOtherParts,
-}
-
-impl From<DecodedFrom> for WhereAPartLies {
-    fn from(from: DecodedFrom) -> Self {
-        match from {
-            DecodedFrom::TheObject(lies) => Self::InTheObject(lies),
-            DecodedFrom::ARun { run, window } => Self::InARun { run, window },
-            DecodedFrom::BytesOtherPartsHold => Self::InOtherParts,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct DecodedRun(Option<Rc<AccountOfOneRun>>);
 
 struct AccountOfOneRun {
     accounts: Accounts,
-    in_use: RefCell<Covered>,
-    scanned: RefCell<Covered>,
+    length: u64,
+    scanned_or_free: RefCell<Covered>,
+    decoded_from: RefCell<Option<WhereItLies>>,
 }
 
 impl DecodedRun {
-    pub fn is_in_use(&self, window: ObjectWindow) {
-        if let Some(run) = &self.0 {
-            run.in_use.borrow_mut().add(window, run.accounts.work());
-        }
+    pub fn is_free(&self, window: ObjectWindow, _because: &'static str) {
+        self.was_scanned(window);
     }
 
     pub fn was_scanned(&self, window: ObjectWindow) {
         if let Some(run) = &self.0 {
-            run.scanned.borrow_mut().add(window, run.accounts.work());
+            run.scanned_or_free
+                .borrow_mut()
+                .add(window, run.accounts.work());
         }
     }
 
     pub fn was_decoded_from(&self, lies: WhereItLies, ended: DecodingEnd) {
         if let Some(run) = &self.0 {
             if ended == DecodingEnd::BeforeIt {
-                run.accounts.0.content_left_unsaid.set(true);
+                run.accounts.a_decoding_ended_early();
             }
-            run.accounts.scanned(lies);
+            *run.decoded_from.borrow_mut() = Some(lies);
         }
     }
 }
 
 impl AccountOfOneRun {
     fn holds_a_gap(&self) -> Result<bool, InputError> {
-        let in_use = self.in_use.borrow();
-        let mut scanned = self.scanned.borrow_mut();
-        let mut gap = false;
-        for used in in_use.windows.as_slice() {
-            scanned.each_gap_in(*used, self.accounts.work(), &mut |_| {
-                gap = true;
-                AfterTheWindow::Stop
-            })?;
-        }
-        if in_use.kept_whole && (scanned.kept_whole || !gap) {
-            Ok(gap)
-        } else {
-            Err(InputError::WorkSpent)
+        let whole = ObjectWindow {
+            offset: 0,
+            length: self.length,
+        };
+        let mut scanned_or_free = self.scanned_or_free.borrow_mut();
+        let ended = scanned_or_free
+            .each_gap_in(whole, self.accounts.work(), &mut |_| AfterTheWindow::Stop)?;
+        match ended {
+            AfterTheWindow::GoOn => Ok(false),
+            AfterTheWindow::Stop if scanned_or_free.kept_whole => Ok(true),
+            AfterTheWindow::Stop => Err(InputError::WorkSpent),
         }
     }
 }
 
 impl Drop for AccountOfOneRun {
     fn drop(&mut self) {
+        self.accounts.one_fewer_is_open();
         match self.holds_a_gap() {
-            Ok(false) => {}
+            Ok(false) => {
+                if let Some(lies) = self.decoded_from.take() {
+                    self.accounts.scanned(lies);
+                }
+            }
             Ok(true) => self.accounts.0.content_left_unsaid.set(true),
             Err(_) => self.accounts.0.a_run_was_not_checked.set(true),
         }
@@ -460,9 +473,23 @@ pub enum AfterTheWindow {
     Stop,
 }
 
+pub enum AccountsForItself<'m> {
+    NotYet { listed_as: &'static str },
+    ByItsParts,
+    ByItsPartsAndItsBytesInUse(&'m dyn StatesBytesInUse),
+}
+
+pub trait StatesBytesInUse {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError>;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BytesInUse {
-    NotStatedByThisFormat,
     Stated,
     NotLearnedForWantOfRoom,
 }
@@ -673,45 +700,89 @@ mod tests {
     #[test]
     fn content_owed_and_dropped_is_left_unsaid_and_content_settled_is_not() {
         let accounts = unbounded();
-        let owed = || ContentOwed(Some(accounts.clone()));
+        let owed = || accounts.content_owed();
         owed().was_never_of_this_format("a test");
         Named(()).settles(owed());
-        assert!(!accounts.content_was_left_unsaid());
+        assert!(!accounts.content_is_owed_or_was_left_unsaid());
         drop(owed());
-        assert!(accounts.content_was_left_unsaid());
-        assert!(!accounts.of_one_more_object().content_was_left_unsaid());
+        assert!(accounts.content_is_owed_or_was_left_unsaid());
+        assert!(
+            !accounts
+                .of_one_more_object()
+                .content_is_owed_or_was_left_unsaid()
+        );
+    }
+
+    #[test]
+    fn a_part_that_settles_a_debt_hands_a_part_on_and_a_fact_does_not() {
+        let part = Part {
+            bytes: crate::module::PartBytes::Window {
+                offset: 0,
+                length: 1,
+            },
+            role: crate::module::PartRole::NormalisedChild,
+        };
+        let fact = Fact::BrokenStructure { at: 0 };
+        let accounts = unbounded();
+        assert!(ModuleOutput::Part(part).hands_a_part_on());
+        assert!(!accounts.content_owed().named_by(fact).hands_a_part_on());
+        let part = Part {
+            bytes: crate::module::PartBytes::Produced(Vec::new()),
+            role: crate::module::PartRole::NormalisedChild,
+        };
+        assert!(accounts.content_owed().handed_on_as(part).hands_a_part_on());
     }
 
     #[test]
     fn a_settlement_never_taken_by_the_scan_is_left_unsaid() {
         let accounts = unbounded();
-        drop(ContentOwed(Some(accounts.clone())).named_by(Fact::BrokenStructure { at: 0 }));
-        assert!(accounts.content_was_left_unsaid());
-    }
-
-    fn run_of(accounts: &Accounts) -> DecodedRun {
-        DecodedRun(Some(Rc::new(AccountOfOneRun {
-            in_use: RefCell::new(Covered::within(accounts.memory())),
-            scanned: RefCell::new(Covered::within(accounts.memory())),
-            accounts: accounts.clone(),
-        })))
+        drop(
+            accounts
+                .content_owed()
+                .named_by(Fact::BrokenStructure { at: 0 }),
+        );
+        assert!(accounts.content_is_owed_or_was_left_unsaid());
     }
 
     #[test]
-    fn a_decoded_run_is_closed_when_its_last_part_is_done_with() {
-        for (scanned, left_unsaid) in [(&[(50, 50), (0, 50)][..], false), (&[(0, 50)], true)] {
-            let accounts = unbounded();
-            let run = run_of(&accounts);
-            run.is_in_use(window(0, 100));
-            let held_by_a_part = run.clone();
-            drop(run);
-            assert!(!accounts.content_was_left_unsaid());
-            for (offset, length) in scanned {
-                held_by_a_part.was_scanned(window(*offset, *length));
+    fn a_debt_or_a_run_still_open_is_content_not_accounted_for() {
+        let accounts = unbounded();
+        let owed = accounts.content_owed();
+        assert!(accounts.content_is_owed_or_was_left_unsaid());
+        owed.was_never_of_this_format("a test");
+        assert!(!accounts.content_is_owed_or_was_left_unsaid());
+        let run = accounts.decoded_run(0);
+        assert!(accounts.content_is_owed_or_was_left_unsaid());
+        drop(run);
+        assert!(!accounts.content_is_owed_or_was_left_unsaid());
+    }
+
+    #[test]
+    fn a_decoded_run_is_all_in_use_but_what_is_freed_and_is_closed_with_its_last_part() {
+        for (scanned, left_unsaid) in [
+            (&[(50, 50), (0, 50)][..], false),
+            (&[(0, 50)], true),
+            (&[(0, 40), (60, 40)], true),
+            (&[(50, 50)], true),
+            (&[], true),
+        ] {
+            for whole_but_for in [0, 25] {
+                let accounts = unbounded();
+                let run = accounts.decoded_run(100 + whole_but_for);
+                run.is_free(window(100, whole_but_for), "a test");
+                let held_by_a_part = run.clone();
+                drop(run);
+                for (offset, length) in scanned {
+                    held_by_a_part.was_scanned(window(*offset, *length));
+                }
+                drop(held_by_a_part);
+                assert_eq!(
+                    accounts.content_is_owed_or_was_left_unsaid(),
+                    left_unsaid,
+                    "{scanned:?}"
+                );
+                assert!(!accounts.a_run_was_not_checked());
             }
-            drop(held_by_a_part);
-            assert_eq!(accounts.content_was_left_unsaid(), left_unsaid);
-            assert!(!accounts.a_run_was_not_checked());
         }
     }
 
@@ -721,9 +792,8 @@ mod tests {
             accounts_of(Some(64), WorkMeter::unlimited()),
             accounts_of(None, WorkMeter::allowing(8)),
         ] {
-            let run = run_of(&accounts);
+            let run = accounts.decoded_run(20_000);
             for at in 0..100 {
-                run.is_in_use(window(at * 100, 10));
                 run.was_scanned(window(at * 100, 10));
             }
             drop(run);
@@ -732,17 +802,26 @@ mod tests {
     }
 
     #[test]
-    fn a_run_whose_data_ended_early_is_left_unsaid_and_the_bytes_it_was_decoded_from_were_read() {
-        for (ended, left_unsaid) in [
-            (DecodingEnd::WhereTheFormatEndsIt, false),
-            (DecodingEnd::BeforeIt, true),
+    fn what_a_run_was_decoded_from_was_read_once_the_run_was_scanned_whole() {
+        for (scanned, ended, left_unsaid, gaps) in [
+            (
+                100,
+                DecodingEnd::WhereTheFormatEndsIt,
+                false,
+                vec![(40, 10)],
+            ),
+            (100, DecodingEnd::BeforeIt, true, vec![(40, 10)]),
+            (99, DecodingEnd::WhereTheFormatEndsIt, true, vec![(0, 50)]),
         ] {
             let accounts = unbounded();
             let mut lies = WhereItLies::noted_in(Some(&accounts));
             lies.read_on_from(window(0, 40));
-            run_of(&accounts).was_decoded_from(lies, ended);
-            assert_eq!(accounts.content_was_left_unsaid(), left_unsaid);
-            assert_eq!(gaps_in(&accounts, window(0, 50)), [(40, 10)]);
+            let run = accounts.decoded_run(100);
+            run.was_decoded_from(lies, ended);
+            run.was_scanned(window(0, scanned));
+            drop(run);
+            assert_eq!(accounts.content_is_owed_or_was_left_unsaid(), left_unsaid);
+            assert_eq!(gaps_in(&accounts, window(0, 50)), gaps);
         }
     }
 }

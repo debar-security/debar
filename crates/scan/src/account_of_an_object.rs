@@ -1,6 +1,6 @@
 use debar_formats::{
-    Accounts, AfterTheWindow, BytesInUse, DecodingEnd, FormatModule, Holds, Object, ObjectWindow,
-    PartBytes, WhereAPartLies,
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, Object,
+    ObjectWindow, PartBytes, ReadFrom, StatesBytesInUse,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -10,16 +10,17 @@ use crate::not_scanned::{
 
 pub(crate) const ROOM_FOR_THE_ACCOUNTS: u64 = 1024 * 1024;
 const GAP_BYTES_READ_AT_ONCE: u64 = 4096;
+const UNITS_FOR_A_GAP_READ: u64 = 64;
 
 pub(crate) struct AccountOfAnObject {
     pub(crate) accounts: Accounts,
-    a_decoding_ended_early: bool,
+    its_parts_are_checked: bool,
     a_part_was_not_read_whole: bool,
-    a_part_did_not_say_where_it_lies: bool,
+    a_part_did_not_say_where_it_was_read: bool,
 }
 
 pub(crate) struct PartInTheAccount {
-    lies: WhereAPartLies,
+    from: Option<ReadFrom>,
     ended: DecodingEnd,
 }
 
@@ -35,46 +36,58 @@ impl PartInTheAccount {
             | PartBytes::KeptCopy { .. } => DecodingEnd::WhereTheFormatEndsIt,
         };
         Self {
-            lies: bytes.where_they_lie(),
+            from: bytes.where_they_were_read(),
             ended,
         }
     }
 }
 
 impl AccountOfAnObject {
-    pub(crate) const fn kept_in(accounts: Accounts) -> Self {
+    pub(crate) const fn kept_in(accounts: Accounts, module: &AccountsForItself<'_>) -> Self {
         Self {
             accounts,
-            a_decoding_ended_early: false,
+            its_parts_are_checked: match module {
+                AccountsForItself::NotYet { .. } => false,
+                AccountsForItself::ByItsParts
+                | AccountsForItself::ByItsPartsAndItsBytesInUse(_) => true,
+            },
             a_part_was_not_read_whole: false,
-            a_part_did_not_say_where_it_lies: false,
+            a_part_did_not_say_where_it_was_read: false,
         }
     }
 
     pub(crate) fn add(&mut self, part: PartInTheAccount, its_own_windows: &[ObjectWindow]) {
-        self.a_decoding_ended_early |= part.ended == DecodingEnd::BeforeIt;
-        match part.lies {
-            WhereAPartLies::NotSaid => self.a_part_did_not_say_where_it_lies = true,
-            WhereAPartLies::InItsOwnWindows => {
+        if part.ended == DecodingEnd::BeforeIt {
+            self.accounts.a_decoding_ended_early();
+        }
+        if self.its_parts_are_checked {
+            self.note_where_it_was_read(part.from, its_own_windows);
+        }
+    }
+
+    fn note_where_it_was_read(&mut self, from: Option<ReadFrom>, its_own_windows: &[ObjectWindow]) {
+        match from {
+            Some(ReadFrom::TheObject(lies)) => {
+                self.a_part_was_not_read_whole |= lies.holds() == Holds::LessThanItDeclares;
+                self.accounts.scanned(*lies);
+            }
+            Some(ReadFrom::ARun { run, window }) => run.was_scanned(window),
+            Some(ReadFrom::BytesOtherPartsHold) => {}
+            None => {
+                self.a_part_did_not_say_where_it_was_read |= its_own_windows.is_empty();
                 for window in its_own_windows {
                     self.accounts.scanned_window(*window);
                 }
             }
-            WhereAPartLies::InTheObject(lies) => {
-                self.a_part_was_not_read_whole |= lies.holds() == Holds::LessThanItDeclares;
-                self.accounts.scanned(*lies);
-            }
-            WhereAPartLies::InARun { run, window } => run.was_scanned(window),
-            WhereAPartLies::InOtherParts => {}
         }
     }
 
     pub(crate) fn closed_with(
         &self,
-        module: &dyn FormatModule,
+        module: &AccountsForItself<'_>,
         object: &Object<'_>,
     ) -> Result<Option<LeftUnscanned>, InputError> {
-        if self.a_decoding_ended_early || self.accounts.content_was_left_unsaid() {
+        if self.accounts.content_is_owed_or_was_left_unsaid() {
             return Ok(Some(CONTENT_NOT_HANDED_ON));
         }
         if self.a_part_was_not_read_whole {
@@ -83,6 +96,22 @@ impl AccountOfAnObject {
         if self.accounts.a_run_was_not_checked() {
             return Ok(Some(ACCOUNT_NOT_CHECKED));
         }
+        if self.a_part_did_not_say_where_it_was_read {
+            return Ok(Some(CONTENT_NOT_HANDED_ON));
+        }
+        match module {
+            AccountsForItself::NotYet { .. } | AccountsForItself::ByItsParts => Ok(None),
+            AccountsForItself::ByItsPartsAndItsBytesInUse(states) => {
+                self.bytes_in_use_left_out(*states, object)
+            }
+        }
+    }
+
+    fn bytes_in_use_left_out(
+        &self,
+        module: &dyn StatesBytesInUse,
+        object: &Object<'_>,
+    ) -> Result<Option<LeftUnscanned>, InputError> {
         let apart = self.accounts.read_apart(object);
         let mut left = Ok(Gap::Padding);
         let stated = module.bytes_in_use(&apart, &self.accounts, &mut |used| {
@@ -99,16 +128,13 @@ impl AccountOfAnObject {
             })
         })?;
         Ok(match (stated, left?) {
-            (BytesInUse::NotStatedByThisFormat, _) => None,
+            (BytesInUse::Stated, Gap::Padding) => None,
             (BytesInUse::Stated, Gap::Content) if self.accounts.everything_scanned_was_kept() => {
                 Some(BYTES_IN_USE)
             }
             (BytesInUse::NotLearnedForWantOfRoom, _) | (BytesInUse::Stated, Gap::Content) => {
                 Some(ACCOUNT_NOT_CHECKED)
             }
-            (BytesInUse::Stated, Gap::Padding) => self
-                .a_part_did_not_say_where_it_lies
-                .then_some(CONTENT_NOT_HANDED_ON),
         })
     }
 }
@@ -120,6 +146,9 @@ enum Gap {
 }
 
 fn what_is_in(object: &Object<'_>, gap: ObjectWindow) -> Result<Gap, InputError> {
+    object
+        .work()
+        .charge_within_the_budget(UNITS_FOR_A_GAP_READ)?;
     let mut at = gap.offset;
     let mut repeated = None;
     let mut piece = Vec::new();

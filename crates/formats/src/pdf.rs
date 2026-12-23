@@ -26,6 +26,7 @@ mod two_way_search;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -44,6 +45,10 @@ impl FormatModule for PdfDocuments {
 
     fn stage(&self) -> Stage {
         Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "PDF" }
     }
 
     fn open<'o>(

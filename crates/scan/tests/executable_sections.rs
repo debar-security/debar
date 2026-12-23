@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    PACKED_EXECUTABLES, PartSource, Stage,
+    AccountsForItself, BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
+    Object, PACKED_EXECUTABLES, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
@@ -1349,6 +1349,12 @@ impl FormatModule for SectionsListedTwice {
 
     fn stage(&self) -> Stage {
         Stage::AfterOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

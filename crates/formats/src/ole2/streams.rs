@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{DecodedFrom, DecodingEnd, Named, WhereItLies};
+use crate::accounts::{DecodingEnd, Named, ReadFrom, WhereItLies};
 use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
@@ -688,9 +688,9 @@ fn inflated_stream<'o>(
             FoundBy::TheReference,
             PartBytes::Decoded {
                 kept: production.finished(),
-                from: lies.map_or(DecodedFrom::BytesOtherPartsHold, |lies| {
+                from: lies.map_or(ReadFrom::BytesOtherPartsHold, |lies| {
                     let read = COMPRESSED_STREAM_MARK_AT.saturating_add(read);
-                    DecodedFrom::TheObject(Box::new(lies.up_to(read)))
+                    ReadFrom::TheObject(Box::new(lies.up_to(read)))
                 }),
                 ended: inflation.end(),
             },
@@ -718,7 +718,7 @@ fn view<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
     Part {
         bytes: PartBytes::Decoded {
             kept: text,
-            from: DecodedFrom::BytesOtherPartsHold,
+            from: ReadFrom::BytesOtherPartsHold,
             ended: DecodingEnd::WhereTheFormatEndsIt,
         },
         role: PartRole::View {

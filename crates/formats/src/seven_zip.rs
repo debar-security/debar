@@ -15,7 +15,7 @@ use debar_image::ObjectKind;
 
 use debar_platform::input::InputError;
 
-use crate::accounts::{Accounts, AfterTheWindow, BytesInUse};
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
@@ -36,6 +36,10 @@ impl FormatModule for SevenZipArchives {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -43,7 +47,9 @@ impl FormatModule for SevenZipArchives {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Entries::new(object)))
     }
+}
 
+impl StatesBytesInUse for SevenZipArchives {
     fn bytes_in_use(
         &self,
         object: &Object<'_>,
