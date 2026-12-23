@@ -2,6 +2,12 @@ use std::fmt;
 
 use crate::record_codec::{RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutBecause {
+    NotSupported,
+    SwitchedOff,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignaturesLeftOut {
     pub file: String,
@@ -9,6 +15,7 @@ pub struct SignaturesLeftOut {
     pub holds: String,
     pub lines: u64,
     pub signed_by_the_publisher: bool,
+    pub because: LeftOutBecause,
 }
 
 impl fmt::Display for SignaturesLeftOut {
@@ -19,8 +26,14 @@ impl fmt::Display for SignaturesLeftOut {
         let lines = if self.lines == 1 { "line" } else { "lines" };
         write!(
             formatter,
-            "{} ({}, {} {lines})",
-            self.file, self.holds, self.lines
+            "{} ({}, {} {lines}{})",
+            self.file,
+            self.holds,
+            self.lines,
+            match self.because {
+                LeftOutBecause::NotSupported => "",
+                LeftOutBecause::SwitchedOff => ", switched off by the databases",
+            }
         )
     }
 }
@@ -43,7 +56,8 @@ pub(crate) fn build(left_out: &[SignaturesLeftOut]) -> Result<Vec<u8>, RecordToo
             .bytes(file.member.as_deref().unwrap_or_default().as_bytes())?
             .bytes(file.holds.as_bytes())?
             .u64(file.lines)
-            .flag(file.signed_by_the_publisher);
+            .flag(file.signed_by_the_publisher)
+            .flag(file.because == LeftOutBecause::SwitchedOff);
         records.record(&fields)?;
     }
     Ok(records.finish())
@@ -60,6 +74,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Vec<SignaturesLeftOut>, RecordMalform
             holds: fields.text()?.to_owned(),
             lines: fields.u64()?,
             signed_by_the_publisher: fields.flag()?,
+            because: if fields.flag()? {
+                LeftOutBecause::SwitchedOff
+            } else {
+                LeftOutBecause::NotSupported
+            },
         })
     })?;
     if left_out.is_empty() {
@@ -83,6 +102,7 @@ mod tests {
                 holds: "YARA rules".to_owned(),
                 lines: 1,
                 signed_by_the_publisher: false,
+                because: LeftOutBecause::NotSupported,
             },
             SignaturesLeftOut {
                 file: "daily.cvd".to_owned(),
@@ -90,6 +110,7 @@ mod tests {
                 holds: "logical signatures".to_owned(),
                 lines: 7,
                 signed_by_the_publisher: true,
+                because: LeftOutBecause::SwitchedOff,
             },
         ]
     }
@@ -119,7 +140,7 @@ mod tests {
         assert_eq!(first_and_how_many_more(&files[..2], 10), "0.yara, 1.yara");
         assert_eq!(
             first_and_how_many_more(&left_out(), 2),
-            "own.yara (YARA rules, 1 line), daily.ldb in daily.cvd (logical signatures, 7 lines)"
+            "own.yara (YARA rules, 1 line), daily.ldb in daily.cvd (logical signatures, 7 lines, switched off by the databases)"
         );
     }
 }

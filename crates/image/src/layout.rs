@@ -67,6 +67,7 @@ pub enum SectionKind {
     SignaturePrograms,
     EngineAlerts,
     SignaturesLeftOut,
+    SwitchedOff,
     TopLevelDomains,
 }
 
@@ -94,6 +95,7 @@ impl SectionKind {
             Self::SignaturePrograms => 18,
             Self::EngineAlerts => 19,
             Self::SignaturesLeftOut => 20,
+            Self::SwitchedOff => 22,
             Self::TopLevelDomains => 21,
         }
     }
@@ -121,6 +123,7 @@ impl SectionKind {
             18 => Some(Self::SignaturePrograms),
             19 => Some(Self::EngineAlerts),
             20 => Some(Self::SignaturesLeftOut),
+            22 => Some(Self::SwitchedOff),
             21 => Some(Self::TopLevelDomains),
             _ => None,
         }

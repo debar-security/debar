@@ -63,6 +63,54 @@ pub struct ModuleContext<'s> {
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
     hook_points: HookPoints,
+    content_switches: ContentSwitches,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentSwitches {
+    pub character_references: CharacterReferences,
+    pub page_scripts: PageScripts,
+    pub lzw_streams: LzwStreams,
+    pub normalised_text: NormalisedText,
+}
+
+impl ContentSwitches {
+    pub const EVERY_ONE_ON: Self = Self {
+        character_references: CharacterReferences::NamedAndNumeric,
+        page_scripts: PageScripts::Normalised,
+        lzw_streams: LzwStreams::Decoded,
+        normalised_text: NormalisedText::Matched,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScripts {
+    Normalised,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalisedText {
+    Matched,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzwStreams {
+    Decoded,
+    LeftEncoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageReading {
+    pub most_decoded_script_bytes: Option<u64>,
+    pub character_references: CharacterReferences,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterReferences {
+    NamedAndNumeric,
+    NumericAlone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +361,7 @@ impl<'s> ModuleContext<'s> {
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
             hook_points: HookPoints::Passed,
+            content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
 
@@ -351,8 +400,27 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn following(mut self, switches: ContentSwitches) -> Self {
+        self.content_switches = switches;
+        self
+    }
+
+    #[must_use]
     pub fn gives_its_hook_points(&self) -> bool {
         self.hook_points == HookPoints::Given
+    }
+
+    #[must_use]
+    pub const fn content_switches(&self) -> ContentSwitches {
+        self.content_switches
+    }
+
+    #[must_use]
+    pub const fn page_reading(&self) -> PageReading {
+        PageReading {
+            most_decoded_script_bytes: self.most_decoded_script_bytes,
+            character_references: self.content_switches.character_references,
+        }
     }
 
     #[must_use]

@@ -90,8 +90,9 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    ContentBeingScanned, ContextOfTheObject, HookPoints, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED,
-    LinksInMail, ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
+    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
+    NormalisedText, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
     UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
@@ -102,7 +103,8 @@ pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
+    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, ScriptLanguage,
+    Unsupported,
 };
 pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{

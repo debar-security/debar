@@ -2788,6 +2788,31 @@ fn a_detection_leaves_unopened_content_named(
     Ok(())
 }
 
+fn content_a_database_switch_leaves_unopened_names_the_switch(
+    directory: &Path,
+    databases: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    write_file(&databases.join("own.cfg"), b"DOCUMENT:0x7FB\n")?;
+    let compiled = compile(databases, directory, "pdf-switched-off")?;
+    let path = directory.join("switched-off.pdf");
+    write_file(&path, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        record["findings"],
+        serde_json::json!([{
+            "kind": "not-scanned",
+            "what": "pdf-document",
+            "cause": "database-switch",
+            "switch": "document-pdf"
+        }]),
+        "{requirement}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content()
 -> Checked<()> {
@@ -2850,6 +2875,11 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             "{REQUIREMENT}: {name}"
         );
     }
+    content_a_database_switch_leaves_unopened_names_the_switch(
+        &directory,
+        &databases,
+        REQUIREMENT,
+    )?;
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;

@@ -9,8 +9,8 @@ use debar_clamav_signatures::{
     Account, DatabaseError, DatabaseFile, NamedAs, compile_within, named_as,
 };
 use debar_image::{
-    BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, ProgramProofBounds,
-    SignaturesLeftOut, first_and_how_many_more,
+    BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, LeftOutBecause,
+    ProgramProofBounds, SignaturesLeftOut, first_and_how_many_more,
 };
 use debar_platform::filesystem::{
     FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
@@ -247,7 +247,9 @@ fn refuse_the_operators_unsupported_signatures(account: &Account) -> Result<(), 
     let left_out: Vec<SignaturesLeftOut> = account
         .signatures_left_out()
         .into_iter()
-        .filter(|left_out| !left_out.signed_by_the_publisher)
+        .filter(|left_out| {
+            !left_out.signed_by_the_publisher && left_out.because == LeftOutBecause::NotSupported
+        })
         .collect();
     if left_out.is_empty() {
         Ok(())
