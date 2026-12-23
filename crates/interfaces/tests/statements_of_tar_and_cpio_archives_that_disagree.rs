@@ -250,14 +250,16 @@ fn whichever_of_its_sizes_a_reader_follows_no_file_of_a_tar_is_left_out_unnamed(
 #[test]
 fn an_archive_after_other_bytes_past_the_end_has_its_files_scanned_as_objects() {
     let file = text("appended", 900);
-    let rubbish = text("rubbish", BLOCK);
+    let rubbish = [1, 127, 128, 129, 300].map(|blocks| text("rubbish", blocks * BLOCK));
     let archive = tar_archive(&[Entry::file("a", &text("a", 40))]);
     let appended = tar_archive(&[Entry::file("b", &file), Entry::file("c", &text("c", 900))]);
-    let whole = [archive, rubbish.clone(), appended].concat();
-    for kept in [whole.len(), whole.len() - 3 * BLOCK] {
-        let scanned = scanned(&TAR_ARCHIVES, &whole[..kept]);
-        assert!(scanned.objects.contains(&file), "{kept}");
-        assert!(!scanned.is_named, "{kept}");
+    for before in &rubbish {
+        let whole = [archive.as_slice(), before, &appended].concat();
+        for kept in [whole.len(), whole.len() - 3 * BLOCK] {
+            let scanned = scanned(&TAR_ARCHIVES, &whole[..kept]);
+            assert!(scanned.objects.contains(&file), "{kept}");
+            assert!(!scanned.is_named, "{kept}");
+        }
     }
     for variant in Variant::ALL {
         let ended = [
@@ -270,7 +272,7 @@ fn an_archive_after_other_bytes_past_the_end_has_its_files_scanned_as_objects() 
             cpio_archive::Entry::file("c", &text("c", 900)).record(variant),
         ]
         .concat();
-        for before in [&[][..], &rubbish] {
+        for before in rubbish.iter().map(Vec::as_slice).chain([&[][..]]) {
             let whole = [ended.as_slice(), before, &appended].concat();
             for kept in [whole.len(), whole.len() - 400] {
                 let scanned = scanned(&CPIO_ARCHIVES, &whole[..kept]);
