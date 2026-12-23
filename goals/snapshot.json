@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T01:03:56Z",
+ "generatedAt": "2026-12-23T01:57:28Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -93,7 +93,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "pending",
+      "review": "pass",
       "harness": "none"
      }
     }
@@ -844,7 +844,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -889,10 +889,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 25,
+    "open": 27,
     "closed14d": 9,
-    "active": 2,
-    "waiting": 6
+    "active": 3,
+    "waiting": 8
    },
    "measurement": null,
    "issues": [
@@ -1054,7 +1054,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "stale"
       }
@@ -1075,9 +1075,9 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pending",
-       "harness": "pass"
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -1096,7 +1096,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "stale"
       }
@@ -1161,8 +1161,11 @@
      "url": "https://github.com/debar-security/debar/issues/819",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "signature-programs-disassemble",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1304,9 +1307,33 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pass",
-      "review": "pass",
-      "harness": "pass"
+      "ci": "pending",
+      "review": "pass-merges",
+      "harness": "pass-merges"
+     }
+    },
+    {
+     "number": 832,
+     "title": "Name an Inno Setup or InstallShield installer whose files are not opened",
+     "url": "https://github.com/debar-security/debar/pull/832",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 833,
+     "title": "Run the two signature programs that wait for x86 disassembly",
+     "url": "https://github.com/debar-security/debar/pull/833",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
@@ -1662,7 +1689,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -2224,7 +2251,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
