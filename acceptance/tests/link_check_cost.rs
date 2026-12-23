@@ -18,10 +18,10 @@ const PARTS: usize = 4;
 const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 14;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 56;
 
-fn message_filled_with(piece: &str) -> Vec<u8> {
+fn message_filled_with(before: &str, piece: &str) -> Vec<u8> {
     let pieces = TEXT_IN_A_PART.div_ceil(piece.len());
     let part = format!(
-        "--B\nContent-Type: text/html\n\n{}\n",
+        "--B\nContent-Type: text/html\n\n{before}{}\n",
         format!("{piece}\n").repeat(pieces)
     );
     format!(
@@ -77,24 +77,58 @@ fn checking_links_is_charged_what_it_costs() {
     let calibrated = LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
     let long_address = "a".repeat(900);
     let mut mischarged = Vec::new();
-    for (what, piece) in [
-        ("words", "word word word word word word word".to_owned()),
-        ("tags", "<b>x</b><i>y</i>".to_owned()),
+    let user_names = "@".repeat(1_000);
+    let form_and_link =
+        |address: &str| format!("<form action=\"{address}\"><a href=\"{address}\">");
+    let none = String::new;
+    for (what, before, piece) in [
+        (
+            "words",
+            none(),
+            "word word word word word word word".to_owned(),
+        ),
+        ("tags", none(), "<b>x</b><i>y</i>".to_owned()),
         (
             "links showing an address",
+            none(),
             "<a href=http://a.co>www.unlisted.com</a>".to_owned(),
         ),
         (
             "links showing a monitored domain",
+            none(),
             "<a href=http://a.co>www.bank.com</a>".to_owned(),
         ),
         (
             "long links showing a monitored domain",
+            none(),
             format!("<a href=http://{long_address}.co>www.bank.com</a>"),
+        ),
+        (
+            "areas checked against two addresses of many user names",
+            form_and_link(&format!("http://{user_names}a.com")),
+            "<area href=bank.com>".to_owned(),
+        ),
+        (
+            "areas checked against two addresses of many labels",
+            form_and_link(&format!("http://{}com", "a.".repeat(500))),
+            "<area href=bank.com>".to_owned(),
+        ),
+        (
+            "links to an address escaped many times",
+            none(),
+            format!(
+                "<a href=\"http://%{}41.com\">bank.com</a>",
+                "25".repeat(490)
+            ),
+        ),
+        (
+            "addresses written in a text",
+            none(),
+            "http://a.com/b".to_owned(),
         ),
     ] {
         let message = directory.join("message");
-        write_file(&message, &message_filled_with(&piece)).unwrap();
+        write_file(&message, &message_filled_with(&before, &piece)).unwrap();
         let (instructions, units) = measured(&checking, &message, &directory);
         let (without, units_without) = measured(&not_checking, &message, &directory);
         let per_unit =

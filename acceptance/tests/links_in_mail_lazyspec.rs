@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::path::Path;
 
@@ -7,6 +11,7 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_verdict, official_image, scratch_directory, write_file,
 };
+use base64ct::{Base64, Encoding as _};
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n\
@@ -18,6 +23,8 @@ const BLOCKED: &str = "Heuristics.Phishing.URL.Blocked";
 const SUSPECTED_PHISHING: &str = "Heuristics.Safebrowsing.Suspected-phishing_";
 const SUSPECTED_MALWARE: &str = "Heuristics.Safebrowsing.Suspected-malware_";
 const ELSEWHERE: &str = "http://elsewhere.test/a";
+const LARGEST_PAGE_CHECKED: usize = 100 * 1024;
+const FILLING_LINE: &str = "a line of words\n";
 const SHORT_SCAN_TIME_MILLISECONDS: &str = "400";
 
 struct Lists {
@@ -144,6 +151,30 @@ fn a_link_in_mail_shown_as_a_monitored_domain_it_does_not_lead_to_is_reported() 
             format!("<form action=\"{ELSEWHERE}\">{}</form>", link(shown, "go")),
             Some(SPOOFED),
         ),
+        (
+            format!(
+                "<form action=\"{ELSEWHERE}\">{}</form>",
+                link(ELSEWHERE, &format!("{shown} <img src=\"a.gif\">"))
+            ),
+            None,
+        ),
+        (
+            format!(
+                "<form action=\"{ELSEWHERE}\">{}</form>",
+                link(
+                    ELSEWHERE,
+                    &format!("lost a card? <img src=\"a.gif\"> {shown}")
+                )
+            ),
+            Some(SPOOFED),
+        ),
+        (
+            link(
+                ELSEWHERE,
+                &format!("lost a card? <img src=\"a.gif\"> {shown}"),
+            ),
+            None,
+        ),
         (format!("<img src=\"{shown}\">"), None),
         (link(shown, &format!("<img src=\"{shown}a.gif\">")), None),
     ] {
@@ -229,6 +260,29 @@ fn a_link_in_mail_to_an_address_listed_by_its_digest_is_reported() {
             );
         }
     }
+    let listed_twice = |first: &str, second: &str| {
+        let digest = digest("twice.test/");
+        let lines = format!("{first}{digest}\n{second}{digest}\n");
+        Lists::of("links-listed-twice", &[("own.gdb", &lines)])
+            .found_for("http://twice.test/", "read more")
+    };
+    for (first, second) in [("S1:F:", "S:W:"), ("S:W:", "S1:F:"), ("S:F:", "S:W:")] {
+        assert!(
+            listed_twice(first, second).is_empty(),
+            "{REQUIREMENT}: {first} then {second}"
+        );
+    }
+    for (first, second, expected) in [
+        ("S1:F:", "S2:F:", SUSPECTED_PHISHING),
+        ("S2:F:", "S1:F:", BLOCKED),
+        ("S1:F:", "S:F:", SUSPECTED_MALWARE),
+    ] {
+        let found = listed_twice(first, second);
+        assert!(
+            found.len() == 1 && found[0].starts_with(expected),
+            "{REQUIREMENT}: {first} then {second}: {found:?}"
+        );
+    }
     let plain = |text: &str| lists.found_in(&mail("Content-Type: text/plain\r\n", text));
     assert_eq!(
         plain("see http://blocked.test/ today"),
@@ -257,6 +311,12 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
         )
     };
     let encoded = "Content-Transfer-Encoding: quoted-printable\r\n";
+    let named = "Content-Type: text/html; name=\"a.html\"\r\n";
+    let in_base64 = Base64::encode_string(page.as_bytes());
+    let filled_to = |length: usize| {
+        let filling = length.saturating_sub(page.len()) / FILLING_LINE.len();
+        page.clone() + &FILLING_LINE.repeat(filling)
+    };
     for (what, message, checked) in [
         ("a page", mail("Content-Type: text/html\r\n", &page), true),
         (
@@ -302,6 +362,32 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
             false,
         ),
         ("a page outside mail", page.clone(), false),
+        (
+            "a named part of no stated encoding, as written",
+            in_two_parts(named, &page),
+            false,
+        ),
+        (
+            "a named part of no stated encoding, in base64",
+            in_two_parts(named, &in_base64),
+            true,
+        ),
+        (
+            "a page a little smaller than the largest checked",
+            mail(
+                "Content-Type: text/html\r\n",
+                &filled_to(LARGEST_PAGE_CHECKED - 100),
+            ),
+            true,
+        ),
+        (
+            "a page a little larger than the largest checked",
+            mail(
+                "Content-Type: text/html\r\n",
+                &filled_to(LARGEST_PAGE_CHECKED + 100),
+            ),
+            false,
+        ),
     ] {
         assert_eq!(
             lists.found_in(&message),

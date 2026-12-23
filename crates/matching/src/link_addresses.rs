@@ -214,9 +214,11 @@ fn decoded_scheme_and_host(raw: &[u8], bytes_cleaned: &mut u64) -> Vec<u8> {
 }
 
 pub fn host_length(text: &[u8]) -> usize {
-    text.iter()
-        .take_while(|byte| !matches!(byte, b':' | b'/' | b'?'))
-        .count()
+    text.iter().take_while(|byte| !ends_a_host(**byte)).count()
+}
+
+const fn ends_a_host(byte: u8) -> bool {
+    matches!(byte, b':' | b'/' | b'?')
 }
 
 fn without_each(mut text: Vec<u8>, unwanted: &[u8]) -> Vec<u8> {
@@ -313,7 +315,7 @@ pub struct Host {
 }
 
 pub fn host_of(address: &[u8], is: AddressIs) -> Option<Host> {
-    let mut start = match find(address, SCHEME_AND_AUTHORITY) {
+    let after_the_scheme = match find(address, SCHEME_AND_AUTHORITY) {
         Some(mark) => mark.saturating_add(SCHEME_AND_AUTHORITY.len()),
         None if address.starts_with(MAIL_SCHEME) => match is {
             AddressIs::WhereALinkGoes => return None,
@@ -321,26 +323,35 @@ pub fn host_of(address: &[u8], is: AddressIs) -> Option<Host> {
         },
         None => 0,
     };
-    let mut length;
-    loop {
-        let rest = address.get(start..).unwrap_or_default();
-        length = host_length(rest);
-        match position_of(rest, b'@') {
-            Some(at) if length == 0 || at <= length => {
-                start = start.saturating_add(at).saturating_add(1);
-            }
-            _ => break,
-        }
-    }
-    let name = address
-        .get(start..start.saturating_add(length))
-        .unwrap_or_default()
-        .to_vec();
+    let (start, end) = host_after_the_user_names(address, after_the_scheme);
+    let name = address.get(start..end).unwrap_or_default().to_vec();
     let skips_a_label = name.first() == Some(&b'.') || find(&name, b"..").is_some();
     if name.contains(&SPACE) || (is == AddressIs::WhereALinkGoes && skips_a_label) {
         return None;
     }
     Some(Host { start, name })
+}
+
+fn host_after_the_user_names(address: &[u8], from: usize) -> (usize, usize) {
+    let next = |from: usize, is_wanted: fn(u8) -> bool| {
+        let rest = address.get(from..).unwrap_or_default();
+        rest.iter()
+            .position(|byte| is_wanted(*byte))
+            .map(|at| from.saturating_add(at))
+    };
+    let host_end = |from| next(from, ends_a_host).unwrap_or(address.len());
+    let mut start = from;
+    let mut end = host_end(start);
+    while let Some(at) = next(start, |byte| byte == b'@') {
+        if at > end && end > start {
+            break;
+        }
+        start = at.saturating_add(1);
+        if end < start {
+            end = host_end(start);
+        }
+    }
+    (start, end)
 }
 
 pub fn registered_domain<'h>(host: &'h [u8], domains: Option<TopLevelDomains<'_>>) -> &'h [u8] {

@@ -9,6 +9,7 @@ use debar_image::{Image, ImageBuilder};
 use debar_matching::{LinkRules, WorkMeter};
 
 const LONGEST_ADDRESS_HELD: usize = 1024;
+const LARGEST_TEXT_CHECKED: usize = 100 * 1024;
 const WORK_FOR_A_BYTE: u64 = 200_000;
 const WORK_FOR_ANY_TEXT: u64 = 10_000_000;
 const MONITORED: &[u8] =
@@ -32,8 +33,8 @@ fn compiled_image() -> &'static [u8] {
 #[expect(clippy::unwrap_used)]
 fn check_the_links_in(text: &[u8]) -> u64 {
     let image = Image::open(compiled_image()).unwrap();
-    let rules = LinkRules::of(&image).unwrap();
     let work = WorkMeter::unlimited();
+    let rules = LinkRules::of(&image, &work).unwrap();
     for link in links_in(text.to_vec(), &work).unwrap() {
         assert!(link.goes_to.len() <= LONGEST_ADDRESS_HELD);
         assert!(link.shows.len() <= LONGEST_ADDRESS_HELD + 1);
@@ -43,8 +44,17 @@ fn check_the_links_in(text: &[u8]) -> u64 {
 }
 
 fn fuzzed(data: &[u8]) {
-    let spent = check_the_links_in(data);
-    let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let Some((repeated, piece)) = data.split_first() else {
+        return;
+    };
+    let times = if repeated & 1 == 1 {
+        LARGEST_TEXT_CHECKED.checked_div(piece.len()).unwrap_or(0)
+    } else {
+        1
+    };
+    let text = piece.repeat(times);
+    let spent = check_the_links_in(&text);
+    let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
     assert!(
         spent
             <= length

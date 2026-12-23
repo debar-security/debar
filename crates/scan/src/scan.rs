@@ -2508,7 +2508,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
         let rules = match self.link_rules.take() {
             Some(rules) => rules,
-            None => LinkRules::of(self.image)?,
+            None => LinkRules::of(self.image, &self.ledger.shared_work())?,
         };
         let checked = self.links_checked_against(&rules, text);
         self.link_rules = Some(rules);

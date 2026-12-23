@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use debar_image::{
     AutomatonMalformed, Image, ImageError, RecordedUrlPattern, SectionKind, TopLevelDomains,
-    UrlList, UrlRules, UrlVerdict, automaton_in_place, compile_text,
+    UrlList, UrlVerdict, automaton_in_place, compile_text,
 };
 use debar_platform::input::InputError;
 use regex_automata::Input;
@@ -118,7 +118,7 @@ impl WorkOnALink {
 }
 
 impl<'i, 'm> LinkRules<'i, 'm> {
-    pub fn of(image: &'i Image<'m>) -> Result<Self, ImageError> {
+    pub fn of(image: &'i Image<'m>, meter: &WorkMeter) -> Result<Self, LinkCheckError> {
         let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::UrlRules);
         let mut rules = Self {
             image,
@@ -127,7 +127,13 @@ impl<'i, 'm> LinkRules<'i, 'm> {
             allowed: AddressList::default(),
             digests: BTreeMap::new(),
         };
-        for rule in image.url_rules()?.iter().flat_map(UrlRules::rules) {
+        let Some(listed) = image.url_rules()? else {
+            return Ok(rules);
+        };
+        meter.charge_setup_within_the_budget(SetupWork::LinkRulesRead {
+            rules: u64::from(listed.count()),
+        })?;
+        for rule in listed.rules() {
             let rule = rule.map_err(malformed)?;
             if rule.never_matches {
                 continue;
@@ -152,7 +158,10 @@ impl<'i, 'm> LinkRules<'i, 'm> {
                     compiled: OnceCell::new(),
                 }),
                 RecordedUrlPattern::Digest { digest, verdict } if digest.len() == DIGEST_BYTES => {
-                    rules.digests.entry(digest).or_insert(verdict);
+                    let kept = rules.digests.entry(digest).or_insert(verdict);
+                    if *kept != UrlVerdict::Allowed {
+                        *kept = verdict;
+                    }
                 }
                 RecordedUrlPattern::Digest { .. } | RecordedUrlPattern::DigestPrefix { .. } => {}
             }
@@ -240,6 +249,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
         shown: &ShownAddress,
         work: &mut WorkOnALink,
     ) -> Result<Option<LinkFinding>, LinkCheckError> {
+        work.cleaned(shown.text.len());
         let Some(shown_host) = host_of(&shown.text, AddressIs::Shown) else {
             return Ok(None);
         };
@@ -248,6 +258,7 @@ impl<'i, 'm> LinkRules<'i, 'm> {
             return Ok(None);
         }
         let opened = opened_address(&link.goes_to, &mut work.bytes_cleaned);
+        work.cleaned(opened.len());
         let Some(opened_host) = host_of(&opened, AddressIs::WhereALinkGoes) else {
             return Ok(None);
         };

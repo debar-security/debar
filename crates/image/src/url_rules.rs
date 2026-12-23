@@ -53,6 +53,12 @@ pub struct UrlRule {
     pub never_matches: bool,
 }
 
+impl UrlRule {
+    fn monitors_an_address(&self) -> bool {
+        self.list == UrlList::Monitored && !self.never_matches
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlRulesNotBuilt {
     TooLarge,
@@ -81,6 +87,9 @@ const fn verdict_of(code: u8) -> Option<UrlVerdict> {
 pub fn build(rules: &[UrlRule]) -> Result<Vec<u8>, UrlRulesNotBuilt> {
     let too_large = |_| UrlRulesNotBuilt::TooLarge;
     let mut writer = RecordWriter::default();
+    let mut monitoring = RecordFields::default();
+    monitoring.flag(rules.iter().any(UrlRule::monitors_an_address));
+    writer.record(&monitoring).map_err(too_large)?;
     for rule in rules {
         let mut fields = RecordFields::default();
         fields
@@ -155,12 +164,24 @@ pub struct UrlRuleRecord<'m> {
 
 #[derive(Clone, Copy)]
 pub struct UrlRules<'m> {
+    monitor_an_address: bool,
     records: Records<'m>,
 }
 
 impl<'m> UrlRules<'m> {
     pub fn read(bytes: &'m [u8]) -> Result<Self, RecordMalformed> {
-        Records::read(bytes).map(|records| Self { records })
+        let (mut monitoring, records) = Records::read(bytes)?.split_first()?;
+        let monitor_an_address = monitoring.flag()?;
+        monitoring.finish()?;
+        Ok(Self {
+            monitor_an_address,
+            records,
+        })
+    }
+
+    #[must_use]
+    pub const fn monitor_an_address(&self) -> bool {
+        self.monitor_an_address
     }
 
     #[must_use]

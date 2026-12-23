@@ -38,7 +38,7 @@ use crate::signatures_left_out::{self, SignaturesLeftOut};
 use crate::top_level_domains::TopLevelDomains;
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
-use crate::url_rules::{UrlList, UrlRules};
+use crate::url_rules::UrlRules;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImageError {
@@ -547,17 +547,9 @@ impl<'m> Image<'m> {
     }
 
     pub fn monitors_addresses(&self) -> Result<bool, ImageError> {
-        let malformed = |_| ImageError::CarriedSectionMalformed(SectionKind::UrlRules);
-        let Some(rules) = self.url_rules()? else {
-            return Ok(false);
-        };
-        for rule in rules.rules() {
-            let rule = rule.map_err(malformed)?;
-            if rule.list == UrlList::Monitored && !rule.never_matches {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self
+            .url_rules()?
+            .is_some_and(|rules| rules.monitor_an_address()))
     }
 
     pub fn url_rules(&self) -> Result<Option<UrlRules<'m>>, ImageError> {

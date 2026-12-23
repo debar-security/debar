@@ -14,6 +14,7 @@ What a scan reports for the links in a mail message, checked by default against 
 - So is one whose real and shown addresses together match an `R` line.
 - A link shown with `https:` that leads to an address without it is `Heuristics.Phishing.Email.SSL-Spoof`, and one whose real address holds an encoded null byte is `Heuristics.Phishing.Email.Cloaked.Null`, each only when the domain shown is monitored.
 - A title, a picture, a frame or an image-map area is an address its link shows, and a form's action is where the links in the form lead.
+- In a form with an action, a picture, a frame or an area inside a link ends what the link's text has shown so far, and only the text after it is checked.
 - A link to the registered domain it shows, one that shows no address, and one that shows a domain no line lists are not reported.
 
 ## A Link An Allowed Line Names Is Not Reported As Disguised
@@ -24,13 +25,14 @@ What a scan reports for the links in a mail message, checked by default against 
 
 - An address is looked up by the SHA-256 of its whole host and of its host's last two, three, four and five labels, each with its whole path, its path without its query, no path, and up to three folders of it.
 - An `S1:F:` line reports `Heuristics.Phishing.URL.Blocked`, an `S2:F:` line `Heuristics.Safebrowsing.Suspected-phishing_safebrowsing.clamav.net`, and an `S:F:` line `Heuristics.Safebrowsing.Suspected-malware_safebrowsing.clamav.net`, whatever the link shows.
-- An `S:W:` line loaded before one of the same digest allows it.
+- Of two lines of one digest, an `S:W:` line allows it whichever is loaded first, and otherwise the one loaded last decides.
 - In a text with no link of its own, an address written out is looked up too.
 
 ## The Links Of A Message's Text Are Checked In Each Part The Signature Format Checks
 
 - The body of a message that is not multipart, and each text part shown inline that is not plain unencoded text, are checked, decoded, whatever kind of text they say they hold.
-- An attachment, a part that is not text and a web page outside mail are not checked.
+- A text part with a name and no encoding stated is checked as its lines decoded as base64.
+- An attachment, a part that is not text, a text larger than the signature format's scanner checks and a web page outside mail are not checked.
 
 ## Checking The Links Of A Message Counts Against The Scan Time Limit
 

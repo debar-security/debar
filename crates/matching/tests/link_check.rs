@@ -31,14 +31,24 @@ fn image_monitoring(hosts: &[&str]) -> Vec<u8> {
 }
 
 fn finding(image: &Image<'_>, goes_to: &str, shows: &str) -> Option<LinkFinding> {
+    finding_for(image, goes_to, shows.as_bytes(), LinkFoundIn::AnAnchor)
+}
+
+fn finding_for(
+    image: &Image<'_>,
+    goes_to: &str,
+    shows: &[u8],
+    found_in: LinkFoundIn,
+) -> Option<LinkFinding> {
     let link = Link {
         goes_to: goes_to.as_bytes().into(),
-        shows: shows.as_bytes().into(),
-        found_in: LinkFoundIn::AnAnchor,
+        shows: shows.into(),
+        found_in,
     };
-    LinkRules::of(image)
+    let work = WorkMeter::unlimited();
+    LinkRules::of(image, &work)
         .unwrap()
-        .finding_in(&link, &WorkMeter::unlimited())
+        .finding_in(&link, &work)
         .unwrap()
 }
 
@@ -61,6 +71,9 @@ fn a_shown_address_is_read_through_the_ways_mail_programs_write_it() {
         ("mybank.com", false),
         ("visit bank.com today", false),
         ("me@bank.com", false),
+        ("http://me@bank.com/", true),
+        ("http://a@b@bank.com/", true),
+        ("http://bank.com@unlisted.com/", false),
         ("bank", false),
         ("bank.com.net", false),
         ("", false),
@@ -82,6 +95,10 @@ fn a_link_is_compared_by_the_registered_domain_it_leads_to() {
         ("http://a.b.bank.com/", "bank.com", false),
         ("http://a@b.bank.com/", "www.bank.com", false),
         ("http://bank.com@elsewhere.test/", "www.bank.com", true),
+        ("http://elsewhere.test@bank.com/", "www.bank.com", false),
+        ("http://@@@elsewhere.test/", "www.bank.com", true),
+        ("http://elsewhere.test/@bank.com", "www.bank.com", true),
+        ("http://:80@elsewhere.test/", "www.bank.com", true),
         ("http://10.0.0.1/", "www.bank.com", true),
         ("http://a.shop.co.uk/", "www.shop.co.uk", false),
         ("http://a.other.co.uk/", "www.shop.co.uk", true),
@@ -95,6 +112,44 @@ fn a_link_is_compared_by_the_registered_domain_it_leads_to() {
             finding(&image, goes_to, shows),
             reported.then_some(LinkFinding::ShownAsAMonitoredDomain),
             "{goes_to} shown as {shows}"
+        );
+    }
+}
+
+#[test]
+fn a_shown_byte_is_read_by_its_low_seven_bits() {
+    let image = image_monitoring(&["bank.com"]);
+    let image = Image::open(&image).unwrap();
+
+    assert_eq!(
+        finding_for(
+            &image,
+            "http://elsewhere.test/",
+            b"www.b\xe1nk.com",
+            LinkFoundIn::AnAnchor
+        ),
+        Some(LinkFinding::ShownAsAMonitoredDomain)
+    );
+}
+
+#[test]
+fn only_the_text_of_a_link_is_said_to_be_shown_as_secure() {
+    let image = image_monitoring(&["bank.com"]);
+    let image = Image::open(&image).unwrap();
+    for (found_in, expected) in [
+        (LinkFoundIn::AnAnchor, Some(LinkFinding::ShownAsSecure)),
+        (LinkFoundIn::APicture, None),
+        (LinkFoundIn::AnotherElement, None),
+    ] {
+        assert_eq!(
+            finding_for(
+                &image,
+                "http://www.bank.com/",
+                b"https://www.bank.com/",
+                found_in
+            ),
+            expected,
+            "{found_in:?}"
         );
     }
 }

@@ -49,6 +49,10 @@ pub enum OpenedElement {
 }
 
 pub fn links_in(text: Vec<u8>, work: &WorkMeter) -> Result<Vec<Link>, InputError> {
+    work.charge_setup_within_the_budget(SetupWork::LinksRead {
+        bytes: ObjectBytes::length(text.as_slice()),
+        tags: 0,
+    })?;
     let page = Object::held(text, work.clone());
     let mut chunks = PageInChunks::for_its_links(page.clone());
     let mut collected = LinkCollector::default();
@@ -56,7 +60,7 @@ pub fn links_in(text: Vec<u8>, work: &WorkMeter) -> Result<Vec<Link>, InputError
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
         work.charge_setup_within_the_budget(SetupWork::LinksRead {
-            bytes: ObjectBytes::length(chunk),
+            bytes: 0,
             tags: u64::try_from(events.iter().filter(|event| event.is_a_tag()).count())
                 .unwrap_or(u64::MAX),
         })?;
@@ -161,6 +165,11 @@ impl LinkCollector {
                         self.add(goes_to, Rc::clone(&shows), found_in);
                     }
                     self.add_beside_the_form(&shows);
+                    if self.form_action.is_some()
+                        && let Some(anchor) = &mut self.anchor
+                    {
+                        anchor.shown.clear();
+                    }
                 }
             }
             OpenedElement::Another => {}
@@ -258,6 +267,7 @@ fn addresses_written_in(text: &[u8]) -> Vec<Link> {
             let after_the_scheme = rest.get(SCHEME_NAME_BYTES..).unwrap_or_default();
             let length = after_the_scheme
                 .iter()
+                .take(LONGEST_ADDRESS_IN_TEXT)
                 .take_while(|byte| !matches!(byte, b' ' | b'\n' | b'\t'))
                 .count()
                 .saturating_add(SCHEME_NAME_BYTES)
@@ -290,7 +300,7 @@ fn starts_an_address(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
 
@@ -345,6 +355,24 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_a_frame_or_an_area_in_a_form_empties_what_its_link_has_shown() {
+        for content in [
+            "<img src=b>",
+            "<img dynsrc=b>",
+            "<iframe src=b>",
+            "<area href=b>",
+        ] {
+            let page = format!("<form action=x:f><a href=x:a>c{content}d</a></form>");
+            assert_links(
+                page.as_bytes(),
+                &[("x:f", "x:a"), ("x:a", "b"), ("x:f", "b"), ("x:a", "d")],
+            );
+            let page = format!("<a href=x:a>c{content}d</a>");
+            assert_links(page.as_bytes(), &[("x:a", "b"), ("x:a", "cd")]);
+        }
+    }
+
+    #[test]
     fn an_address_keeps_no_unfinished_entity_and_ends_at_a_null_byte() {
         for (page, address) in [
             (&b"<a href='x:&#97b&Foo;c'>\n"[..], "x:b&foo;c"),
@@ -362,10 +390,23 @@ mod tests {
 
     #[test]
     fn text_shown_across_the_pieces_a_page_is_read_in_is_shown_whole() {
-        let before = "word ".repeat(1_636);
-        let page = format!("{before}<a href=x:a>first second third</a>");
+        let shown = "word ".repeat(80);
+        for words_before in (1_550..1_660).step_by(7) {
+            let before = "word ".repeat(words_before);
+            let page = format!("{before}<a href=x:a>{shown}</a>");
 
-        assert_links(page.as_bytes(), &[("x:a", "first second third")]);
+            assert_links(page.as_bytes(), &[("x:a", &shown)]);
+        }
+    }
+
+    #[test]
+    fn an_address_written_in_a_text_goes_on_after_the_longest_one() {
+        let text = format!("http://{} ", "a".repeat(3_000));
+
+        let found = links_of(text.as_bytes());
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.len(), LONGEST_ADDRESS_IN_TEXT);
     }
 
     #[test]

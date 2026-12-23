@@ -78,6 +78,7 @@ const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
+const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -198,6 +199,9 @@ pub enum SetupWork {
     LinksRead {
         bytes: u64,
         tags: u64,
+    },
+    LinkRulesRead {
+        rules: u64,
     },
     LinkChecked {
         bytes_cleaned: u64,
@@ -345,6 +349,9 @@ impl SetupWork {
                     .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
                     .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
             ),
+            Self::LinkRulesRead { rules } => {
+                parts_for_instructions(rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ))
+            }
             Self::LinkChecked {
                 bytes_cleaned,
                 expressions_tried,
