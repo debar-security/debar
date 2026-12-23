@@ -8,6 +8,7 @@ use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
 use crate::html::script_tokens::{NameId, ScriptText, Token};
+use crate::html::view_work::ViewWork;
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -18,6 +19,7 @@ const PACKED_ARGUMENTS: usize = 6;
 const PACKED_WORD_SEPARATOR: u8 = b'|';
 const DIGIT_SHIFT_BASE: u8 = b'0';
 const PACKED_WORDS_BLOCK_BYTES: usize = 256;
+const DECODED_BYTES_CHARGED_AT_ONCE: usize = 4 * 1024;
 
 enum Placement {
     Replacing,
@@ -27,14 +29,20 @@ enum Placement {
 struct Replacement {
     tokens: Range<usize>,
     decoded: Vec<u8>,
+    text_read: usize,
     placement: Placement,
 }
 
 impl Script {
     pub fn decode(&mut self) {
-        if !self.may_hold_a_call_to_decode() {
+        if self.work.unpacking_was_stopped() || !self.may_hold_a_call_to_decode() {
             return;
         }
+        let work = self.work.clone();
+        work.while_unpacking(|| self.unpack_every_call());
+    }
+
+    fn unpack_every_call(&mut self) {
         let mut tokens = self.taken_tokens();
         let mut at = 0usize;
         let mut most_decoded = self.most_decoded(&tokens);
@@ -49,6 +57,7 @@ impl Script {
                 tokens: &tokens,
                 text: &self.text,
                 most_decoded,
+                work: &self.work,
             };
             let replacement = match tokens.get(at) {
                 Some(Token::Function(_) | Token::FunctionEnd)
@@ -71,10 +80,16 @@ impl Script {
                 },
                 _ => None,
             };
+            if self.work.ran_out() {
+                break;
+            }
             if let Some(replacement) = replacement {
                 self.apply(&mut tokens, replacement);
                 if self.left_out_for_its_memory {
                     return;
+                }
+                if self.work.ran_out() {
+                    break;
                 }
                 tokens.open_around(at);
                 most_decoded = self.most_decoded(&tokens);
@@ -109,6 +124,7 @@ impl Script {
         let Replacement {
             tokens: range,
             decoded,
+            text_read,
             placement,
         } = replacement;
         let held = self.most_held_with(tokens);
@@ -124,12 +140,20 @@ impl Script {
             end = end.saturating_add(1);
         }
         let decoded = self.within_the_decoding_allowance(decoded);
-        self.work.take(PageStep::ScriptByteDecoded, decoded.len());
-        let mut fresh = TokenList::new(self.work.clone());
+        let (current, declared) = (self.current, self.scopes.declared_so_far());
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
-        self.tokenise(&decoded, &mut fresh, held_beside);
+        let fresh = self.tokenise_unpacked(&decoded, held_beside);
+        if self.left_out_for_its_memory {
+            return;
+        }
+        if self.work.ran_out() {
+            self.current = current;
+            self.scopes.forget_what_was_declared_since(declared);
+            return;
+        }
+        self.work.give_back_for_text_no_longer_written(text_read);
         let start = range.start.min(end);
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
@@ -160,6 +184,7 @@ struct Reading<'s> {
     tokens: &'s TokenList,
     text: &'s ScriptText,
     most_decoded: usize,
+    work: &'s ViewWork,
 }
 
 impl<'s> Reading<'s> {
@@ -187,12 +212,17 @@ impl<'s> Reading<'s> {
         if !self.tokens.get(end.checked_sub(1)?)?.is_punctuation(b')') {
             return None;
         }
+        let decoded = evaluated
+            .get(..evaluated.len().min(self.most_decoded))
+            .unwrap_or_default();
+        self.work.take(PageStep::ScriptByteDecoded, decoded.len());
+        if self.work.ran_out() {
+            return None;
+        }
         Some(Replacement {
             tokens: at..end,
-            decoded: evaluated
-                .get(..evaluated.len().min(self.most_decoded))
-                .unwrap_or_default()
-                .to_vec(),
+            decoded: decoded.to_vec(),
+            text_read: evaluated.len(),
             placement: Placement::Replacing,
         })
     }
@@ -204,6 +234,10 @@ impl<'s> Reading<'s> {
         let encoded = self.string_at(at.checked_add(2)?)?;
         let end = at.checked_add(4)?;
         self.tokens.get(end.checked_sub(1)?)?;
+        self.work.take(PageStep::ScriptByteDecoded, encoded.len());
+        if self.work.ran_out() {
+            return None;
+        }
         let (&shift_digit, shifted) = encoded.split_last()?;
         let shift = shift_digit.wrapping_sub(DIGIT_SHIFT_BASE);
         let unshifted = Unescaping::new(shifted.iter().copied())
@@ -213,6 +247,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.collect(),
+            text_read: encoded.len(),
             placement: Placement::Appending,
         })
     }
@@ -244,6 +279,7 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: first_argument..after_the_arguments.saturating_add(trailing),
             decoded: unpacked.decoded,
+            text_read: unpacked.text_read,
             placement: Placement::Replacing,
         })
     }
@@ -280,6 +316,11 @@ impl<'s> Reading<'s> {
             .map_or(call.first_argument, |(first_argument, _)| first_argument);
         unpacked.arguments = Some((first_argument, call.last_argument));
         self.unpack_into(call, &mut unpacked.decoded);
+        let [packed, _, _, words, _, _] = call.arguments;
+        for argument in [packed, words] {
+            let read = self.string_at(argument).map_or(0, <[u8]>::len);
+            unpacked.text_read = unpacked.text_read.saturating_add(read);
+        }
     }
 
     fn packed_arguments_from(&self, mut at: usize) -> Option<PackedCall> {
@@ -327,13 +368,20 @@ impl<'s> Reading<'s> {
             Some(Token::Integer(value)) => value,
             _ => -1,
         };
-        let words = PackedWords::of(words);
+        let words = PackedWords::of(words, self.work);
         let [first, second, third, fourth, ..] = radix.to_le_bytes();
         let radix = u32::from_le_bytes([first, second, third, fourth]);
         let mut at = 0usize;
+        let mut charged = decoded.len();
         while decoded.len() < self.most_decoded
             && let Some(&byte) = packed.get(at)
         {
+            if decoded.len().saturating_sub(charged) >= DECODED_BYTES_CHARGED_AT_ONCE {
+                self.charge_the_decoded(decoded, &mut charged);
+                if self.work.ran_out() {
+                    return;
+                }
+            }
             if byte.is_ascii_alphanumeric() {
                 let run = packed
                     .get(at..)
@@ -342,6 +390,7 @@ impl<'s> Reading<'s> {
                     .take_while(|byte| byte.is_ascii_alphanumeric())
                     .count();
                 let word = packed.get(at..at.saturating_add(run)).unwrap_or_default();
+                self.work.take(PageStep::PackedWordLookedUp, 1);
                 let value = word.iter().fold(0u32, |value, &digit| {
                     value.wrapping_mul(radix).wrapping_add(digit_value(digit))
                 });
@@ -363,6 +412,15 @@ impl<'s> Reading<'s> {
             }
             at = at.saturating_add(1);
         }
+        self.charge_the_decoded(decoded, &mut charged);
+    }
+
+    fn charge_the_decoded(&self, decoded: &[u8], charged: &mut usize) {
+        self.work.take(
+            PageStep::ScriptByteDecoded,
+            decoded.len().saturating_sub(*charged),
+        );
+        *charged = decoded.len();
     }
 
     fn extend_decoded(&self, decoded: &mut Vec<u8>, more: &[u8]) {
@@ -391,15 +449,18 @@ impl<'s> Reading<'s> {
 struct Unpacked {
     arguments: Option<(usize, usize)>,
     decoded: Vec<u8>,
+    text_read: usize,
 }
 
 struct PackedWords<'t> {
     text: &'t [u8],
     separators_before_each_block: Vec<u32>,
+    work: &'t ViewWork,
 }
 
 impl<'t> PackedWords<'t> {
-    fn of(text: &'t [u8]) -> Self {
+    fn of(text: &'t [u8], work: &'t ViewWork) -> Self {
+        work.take(PageStep::PackedWordByteSearched, text.len());
         let blocks = text.chunks(PACKED_WORDS_BLOCK_BYTES);
         let mut separators_before_each_block = Vec::with_capacity(blocks.len());
         let mut separators = 0u32;
@@ -411,6 +472,7 @@ impl<'t> PackedWords<'t> {
         Self {
             text,
             separators_before_each_block,
+            work,
         }
     }
 
@@ -432,6 +494,10 @@ impl<'t> PackedWords<'t> {
             .checked_sub(1)?;
         let before = *self.separators_before_each_block.get(block)?;
         let within = usize::try_from(index.saturating_sub(before)).ok()?;
+        self.work.take(
+            PageStep::PackedWordPassed,
+            within.min(PACKED_WORDS_BLOCK_BYTES),
+        );
         let start = block.saturating_mul(PACKED_WORDS_BLOCK_BYTES);
         let from_the_block = self.text.get(start..)?;
         let mut separators = memchr::memchr_iter(PACKED_WORD_SEPARATOR, from_the_block);
@@ -459,6 +525,8 @@ fn digit_value(digit: u8) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     #[test]
@@ -466,12 +534,13 @@ mod tests {
         let long = "word|".repeat(500);
         let separators = "|".repeat(1_000);
         let uneven = format!("{}|b||{}|", "a".repeat(700), "c".repeat(256));
+        let work = ViewWork::charged_to(WorkMeter::unlimited());
         for text in ["", "|", "a", "a|b||c", &long, &separators, &uneven] {
             let split: Vec<&[u8]> = text
                 .as_bytes()
                 .split(|&byte| byte == PACKED_WORD_SEPARATOR)
                 .collect();
-            let words = PackedWords::of(text.as_bytes());
+            let words = PackedWords::of(text.as_bytes(), &work);
             for (index, word) in split.iter().enumerate() {
                 assert_eq!(words.get(index), Some(*word), "word {index} of {text:?}");
             }

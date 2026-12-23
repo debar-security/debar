@@ -89,6 +89,7 @@ How each setting is named and set, and what `debar settings` shows.
 - Given in the settings file, the environment or on the command line, `spill.mode`, `limits.regular-expression-instructions-per-step`, `limits.vba-module-size`, `update.disk-space`, `update.program-proof-values` and `update.program-proof-steps` are each refused, naming the setting, where it was given and what to do instead: the setting that does its work, or to leave it out.
 - So is the former name of a setting, naming the setting it is now: `limits.files` is `limits.objects`, `limits.scan-time` is `limits.scan-work`, `limits.certificate-trust-time` is `limits.certificate-trust-work`, `limits.module-outputs` is `limits.container-entries`, `limits.solid-blocks-kept` is `limits.decoded-solid-archive-size`, `limits.extra-size` is `memory.extra-content`, `limits.extra-files` is `limits.extra-content-objects`, `limits.added-scan-time` is `limits.extra-content-work`, `memory.regenerated-reading` is `memory.container-reading` and `memory.signature-trust` is `memory.certificate-trust`.
 - The refusal exits 4 and nothing is listed.
+- `debar matched-content`, which takes some of the settings, refuses them with the same words.
 
 ## A Setting At auto That Follows Another Takes Its Value And Says So
 

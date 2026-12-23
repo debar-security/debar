@@ -13,7 +13,8 @@ How `spill.space` and `memory.budget` at `auto` fit what the process starting ma
 - The share is 7/8 of the free space this user has in `spill.directory`, divided by the most scans that can run at once, rounded down to whole spill steps of 16,842,752 bytes.
 - The most scans that can run at once is `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer; `debar settings` shows the number and which of the two set it.
 - Where the share holds one scan's worst case, `spill.space` is that worst case.
-- Where it does not, or the worst case is unbounded, `spill.space` is the share.
+- No more scans run at once than 7/8 of that free space holds at `spill.space` each, though a scan whose own settings are tighter needs less memory and more of them would fit `memory.budget`.
+- Where it does not, or the worst case is unbounded, `spill.space` is the share, and the warning says what would make it larger: more free space, and fewer `threads.scans` where they set how many scans share it, or a smaller `memory.budget` or fewer `threads.scans` than it holds where it does.
 - Where one scan spills nothing at the effective settings, as with `memory.produced-bytes` unbounded, `spill.space` is no space, and the free space is not read.
 - Where `spill.directory` does not exist, the free space is that of the nearest directory above it, which `debar settings` names, and the missing directory fails a scan only where it first spills.
 

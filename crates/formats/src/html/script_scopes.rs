@@ -2,6 +2,7 @@ use debar_matching::PageStep;
 
 use crate::html::growing::pushed;
 use crate::html::script_memory::held_by;
+use crate::html::script_numbers::decimal_digits;
 use crate::html::script_tokens::{NameId, ScopeId};
 use crate::html::view_work::ViewWork;
 
@@ -36,6 +37,12 @@ impl Scope {
 struct Declaration {
     scope: u32,
     name: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredSoFar {
+    scopes: usize,
+    declarations: usize,
 }
 
 pub struct Scopes {
@@ -77,6 +84,24 @@ impl Scopes {
 
     pub fn scope(&mut self, id: ScopeId) -> Option<&mut Scope> {
         self.scopes.get_mut(index_of(id.0))
+    }
+
+    pub const fn declared_so_far(&self) -> DeclaredSoFar {
+        DeclaredSoFar {
+            scopes: self.scopes.len(),
+            declarations: self.declarations.len(),
+        }
+    }
+
+    pub fn forget_what_was_declared_since(&mut self, then: DeclaredSoFar) {
+        self.scopes.truncate(then.scopes);
+        self.declarations.truncate(then.declarations);
+    }
+
+    pub fn most_bytes_of_a_numbered_name(&self) -> usize {
+        const LETTER: usize = 1;
+        const FEWEST_DIGITS: usize = 3;
+        LETTER.saturating_add(decimal_digits(self.declarations.len()).max(FEWEST_DIGITS))
     }
 
     pub fn parent(&self, id: ScopeId) -> Option<ScopeId> {

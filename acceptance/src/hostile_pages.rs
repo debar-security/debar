@@ -61,6 +61,12 @@ fn unpacking_many_times(word: &str) -> String {
     ))
 }
 
+fn unpacked_once(packed: &str, words: &str) -> String {
+    script(&format!(
+        "function x{PACKED_PARAMETERS}{{}}x('{packed}',62,1,'{words}',0,0)"
+    ))
+}
+
 const ORDINARY_CODE: &str = "var a=b.c(d,\"e\");if(a!==null&&a.length>3){f(a,g[1])}\
                              else{h=function(i,j){return i+j}};";
 
@@ -87,7 +93,7 @@ pub fn ordinary_code_among_packed_functions(bytes: usize, functions: usize) -> S
     format!("<html>{}", script(&(code + &calls)))
 }
 
-pub const HOSTILE_PAGES: [HostilePage; 44] = [
+pub const HOSTILE_PAGES: [HostilePage; 48] = [
     HostilePage {
         name: "plain words",
         bytes: PAGE,
@@ -292,6 +298,35 @@ pub const HOSTILE_PAGES: [HostilePage; 44] = [
         name: "packed functions inside one another, never closed",
         bytes: PAGE_WHOSE_TOKENS_ARE_SEARCHED_AGAIN,
         content: |bytes| scripted(bytes, &format!("function{PACKED_PARAMETERS}{{")),
+    },
+    HostilePage {
+        name: "a packed function called with nothing to unpack",
+        bytes: PAGE,
+        content: |bytes| {
+            let calls = filled(bytes, "x(1,1,1,1,1,1);");
+            script(&format!("function x{PACKED_PARAMETERS}{{}};{calls}"))
+        },
+    },
+    HostilePage {
+        name: "words packed among separators alone",
+        bytes: PAGE,
+        content: |bytes| {
+            let (packed, words) = (filled(bytes / 2, "5R "), filled(bytes / 2, "|"));
+            unpacked_once(&packed, &words)
+        },
+    },
+    HostilePage {
+        name: "words packed as a digit and a comma",
+        bytes: PAGE,
+        content: |bytes| unpacked_once(&filled(bytes, "1,"), "a|b|c"),
+    },
+    HostilePage {
+        name: "zeros after a piece one byte short",
+        bytes: PAGE,
+        content: |bytes| {
+            let piece = format!("{}{}", "a".repeat(8_190), "\0".repeat(9_000));
+            format!(" {}", filled(bytes, &piece))
+        },
     },
     HostilePage {
         name: "packed functions never called",

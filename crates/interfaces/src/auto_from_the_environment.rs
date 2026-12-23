@@ -420,6 +420,33 @@ pub struct SpillShareBelowOneStep {
 }
 
 impl EffectiveSettings {
+    pub(crate) fn scans_sharing_the_spill_directory(&self) -> Option<MostScansAtOnce> {
+        self.settings()
+            .iter()
+            .find_map(|entry| match entry.resolved() {
+                Some(AutoFromTheEnvironment::Resolved(
+                    ResolvedFromTheEnvironment::SpillSpace { scans_at_once, .. },
+                )) => Some(*scans_at_once),
+                Some(_) | None => None,
+            })
+    }
+
+    #[must_use]
+    pub fn most_scans_the_shared_spill_directory_holds(&self) -> Option<usize> {
+        self.settings()
+            .iter()
+            .find_map(|entry| match (entry.value(), entry.resolved()) {
+                (
+                    Value::SpillSpace(SpillSpace::Bounded(one_scans)),
+                    Some(AutoFromTheEnvironment::Resolved(
+                        ResolvedFromTheEnvironment::SpillSpace { free_bytes, .. },
+                    )),
+                ) => seven_eighths(*free_bytes).checked_div(*one_scans),
+                _ => None,
+            })
+            .map(|scans| usize::try_from(scans).unwrap_or(usize::MAX))
+    }
+
     #[must_use]
     pub fn spill_share_below_one_step(&self) -> Option<SpillShareBelowOneStep> {
         self.settings()

@@ -2,9 +2,13 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
 
 use std::cell::Cell;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::Duration;
 
 use acceptance::{compile, release_binaries, scratch_directory, write_file};
 use debar::{
@@ -125,6 +129,7 @@ fn one_scans_peak(function: &Function, settings: &[(&str, &str)]) -> u64 {
 fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_eighths_of_spill_directorys_free_space_for_each_scan_at_once()
  {
     const REQUIREMENT: &str = "spill.space At auto Is One Scan's Worst Case, At Most An Equal Share Of 7/8 Of spill.directory's Free Space For Each Scan At Once";
+    tightened_scans_never_take_more_than_seven_eighths_together(REQUIREMENT);
     let one_scan = [("threads.scans", "1")];
     let worst_case = 243 * STEP;
     assert_eq!(
@@ -228,34 +233,39 @@ fn the_shares_of_the_scans_that_can_run_at_once_never_pass_seven_eighths(require
 }
 
 fn the_share_is_of_the_scans_both_settings_let_run_at_once(requirement: &str) {
-    for (memory, budget, steps, shown) in [
+    for (memory, budget, steps, shown, advised) in [
         (
             4 * GIBIBYTE,
             "auto",
             27,
-            "the 1 scans at once memory.budget holds",
+            "the 1 scan at once memory.budget holds",
+            "more free space there keeps it",
         ),
         (
             10 * GIBIBYTE,
             "auto",
             9,
             "the 3 scans at once memory.budget holds",
+            "more free space there, a smaller memory.budget or threads.scans below 3 keeps it",
         ),
         (
             4 * GIBIBYTE,
             "6GiB",
             13,
             "the 2 scans at once memory.budget holds",
+            "more free space there, a smaller memory.budget or threads.scans below 2 keeps it",
         ),
         (
             4 * GIBIBYTE,
             "unbounded",
             6,
             "the 4 scans at once threads.scans allows",
+            "more free space there or fewer threads.scans keeps it",
         ),
     ] {
+        let function = Function::of(memory, 512 * MEBIBYTE);
         let resolved = settings_in(
-            &Function::of(memory, 512 * MEBIBYTE),
+            &function,
             &[("threads.scans", "4"), ("memory.budget", budget)],
         );
         assert_eq!(
@@ -265,6 +275,116 @@ fn the_share_is_of_the_scans_both_settings_let_run_at_once(requirement: &str) {
         );
         let listing = settings_listing(&resolved, Listing::Values);
         assert!(listing.contains(shown), "{requirement}: {listing}");
+        let warned: Vec<String> = resolved
+            .warnings_in(&function)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            warned.iter().any(|warning| warning.contains(advised)),
+            "{requirement}: {warned:?}"
+        );
+    }
+}
+
+const TIGHTEST_SCAN: [(&str, &str); 2] = [("limits.depth", "0"), ("limits.objects", "1")];
+const LONGEST_WAIT_FOR_THOSE_LET_RUN: Duration = Duration::from_secs(60);
+const LONGEST_WAIT_FOR_ANOTHER: Duration = Duration::from_millis(100);
+
+struct HeldStream {
+    started: Sender<()>,
+    released: Receiver<()>,
+}
+
+impl Read for HeldStream {
+    fn read(&mut self, _into: &mut [u8]) -> io::Result<usize> {
+        let _heard = self.started.send(());
+        let _ended = self.released.recv();
+        Ok(0)
+    }
+}
+
+fn scans_let_run_at_once(
+    scanner: &Scanner,
+    scans: usize,
+    surely: usize,
+    settings: &[(&str, &str)],
+) -> usize {
+    let settings: Vec<(String, String)> = settings
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let one_scan = scanner.per_scan_settings(&settings).unwrap();
+    let (started, starting) = channel();
+    thread::scope(|scope| {
+        let one_scan = &one_scan;
+        let held: Vec<Sender<()>> = (0..scans)
+            .map(|scan| {
+                let (release, released) = channel();
+                let started = started.clone();
+                scope.spawn(move || {
+                    let mut stream = HeldStream { started, released };
+                    let _result =
+                        one_scan.scan_stream(&mut stream, PathBuf::from(format!("held-{scan}")));
+                });
+                release
+            })
+            .collect();
+        for _ in 0..surely {
+            starting
+                .recv_timeout(LONGEST_WAIT_FOR_THOSE_LET_RUN)
+                .unwrap();
+        }
+        let mut running = surely;
+        while starting.recv_timeout(LONGEST_WAIT_FOR_ANOTHER).is_ok() {
+            running += 1;
+        }
+        drop(held);
+        running
+    })
+}
+
+fn tightened_scans_never_take_more_than_seven_eighths_together(requirement: &str) {
+    const SCANS: usize = 12;
+    let scratch = scratch_directory("auto-sizing-tightened").unwrap();
+    let image = Image::open(&compiled_image(&scratch), &EffectiveSettings::defaults()).unwrap();
+    for memory in [GIBIBYTE, 4 * GIBIBYTE, 10 * GIBIBYTE, 64 * GIBIBYTE] {
+        for free in [
+            64 * MEBIBYTE,
+            512 * MEBIBYTE,
+            GIBIBYTE,
+            10 * GIBIBYTE,
+            1024 * GIBIBYTE,
+        ] {
+            for budget in ["auto", "unbounded"] {
+                let settings = settings_in(
+                    &Function::of(memory, free),
+                    &[
+                        ("threads.scans", "8"),
+                        ("memory.budget", budget),
+                        ("memory.picture-or-script", "16MiB"),
+                    ],
+                );
+                let Value::SpillSpace(SpillSpace::Bounded(one_scans_spill)) =
+                    value_of(&settings, "spill.space")
+                else {
+                    panic!("{requirement}: spill.space is not a size");
+                };
+                let as_set = settings.most_scans_at_once().scans;
+                let scanner = Scanner::new(&image, settings).unwrap();
+                let tightened = scans_let_run_at_once(&scanner, SCANS, as_set, &TIGHTEST_SCAN);
+                assert!(
+                    u64::try_from(tightened).unwrap() * one_scans_spill <= free / 8 * 7,
+                    "{requirement}: {tightened} tightened scans of {one_scans_spill} bytes each, {memory} bytes of memory, {free} free, a budget of {budget}"
+                );
+                if free == 1024 * GIBIBYTE && budget == "unbounded" {
+                    assert_eq!(
+                        tightened, 8,
+                        "{requirement}: a disk with room for every scan holds none back"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -352,7 +472,7 @@ fn a_setting_resolved_from_auto_is_listed_in_bytes_with_where_they_came_from_and
             && spill_space.contains("# default; auto:")
             && spill_space.contains(&format!("{}", 512 * MEBIBYTE))
             && spill_space.contains(SPILL_DIRECTORY)
-            && spill_space.contains("1 scans at once"),
+            && spill_space.contains("1 scan at once"),
         "{REQUIREMENT}: {spill_space}"
     );
     let memory_budget = line("memory.budget");

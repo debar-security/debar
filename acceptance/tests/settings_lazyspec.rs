@@ -859,6 +859,21 @@ fn a_setting_debar_no_longer_has_is_refused_saying_what_to_use_instead() {
                 "{REQUIREMENT}: {refused}"
             );
         }
+        for option in [format!("--{name}={value}"), format!("--{name}")] {
+            let measured = Command::new(&release_binaries().unwrap().debar)
+                .env_clear()
+                .args(["matched-content", "--image", "image", &option, "input"])
+                .output()
+                .unwrap();
+            let refused = String::from_utf8(measured.stderr).unwrap();
+            assert!(!measured.status.success(), "{REQUIREMENT}: {option}");
+            assert!(
+                refused.contains(&name)
+                    && refused.contains("no longer has")
+                    && refused.contains(instead),
+                "{REQUIREMENT}: matched-content {option}: {refused}"
+            );
+        }
     }
 }
 

@@ -24,10 +24,18 @@ These are the figures at the defaults, for one scan, on a machine whose free spa
 
 ## What `auto` means
 
-Two settings default to `auto` and fit themselves to the machine that starts the process. Each is resolved once, at start, into bytes that are then the setting; `debar settings` prints the bytes and where they came from, and the settings digest in every result covers them.
+Two settings default to `auto` and fit themselves to the machine that starts the process. Each is resolved once, at start, into bytes that are then the setting; `debar settings` prints the bytes and where they came from. The settings digest in every result covers `spill.space`, the one of the two that can change a result.
+
+**`spill.space` at `auto` depends on the disk that is free when the process starts.** Where the disk holds one scan's worst case for each scan at once, it is always the same. Where it does not, it can differ from one run to the next, and so can the digest and, for a file that needs more, the result. What always holds:
+
+- The same file, databases and settings, `spill.space` among them as a size, give the same result on every run.
+- A file whose content did not fit names `spill-space`, and is never reported clean.
+- Two results with the same settings digest were made under the same limits.
+
+Give `spill.space` a size where the digest must not change. `memory.budget` at `auto` takes the memory the process may use, not what is free, and never changes a result.
 
 - **`memory.budget`** is the most memory all the scans one process runs at once may hold together. At `auto` it is 7/8 of the memory the process may use (the least of its control groups' limits and the machine's memory) after 64 MiB for the ready process. The eighth left over is for what one scan's peak does not count, such as the image pages a scan touches. It is never less than one scan's peak, so a machine with less runs one scan at a time, and `debar scan` warns that a scan can need more than the process has. A scan is admitted only once its peak fits what the scans running leave of it.
-- **`spill.space`** is how much temporary space one scan may take. At `auto` it is one scan's worst case, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the most scans that can run at once, in whole steps. That number is `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer, and `debar settings` shows it. Where the share holds the worst case it never refuses content. Where it does not, the share is the setting, and content a scan produces past it is not scanned: `spill-space` is named among the limits reached. `debar settings` and `debar scan` warn when that can happen.
+- **`spill.space`** is how much temporary space one scan may take. At `auto` it is one scan's worst case, but no more than an equal share of 7/8 of the free space this user has in `spill.directory` for each of the most scans that can run at once, in whole steps. That number is `threads.scans`, or the number of one scan's peaks `memory.budget` holds where that is fewer, and `debar settings` shows it. No more scans run at once than that disk holds, even where tighter settings for one scan would let memory hold more. Where the share holds the worst case it never refuses content. Where it does not, the share is the setting, and content a scan produces past it is not scanned: `spill-space` is named among the limits reached. `debar settings` and `debar scan` warn when that can happen.
 
 The figures at the defaults on this page are the worst case, which a machine with a free 4.7 GB in `spill.directory` for one scan holds. [serverless.md](./serverless.md) gives what `auto` resolves to in functions of 4 and 10 GiB and for a `/tmp` of 512 MiB, 4 GiB and 10 GiB.
 

@@ -118,6 +118,7 @@ impl Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    CuttingShort(Limit),
     BeyondTheReference(Limit),
     DecliningTrust(Limit),
 }

@@ -62,17 +62,20 @@ impl EffectiveSettings {
 
 impl fmt::Display for MostScansAtOnce {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let scans = self.scans;
+        let scans = match self.scans {
+            1 => "the 1 scan at once".to_owned(),
+            scans => format!("the {scans} scans at once"),
+        };
         match self.set_by {
             ScansAtOnceSetBy::ThreadsScans => {
-                write!(formatter, "the {scans} scans at once threads.scans allows")
+                write!(formatter, "{scans} threads.scans allows")
             }
             ScansAtOnceSetBy::MemoryBudget {
                 one_scans_peak,
                 permits,
             } => write!(
                 formatter,
-                "the {scans} scans at once memory.budget holds, each at one scan's peak of {one_scans_peak} bytes, of the {permits} threads.scans allows"
+                "{scans} memory.budget holds, each at one scan's peak of {one_scans_peak} bytes, of the {permits} threads.scans allows"
             ),
         }
     }

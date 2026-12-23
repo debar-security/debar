@@ -14,6 +14,7 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     lowercase_hex, native_scan_within_memory, release_binaries, run, scratch_directory, write_file,
 };
+use base64ct::{Base64, Encoding as _};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -1017,12 +1018,6 @@ const MOST_TIMES_WHAT_IS_CHARGED: u64 = 2;
 const SMALL_CLEAN_PAGE: &str = "<html>a";
 const PACKED_FUNCTIONS: usize = 400;
 const ORDINARY_CODE_BYTES: usize = 2 * 1024 * 1024;
-const PAGES_NEEDING_MANY_TIMES_THE_LIMIT: [&str; 4] = [
-    "packed scripts",
-    "scripts packed with fractions",
-    "packed functions inside one another, never closed",
-    "packed functions never called",
-];
 
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
@@ -1125,32 +1120,145 @@ fn making_a_web_pages_views_never_costs_more_than_twice_what_it_is_charged() {
     );
 }
 
+const LONG_SCRIPTS_REQUIREMENT: &str =
+    "Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else";
+
+fn padding(name: &str, bytes: usize) -> String {
+    let page = HOSTILE_PAGES
+        .iter()
+        .find(|hostile| hostile.name == name)
+        .unwrap()
+        .page_of(bytes);
+    page.strip_prefix("<html>").unwrap().to_owned()
+}
+
 #[test]
-fn a_page_whose_scripts_take_longer_than_the_scan_work_limit_stops_there() {
-    const REQUIREMENT: &str =
-        "A Page Whose Scripts Take Longer Than The Scan Work Limit Stops There";
-    const PAGE_BYTES: usize = 1024 * 1024;
+fn scripts_that_take_longer_than_the_scan_work_limit_hide_nothing_else() {
+    const FAR_APART: usize = 9_000;
     let (directory, compiled) = pattern_databases(
         "web-pages-stopped",
-        TYPED_FROM_FIRST_BYTES,
-        &[signature("Test.Absent", 0, "*", b"debar measurement")],
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InThePage", 3, "*", b"debar page<b>"),
+            signature("Test.InAScript", 0, "*", b"debar_folded"),
+            signature("Test.InADataFile", 0, "*", b"debar data file"),
+        ],
     );
-    for hostile in HOSTILE_PAGES
-        .iter()
-        .filter(|hostile| PAGES_NEEDING_MANY_TIMES_THE_LIMIT.contains(&hostile.name))
-    {
-        let name = hostile.name;
-        let result = native_result(
+    let scanned = |page: &str| {
+        native_result(
             &directory,
             &compiled.image,
-            &["--limits.scan-work=100ms"],
-            hostile.page_of(PAGE_BYTES).as_bytes(),
-        );
-        assert_eq!(result.verdict, "incomplete", "{REQUIREMENT}: {name}");
+            &["--limits.scan-work=1s", "--matching.every-match=true"],
+            page.as_bytes(),
+        )
+    };
+    let data_file = data_file_of(b"debar data file");
+    let held = [
+        ("Test.InThePage.UNOFFICIAL", "DEBAR PAGE<b> ".to_owned()),
+        (
+            "Test.InAScript.UNOFFICIAL",
+            "<script>x=\"debar_\"+\"folded\"</script>".to_owned(),
+        ),
+        ("Test.InADataFile.UNOFFICIAL", data_file),
+    ];
+    let apart = "word ".repeat(FAR_APART / 5);
+    for (name, bytes) in [
+        ("packed scripts", 256 * 1024),
+        ("scripts packed with fractions", 24 * 1024),
+        ("scripts packed with fractions", 512 * 1024),
+        ("packed functions never called", 512 * 1024),
+    ] {
+        let long = padding(name, bytes);
+        let alone = scanned(&format!("<html>{long}"));
         assert_eq!(
-            result.not_scanned,
-            [json!({"kind": "not-scanned", "limit": "scan-work", "setting": "limits.scan-work"})],
-            "{REQUIREMENT}: {name}"
+            alone.verdict, "incomplete",
+            "{LONG_SCRIPTS_REQUIREMENT}: {name}"
         );
+        assert_eq!(
+            alone.not_scanned,
+            [json!({"kind": "not-scanned", "limit": "scan-work", "setting": "limits.scan-work"})],
+            "{LONG_SCRIPTS_REQUIREMENT}: {name}"
+        );
+        for (detected, content) in &held {
+            for page in [
+                format!("<html>{content}{long}"),
+                format!("<html>{long}{content}"),
+                format!("<html>{long}{content}{long}"),
+                format!("<html>{long}{apart}{content}{apart}{long}"),
+            ] {
+                let result = scanned(&page);
+                assert_eq!(
+                    result.detections,
+                    [*detected],
+                    "{LONG_SCRIPTS_REQUIREMENT}: {name}, {bytes} bytes"
+                );
+                assert_eq!(
+                    not_scanned_limits(&result),
+                    ["scan-work"],
+                    "{LONG_SCRIPTS_REQUIREMENT}: {name}, {bytes} bytes"
+                );
+            }
+        }
     }
+}
+
+fn data_file_of(contents: &[u8]) -> String {
+    format!(
+        "<a href=\"data:text/plain;base64,{}\">",
+        Base64::encode_string(contents)
+    )
+}
+
+fn not_scanned_limits(result: &NativeResult) -> Vec<&str> {
+    let mut limits: Vec<&str> = result
+        .not_scanned
+        .iter()
+        .filter_map(|finding| finding["limit"].as_str())
+        .collect();
+    limits.dedup();
+    limits
+}
+
+#[test]
+fn what_was_detected_before_scripts_that_take_long_to_match_is_kept() {
+    const ALIKE: usize = 400;
+    let mut signatures = vec![
+        signature("Test.InThePage", 3, "*", b"debar page<b>"),
+        signature("Test.FirstScript", 0, "*", b"debar_first"),
+        signature("Test.LastScript", 0, "*", b"debar_last"),
+    ];
+    for number in 0..ALIKE {
+        signatures.push(format!(
+            "Test.Alike{number}:0:*:{}*{}\n",
+            lowercase_hex(b"zzzzzzzzzzzzzzzz"),
+            lowercase_hex(format!("ends-in-{number:04}").as_bytes())
+        ));
+    }
+    let (directory, compiled) = pattern_databases(
+        "web-pages-long-to-match",
+        TYPED_FROM_FIRST_BYTES,
+        &signatures,
+    );
+    let joined_only_once_written = format!("{}\"\"", "\"z\"+".repeat(16 * 1024));
+    let page = format!(
+        "<html>DEBAR PAGE<b><script>x=\"debar_\"+\"first\"</script>{}\
+         <script>{joined_only_once_written}</script><script>x=\"debar_\"+\"last\"</script>",
+        padding("scripts packed with fractions", 256 * 1024)
+    );
+    let result = native_result(
+        &directory,
+        &compiled.image,
+        &["--limits.scan-work=1s", "--matching.every-match=true"],
+        page.as_bytes(),
+    );
+    assert_eq!(
+        result.detections,
+        ["Test.FirstScript.UNOFFICIAL", "Test.InThePage.UNOFFICIAL",],
+        "{LONG_SCRIPTS_REQUIREMENT}"
+    );
+    assert_eq!(
+        not_scanned_limits(&result),
+        ["scan-work"],
+        "{LONG_SCRIPTS_REQUIREMENT}"
+    );
 }

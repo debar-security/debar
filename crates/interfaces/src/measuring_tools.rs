@@ -13,7 +13,9 @@ use debar_scan::{
 };
 
 use crate::comparison_report::write_comparison_report;
-use crate::effective_settings::{EffectiveSettings, GivenSettings};
+use crate::effective_settings::{
+    EffectiveSettings, GivenSettings, refusal_of_a_setting_no_longer_taken,
+};
 use crate::matched_content_lines::matched_content_lines;
 use crate::scan_measurement::measure_scan;
 use crate::setting_values::{Kind, Value};
@@ -338,7 +340,8 @@ fn matched_content_settings_from(
                     rest.first().and_then(|next| next.to_str()),
                 )));
             }
-            Some(_) | None => return None,
+            Some((name, _)) => return refusal_of_a_setting_no_longer_taken(name).map(Err),
+            None => return refusal_of_a_setting_no_longer_taken(setting).map(Err),
         }
         options = rest;
     }

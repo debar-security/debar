@@ -453,6 +453,17 @@ r{x:f(url(data:;base64,R0hJ))}"
     }
 
     #[test]
+    fn each_step_of_a_search_is_charged_as_recorded() {
+        let recorded = [
+            ("a{b:url( data:x ; base64 , QUJD )}", 639_487),
+            ("url(e\u{301}", 73_211),
+            ("words without any address ", 6_731),
+        ];
+        let measured = recorded.map(|(unit, _)| (unit, work_searching(&unit.repeat(1_000))));
+        assert_eq!(measured, recorded);
+    }
+
+    #[test]
     fn searching_costs_work_in_proportion_to_the_text() {
         for unit in [
             "urlx ",

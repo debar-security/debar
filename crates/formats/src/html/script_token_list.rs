@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -205,10 +205,15 @@ impl Block {
     }
 }
 
-#[derive(Default)]
-struct LookedAt {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Place {
     block: usize,
     first_token: usize,
+}
+
+#[derive(Default)]
+struct LookedAt {
+    at: Place,
     tokens: Vec<Token>,
 }
 
@@ -220,8 +225,18 @@ pub struct TokenList {
     tokens_after: usize,
     last: Vec<Token>,
     encoded_bytes: usize,
+    looked_from: Cell<Place>,
     looked_at: RefCell<LookedAt>,
     work: ViewWork,
+}
+
+impl Place {
+    fn after(self, block: &Block) -> Self {
+        Self {
+            block: self.block.saturating_add(1),
+            first_token: self.first_token.saturating_add(block.len()),
+        }
+    }
 }
 
 impl TokenList {
@@ -234,6 +249,7 @@ impl TokenList {
             tokens_after: 0,
             last: Vec::new(),
             encoded_bytes: 0,
+            looked_from: Cell::default(),
             looked_at: RefCell::default(),
             work,
         }
@@ -304,29 +320,50 @@ impl TokenList {
     }
 
     pub fn find(&self, from: usize, search: &mut impl TokenSearch) -> Option<usize> {
-        let mut first = self.tokens_before;
-        if let Some(found) = self.find_among(&self.open, first, from, search) {
+        if let Some(found) = self.find_among(&self.open, self.tokens_before, from, search) {
             return Some(found);
         }
-        first = self.end_of_the_open();
-        for (index, block) in self.after.iter().enumerate() {
+        let after_the_open = self.end_of_the_open();
+        let mut place = self.place_of(from.saturating_sub(after_the_open));
+        while let Some(block) = self.after.get(place.block) {
             if self.work.ran_out() {
                 return None;
             }
-            let end = first.saturating_add(block.len());
-            if from < end {
-                self.work.take(PageStep::ScriptBlockPassed, 1);
-                if from > first || !search.passes_over(&block.holds) {
-                    self.look_at(index, first, block);
-                    let looked_at = self.looked_at.borrow();
-                    if let Some(found) = self.find_among(&looked_at.tokens, first, from, search) {
-                        return Some(found);
-                    }
+            self.work.take(PageStep::ScriptBlockPassed, 1);
+            let first = after_the_open.saturating_add(place.first_token);
+            if from > first || !search.passes_over(&block.holds) {
+                self.look_at(place, block);
+                let looked_at = self.looked_at.borrow();
+                if let Some(found) = self.find_among(&looked_at.tokens, first, from, search) {
+                    self.looked_from.set(place);
+                    return Some(found);
                 }
             }
-            first = end;
+            place = place.after(block);
         }
+        let first = after_the_open.saturating_add(self.tokens_after);
         self.find_among(&self.last, first, from, search)
+    }
+
+    fn place_of(&self, from_the_after: usize) -> Place {
+        let mut place = self.looked_from.get();
+        if from_the_after < place.first_token / 2 {
+            place = Place::default();
+        }
+        while from_the_after < place.first_token {
+            self.work.take(PageStep::ScriptBlockPassed, 1);
+            place.block = place.block.saturating_sub(1);
+            let block = self.after.get(place.block).map_or(0, Block::len);
+            place.first_token = place.first_token.saturating_sub(block);
+        }
+        while let Some(block) = self.after.get(place.block)
+            && from_the_after >= place.first_token.saturating_add(block.len())
+        {
+            self.work.take(PageStep::ScriptBlockPassed, 1);
+            place = place.after(block);
+        }
+        self.looked_from.set(place);
+        place
     }
 
     fn find_among(
@@ -344,13 +381,11 @@ impl TokenList {
         found.map(|found| first.saturating_add(start).saturating_add(found))
     }
 
-    fn look_at(&self, index: usize, first_token: usize, block: &Block) {
-        let first_token = first_token.saturating_sub(self.end_of_the_open());
+    fn look_at(&self, at: Place, block: &Block) {
         let mut looked_at = self.looked_at.borrow_mut();
-        if looked_at.block != index || looked_at.tokens.is_empty() {
+        if looked_at.at != at || looked_at.tokens.is_empty() {
             *looked_at = LookedAt {
-                block: index,
-                first_token,
+                at,
                 tokens: block.decoded(&self.work),
             };
         }
@@ -400,25 +435,10 @@ impl TokenList {
     }
 
     fn get_after(&self, index: usize) -> Option<Token> {
-        let mut looked_at = self.looked_at.borrow_mut();
-        if index < looked_at.first_token {
-            *looked_at = LookedAt::default();
-        }
-        loop {
-            let within = index.saturating_sub(looked_at.first_token);
-            if let Some(token) = looked_at.tokens.get(within) {
-                return Some(*token);
-            }
-            let block = self.after.get(looked_at.block)?;
-            if within < block.len() {
-                looked_at.tokens = block.decoded(&self.work);
-            } else {
-                self.work.take(PageStep::ScriptTokenVisited, 1);
-                looked_at.tokens.clear();
-                looked_at.first_token = looked_at.first_token.saturating_add(block.len());
-                looked_at.block = looked_at.block.saturating_add(1);
-            }
-        }
+        let place = self.place_of(index);
+        self.look_at(place, self.after.get(place.block)?);
+        let within = index.saturating_sub(place.first_token);
+        self.looked_at.borrow().tokens.get(within).copied()
     }
 
     fn put_before(&mut self, block: Block) {
@@ -447,6 +467,7 @@ impl TokenList {
     }
 
     fn open_at(&mut self, index: usize) {
+        self.looked_from.set(Place::default());
         *self.looked_at.get_mut() = LookedAt::default();
         if index < self.tokens_before {
             let open = Block::of(&std::mem::take(&mut self.open), &self.work);

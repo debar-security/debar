@@ -115,6 +115,16 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A script's tokens and names are held, packed, until it ends, since what a script decodes or unpacks changes what is written before it. Without a bound, a hostile page would take more memory than a scan is promised.
 - **Status**: Not scanned past the setting; a setting decides it.
 
+## Text a web page's scripts unpack to past the scan work limit
+
+- **What**: What the scripts of a web page unpack to, from where unpacking them has used what `limits.scan-work` leaves for it. Only pages whose unpacking does not fit the limit lose anything:
+  - Text unpacked after that point is not matched.
+  - The script unpacking stopped in, and each script after it, is written as it stands, so what follows lies at other offsets than it would unpacked. A signature tied to an offset in the page's scripts, or to their hash, can miss there.
+  - What is kept back to match the scripts is an estimate, taken from how fast the page itself was matched. Scripts that take far longer to match can use it up, and what is left of them is then not matched. A very large page can also use up the limit while it is read a second time to unpack its scripts.
+- **What Debar does instead**: The page without comments, the page without tags and the files in the page's `data:` URIs are matched first, whatever its scripts do, and then its scripts, unpacked as far as the limit allows. On such a page the `data:` files come before the scripts instead of after them, so a scan that stops at its first detection may report another of the page's detections. The file is reported not wholly scanned, naming `scan-work` (`specs/web-pages.lazyspec.md`, "Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else").
+- **Why**: A short script can unpack to work without end. Raising `limits.scan-work` unpacks more.
+- **Status**: Not scanned past the setting; a setting decides it.
+
 ## Web pages whose normalising stops at a style's end
 
 - **What**: The rest of a web page whose normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in: its views end there, and no image in its style is matched. Otherwise each image in a page's style is matched as an object of its own unless the scan's limits refuse it, which names the limit, or data that does not decode comes before it (below) (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
