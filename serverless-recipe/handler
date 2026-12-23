@@ -2,16 +2,13 @@
 set -eu
 
 could_not_be_scanned=3
-object=/tmp/object
 longest_stream=16777216
+trap 'exit "$could_not_be_scanned"' EXIT
 
-outcome="$could_not_be_scanned"
-trap 'exit "$outcome"' EXIT
-
-debar_scan() {
-    outcome=0
-    /var/task/debar scan --settings-file /var/task/debar.toml "$@" 9>&- || outcome=$?
-}
+if [ "${ONE_AT_A_TIME:-}" != held ]; then
+    export ONE_AT_A_TIME=held
+    exec flock --close /tmp/one-invocation-at-a-time "$0" "$@"
+fi
 
 case "$LENGTH" in
     '' | *[!0-9]*)
@@ -20,19 +17,19 @@ case "$LENGTH" in
         ;;
 esac
 
-exec 9> /tmp/one-invocation-at-a-time
-flock 9
-trap 'rm -f "$object" || outcome="$could_not_be_scanned"; exit "$outcome"' EXIT
-rm -f "$object"
-
+set -- /var/task/debar scan --settings-file /var/task/debar.toml "$@"
 if [ "$LENGTH" -le "$longest_stream" ]; then
-    debar_scan "$@" --stdin-length "$LENGTH" -
-else
-    cat > "$object"
-    received="$(stat --format %s "$object")"
-    if [ "$received" != "$LENGTH" ]; then
-        echo "handler: received $received bytes of an object of $LENGTH" >&2
-        exit
-    fi
-    debar_scan "$@" "$object"
+    exec "$@" --stdin-length "$LENGTH" -
 fi
+
+object="$(mktemp /tmp/object.XXXXXXXX)"
+exec 7> "$object" 8< "$object"
+rm "$object"
+cat >&7
+exec 7>&-
+received="$(stat --dereference --format %s /dev/fd/8)"
+if [ "$received" != "$LENGTH" ]; then
+    echo "handler: received $received bytes of an object of $LENGTH" >&2
+    exit
+fi
+exec "$@" /dev/fd/8

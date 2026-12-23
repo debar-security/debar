@@ -103,7 +103,7 @@ fail() {
 expect_in_sandbox() {
     description="$1"
     shift
-    if docker exec "$sandbox" sh -c "$@"; then
+    if docker exec "$sandbox" sh -c "$1" 2> "$context/stderr"; then
         echo "ok: $description"
     else
         fail "$description"
@@ -134,6 +134,19 @@ report() {
         echo "FAILED: $1: exit $outcome, expected $2 and $3" >&2
         cat "$context/stdout" "$context/stderr" >&2
         failures=$((failures + 1))
+    fi
+}
+
+expect_no_verdict_when_no_process_can_start() {
+    outcome=0
+    docker exec --interactive --env "LENGTH=$(length_of "$context/$1")" "$sandbox" \
+        prlimit --nproc=0 /var/task/handler < "$context/$1" \
+        > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    if [ "$outcome" -gt 2 ] && [ ! -s "$context/stdout" ]; then
+        echo "ok: no process can start, so $1 gets no verdict (exit $outcome)"
+    else
+        fail "no process can start, and $1 ended with exit $outcome"
+        cat "$context/stdout" "$context/stderr" >&2
     fi
 }
 
@@ -188,7 +201,7 @@ check_recipe() {
     expect "the result says how the scan was confined" 0 "\"confinement\":\"$confinement\"" clean
     expect "the image is mapped in place" 1 "$detected_name" detected --image.copy-directory=/proc/none
     expect "an object too large to stream is scanned" 0 '"verdict":"clean"' too-large-to-stream
-    expect_in_sandbox "the object written to temporary space is removed" 'test ! -e /tmp/object'
+    expect_in_sandbox "nothing of the object stays in temporary space" 'test -z "$(find /tmp -name "object*")"'
     expect_of_length "a short stream is an error" 3 stream-cut-short clean 1000
     expect_of_length "an object cut short on its way to temporary space is an error" 3 \
         "received 17825792 bytes" too-large-to-stream 17825793
@@ -200,8 +213,17 @@ check_recipe() {
     expect "the invocation after a killed one is unaffected" 1 "$detected_name" detected
     expect_in_sandbox "what the killed invocation left is removed" \
         'read -r left < /tmp/left-by-the-killed-invocation && test ! -e "$left"'
-    expect_in_sandbox "an object a killed invocation left fills temporary space" \
-        'head -c 1073741824 /dev/zero 2>/dev/null > /tmp/object; test -s /tmp/object'
+    expect_in_sandbox "an invocation killed while it receives an object leaves nothing of it" '
+        free_blocks() { stat --file-system --format %f /tmp; }
+        free_before="$(free_blocks)"
+        { head -c 17825792 /dev/zero; exec sleep 60; } | LENGTH=17825793 /var/task/handler &
+        while [ $((free_before - $(free_blocks))) -lt 4096 ]; do
+            kill -0 $! || exit 1
+        done
+        kill -KILL -1
+        wait
+        test $((free_before - $(free_blocks))) -lt 16
+    '
     expect "the invocation after it is unaffected" 1 "$detected_name" detected
     stop_sandbox
 
@@ -218,7 +240,16 @@ check_recipe() {
     expect "the largest stream is scanned with none of it in temporary space" 0 '"verdict":"clean"' largest-stream
     stop_sandbox
 
-    if [ "$platform" = gvisor ]; then
+    if [ "$platform" = linux ]; then
+        start_sandbox "$function_memory" "$function_temporary_space" linux
+        expect_no_verdict_when_no_process_can_start detected
+        expect_no_verdict_when_no_process_can_start detected-too-large-to-stream
+        stop_sandbox
+    else
+        start_sandbox "$function_memory" "$function_temporary_space" gvisor
+        expect "standard error says the scan is unconfined" 0 "scanning unconfined" clean
+        stop_sandbox
+
         start_sandbox "$function_memory" "$function_temporary_space" linux
         expect_refused "a function that cannot be confined is refused at start" 4 "refusing to scan unconfined" detected
         stop_sandbox

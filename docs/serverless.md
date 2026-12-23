@@ -66,10 +66,10 @@ How the handler gives Debar the object depends on its size:
 - **Up to 16 MiB**: run `debar scan --settings-file /var/task/debar.toml --stdin-length "$LENGTH" -`, with `LENGTH` the object's size in bytes, write the object to its standard input and close it. Nothing of the object is written to `/tmp`. A stream that ends before that length or goes on past it gets an error record and exit code 3, never a verdict. Close standard input even when the object has been written whole: Debar reads one byte past the length to tell a stream that ends there, and waits for as long as the stream stays open.
 - **Larger**: write the object to `/tmp` and scan it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`. Before the scan, compare what was written with the object's length: scanned by path, an object cut short on its way is scanned as it is, and can be called clean. Remove it after the scan, and before the next one if an invocation was killed: Debar removes only what it made itself, and the start check finds that much less space. Given as a stream, it gets a `stream-too-large` error record and exit code 3, never a verdict; reading larger streams is open work ([#692](https://github.com/debar-security/debar/issues/692)).
 
-Two rules hold for every handler, and `serverless-recipe/handler`, a small one in shell, keeps them:
+Two rules hold for every handler. `serverless-recipe/handler`, a small one in shell, is an example:
 
-- **One invocation at a time in a sandbox.** The function is sized for one scan. Set the platform to give a sandbox one object at a time, or make the others wait.
-- **A failure of the handler itself is never a verdict.** A full `/tmp`, an object cut short or a length that is wrong ends as an error, such as exit code 3, not with a code that means clean, detected or not wholly scanned.
+- **One invocation at a time in a sandbox.** The function is sized for one scan. Set the platform to give a sandbox one object at a time, or make the others wait. Give each object a file of its own, never a shared name.
+- **A failure of the handler itself is never a verdict.** A full `/tmp`, an object cut short, a length that is wrong or a process that cannot start ends as an error, never with a code that means clean, detected or not wholly scanned. Take an object as clean only when there is a result line that says so.
 
 ## On gVisor
 

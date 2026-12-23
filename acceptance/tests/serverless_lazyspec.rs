@@ -517,6 +517,11 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
         "{REQUIREMENT}: {ready_and_scanning} bytes, {kept} kept and an object of {largest_object}"
     );
 
+    assert!(
+        RECIPE_PAGE.contains("Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB."),
+        "{REQUIREMENT}: the page does not say what a function holding its temporary space needs"
+    );
+
     for (what, object, verdict) in [
         ("a detected object", DETECTED_CONTENTS.to_vec(), "detected"),
         ("a decompression bomb", gzip_bomb(), "incomplete"),
