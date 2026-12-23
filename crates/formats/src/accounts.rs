@@ -443,6 +443,13 @@ impl WhereItLies {
     }
 
     #[must_use]
+    pub fn in_the_order_read(&self) -> &[ObjectWindow] {
+        self.in_the_order_read
+            .as_ref()
+            .map_or(&[], ChargedList::as_slice)
+    }
+
+    #[must_use]
     pub const fn holds(&self) -> Holds {
         self.holds
     }

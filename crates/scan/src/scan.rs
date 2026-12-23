@@ -4,10 +4,10 @@ use debar_formats::{
     ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
     ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
     PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    ReadApart, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge,
+    ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
 };
@@ -61,6 +61,7 @@ use crate::not_scanned::{
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::readings_of_other_parts::{PlaceOfAPart, ReadingId, ReadingsOfOtherParts};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
@@ -248,6 +249,7 @@ fn scan_stopped_by(
         ),
     );
     let mut scan = Scan {
+        readings_of_other_parts: ReadingsOfOtherParts::kept_in(&accounts),
         accounts,
         image,
         settings,
@@ -288,8 +290,10 @@ fn scan_stopped_by(
         examining_a_certificate_table: false,
         last_part_scanned: None,
         container_signature_tests: ContainerSignatureTests::default(),
+        last_popped: LastPopped::NotScanned,
     };
     let ended = scan.scan_top_level();
+    scan.name_the_damage_no_other_part_was_scanned_for();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
     let completion = completion_of(
         ended.map(|_| ()),
@@ -399,6 +403,12 @@ enum PassEnd {
         matched_groups: MatchedGroups,
     },
     Aborted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastPopped {
+    NotScanned,
+    MatchedOrTrusted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,12 +637,19 @@ enum Content {
     Extra,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PlacesOfAPart {
+    read_from: Option<PlaceOfAPart>,
+    begins: Option<ReadingId>,
+}
+
 struct WaitingObject<'o> {
     arrival: Arrival,
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
     place: Rc<PlaceInTheTree>,
+    read_from: Option<PlaceOfAPart>,
 }
 
 struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -672,8 +689,10 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
     accounts: Accounts,
+    readings_of_other_parts: ReadingsOfOtherParts,
     last_part_scanned: Option<LastPart<'o>>,
     container_signature_tests: ContainerSignatureTests<'m>,
+    last_popped: LastPopped,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -772,6 +791,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             place,
+            read_from,
             ..
         } = waiting;
         if let Err(limit) = self
@@ -786,6 +806,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             });
         }
+        self.last_popped = LastPopped::NotScanned;
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
         let flow = self.object_steps(kind);
@@ -793,12 +814,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.finish_layer_after(&flow);
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
-            Child::Scanned
-            | Child::Trusted
-            | Child::Refused(_)
-            | Child::Queued
-            | Child::FailedOnItsOwn => Flow::Continue,
+            Child::Scanned | Child::Trusted => {
+                self.note_scanned_by_itself(read_from);
+                Flow::Continue
+            }
+            Child::Refused(_) | Child::Queued | Child::FailedOnItsOwn => Flow::Continue,
         })
+    }
+
+    fn note_scanned_by_itself(&mut self, read_from: Option<PlaceOfAPart>) {
+        if let Some(place) = read_from
+            && self.last_popped == LastPopped::MatchedOrTrusted
+        {
+            self.readings_of_other_parts.scanned_by_itself(place);
+        }
+    }
+
+    fn name_the_damage_no_other_part_was_scanned_for(&mut self) {
+        for damage in self.readings_of_other_parts.damage_to_name() {
+            self.limit_event_pushed(damage);
+        }
     }
 
     fn top_level_steps(&mut self) -> Result<Flow, ScanFailure> {
@@ -822,6 +857,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        reading_of_other_parts: Option<ReadingId>,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
@@ -832,7 +868,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(refused) = self.refused_at_the_push(bytes.length())? {
             return Ok(refused);
         }
-        self.scanned_once_admitted(arrival, given_kind, bytes)
+        self.scanned_once_admitted(arrival, given_kind, bytes, reading_of_other_parts)
     }
 
     fn nested_in_a_certificate_table(&mut self) -> bool {
@@ -862,7 +898,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Abort => Child::Aborted,
             });
         }
-        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes)
+        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, None)
     }
 
     fn scanned_once_admitted(
@@ -870,8 +906,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        reading_of_other_parts: Option<ReadingId>,
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
+        if reading_of_other_parts.is_some() {
+            self.current_mut().reading_of_other_parts = reading_of_other_parts;
+        }
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -932,6 +972,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.alerts_held_until_the_next_pass.release(popped.id);
         }
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
+        let matched = popped
+            .as_ref()
+            .is_some_and(|popped| popped.own_bytes_pass == OwnBytesPass::Finished);
+        self.last_popped = if trusted || matched {
+            LastPopped::MatchedOrTrusted
+        } else {
+            LastPopped::NotScanned
+        };
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (popped.arrival == Arrival::Part
                 && popped.own_bytes_pass == OwnBytesPass::Finished)
@@ -973,8 +1021,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    ..
                 } = child;
-                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held)?;
+                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held, None)?;
                 Ok(Child::Queued)
             }
         }
@@ -986,6 +1035,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
+        read_from: Option<PlaceOfAPart>,
     ) -> Result<(), ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(());
@@ -1029,6 +1079,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             bytes,
             room,
             place: Rc::new(self.layers.place_of_a_child()),
+            read_from,
         });
         self.observer.extra_content_waiting(self.waiting.len());
         Ok(())
@@ -1118,8 +1169,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             held,
+            reading_of_other_parts,
         } = child;
-        let scanned = self.scan_child(arrival, kind, bytes);
+        let scanned = self.scan_child(arrival, kind, bytes, reading_of_other_parts);
         drop(held);
         scanned
     }
@@ -1417,7 +1469,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         let child = if matches!(
             part.role,
-            PartRole::Child { .. } | PartRole::NormalisedChild
+            PartRole::Child { .. }
+                | PartRole::ReadingOfOtherParts { .. }
+                | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
         {
             Child::Aborted
@@ -1816,7 +1870,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = output
             && matches!(
                 part.role,
-                PartRole::Child { .. } | PartRole::NormalisedChild
+                PartRole::Child { .. }
+                    | PartRole::ReadingOfOtherParts { .. }
+                    | PartRole::NormalisedChild
             )
         {
             return Ok(());
@@ -2081,14 +2137,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_part(&mut self, mut part: Part<'o>) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
-            PartRole::Child { .. } => its_own_windows.as_slice(),
+            PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
+                its_own_windows.as_slice()
+            }
             PartRole::NormalisedChild | PartRole::View { .. } => &[],
         };
+        let places = self.places_of(&part, &its_own_windows);
+        self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
-        let child = self.part_scanned(part);
+        let child = self.part_scanned(part, places);
         let last_part = self.last_part_scanned.take();
         let child = child?;
+        if matches!(child, Child::Scanned | Child::Trusted) {
+            self.note_scanned_by_itself(places.read_from);
+        }
         if child.is_scanned_or_waits_to_be()
             && let Some(account) = &mut self.current_mut().account
         {
@@ -2121,6 +2184,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(child)
+    }
+
+    fn places_of(&mut self, part: &Part<'_>, its_own_windows: &[ObjectWindow]) -> PlacesOfAPart {
+        let mut places = PlacesOfAPart::default();
+        if self.current().account.is_none() {
+            return places;
+        }
+        let container = self.current().id;
+        let windows = match &part.bytes {
+            PartBytes::Decoded {
+                from: ReadFrom::TheObject(lies),
+                ..
+            } => lies.in_the_order_read(),
+            _ => its_own_windows,
+        };
+        match part.role {
+            PartRole::Child { .. } => {
+                places.read_from = PlaceOfAPart::read_from(container, windows);
+            }
+            PartRole::ReadingOfOtherParts { .. } => {
+                let inside = self.current().reading_of_other_parts;
+                places.begins = self.readings_of_other_parts.one_read_from(
+                    container,
+                    windows,
+                    inside,
+                    &self.accounts,
+                );
+            }
+            PartRole::NormalisedChild | PartRole::View { .. } => {}
+        }
+        places
     }
 
     fn start_an_account_of_the_current(&mut self, module: &dyn FormatModule) {
@@ -2232,7 +2326,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+    fn part_scanned(
+        &mut self,
+        part: Part<'o>,
+        places: PlacesOfAPart,
+    ) -> Result<Child, ScanFailure> {
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -2243,7 +2341,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            self.left_waiting(Arrival::Part, kind, bytes, None)?;
+            self.left_waiting(Arrival::Part, kind, bytes, None, places.read_from)?;
             return Ok(Child::Queued);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
@@ -2262,6 +2360,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    reading_of_other_parts: None,
+                },
+            ),
+            PartRole::ReadingOfOtherParts { kind } => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::Part,
+                    kind,
+                    bytes,
+                    held,
+                    reading_of_other_parts: places.begins,
                 },
             ),
             PartRole::NormalisedChild => self.found_child(
@@ -2271,6 +2380,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind: None,
                     bytes,
                     held,
+                    reading_of_other_parts: None,
                 },
             ),
             PartRole::View { matched_as } => {
@@ -2287,7 +2397,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         length: u64,
     ) -> Result<Option<Child>, ScanFailure> {
         let pushed = match role {
-            PartRole::Child { .. } | PartRole::NormalisedChild => {
+            PartRole::Child { .. }
+            | PartRole::ReadingOfOtherParts { .. }
+            | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
                     return Ok(Some(Child::Aborted));
                 }
@@ -3452,6 +3564,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind: Some(kind),
             bytes,
             held: None,
+            reading_of_other_parts: None,
         };
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER
@@ -4351,7 +4464,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
-        self.limit_event_pushed(LimitEvent {
+        self.limit_event_kept(LimitEvent {
             limit,
             layer: self.current().id,
             declined_trust_only,
@@ -4381,12 +4494,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
-        self.limit_event_pushed(LimitEvent {
+        self.limit_event_kept(LimitEvent {
             limit,
             layer,
             declined_trust_only: false,
             omitted,
         });
+    }
+
+    fn limit_event_kept(&mut self, reached: LimitEvent) {
+        match self.current().reading_of_other_parts {
+            Some(reading) if reached.limit == Limit::DamagedStructure => {
+                self.readings_of_other_parts.hold_back(reading, reached);
+            }
+            _ => self.limit_event_pushed(reached),
+        }
     }
 
     fn limit_event_pushed(&mut self, reached: LimitEvent) {
