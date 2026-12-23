@@ -14,17 +14,19 @@ use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
+use crate::ole2::project_text::ModuleSource;
+use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    ProjectStreams, StreamsBesideAProject, StreamsOfOneName, carries_the_compressed_stream_mark,
-    child, found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
+    carries_the_compressed_stream_mark, child, found_by_debar_alone, inflated_stream,
+    listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
     LeftOutStep, NotLookedFor, ReadByTheReference, StoragesHandedOver, StreamsHandedOver,
     StreamsLeftOut,
 };
-use crate::ole2::walk::{Visit, Walk, WalkEnd};
+use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 pub struct DocumentStreams<'o> {
@@ -57,7 +59,7 @@ struct FolderPass<'o> {
     findings: Findings,
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
     storages_handed_over: Option<StoragesHandedOver>,
-    a_project_lacks_a_stream: bool,
+    a_project_leaves_a_stream_out: bool,
     scan: FolderScan,
 }
 
@@ -129,7 +131,7 @@ impl<'o> DocumentStreams<'o> {
                     self.report_encryption(pass.findings, context);
                     let read = ReadByTheReference {
                         storages: pass.storages_handed_over,
-                        a_project_lacks_a_stream: pass.a_project_lacks_a_stream,
+                        a_project_leaves_a_stream_out: pass.a_project_leaves_a_stream_out,
                         ..ReadByTheReference::with(pass.findings, handed_over)
                     };
                     self.phase = self.streams_left_out(read, context)?;
@@ -375,7 +377,7 @@ impl<'o> Pass<'o> {
             findings: self.findings,
             storages: None,
             storages_handed_over,
-            a_project_lacks_a_stream: false,
+            a_project_leaves_a_stream_out: false,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
                 workbooks_are_listed: self.findings.lists_a_workbook(),
@@ -467,6 +469,24 @@ impl<'o> Pass<'o> {
     }
 }
 
+struct ModulesOfAFolder<'s> {
+    scan: &'s FolderScan,
+    folder: FolderId,
+    a_stream_is_left_out: bool,
+}
+
+impl ModuleStreams for ModulesOfAFolder<'_> {
+    fn of(&mut self, source: &ModuleSource) -> Result<StreamsOfAModule, InputError> {
+        let streams = self.scan.streams_named(self.folder, &source.stream_name);
+        self.a_stream_is_left_out |= streams.len() != 1;
+        Ok(StreamsOfAModule::FirstThatConverts(streams))
+    }
+
+    fn may_be_read(&mut self, _bytes: u64) -> bool {
+        true
+    }
+}
+
 impl<'o> FolderPass<'o> {
     fn next_stream_in_a_folder(
         &mut self,
@@ -496,17 +516,13 @@ impl<'o> FolderPass<'o> {
                     }
                 }
                 FolderOutput::ProjectText { dir, folder } => {
-                    let streams = project_text_of(
-                        &self.sectors,
-                        dir,
-                        &StreamsBesideAProject {
-                            named: &|name| Ok(self.scan.streams_named(folder, name)),
-                            of_one_name: StreamsOfOneName::FirstThatConverts,
-                        },
-                        context,
-                        pending,
-                    )?;
-                    self.a_project_lacks_a_stream |= streams == ProjectStreams::SomeMissing;
+                    let mut beside_it = ModulesOfAFolder {
+                        scan: &self.scan,
+                        folder,
+                        a_stream_is_left_out: false,
+                    };
+                    project_text_of(&self.sectors, &[dir], &mut beside_it, context, pending)?;
+                    self.a_project_leaves_a_stream_out |= beside_it.a_stream_is_left_out;
                 }
             }
             if !pending.is_empty() {
