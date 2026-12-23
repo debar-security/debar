@@ -89,10 +89,16 @@ jobs:
               "$marker" > report.md
             known="$(jq --raw-output --arg marker "$marker" \
               'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
-            if [ -n "$known" ] && gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md \
-              && [ "$(gh api "repos/$REPOSITORY/issues/$known" --jq .state)" = open ]; then
-              gh issue edit "$known" --repo "$REPOSITORY" --add-label bug --add-label "$GOAL_LABEL" || incomplete=1
-            elif ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md --label bug --label "$GOAL_LABEL"; then
+            delivered=
+            if [ -n "$known" ] && gh issue comment "$known" --repo "$REPOSITORY" --body-file report.md; then
+              state="$(gh api "repos/$REPOSITORY/issues/$known" --jq .state)" || { state=unknown; incomplete=1; }
+              if [ "$state" != closed ]; then
+                delivered=yes
+                gh issue edit "$known" --repo "$REPOSITORY" --add-label bug --add-label "$GOAL_LABEL" || incomplete=1
+              fi
+            fi
+            if [ -z "$delivered" ] \
+              && ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md --label bug --label "$GOAL_LABEL"; then
               incomplete=1
               gh issue create --repo "$REPOSITORY" --title "$title" --body-file report.md || true
             fi

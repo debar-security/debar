@@ -40,7 +40,7 @@ if arguments[0] == "api":
     path = next(argument for argument in arguments if argument.startswith("repos/"))
     if path == "repos/o/r/issues/5":
         print(scenario["state_after_the_comment"])
-        sys.exit()
+        sys.exit("state" in scenario["refused"])
     if "--paginate" not in arguments or path in scenario["refused"]:
         sys.exit(1)
     if path.startswith("repos/o/r/actions/runs/7/artifacts?"):
@@ -54,9 +54,8 @@ else:
     body = open(arguments[arguments.index("--body-file") + 1]).read() if "--body-file" in arguments else ""
     with open(directory + "/calls", "a") as calls:
         calls.write(json.dumps({{"arguments": arguments, "body": body}}) + "\\n")
-    if arguments[1] == "comment" and scenario["comments_refused"]:
-        sys.exit(1)
-    sys.exit(("--label" in arguments or "--add-label" in arguments) and scenario["labels_missing"])
+    kind = arguments[1] if arguments[1] != "create" else "labelled" if "--label" in arguments else "unlabelled"
+    sys.exit(kind in scenario["refused"])
 """
 
 
@@ -70,10 +69,10 @@ def report_script():
 
 
 class NightFuzzingIssues(unittest.TestCase):
-    def report(self, artifacts, open_issues=(), refused=(), labels_missing=False, comments_refused=False, state_after_the_comment="open"):
+    def report(self, artifacts, open_issues=(), refused=(), state_after_the_comment="open"):
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory)
-            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "labels_missing": labels_missing, "comments_refused": comments_refused, "state_after_the_comment": state_after_the_comment}
+            scenario = {"artifacts": list(artifacts), "open_issues": list(open_issues), "refused": list(refused), "state_after_the_comment": state_after_the_comment}
             (fake / "scenario.json").write_text(json.dumps(scenario))
             (fake / "gh").write_text(FAKE_GH.format(python=sys.executable))
             (fake / "gh").chmod(0o755)
@@ -127,7 +126,7 @@ class NightFuzzingIssues(unittest.TestCase):
 
     def test_a_find_whose_issue_is_closed_meanwhile_or_refuses_a_comment_gets_a_new_one(self):
         _, first = self.report(["crashes-a"])
-        for circumstance in [{"state_after_the_comment": "closed"}, {"comments_refused": True}]:
+        for circumstance in [{"state_after_the_comment": "closed"}, {"refused": ["comment"]}]:
             done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], **circumstance)
             self.assertEqual(done.returncode, 0, done.stderr)
             created = [call["body"] for call in calls if call["arguments"][1] == "create"]
@@ -135,14 +134,20 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertIn("`a`", created[0])
             self.assertIn("`b`", created[1])
 
-    def test_a_missing_label_loses_no_find_and_fails_the_job(self):
+    def test_whatever_is_refused_fails_the_job_and_the_other_target_is_still_reported(self):
         _, first = self.report(["crashes-a"])
-        done, calls = self.report(["crashes-a", "crashes-b"], [{"number": 5, "body": first[0]["body"]}], labels_missing=True)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(calls[0]["arguments"][:3], ["issue", "comment", "5"])
-        self.assertEqual(calls[-1]["arguments"][:2], ["issue", "create"])
-        self.assertNotIn("--label", calls[-1]["arguments"])
-        self.assertIn("`b`", calls[-1]["body"])
+        known = [{"number": 5, "body": first[0]["body"]}]
+        for refused, expected in [
+            (["state"], ["comment 5", "edit 5", "create labelled"]),
+            (["edit"], ["comment 5", "edit 5", "create labelled"]),
+            (["labelled"], ["comment 5", "edit 5", "create labelled", "create"]),
+            (["comment", "labelled", "unlabelled"], ["comment 5", "create labelled", "create", "create labelled", "create"]),
+        ]:
+            done, calls = self.report(["crashes-a", "crashes-b"], known, refused=refused)
+            self.assertNotEqual(done.returncode, 0, refused)
+            made = [" ".join([call["arguments"][1], "labelled" if "--label" in call["arguments"] else ""]).strip() if call["arguments"][1] == "create" else " ".join(call["arguments"][1:3]) for call in calls]
+            self.assertEqual(made, expected, refused)
+            self.assertIn("`b`", calls[-1]["body"])
 
     def test_it_fails_rather_than_guess_when_github_does_not_answer(self):
         for path in ["repos/o/r/actions/runs/7/artifacts?per_page=100", "repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100"]:

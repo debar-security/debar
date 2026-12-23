@@ -77,7 +77,10 @@ finish() {
     trap '' HUP INT PIPE QUIT TERM
     name_the_starting
     if [ -n "$started" ]; then
-        while stop_containers; do sleep 0.2; done &
+        while :; do
+            stop_containers || true
+            sleep 0.2
+        done &
         stopping="$!"
         stop_started
         kill -KILL "$stopping"
@@ -109,6 +112,7 @@ own="$(cd "$shared/check-as-ci" && pwd -P)"
 checkout="$own/checkout"
 logs="$own/logs"
 running="$own/running"
+docker ps --quiet >/dev/null 2>&1 || refuse "docker does not answer"
 started=
 starting=
 trap '' HUP INT PIPE QUIT TERM
@@ -117,7 +121,7 @@ mkdir "$running" 2>/dev/null ||
 trap finish EXIT
 trap 'exit 130' HUP INT PIPE QUIT TERM
 
-stop_containers || refuse "docker does not answer, or containers of an earlier run still use $checkout and cannot be stopped"
+stop_containers || refuse "containers of an earlier run still use $checkout and cannot be stopped"
 bring_checkout_to_the_commit ||
     refuse "cannot bring $checkout to $commit; when git's message above does not say how, keep what its fuzz/artifacts holds, remove the folder and start again"
 cd "$checkout"

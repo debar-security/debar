@@ -519,6 +519,46 @@ fn it_refuses_when_docker_does_not_answer() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("docker does not answer"));
     assert_eq!(checkout.commands_run(), "");
+    assert!(!checkout.lock().exists());
+}
+
+#[test]
+fn an_interrupted_run_cleans_up_as_far_as_docker_answers() {
+    for (name, answers_again) in [("one-failed-answer", true), ("docker-gone", false)] {
+        let checkout = Checkout::new(name);
+        let after_a_failure = if answers_again {
+            "rm \"$CONTAINER.fails\"; "
+        } else {
+            ""
+        };
+        checkout.stand_in(
+            "../stand-ins/docker",
+            &DOCKER_WITH_ONE_CONTAINER_WHILE_ITS_FILE_EXISTS.replace(
+                "case ",
+                &format!("[ ! -e \"$CONTAINER.fails\" ] || {{ {after_a_failure}exit 1; }}\ncase "),
+            ),
+        );
+        checkout.stand_in(
+            "in-toolchain",
+            "#!/bin/sh\ncase \"$*\" in\n*'check --without-tests'*)\n: > \"$CONTAINER\"\n: > \"$CONTAINER.fails\"\ntrap '' TERM\nkill -TERM \"$(cat \"$CONTAINER.script\")\"\nfor _ in $(seq 20); do [ ! -e \"$CONTAINER\" ] || sleep 0.1; done ;;\nesac\n",
+        );
+        checkout.stand_in(
+            "../stand-ins/python3",
+            "#!/bin/sh\necho \"$PPID\" > \"$CONTAINER.script\"\n",
+        );
+        checkout.commit("a run interrupted while docker fails");
+
+        let output = checkout.check("nothing fails");
+
+        assert_eq!(output.status.code(), Some(130), "{name}: {output:?}");
+        assert_eq!(checkout.container().exists(), !answers_again, "{name}");
+        assert_eq!(checkout.lock().exists(), !answers_again, "{name}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).contains("containers may still use"),
+            !answers_again,
+            "{name}"
+        );
+    }
 }
 
 #[test]
