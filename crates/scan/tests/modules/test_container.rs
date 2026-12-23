@@ -1356,7 +1356,10 @@ pub fn describe_a_test_container_found_by_debar_alone(
 
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
-    builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveXar,
+        EngineFeature::ExecutableCertificates,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Test.Trust".to_owned(),
         indicator: Indicator::Strong,

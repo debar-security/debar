@@ -9,7 +9,7 @@ use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::flash::compressed_child::CompressedChild;
 use crate::module::{FeatureSwitch, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -23,7 +23,7 @@ const COMPRESSED_SIGNATURES: [&[u8; 3]; 2] = [b"CWS", b"ZWS"];
 
 fn compressed_flash_file_left_unopened(
     object: &Object<'_>,
-) -> Result<Option<Unsupported>, InputError> {
+) -> Result<Option<LeftByASwitch>, InputError> {
     let mut start = [0u8; 3];
     if object.length() < 3 {
         return Ok(None);
@@ -31,7 +31,7 @@ fn compressed_flash_file_left_unopened(
     object.read_at(0, &mut start)?;
     Ok(COMPRESSED_SIGNATURES
         .contains(&&start)
-        .then_some(Unsupported::CompressedFlashFile))
+        .then_some(LeftByASwitch::CompressedFlashFile))
 }
 
 impl FormatModule for FlashFiles {

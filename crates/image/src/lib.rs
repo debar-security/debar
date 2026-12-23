@@ -31,6 +31,7 @@ mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
 mod signatures_left_out;
+mod switched_off;
 mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
@@ -82,7 +83,7 @@ pub use model::{
     MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
     SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
-    ValueComparison,
+    ValueComparison, WithItsOptionsSwitchedOff,
 };
 pub use names::NameId;
 pub use object_kind::ObjectKind;
@@ -120,7 +121,8 @@ pub use signature_programs::{
     ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift,
     SignatureProgram, SignaturePrograms, Width, build as build_program_section,
 };
-pub use signatures_left_out::{SignaturesLeftOut, first_and_how_many_more};
+pub use signatures_left_out::{LeftOutBecause, SignaturesLeftOut, first_and_how_many_more};
+pub use switched_off::{SwitchedOffByALine, WhenSwitchedOff};
 pub use top_level_domains::{TopLevelDomain, TopLevelDomains, TopLevelDomainsMalformed};
 pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

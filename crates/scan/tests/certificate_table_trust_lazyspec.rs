@@ -10,9 +10,9 @@
 mod test_container;
 
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
-    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, StoreFault, TrustJudged,
-    TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
+    AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, LeftByASwitch, ModuleContext,
+    ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, StoreFault,
+    TrustJudged, TrustJudgement, executable_icons, nothing_left_unopened,
 };
 use debar_image::{
     Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
@@ -237,14 +237,16 @@ impl FormatModule for LeavingTheTablePartlyUnopened {
     }
 }
 
-fn the_table_left_partly_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+fn the_table_left_partly_unopened(
+    object: &Object<'_>,
+) -> Result<Option<LeftByASwitch>, InputError> {
     let length = ObjectBytes::length(object);
     if usize::try_from(length).ok() != Some(TABLE_LEFT_PARTLY_UNOPENED.len()) {
         return Ok(None);
     }
     let mut bytes = vec![0u8; TABLE_LEFT_PARTLY_UNOPENED.len()];
     object.read_at(0, &mut bytes)?;
-    Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(Unsupported::UpxPackedImage))
+    Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(LeftByASwitch::UpxPackedImage))
 }
 
 struct NotingTheTableLeftUnopenedByItsSwitch;
@@ -271,7 +273,7 @@ impl FormatModule for NotingTheTableLeftUnopenedByItsSwitch {
     }
 }
 
-struct SwitchedOffNote(Option<Unsupported>);
+struct SwitchedOffNote(Option<LeftByASwitch>);
 
 impl<'o> PartSource<'o> for SwitchedOffNote {
     fn next(

@@ -14,7 +14,7 @@ use debar_image::{
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
-    TypingRules, Width, X86InstructionRecord,
+    TypingRules, Width, WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
@@ -246,6 +246,7 @@ fn add_an_expression_after_its_mark(
                     anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
                     matches,
                     bounded_by_shift: false,
+                    with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
                 }),
             ],
             conditions: &LogicalConditions::default(),

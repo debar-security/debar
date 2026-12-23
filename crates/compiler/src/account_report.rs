@@ -2,8 +2,8 @@ use debar_clamav_signatures::{
     Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 use debar_image::{
-    Image, ImageError, Provenance, RecordedForm, SectionExtent, SectionKind, SignatureGroup,
-    SignaturePrograms,
+    Image, ImageError, LeftOutBecause, Provenance, RecordedForm, SectionExtent, SectionKind,
+    SignatureGroup, SignaturePrograms, WhenSwitchedOff,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -58,6 +58,23 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
                 "holds": left_out.holds,
                 "lines": left_out.lines,
                 "signed_by_the_publisher": left_out.signed_by_the_publisher,
+                "switched_off": left_out.because == LeftOutBecause::SwitchedOff,
+            })
+        })
+        .collect();
+    let switched_off: Vec<Value> = account
+        .switched_off
+        .iter()
+        .map(|switched| {
+            json!({
+                "switch": switched.feature.name(),
+                "debar": match switched.debar {
+                    WhenSwitchedOff::ScansLess => "scans-less",
+                    WhenSwitchedOff::MatchesDifferently => "matches-differently",
+                },
+                "file": switched.file,
+                "member": switched.member,
+                "line": switched.line,
             })
         })
         .collect();
@@ -79,6 +96,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
             "types": account.default_file_types.len(),
         },
         "signatures_left_out": left_out,
+        "switched_off": switched_off,
         "not_databases": account.not_databases,
     }))
 }
@@ -333,6 +351,7 @@ fn outcome_name(outcome: LineOutcome) -> &'static str {
         LineOutcome::NeverReports => "never_reports",
         LineOutcome::ShadowedByDuplicate => "shadowed_by_duplicate",
         LineOutcome::NotYetCompiled => "not_yet_compiled",
+        LineOutcome::SwitchedOff => "switched_off",
     }
 }
 
@@ -360,6 +379,7 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::SignaturePrograms => "signature programs",
         SectionKind::EngineAlerts => "names of the alerts the engine raises",
         SectionKind::SignaturesLeftOut => "files whose signatures are left out",
+        SectionKind::SwitchedOff => "parts of a scan the databases switch off",
         SectionKind::TopLevelDomains => "top-level domains",
     }
 }

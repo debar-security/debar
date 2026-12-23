@@ -9,7 +9,7 @@ use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::{PackingLayout, narrow_packing_layout, wide_packing_layout};
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
 use crate::mew_packed_executables::{MewAttempt, mew_attempt};
@@ -87,7 +87,7 @@ fn outputs_in_the_reference_order<'o>(
         MewAttempt::Unpacked(child) => return Ok(vec![child]),
         MewAttempt::ScanEnds => return Ok(outputs),
         MewAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::MewPackedImage));
+            outputs.push(ModuleOutput::SwitchedOff(LeftByASwitch::MewPackedImage));
         }
         MewAttempt::SwitchedOff | MewAttempt::NotMew | MewAttempt::NotUnpacked => {}
     }
@@ -98,10 +98,10 @@ fn outputs_in_the_reference_order<'o>(
             return Ok(vec![upack_child(object, &unpacked, context)?]);
         }
         UpackAttempt::ScanEnds => return Ok(outputs),
-        UpackAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::UpackPackedImage));
+        UpackAttempt::SwitchedOff(unopened) if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(unopened));
         }
-        UpackAttempt::SwitchedOff | UpackAttempt::NotUpack | UpackAttempt::NotUnpacked => {}
+        UpackAttempt::SwitchedOff(_) | UpackAttempt::NotUpack | UpackAttempt::NotUnpacked => {}
     }
     let fsg = fsg_attempt(object, &layout, switched_on, context)?;
     match fsg {
@@ -111,7 +111,7 @@ fn outputs_in_the_reference_order<'o>(
         }
         FsgAttempt::ScanEnds => return Ok(outputs),
         FsgAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::FsgPackedImage));
+            outputs.push(ModuleOutput::SwitchedOff(LeftByASwitch::FsgPackedImage));
         }
         FsgAttempt::SwitchedOff | FsgAttempt::NotFsg | FsgAttempt::NotUnpacked => {}
     }
@@ -193,7 +193,7 @@ fn upx_tried<'o>(
         return upx_attempt(object, layout, context);
     }
     if context.records_wanted()
-        && let Some(unopened) = upx_packed_image_left_unopened(object, layout)?
+        && let Some(unopened) = upx_packed_image_left_unopened(object, layout, context)?
     {
         outputs.push(ModuleOutput::SwitchedOff(unopened));
     }

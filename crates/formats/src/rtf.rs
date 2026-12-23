@@ -8,7 +8,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -407,8 +407,8 @@ enum ObjectOutcome<'o> {
     },
 }
 
-fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(signed(object)?.then_some(Unsupported::RtfDocument))
+fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(signed(object)?.then_some(LeftByASwitch::RtfDocument))
 }
 
 fn signed(object: &Object<'_>) -> Result<bool, InputError> {

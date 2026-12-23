@@ -52,6 +52,7 @@ pub enum NotScannedCause {
     Damage,
     Unsupported,
     SwitchedOff(SettingId),
+    SwitchedOffByTheDatabases(&'static str),
 }
 
 impl NotScannedCause {
@@ -66,6 +67,9 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
                 Self::SwitchedOff(setting_switching_off(switch))
             }
+            debar_scan::NotScannedCause::SwitchedOffByTheDatabases(feature) => {
+                Self::SwitchedOffByTheDatabases(feature.name())
+            }
         }
     }
 
@@ -79,6 +83,7 @@ impl NotScannedCause {
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
+            Self::SwitchedOffByTheDatabases(_) => "database-switch",
         }
     }
 
@@ -90,7 +95,21 @@ impl NotScannedCause {
             | Self::Limit
             | Self::ProgramFault
             | Self::Damage
-            | Self::Unsupported => None,
+            | Self::Unsupported
+            | Self::SwitchedOffByTheDatabases(_) => None,
+        }
+    }
+
+    const fn database_switch(self) -> Option<&'static str> {
+        match self {
+            Self::SwitchedOffByTheDatabases(switch) => Some(switch),
+            Self::NotBuilt
+            | Self::Encrypted
+            | Self::Limit
+            | Self::ProgramFault
+            | Self::Damage
+            | Self::Unsupported
+            | Self::SwitchedOff(_) => None,
         }
     }
 }
@@ -771,16 +790,43 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
 const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutBecause {
+    NotSupported,
+    SwitchedOff,
+}
+
+impl LeftOutBecause {
+    const fn of(because: debar_image::LeftOutBecause) -> Self {
+        match because {
+            debar_image::LeftOutBecause::NotSupported => Self::NotSupported,
+            debar_image::LeftOutBecause::SwitchedOff => Self::SwitchedOff,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not-supported",
+            Self::SwitchedOff => "database-switch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLeftOut {
     pub file: String,
     pub holds: String,
     pub lines: u64,
+    pub because: LeftOutBecause,
 }
 
 impl fmt::Display for FileLeftOut {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} ({})", self.file, self.holds)
+        let because = match self.because {
+            LeftOutBecause::NotSupported => "",
+            LeftOutBecause::SwitchedOff => ", switched off by the databases",
+        };
+        write!(formatter, "{} ({}{because})", self.file, self.holds)
     }
 }
 
@@ -798,7 +844,11 @@ impl SignaturesLeftOut {
             return Ok(None);
         }
         Ok(Some(Self {
-            files: recorded.len(),
+            files: recorded
+                .iter()
+                .map(|left_out| (&left_out.file, &left_out.member))
+                .collect::<BTreeSet<_>>()
+                .len(),
             lines: recorded
                 .iter()
                 .map(|left_out| left_out.lines)
@@ -813,6 +863,7 @@ impl SignaturesLeftOut {
                     },
                     holds: left_out.holds,
                     lines: left_out.lines,
+                    because: LeftOutBecause::of(left_out.because),
                 })
                 .collect(),
         }))
@@ -827,6 +878,7 @@ impl SignaturesLeftOut {
                     "file": left_out.file,
                     "holds": left_out.holds,
                     "lines": left_out.lines,
+                    "cause": left_out.because.name(),
                 })
             })
             .collect();
@@ -1049,9 +1101,12 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                             format!("{} {}", what.name(), escaped_for_text(program))
                         }
                     };
-                    match cause.setting() {
-                        Some(setting) => format!("{named} by {setting}"),
-                        None => named,
+                    match (cause.setting(), cause.database_switch()) {
+                        (Some(setting), _) => format!("{named} by {setting}"),
+                        (None, Some(switch)) => {
+                            format!("{named} by the databases' switch {switch}")
+                        }
+                        (None, None) => named,
                     }
                 }
             })
@@ -1094,6 +1149,9 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         entry.insert("cause".to_owned(), json!(cause.name()));
                         if let Some(setting) = cause.setting() {
                             entry.insert("setting".to_owned(), json!(setting));
+                        }
+                        if let Some(switch) = cause.database_switch() {
+                            entry.insert("switch".to_owned(), json!(switch));
                         }
                     }
                 }
@@ -1217,6 +1275,7 @@ mod tests {
                     holds: "YARA rules".to_owned(),
                     lines: 2,
                     signed_by_the_publisher: false,
+                    because: debar_image::LeftOutBecause::NotSupported,
                 })
                 .collect(),
         );
@@ -1255,9 +1314,9 @@ mod tests {
         assert_eq!(
             left_out["first"],
             json!([
-                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2 },
-                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2 },
-                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2 },
+                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
             ])
         );
         assert!(record.to_string().len() < 1_000, "{record}");

@@ -3,7 +3,8 @@ mod normalised_text;
 use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes;
 
-use crate::context::{ModuleContext, ViewSizeBound};
+use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
+use crate::facts::LeftByASwitch;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
@@ -97,6 +98,11 @@ impl<'o> PartSource<'o> for TextView<'o> {
             }
             TextView::Finished => return Ok(None),
         };
+        if context.content_switches().normalised_text == NormalisedText::LeftOut {
+            return Ok(Some(ModuleOutput::SwitchedOff(
+                LeftByASwitch::NormalisedText,
+            )));
+        }
         let Some(piece) = context
             .text_normalised_in_pieces_of()
             .and_then(PieceLength::of_raw_bytes)
