@@ -193,6 +193,7 @@ class NightFuzzingIssues(unittest.TestCase):
             ("its issue is open", [comment], "open", ["mark 77"]),
             ("its issue is closed", [comment], "closed", ["comment 5", "create --repo"]),
             ("its issue is closed and another is open", [on_a_closed_issue], "open", ["comment 5", "mark 77"]),
+            ("an older one is on a closed issue", [on_a_closed_issue, comment], "open", ["mark 77"]),
             ("another run's comment", [{**comment, "body": comment["body"].replace(": 7 a", ": 77 a")}], "open", ["comment 5", "mark 77"]),
             ("another person's comment", [{**comment, "user": {"login": "somebody"}}], "open", ["comment 5", "mark 77"]),
         ]:
@@ -200,6 +201,16 @@ class NightFuzzingIssues(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual([" ".join(call["arguments"][1:3]) for call in calls], expected, name)
             self.assertIn("<!-- night-fuzzing-run: 7 a -->", calls[-1]["body"], name)
+
+    def test_a_report_run_again_after_its_crash_inputs_were_deleted_reports_no_unfinished_night(self):
+        _, first = self.report(["crashes-a"])
+        delivered = {"user": {"login": "github-actions[bot]"}, "body": first[0]["body"]}
+        for touched, expected in [([delivered], 0), ([], 1), ([{**delivered, "body": delivered["body"].replace("run: 7 a", "run: 77 a")}], 1)]:
+            done, calls = self.report([], attempt=2, touched_issues=touched)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(len(calls), expected)
+            for call in calls:
+                self.assertIn("its artifacts hold no crash input", call["body"])
 
     def test_a_report_run_again_fails_when_it_cannot_tell_what_was_delivered(self):
         since = "since=2026-12-20T01:23:00Z&per_page=100"

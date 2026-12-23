@@ -91,7 +91,8 @@ jobs:
             fi
             [ "$state" != closed ]
           }
-          if [ -z "$found" ] && [ "$BATCH" != success ]; then
+          reports_of_this_run="$(jq --arg report "<!-- night-fuzzing-run: $RUN " 'map(select(.body | contains($report))) | length' <<< "$reported")"
+          if [ -z "$found" ] && [ "$BATCH" != success ] && [ "$reports_of_this_run" = 0 ]; then
             found=no-target
           fi
           for target in $found; do
@@ -101,7 +102,7 @@ jobs:
             fi
             if [ "$target" = no-target ]; then
               title="The night's fuzzing of main did not finish"
-              what="failed or was cut off without keeping a crash input, so main was not fuzzed as it should be"
+              what="failed or was cut off, and its artifacts hold no crash input, so main was not fuzzed as it should be"
             else
               title="The night's fuzzing found an input that fails the fuzz target $target"
               what="found an input that fails the fuzz target \`$target\`"
@@ -113,8 +114,9 @@ jobs:
               "The run's log and artifacts hold the details. If they show a weakness in Debar, keep how to reproduce it out of this issue and handle it as SECURITY.md says. Close this once main holds the fix; a later find opens a new issue." \
               "$marker" "$unmarked" > report.md
             { cat report.md; echo "$this_report"; } > delivered.md
-            read -r known comment <<< "$(jq --raw-output --arg unmarked "$unmarked" \
+            made_before="$(jq --raw-output --arg unmarked "$unmarked" \
               'map(select(.issue_url and (.body | contains($unmarked))))[-1] // empty | "\(.issue_url | split("/")[-1]) \(.id)"' <<< "$reported")"
+            read -r known comment <<< "$made_before"
             if [ -n "$comment" ] && mark_unless_closed "$known" "$comment"; then
               continue
             fi
