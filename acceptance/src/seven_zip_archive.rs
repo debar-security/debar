@@ -60,6 +60,13 @@ pub enum Branches {
     Arm,
     X86InFourStreams,
     X86InFourStreamsWithADamagedRangeCodedStream(RangeCodedDamage),
+    X86InFourStreamsHoldingMore(MoreInFourStreams),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoreInFourStreams {
+    Calls(&'static [u8]),
+    Jumps(&'static [u8]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +147,8 @@ pub struct Archive {
     pub entries: Vec<Entry>,
     pub file_checks: bool,
     pub names: bool,
-    pub header_method: Option<Method>,
+    pub header_folder: Option<Folder>,
+    pub header_replaced: Option<Vec<u8>>,
     pub declared_unpacked: Vec<(usize, u64)>,
     pub counted_streams: Vec<(usize, usize)>,
     pub substream_sizes: bool,
@@ -167,7 +175,8 @@ impl Archive {
             entries,
             file_checks: true,
             names: true,
-            header_method: None,
+            header_folder: None,
+            header_replaced: None,
             declared_unpacked: Vec::new(),
             counted_streams: Vec::new(),
             substream_sizes: true,
@@ -202,7 +211,7 @@ impl Archive {
         beside: BesideThePackedHeader,
     ) -> Self {
         Self {
-            header_method: Some(method),
+            header_folder: Some(Folder::of(method)),
             beside_the_packed_header: Some(beside),
             ..self
         }
@@ -239,7 +248,23 @@ impl Archive {
     #[must_use]
     pub fn with_an_encoded_header(self, method: Method) -> Self {
         Self {
-            header_method: Some(method),
+            header_folder: Some(Folder::of(method)),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_an_encoded_header_in(self, folder: Folder) -> Self {
+        Self {
+            header_folder: Some(folder),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_the_header(self, header: Vec<u8>) -> Self {
+        Self {
+            header_replaced: Some(header),
             ..self
         }
     }
@@ -247,7 +272,7 @@ impl Archive {
     #[must_use]
     pub fn with_an_encoded_header_declaring_more(self, method: Method, beyond: u64) -> Self {
         Self {
-            header_method: Some(method),
+            header_folder: Some(Folder::of(method)),
             header_declared_beyond: beyond,
             ..self
         }
@@ -328,8 +353,11 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     );
     files_info(&mut header, archive);
     header.push(END);
-    if let Some(method) = archive.header_method {
-        let mut encoded = coded_folder(Folder::of(method), &header)?;
+    if let Some(replaced) = &archive.header_replaced {
+        header.clone_from(replaced);
+    }
+    if let Some(folder) = archive.header_folder {
+        let mut encoded = coded_folder(folder, &header)?;
         encoded.unpacked_length = encoded
             .unpacked_length
             .saturating_add(archive.header_declared_beyond);
@@ -434,7 +462,9 @@ pub fn branch_filtered(branches: Branches, unpacked: &[u8]) -> io::Result<Vec<u8
     let mut writer = match branches {
         Branches::X86 => BcjWriter::new_x86(Vec::new(), 0),
         Branches::Arm => BcjWriter::new_arm(Vec::new(), 0),
-        Branches::X86InFourStreams | Branches::X86InFourStreamsWithADamagedRangeCodedStream(_) => {
+        Branches::X86InFourStreams
+        | Branches::X86InFourStreamsWithADamagedRangeCodedStream(_)
+        | Branches::X86InFourStreamsHoldingMore(_) => {
             return Ok(unpacked.to_vec());
         }
     };
@@ -474,10 +504,19 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
         Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
         Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
         Branches::X86InFourStreams => {
-            return x86_branches_in_four_streams(folder.method, &filtered, &main, None);
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, None, None);
         }
         Branches::X86InFourStreamsWithADamagedRangeCodedStream(damage) => {
-            return x86_branches_in_four_streams(folder.method, &filtered, &main, Some(damage));
+            return x86_branches_in_four_streams(
+                folder.method,
+                &filtered,
+                &main,
+                Some(damage),
+                None,
+            );
+        }
+        Branches::X86InFourStreamsHoldingMore(more) => {
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, None, Some(more));
         }
     };
     let mut description = vec![2u8];
@@ -583,8 +622,14 @@ fn x86_branches_in_four_streams(
     unpacked: &[u8],
     main: &[u8],
     range_coded_damage: Option<RangeCodedDamage>,
+    more: Option<MoreInFourStreams>,
 ) -> io::Result<CodedFolder> {
-    let [main_stream, calls, jumps, mut range_coded] = split_by_bcj2(unpacked)?;
+    let [main_stream, mut calls, mut jumps, mut range_coded] = split_by_bcj2(unpacked)?;
+    match more {
+        Some(MoreInFourStreams::Calls(more)) => calls.extend_from_slice(more),
+        Some(MoreInFourStreams::Jumps(more)) => jumps.extend_from_slice(more),
+        None => {}
+    }
     if let Some(RangeCodedDamage::Cut { kept }) = range_coded_damage {
         range_coded.truncate(kept);
     }

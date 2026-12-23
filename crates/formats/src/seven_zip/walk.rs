@@ -59,10 +59,10 @@ pub struct Walk {
 }
 
 impl Walk {
-    pub fn validated(header: &ArchiveHeader) -> Result<(), Unread> {
+    pub fn streams_taken_by_every_file(header: &ArchiveHeader) -> Result<u32, Unread> {
         let mut walk = Self::default();
         while walk.next_file(header)?.is_some() {}
-        Ok(())
+        Ok(walk.stream_index)
     }
 
     pub fn next_file(&mut self, header: &ArchiveHeader) -> Result<Option<FileRecord>, Unread> {

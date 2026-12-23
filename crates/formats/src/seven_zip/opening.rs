@@ -10,8 +10,9 @@ use crate::seven_zip::archive_header::{
 };
 use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedRead, packs_from};
-use crate::seven_zip::header_reader::{HeaderReader, Unread};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
+use crate::seven_zip::header_reader::{BesideTheList, HeaderReader, Unread};
+use crate::seven_zip::packed_read::PackedRead;
 use crate::seven_zip::walk::Walk;
 
 pub const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
@@ -44,6 +45,7 @@ pub struct Archive {
     pub header_ended_short: bool,
     pub packs_reach_past_the_header: bool,
     pub header_unpacked_from: Option<PackedRead>,
+    pub beside_the_list: BesideTheList,
     _header_charged: HistoryCharged,
 }
 
@@ -125,16 +127,19 @@ pub fn opened(
     let _decoded_header_charged;
     let mut header_ended_short = false;
     let mut header_unpacked_from = None;
+    let mut beside_the_packed_streams = BesideTheList::Padding;
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
         Ok(FirstProperty::EncodedHeader) => {
-            match encoded_header(archive, read_apart, &mut reader, decoder_memory)? {
+            match encoded_header(archive, read_apart, reader, decoder_memory)? {
                 Decoded::Header {
                     bytes,
                     ended_short,
                     unpacked_from,
+                    beside_its_streams,
                     charged,
                 } => {
+                    beside_the_packed_streams = beside_its_streams;
                     decoded = bytes;
                     _decoded_header_charged = charged;
                     header_ended_short = ended_short;
@@ -164,25 +169,40 @@ pub fn opened(
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
     };
     archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
-    if Walk::validated(&header).is_err() {
+    let Ok(streams_taken) = Walk::streams_taken_by_every_file(&header) else {
         return Ok(damaged);
+    };
+    if header.streams_counted() > streams_taken
+        || beside_the_packed_streams == BesideTheList::Content
+    {
+        reader.holds_content_beside_the_list();
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    let packs_reach_past_the_header = header
-        .streams
-        .pack_sizes
-        .iter()
-        .flatten()
-        .try_fold(data_start, |end, size| end.checked_add(*size))
-        .is_none_or(|end| end > header_at || data_start < START_HEADER_BYTES);
     Ok(Opened::Archive(Box::new(Archive {
+        packs_reach_past_the_header: header.packs_reach_past(header_at),
         header,
         data_start,
-        packs_reach_past_the_header,
         header_ended_short,
         header_unpacked_from,
+        beside_the_list: reader.ended(),
         _header_charged: header_charged,
     })))
+}
+
+impl ArchiveHeader {
+    fn streams_counted(&self) -> u32 {
+        self.streams.unpack_streams.as_ref().map_or(0, |s| s.count)
+    }
+
+    fn packs_reach_past(&self, header_at: u64) -> bool {
+        let data_start = self.streams.data_offset.wrapping_add(START_HEADER_BYTES);
+        self.streams
+            .pack_sizes
+            .iter()
+            .flatten()
+            .try_fold(data_start, |end, size| end.checked_add(*size))
+            .is_none_or(|end| end > header_at || data_start < START_HEADER_BYTES)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +294,7 @@ enum Decoded {
         bytes: Vec<u8>,
         ended_short: bool,
         unpacked_from: PackedRead,
+        beside_its_streams: BesideTheList,
         charged: HistoryCharged,
     },
     Refused(Opened),
@@ -282,18 +303,21 @@ enum Decoded {
 fn encoded_header(
     archive: &Object<'_>,
     read_apart: Option<Object<'_>>,
-    reader: &mut HeaderReader<'_>,
+    mut reader: HeaderReader<'_>,
     decoder_memory: &DecoderMemory,
 ) -> Result<Decoded, InputError> {
     let largest_history = decoder_memory.room_left();
     let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
-    let streams = match streams_info(reader) {
+    let streams = match streams_info(&mut reader) {
         Ok(streams) => streams,
         Err(Unread::Damaged) => return Ok(damaged),
         Err(Unread::BeyondTheAllowance) => {
             return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
         }
     };
+    if streams.unpack_streams.as_ref().is_some_and(|s| s.count > 1) {
+        reader.holds_content_beside_the_list();
+    }
     let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
         return Ok(damaged);
     };
@@ -342,6 +366,7 @@ fn encoded_header(
         bytes: decoded,
         ended_short: bytes.ended_short(),
         unpacked_from: bytes.packed_read(),
+        beside_its_streams: reader.ended(),
         charged,
     })
 }

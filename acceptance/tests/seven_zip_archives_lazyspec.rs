@@ -2335,7 +2335,7 @@ fn a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them() 
             archive,
         ] {
             whole.push((
-                format!("{folder:?}, header {:?}", archive.header_method),
+                format!("{folder:?}, header {:?}", archive.header_folder),
                 seven_zip_archive(&archive)?.bytes,
             ));
             whole.push((

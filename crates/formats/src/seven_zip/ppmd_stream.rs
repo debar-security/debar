@@ -1,5 +1,6 @@
 use std::io::Read;
 
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use ppmd_rust::Ppmd7Decoder;
 
@@ -44,6 +45,9 @@ impl<'o> PpmdStream<'o> {
         reading: Reading,
     ) -> Result<PpmdStart<'o>, InputError> {
         archive.charge_decoded(usize::try_from(memory).unwrap_or(usize::MAX))?;
+        archive
+            .work()
+            .charge_setup_within_the_budget(SetupWork::PpmdModel)?;
         let input = PackedInput {
             archive: archive.clone(),
             reading,
@@ -182,6 +186,7 @@ mod tests {
     const PARTS_OF_A_UNIT: usize = 1024;
     const DECODED_PARTS_A_BYTE: usize = 4;
     const SLACK_UNITS: usize = 8;
+    const UNITS_FOR_A_MODEL: usize = 2_000;
 
     #[test]
     fn a_ppmd_pack_followed_by_more_of_the_archive_decodes_within_a_budget_for_the_pack_alone() {
@@ -194,7 +199,7 @@ mod tests {
         let mut archive = pack.clone();
         archive.resize(pack.len() + FOLLOWING_BYTES, 0x5a);
         let needed_parts = usize::try_from(MEMORY).unwrap() * DECODED_PARTS_A_BYTE + pack.len();
-        let units = needed_parts / PARTS_OF_A_UNIT + SLACK_UNITS;
+        let units = UNITS_FOR_A_MODEL + needed_parts / PARTS_OF_A_UNIT + SLACK_UNITS;
         let object = Object::held(archive, WorkMeter::allowing(u64::try_from(units).unwrap()));
         let packed = PackedStream {
             offset: 0,
@@ -211,5 +216,21 @@ mod tests {
 
         assert!(matches!(step, PpmdStep::Going));
         assert_eq!(decoded, contents);
+    }
+
+    #[test]
+    fn starting_a_ppmd_stream_is_charged_the_setting_up_of_its_model_whatever_its_memory() {
+        const SMALLEST_MEMORY: u32 = 2_048;
+        const NOTHING_PACKED: [u8; 5] = [0; 5];
+        let packed = PackedStream {
+            offset: 0,
+            length: u64::try_from(NOTHING_PACKED.len()).unwrap(),
+        };
+        let work = WorkMeter::unlimited();
+        let object = Object::held(NOTHING_PACKED.to_vec(), work.clone());
+        for started in 1..=3 {
+            PpmdStream::start(&object, packed, ORDER, SMALLEST_MEMORY, Reading::First).unwrap();
+            assert!(work.spent() >= started * u64::try_from(UNITS_FOR_A_MODEL).unwrap());
+        }
     }
 }

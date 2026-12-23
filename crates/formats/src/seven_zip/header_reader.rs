@@ -8,10 +8,21 @@ const LARGEST_COUNT: u64 = 0x8000_0000;
 const NUMBER_BYTES: u32 = 8;
 const CHECK_HELD_BYTES: u64 = 8;
 
+const DUMMY: u64 = 0x19;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum BesideTheList {
+    Padding,
+    Content,
+}
+
 pub struct HeaderReader<'h> {
     bytes: &'h [u8],
     allowance: u64,
     left_to_hold: u64,
+    padding: Option<u8>,
+    beside_the_list: BesideTheList,
 }
 
 impl<'h> HeaderReader<'h> {
@@ -20,6 +31,8 @@ impl<'h> HeaderReader<'h> {
             bytes,
             allowance,
             left_to_hold: allowance,
+            padding: None,
+            beside_the_list: BesideTheList::Padding,
         }
     }
 
@@ -52,10 +65,6 @@ impl<'h> HeaderReader<'h> {
         Ok(taken)
     }
 
-    pub fn skip(&mut self, count: u64) -> Result<(), Unread> {
-        self.bytes(count).map(|_| ())
-    }
-
     pub fn number(&mut self) -> Result<u64, Unread> {
         let first = self.byte()?;
         let mut value = 0u64;
@@ -85,17 +94,60 @@ impl<'h> HeaderReader<'h> {
         Ok(u32::from_le_bytes(word))
     }
 
-    pub fn sized_data_skipped(&mut self) -> Result<(), Unread> {
-        let size = self.number()?;
-        self.skip(size)
+    pub const fn holds_content_beside_the_list(&mut self) {
+        self.beside_the_list = BesideTheList::Content;
     }
 
-    pub fn sized_data_skipped_if_present(&mut self) -> Result<(), Unread> {
+    pub fn holds_beside_the_list(&mut self, data: &[u8]) {
+        let Some(first) = data.first() else {
+            return;
+        };
+        let padding = *self.padding.get_or_insert(*first);
+        if data.iter().any(|byte| *byte != padding) {
+            self.holds_content_beside_the_list();
+        }
+    }
+
+    pub fn property_beside_the_list(&mut self, property: u64) -> Result<(), Unread> {
         let size = self.number()?;
-        if size <= self.left() {
-            self.skip(size)?;
+        self.sized_property_beside_the_list(property, size)
+    }
+
+    pub fn sized_property_beside_the_list(
+        &mut self,
+        property: u64,
+        size: u64,
+    ) -> Result<(), Unread> {
+        let data = self.bytes(size)?;
+        if property == DUMMY {
+            self.holds_beside_the_list(data);
+        } else {
+            self.holds_content_beside_the_list();
         }
         Ok(())
+    }
+
+    pub fn property_of_the_archive(&mut self, property: u64) -> Result<(), Unread> {
+        let mut size_alone = Self::new(self.bytes, 0);
+        let size = size_alone.number()?;
+        if size <= size_alone.left() {
+            return self.property_beside_the_list(property);
+        }
+        self.bytes = size_alone.bytes;
+        self.holds_content_beside_the_list();
+        Ok(())
+    }
+
+    pub fn taken_if_next(&mut self, property: u64) {
+        let mut ahead = Self::new(self.bytes, 0);
+        if ahead.number() == Ok(property) {
+            self.bytes = ahead.bytes;
+        }
+    }
+
+    pub fn ended(mut self) -> BesideTheList {
+        self.holds_beside_the_list(self.bytes);
+        self.beside_the_list
     }
 
     pub fn internal(&mut self) -> Result<(), Unread> {
@@ -144,6 +196,49 @@ impl Length for [u8] {
     }
 }
 
+pub fn beyond_the_flags(data: &[u8], count: u32) -> Result<&[u8], Unread> {
+    let mut flags = HeaderReader::new(data, 0);
+    flags.bytes(u64::from(count).div_ceil(8))?;
+    Ok(flags.bytes)
+}
+
+pub fn beyond_the_values_of_each_file(
+    data: &[u8],
+    files: u32,
+    value_bytes: u64,
+) -> Result<&[u8], Unread> {
+    let mut values = HeaderReader::new(data, data.length());
+    values.values_of_each_file(files, value_bytes)?;
+    Ok(values.bytes)
+}
+
+impl HeaderReader<'_> {
+    pub fn values_of_each_file(&mut self, files: u32, value_bytes: u64) -> Result<(), Unread> {
+        let defined = if self.byte()? == 0 {
+            let flags = self.bytes(u64::from(files).div_ceil(8))?;
+            set_among(flags, files)
+        } else {
+            files
+        };
+        self.internal()?;
+        self.bytes(u64::from(defined).saturating_mul(value_bytes))?;
+        Ok(())
+    }
+}
+
+fn set_among(flags: &[u8], count: u32) -> u32 {
+    let beyond_the_count = (count.next_multiple_of(8)).wrapping_sub(count);
+    let within_the_last = u8::MAX.checked_shl(beyond_the_count).unwrap_or(0);
+    let Some((last, whole)) = flags.split_last() else {
+        return 0;
+    };
+    whole
+        .iter()
+        .chain(&[last & within_the_last])
+        .map(|flags| flags.count_ones())
+        .fold(0u32, u32::saturating_add)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bits {
     packed: Vec<u8>,
@@ -187,6 +282,12 @@ pub struct Checks {
 }
 
 impl Checks {
+    pub fn up_to(&self) -> u32 {
+        self.defined
+            .last()
+            .map_or(0, |(index, _)| index.saturating_add(1))
+    }
+
     pub fn of(&self, index: u32) -> Option<u32> {
         self.defined
             .binary_search_by_key(&index, |(at, _)| *at)

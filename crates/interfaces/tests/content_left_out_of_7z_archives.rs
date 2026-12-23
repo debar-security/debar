@@ -16,8 +16,8 @@ use debar_formats::SEVEN_ZIP_ARCHIVES;
 use debar_scan::{NotScannedRecords, ScanReport};
 use scans_by_one_module::{scanned_by, scanned_keeping};
 use seven_zip_archive::{
-    Archive, BesideThePackedHeader, Branches, Entry, Folder, Method, crc32, seven_zip_archive,
-    start_header,
+    Archive, BesideThePackedHeader, Branches, Entry, Folder, Method, MoreInFourStreams,
+    PPMD_MEMORY, crc32, seven_zip_archive, start_header,
 };
 
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
@@ -72,36 +72,31 @@ fn bytes_of(archive: &Archive) -> Vec<u8> {
 
 #[test]
 fn a_file_a_folder_holds_and_the_archive_does_not_list_is_named() {
-    for (method, second_of_a_run) in [
-        (Method::Copy, BYTES_IN_USE),
-        (Method::Lzma, NOT_HANDED_ON),
-        (Method::Lzma2, NOT_HANDED_ON),
-    ] {
+    for method in [Method::Copy, Method::Lzma, Method::Lzma2] {
         let listed = two_files(method).with_an_encoded_header(Method::Lzma);
         assert_eq!(named_in(&bytes_of(&listed)), Vec::<String>::new());
-        assert_eq!(
-            named_in(&bytes_of(
-                &two_files(method).with_unlisted_bytes_after(0, &text(800))
-            )),
-            [second_of_a_run],
-            "{method:?}: the last of a solid run"
-        );
-        assert_eq!(
-            named_in(&bytes_of(
-                &two_files(method).with_unlisted_bytes_after(1, &text(800))
-            )),
-            [BYTES_IN_USE],
-            "{method:?}: a folder of its own"
-        );
-        assert_eq!(
-            named_in(&bytes_of(
-                &two_files(method)
+        for (holding, archive) in [
+            (
+                "the last of a solid run",
+                two_files(method).with_unlisted_bytes_after(0, &text(800)),
+            ),
+            (
+                "a folder of its own",
+                two_files(method).with_unlisted_bytes_after(1, &text(800)),
+            ),
+            (
+                "a folder said to hold no file",
+                two_files(method)
                     .with_unlisted_bytes_after(1, &text(800))
-                    .counting_streams_for_folder(1, 0)
-            )),
-            [BYTES_IN_USE],
-            "{method:?}: a folder said to hold no file"
-        );
+                    .counting_streams_for_folder(1, 0),
+            ),
+        ] {
+            assert_eq!(
+                named_in(&bytes_of(&archive)),
+                [NOT_HANDED_ON],
+                "{method:?}: {holding}"
+            );
+        }
     }
 }
 
@@ -193,7 +188,7 @@ fn an_archive_scanned_though_its_start_header_fails_its_check_is_still_accounted
     let archive = two_files(Method::Lzma).with_unlisted_bytes_after(1, &text(800));
     let mut archive = bytes_of(&archive);
     archive[START_HEADER_CHECK_AT] ^= 1;
-    assert_eq!(named_in(&archive), [BYTES_IN_USE]);
+    assert_eq!(named_in(&archive), [NOT_HANDED_ON]);
 }
 
 #[test]
@@ -227,14 +222,9 @@ fn one_byte_of_a_folder_no_file_lists_is_named() {
     for method in [Method::Lzma, Method::LzmaEndingInAMarker, Method::Lzma2] {
         for folder in [0, 1] {
             let archive = two_files(method).with_unlisted_bytes_after(folder, b"x");
-            let expected = if folder == 0 {
-                NOT_HANDED_ON
-            } else {
-                BYTES_IN_USE
-            };
             assert_eq!(
                 named_in(&bytes_of(&archive)),
-                [expected],
+                [NOT_HANDED_ON],
                 "{method:?} {folder}"
             );
         }
@@ -287,6 +277,95 @@ fn junk_as_short_as_an_end_marker_after_a_folders_data_is_named() {
                 named_in(&bytes_of(&archive)),
                 [BYTES_IN_USE],
                 "{method:?} {length}"
+            );
+        }
+    }
+}
+
+const JUNK: &[u8] = b"0123456789abcdefghijklmnopqrstuv";
+
+fn of_four_streams(method: Method, more: Option<MoreInFourStreams>) -> Folder {
+    let branches = more.map_or(
+        Branches::X86InFourStreams,
+        Branches::X86InFourStreamsHoldingMore,
+    );
+    Folder::with_branches(method, branches)
+}
+
+fn in_calls_or_jumps() -> [MoreInFourStreams; 2] {
+    [
+        MoreInFourStreams::Calls(JUNK),
+        MoreInFourStreams::Jumps(JUNK),
+    ]
+}
+
+const DECODED: [Method; 5] = [
+    Method::Copy,
+    Method::Lzma,
+    Method::LzmaEndingInAMarker,
+    Method::Lzma2,
+    Method::Ppmd {
+        memory: PPMD_MEMORY,
+    },
+];
+
+#[test]
+fn a_folder_that_declares_no_bytes_and_whose_decoder_ends_early_is_named() {
+    for method in DECODED {
+        let whole = Archive::new(
+            &[of_four_streams(method, None)],
+            vec![Entry::empty_file("empty")],
+        );
+        assert_eq!(
+            named_in(&bytes_of(&whole)),
+            Vec::<String>::new(),
+            "{method:?}"
+        );
+        for more in in_calls_or_jumps() {
+            let folder = of_four_streams(method, Some(more));
+            for (folders, entry) in [
+                (vec![folder], Entry::empty_file("empty")),
+                (vec![folder], Entry::file("empty", b"", 0)),
+                (
+                    vec![Folder::of(Method::Lzma), folder],
+                    Entry::file("first", &text(900), 0),
+                ),
+            ] {
+                let archive = Archive::new(&folders, vec![entry]);
+                assert_eq!(
+                    named_in(&bytes_of(&archive)),
+                    [NOT_HANDED_ON],
+                    "{method:?} {more:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_packed_header_whose_decoder_ends_early_is_named_and_a_whole_one_is_not() {
+    let calls = "\u{e8}\u{1}\u{2}\u{e9}\u{3}\u{4}".repeat(40);
+    let archive = Archive::new(
+        &[Folder::of(Method::Lzma)],
+        vec![Entry::file(&calls, &text(900), 0)],
+    );
+    for method in DECODED {
+        let whole = archive
+            .clone()
+            .with_an_encoded_header_in(of_four_streams(method, None));
+        assert_eq!(
+            named_in(&bytes_of(&whole)),
+            Vec::<String>::new(),
+            "{method:?}"
+        );
+        for more in in_calls_or_jumps() {
+            let ending_early = archive
+                .clone()
+                .with_an_encoded_header_in(of_four_streams(method, Some(more)));
+            assert_eq!(
+                named_in(&bytes_of(&ending_early)),
+                [NOT_HANDED_ON],
+                "{method:?} {more:?}"
             );
         }
     }
