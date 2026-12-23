@@ -427,7 +427,12 @@ fn databases_that_hold_no_signature_fail_the_compile() {
     let unwanted = folder_of(
         &directory,
         "only-unwanted",
-        &[("own.ndu", OWN_MARKER_SIGNATURE.as_bytes())],
+        &[
+            ("own.ndu", OWN_MARKER_SIGNATURE.as_bytes()),
+            ("own.hdb", b"44d88612fea8a8f36de82e1278abb02f:68:Own.Hash\n"),
+            ("own.fp", b"44d88612fea8a8f36de82e1278abb02f:68:Fine\n"),
+            ("own.cbc", inert_program.as_bytes()),
+        ],
     );
     let compiled = compiled_with(&[], &unwanted, &directory, "only-unwanted");
     assert!(compiled.status.success(), "{REQUIREMENT}: {compiled:?}");
@@ -841,6 +846,43 @@ const NUMBER_FIELDS: [(&str, &str, u64); 9] = [
     ),
 ];
 
+const NUMBERS_READ_AS_ONES_THAT_DETECT: [(&str, &str); 10] = [
+    ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
+    (
+        "own.ndb",
+        "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ndb",
+        "Own.Number:0:9223372036854775815:4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0>9223372036854775808;4f574e2d4d41524b4552",
+    ),
+    ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
+    ),
+    (
+        "own.ldb",
+        "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
+    ),
+];
+
 fn names_detected_with(
     directory: &std::path::Path,
     file: &str,
@@ -918,40 +960,21 @@ fn a_number_in_a_database_line_is_read_as_the_signature_format_reads_it() {
         );
     }
 
-    for (file, line) in [
-        ("own.ndb", "Own.Number:0:4294967295:4f574e2d4d41524b4552"),
-        (
-            "own.ndb",
-            "Own.Number:0:99999999999999999999:4f574e2d4d41524b4552",
-        ),
-        ("own.ndb", "Own.Number:0:*:4f574e2d{+3}4b4552"),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0> 0;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0=+1;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0 1&2;4f574e2d4d41524b4552;7a7a7a7a;7461696c",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0 7>0;4f574e2d4d41524b4552",
-        ),
-        (
-            "own.ldb",
-            "Own.Number;Engine:81-255,Target:0;0&1;4f574e2d4d41524b4552;0 1/MARKER/",
-        ),
-    ] {
+    for (file, line) in NUMBERS_READ_AS_ONES_THAT_DETECT {
         assert_eq!(
             names_detected_with(&directory, file, line),
             Ok(names(&["Own.Number.UNOFFICIAL", "Own.Tail.UNOFFICIAL"])),
             "{REQUIREMENT}: {line}"
         );
     }
+
+    let past_64_bits =
+        "Own.Number;Engine:81-255,Target:0;0>18446744073709551616;4f574e2d4d41524b4552";
+    assert_eq!(
+        names_detected_with(&directory, "own.ldb", past_64_bits),
+        Ok(names(&["Own.Tail.UNOFFICIAL"])),
+        "{REQUIREMENT}: {past_64_bits}"
+    );
 
     let magic = |offset: &str| {
         let line = format!("0:{offset}:4f574e:Own:CL_TYPE_ANY:CL_TYPE_IGNORED");

@@ -10,9 +10,7 @@ use debar_image::{
     SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
-use crate::account::{
-    Account, DetectedBy, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness,
-};
+use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
 use crate::certificate_lines::{
     CertificateFile, MalformedCertificateLine, ReadCertificateLine, repeats_a_stored_rule,
 };
@@ -361,31 +359,6 @@ fn kind_of(name: &str) -> Option<FileKind> {
                 .eq_ignore_ascii_case("zmd")
                 .then_some(FileKind::NotYetCompiled(ARCHIVE_ENTRY_SIGNATURES))
         })
-}
-
-fn detects(kind: FileKind) -> Option<DetectedBy> {
-    match kind {
-        FileKind::Hashes(HashFile {
-            purpose: HashPurpose::WholeObjectTrust,
-            ..
-        })
-        | FileKind::Container(_)
-        | FileKind::IgnoreList
-        | FileKind::Switches
-        | FileKind::Icons
-        | FileKind::UrlRules(_)
-        | FileKind::FileTypes => None,
-        FileKind::Hashes(HashFile { category, .. })
-        | FileKind::Extended(category)
-        | FileKind::Logical(category) => Some(match category {
-            Category::Malware => DetectedBy::ASignature,
-            Category::PotentiallyUnwanted => DetectedBy::APotentiallyUnwantedSignature,
-        }),
-        FileKind::Programs => Some(DetectedBy::ASignatureProgram),
-        FileKind::CertificateRules
-        | FileKind::ContainerSignatures
-        | FileKind::NotYetCompiled(_) => Some(DetectedBy::ASignature),
-    }
 }
 
 fn kind_description(kind: FileKind) -> &'static str {
@@ -1495,7 +1468,6 @@ impl Loader<'_> {
             lines,
             signed: source.signed,
             matched_by_scans: kind != Some(FileKind::UrlRules(UrlFile::Monitored)),
-            detects: kind.and_then(detects),
         });
     }
 }
