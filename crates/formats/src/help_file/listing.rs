@@ -14,7 +14,7 @@ const INDEX_CHUNK: &[u8] = b"PMGI";
 const INDEX_ENTRIES_AT: usize = 8;
 const SYSTEM_NAME: &[u8] = b"::";
 const UNITS_FOR_AN_ENTRY: u64 = 4;
-const UNITS_FOR_A_CHUNK: u64 = 32;
+pub const UNITS_FOR_A_CHUNK: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {

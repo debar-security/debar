@@ -41,6 +41,7 @@ const LARGEST_CHUNK: u32 = 8192;
 pub const LARGEST_CHUNK_BYTES: usize = 8192;
 
 pub struct Header {
+    pub the_reference_opens_it: bool,
     pub chunk_bytes: u32,
     pub chunks: u32,
     pub density: u32,
@@ -49,7 +50,7 @@ pub struct Header {
     pub last_listing_chunk: u32,
     pub chunks_at: u64,
     pub content_at: i64,
-    pub structure: [ObjectWindow; 3],
+    structure: [ObjectWindow; 3],
 }
 
 pub enum HeaderRead {
@@ -77,7 +78,7 @@ impl Header {
         let mut structure = self.structure;
         structure.sort_unstable_by_key(|window| window.offset);
         let mut at = 0;
-        for window in structure {
+        for window in structure.into_iter().filter(|window| window.length > 0) {
             if window.offset > at {
                 each(ObjectWindow {
                     offset: at,
@@ -134,8 +135,11 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
     let Some(marks) = read_within(file, 0, marks_end)? else {
         return Ok(None);
     };
-    let identifiers = [FIRST_IDENTIFIER, SECOND_IDENTIFIER].concat();
-    if marks.get(FIRST_IDENTIFIER_AT..) != Some(identifiers.as_slice()) {
+    let identified_by = |second: [u8; 16]| {
+        marks.get(FIRST_IDENTIFIER_AT..) == Some(&[FIRST_IDENTIFIER, second].concat())
+    };
+    let the_reference_opens_it = identified_by(SECOND_IDENTIFIER);
+    if !the_reference_opens_it && !identified_by(FIRST_IDENTIFIER) {
         return Ok(None);
     }
     let version = Fields::of(&marks).u32_at(VERSION_AT);
@@ -173,7 +177,14 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
         .checked_div(u64::from(chunk_bytes))
         .unwrap_or(0)
         .min(u64::from(chunks));
+    let header_bytes = if says_where_content_starts {
+        HEADER_BYTES
+    } else {
+        HEADER_BYTES_BEFORE_VERSION_THREE
+    };
+    let size_section_follows_the_header = size_section_at == header_bytes;
     let header = Header {
+        the_reference_opens_it,
         chunk_bytes,
         chunks,
         density: fields.u32_at(DENSITY_AT),
@@ -185,15 +196,15 @@ fn read(file: &Object<'_>) -> Result<Option<Header>, InputError> {
         structure: [
             ObjectWindow {
                 offset: 0,
-                length: if says_where_content_starts {
-                    HEADER_BYTES
-                } else {
-                    HEADER_BYTES_BEFORE_VERSION_THREE
-                },
+                length: header_bytes,
             },
             ObjectWindow {
                 offset: size_section_at,
-                length: SIZE_SECTION_BYTES,
+                length: if size_section_follows_the_header {
+                    SIZE_SECTION_BYTES
+                } else {
+                    0
+                },
             },
             ObjectWindow {
                 offset: directory_at,

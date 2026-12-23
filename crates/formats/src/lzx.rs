@@ -5,7 +5,7 @@ mod window;
 
 use std::num::NonZeroU64;
 
-use debar_matching::{ByteWork, SetupWork};
+use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::compressed_input::{CompressedBytes, DecoderInput, InputHalt};
@@ -19,7 +19,8 @@ pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
-const CONVERSIONS_AS_DEAR_AS_DECODING_A_BYTE: u64 = 2;
+const UNITS_FOR_A_BYTE_COPIED: u64 = 1;
+const UNITS_FOR_A_BYTE_DECODED: u64 = 6;
 const UNITS_FOR_A_TREE: u64 = 100;
 const SYMBOLS_PLACED_FOR_A_UNIT: u64 = 2;
 const LITERALS: usize = 256;
@@ -107,7 +108,7 @@ struct Codes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ARunCosts {
     LittleBesideItsScan,
-    AUnitForEachByte,
+    WhatItsDecodingCosts,
 }
 
 pub struct LzxFrames<'o, B> {
@@ -177,19 +178,22 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
     }
 
     pub const fn paid_for_whether_or_not_it_is_scanned(mut self) -> Self {
-        self.a_run_costs = ARunCosts::AUnitForEachByte;
+        self.a_run_costs = ARunCosts::WhatItsDecodingCosts;
         self
     }
 
-    fn charge_a_run(&self, run: usize) -> Result<(), InputError> {
+    fn charge_a_run(&self, run: usize, kind: BlockKind) -> Result<(), InputError> {
         let object = self.input.object();
         object.charge_decoded(run)?;
-        if self.a_run_costs == ARunCosts::AUnitForEachByte {
-            object.work().charge_bytes_within_the_budget(
-                ByteWork::ConvertedAgain,
+        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
+            let units_for_a_byte = match kind {
+                BlockKind::Uncompressed => UNITS_FOR_A_BYTE_COPIED,
+                BlockKind::Verbatim | BlockKind::Aligned => UNITS_FOR_A_BYTE_DECODED,
+            };
+            object.work().charge_within_the_budget(
                 u64::try_from(run)
                     .unwrap_or(u64::MAX)
-                    .saturating_mul(CONVERSIONS_AS_DEAR_AS_DECODING_A_BYTE),
+                    .saturating_mul(units_for_a_byte),
             )?;
         }
         Ok(())
@@ -293,7 +297,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             };
             let run = block.remaining.min(wanted);
             let kind = block.kind;
-            self.charge_a_run(run).map_err(Halt::Input)?;
+            self.charge_a_run(run, kind).map_err(Halt::Input)?;
             let produced = match kind {
                 BlockKind::Uncompressed => self.copied_bytes(run)?,
                 BlockKind::Verbatim | BlockKind::Aligned => self.coded_bytes(run, kind)?,
@@ -620,7 +624,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             .object()
             .charge_decoded(symbols.saturating_add(TABLE_ENTRIES))
             .map_err(Halt::Input)?;
-        if self.a_run_costs == ARunCosts::AUnitForEachByte {
+        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
             let symbols = u64::try_from(symbols).unwrap_or(u64::MAX);
             self.input
                 .object()

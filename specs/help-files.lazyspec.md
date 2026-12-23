@@ -33,6 +33,7 @@ What a scan finds inside a compiled Windows help file (CHM), as a user of the su
 ## What A Help File Holds Beside Its Listed Files Is Scanned In Native Mode
 
 - Scanned are the stretches of either section that no listed file covers, the files the listing's reader passes over, the compressed data past the length the section declares, the bytes between and after the parts of the file, the space the chunks of its listing and of its index leave unused, and a file read from where its data starts when a misleading table makes the reference scanner read it otherwise.
+- Every file of a help file that repeats the format's first identifier in place of its second is scanned too. The Free Pascal tools write such files, and the reference scanner does not open them: a comparison report holds none of their files and names no damage.
 - Such content is extra content, and a comparison report leaves it out unless given `--unproved-extra-content`.
 - A stretch of one byte repeated is not scanned and names nothing.
 - A limit that leaves it out is named, and the scan is not wholly scanned.

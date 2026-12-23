@@ -3,7 +3,9 @@ use std::cmp::Ordering;
 use debar_platform::input::InputError;
 
 use crate::help_file::header::Header;
-use crate::help_file::listing::{ENTRY_COUNT_BYTES, LISTING_CHUNK, LISTING_ENTRIES_AT, Place};
+use crate::help_file::listing::{
+    ENTRY_COUNT_BYTES, LISTING_CHUNK, LISTING_ENTRIES_AT, Place, UNITS_FOR_A_CHUNK,
+};
 use crate::help_file::numbers::{Cursor, low_half};
 use crate::little_endian::{Fields, read_within};
 use crate::object::Object;
@@ -107,6 +109,7 @@ fn chunk_of(file: &Object<'_>, header: &Header, chunk: u32) -> Result<ChunkRead,
     if chunk >= header.chunks {
         return Ok(ChunkRead::Beyond);
     }
+    file.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
     let bytes = read_within(file, header.chunk_at(chunk), u64::from(header.chunk_bytes))?;
     Ok(bytes
         .filter(|bytes| bytes.starts_with(LISTING_CHUNK) || bytes.starts_with(INDEX_CHUNK))

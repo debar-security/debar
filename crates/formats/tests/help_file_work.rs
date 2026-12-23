@@ -34,12 +34,18 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 static MEASURED_ALONE: Mutex<()> = Mutex::new(());
 
 const DECODER_HISTORY: u64 = 64 * 1024 * 1024;
+const DIRECTORY_AT: usize = 120;
+const DIRECTORY_HEADER_BYTES: usize = 84;
+const CHUNK_BYTES: usize = 64;
 const FEWEST_ENTRIES: usize = 256;
 const DOUBLINGS: u32 = 4;
 const SECTION_BYTES: usize = 8 * FRAME_BYTES;
 const PAGE_BYTES: usize = 9;
 const UNITS_FOR_AN_ENTRY: u64 = 80;
-const UNITS_FOR_A_DECODED_BYTE: u64 = 3;
+const UNITS_FOR_A_DECODED_BYTE: u64 = 7;
+const FEWEST_UNITS_FOR_A_DECODED_BYTE: u64 = 6;
+const STEPS_OF_AN_INDEX_THAT_LEADS_TO_ITSELF: u32 = 50_000;
+const FEWEST_UNITS_FOR_A_STEP_OF_THE_INDEX: u64 = 40;
 const UNITS_FOR_THE_FILE: u64 = 20_000;
 const HELD_FOR_THE_WALK: usize = 512 * 1024;
 const FEWEST_UNITS_FOR_AN_INTERVAL_PASSED_OVER: u64 = 40;
@@ -280,6 +286,13 @@ fn a_help_file_costs_work_in_step_with_what_is_decoded_and_memory_that_does_not_
                 "{case}: {} units for {entries} entries, more than {most}",
                 work.spent()
             );
+            let least =
+                u64::try_from(hostile.decoded)?.saturating_mul(FEWEST_UNITS_FOR_A_DECODED_BYTE);
+            assert!(
+                case != "pages from either end" || work.spent() >= least,
+                "{case}: {} units, fewer than {least}",
+                work.spent()
+            );
         }
     }
     Ok(())
@@ -423,4 +436,54 @@ fn an_interval_that_fails_is_paid_for_by_what_was_built_before_it_failed() {
             .saturating_mul(least);
         assert!(work.spent() >= least, "{case}: {} units", work.spent());
     }
+}
+
+fn overwrite(bytes: &mut [u8], at: usize, with: &[u8]) -> Result<(), &'static str> {
+    at.checked_add(with.len())
+        .and_then(|end| bytes.get_mut(at..end))
+        .ok_or("a field lies outside")?
+        .copy_from_slice(with);
+    Ok(())
+}
+
+#[test]
+fn an_index_that_leads_to_itself_is_paid_for_at_each_step() -> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut file = HelpFile::of(&[("/page.htm", &text(900))])
+        .written()
+        .ok_or("the file was not written")?
+        .bytes;
+    let mut directory = file
+        .get(DIRECTORY_AT..DIRECTORY_AT + DIRECTORY_HEADER_BYTES)
+        .ok_or("the file has no directory")?
+        .to_vec();
+    let moved_to = u64::try_from(file.len()).unwrap_or(u64::MAX);
+    let nothing_listed = [b"PMGL".as_slice(), &[0; CHUNK_BYTES - 4]].concat();
+    let mut leads_to_itself = [b"PMGI".as_slice(), &[0; CHUNK_BYTES - 4]].concat();
+    overwrite(&mut leads_to_itself, 8, &[1, b':', 1])?;
+    overwrite(&mut leads_to_itself, CHUNK_BYTES - 2, &[1, 0])?;
+    let chunk_bytes = u32::try_from(CHUNK_BYTES).unwrap_or(0);
+    overwrite(&mut directory, 16, &chunk_bytes.to_le_bytes())?;
+    overwrite(&mut directory, 28, &1u32.to_le_bytes())?;
+    overwrite(&mut directory, 32, &[0; 8])?;
+    overwrite(
+        &mut directory,
+        44,
+        &STEPS_OF_AN_INDEX_THAT_LEADS_TO_ITSELF.to_le_bytes(),
+    )?;
+    overwrite(&mut file, 72, &moved_to.to_le_bytes())?;
+    overwrite(&mut file, 104, &(1u64 << 40).to_le_bytes())?;
+    for part in [&directory, &nothing_listed, &leads_to_itself] {
+        file.extend_from_slice(part);
+    }
+    let beyond = BeyondTheReference(WorkMeter::unlimited());
+    let work = WorkMeter::unlimited();
+    assert!(opened_with(file, &work, Some(&beyond)).is_ok());
+    let least = u64::from(STEPS_OF_AN_INDEX_THAT_LEADS_TO_ITSELF)
+        .saturating_mul(FEWEST_UNITS_FOR_A_STEP_OF_THE_INDEX);
+    let spent = work.spent().saturating_add(beyond.0.spent());
+    assert!(spent >= least, "{spent} units");
+    Ok(())
 }

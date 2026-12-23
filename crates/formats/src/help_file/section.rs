@@ -171,10 +171,11 @@ impl Section {
     }
 
     pub fn declared_length(&self) -> u64 {
-        self.table.as_ref().map_or_else(
-            || self.length.unwrap_or(0),
-            |table| u64::try_from(table.decoded_length).unwrap_or(0),
-        )
+        let by_the_table = self
+            .table
+            .as_ref()
+            .map_or(0, |table| u64::try_from(table.decoded_length).unwrap_or(0));
+        self.length.unwrap_or(0).max(by_the_table)
     }
 
     pub fn compressed_at(

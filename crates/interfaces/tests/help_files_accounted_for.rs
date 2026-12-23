@@ -38,6 +38,9 @@ const CHUNK_COUNT_AT: usize = 44;
 const DIRECTORY_AT: usize = 120;
 const LAST_LISTING_CHUNK_AT: usize = 36;
 const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
+const SECOND_IDENTIFIER_AT: usize = 40;
+const LENGTH_OF_THE_FILE_AT: usize = 56;
+const FIRST_LISTING_CHUNK_AT: usize = 32;
 
 struct Forgetting {
     the_parts: Vec<usize>,
@@ -360,6 +363,108 @@ fn content_no_entry_lists_is_scanned_wherever_it_lies() {
     }
 }
 
+fn that_bears_the_first_identifier_twice(mut file: Vec<u8>) -> Vec<u8> {
+    let first = SECOND_IDENTIFIER_AT - 16;
+    file.copy_within(first..SECOND_IDENTIFIER_AT, SECOND_IDENTIFIER_AT);
+    file
+}
+
+#[test]
+fn a_help_file_of_free_pascal_is_scanned_though_the_reference_does_not_open_it() {
+    for settings in settings_of_each_kind() {
+        let hidden = text("a page no entry lists", 5_000);
+        let mut help = an_ordinary_help_file()
+            .with_unlisted_compressed(&hidden)
+            .compressed_by(settings);
+        help.chunk_bytes = 200;
+        let file = that_bears_the_first_identifier_twice(bytes_of(&help));
+        let mut its_listing_starts_after_its_first_chunk = file.clone();
+        let first_listed = DIRECTORY_AT + FIRST_LISTING_CHUNK_AT;
+        its_listing_starts_after_its_first_chunk[first_listed..first_listed + 4]
+            .copy_from_slice(&1u32.to_le_bytes());
+        for file in [file, its_listing_starts_after_its_first_chunk] {
+            let (whole, parts) = scanned(Vec::new(), &file);
+            assert_eq!(named(&whole), Vec::<String>::new(), "{settings:?}");
+            assert_eq!(parts.found_by(FoundBy::TheReference), Vec::<&[u8]>::new());
+            assert!(parts.hold(&hidden));
+            let by_debar_alone = parts.found_by(FoundBy::DebarAlone);
+            for page in [
+                &text("the system file", 300),
+                &text("the first page", 900),
+                &text("the fourth page", 40_000),
+                &text("the second page", 150_000),
+                &text("the third page", 70),
+            ] {
+                assert!(by_debar_alone.contains(&page.as_slice()), "{settings:?}");
+            }
+            for the_part in 0..parts.0.len() {
+                if parts.reads_a_gap_again(the_part) {
+                    continue;
+                }
+                let (report, _) = scanned(parts.that_read_what_a_part_read(the_part), &file);
+                assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+            }
+        }
+    }
+}
+
+#[test]
+fn damage_to_a_help_file_the_reference_does_not_open_is_named() {
+    let written = an_ordinary_help_file().written().unwrap();
+    let mut file = written.bytes.clone();
+    file[written.frames_at[0] + 40..written.frames_at[2]].fill(0xff);
+    let (report, parts) = scanned(Vec::new(), &that_bears_the_first_identifier_twice(file));
+    assert_eq!(named(&report), ["DamagedStructure"]);
+    assert!(parts.hold(&text("the third page", 70)));
+}
+
+#[test]
+fn a_header_whose_length_of_the_file_lies_in_unlisted_content_leaves_none_of_it_out() {
+    let hidden = text("content the listing leaves out", 3_000);
+    let help = an_ordinary_help_file().with_unlisted_stored(&hidden);
+    let mut file = bytes_of(&help);
+    let hidden_at = file
+        .windows(hidden.len())
+        .position(|window| window == hidden)
+        .unwrap();
+    let length_at = hidden_at + 1_000;
+    file[LENGTH_OF_THE_FILE_AT..LENGTH_OF_THE_FILE_AT + 8]
+        .copy_from_slice(&u64::try_from(length_at).unwrap().to_le_bytes());
+    file[length_at + 8..length_at + 16].copy_from_slice(&(1u64 << 40).to_le_bytes());
+    let as_it_lies = file[hidden_at..hidden_at + hidden.len()].to_vec();
+    let (report, parts) = scanned(Vec::new(), &file);
+    assert_eq!(named(&report), Vec::<String>::new());
+    assert!(parts.hold(&as_it_lies));
+}
+
+#[test]
+fn a_section_longer_than_its_table_lists_is_named_whichever_length_says_so() {
+    let help = an_ordinary_help_file();
+    let mut lists_nothing = with_a_table_of(&help, 0, 0, 0);
+    let mut at = lists_nothing
+        .windows(CONTENT.len())
+        .position(|window| window == CONTENT.as_bytes())
+        .unwrap()
+        + CONTENT.len();
+    for _ in 0..2 {
+        while lists_nothing[at] >= 0x80 {
+            at += 1;
+        }
+        at += 1;
+    }
+    while lists_nothing[at] >= 0x80 {
+        lists_nothing[at] = 0x80;
+        at += 1;
+    }
+    lists_nothing[at] = 0;
+    let (report, parts) = scanned(Vec::new(), &lists_nothing);
+    assert!(named(&report).contains(&"DamagedStructure".to_owned()));
+    assert!(parts.hold(&text("the second page", 150_000)));
+    let ends_after_its_first_interval = with_a_table_of(&help, 2, INTERVAL_BYTES, 0);
+    let (report, _) = scanned(Vec::new(), &ends_after_its_first_interval);
+    assert!(named(&report).contains(&"DamagedStructure".to_owned()));
+}
+
 fn with_a_directory_after_the_file(help: &HelpFile, chunks_more: u32, after: &[u8]) -> Vec<u8> {
     let mut bytes = bytes_of(help);
     let directory_at = usize::try_from(u64_at(&bytes, DIRECTORY_PLACE_AT)).unwrap();
@@ -398,8 +503,19 @@ fn content_the_directory_only_claims_as_its_own_is_scanned() {
     of_no_kind[..4].copy_from_slice(b"PMGX");
     let its_end = text("the end of a chunk of no kind", 60);
     of_no_kind[4096 - 60..].copy_from_slice(&its_end);
+    let mut a_listing_that_does_not_read = vec![0; 4096];
+    a_listing_that_does_not_read[..4].copy_from_slice(b"PMGL");
+    a_listing_that_does_not_read[20..23].copy_from_slice(&[0xff, 0xff, 0x7f]);
+    a_listing_that_does_not_read[23..723].copy_from_slice(&hidden);
+    a_listing_that_does_not_read[4094] = 1;
     let help = an_ordinary_help_file();
     for (case, chunks_more, after, names) in [
+        (
+            "a listing that does not read",
+            1,
+            &a_listing_that_does_not_read,
+            true,
+        ),
         ("after it", 0, &hidden, false),
         ("a chunk cut short", 1, &hidden, true),
         ("an index of no entry", 1, &an_index_nothing_leads_to, false),
@@ -417,6 +533,18 @@ fn content_the_directory_only_claims_as_its_own_is_scanned() {
         };
         assert_eq!(named(&report), expected, "{case}");
         assert_eq!(parts.found_by(FoundBy::TheReference).len(), 5, "{case}");
+        let the_part = parts
+            .0
+            .iter()
+            .position(|(_, bytes)| bytes.windows(hidden.len()).any(|window| window == hidden))
+            .unwrap();
+        let (report, _) = scanned(parts.that_read_what_a_part_read(the_part), &file);
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{case}");
+        let not_accounted_for = report
+            .not_scanned
+            .iter()
+            .any(|left| left.cause == NotScannedCause::NotAccountedFor);
+        assert_eq!(not_accounted_for, !names, "{case}");
     }
 }
 
@@ -583,6 +711,10 @@ fn damage_the_references_reading_passes_over_is_named_and_loses_no_page() {
             changed(&its_section, CONTROL_DATA, 4, b"none"),
         ),
         (
+            "one of the format's own files lies past the compressed data",
+            bytes_of(&ordinary.clone().with_entry("::Another", 1, 1 << 30, 900)),
+        ),
+        (
             "one of the format's own files ends past the file",
             bytes_of(&ordinary.clone().with_entry("::Another", 0, 0, 1 << 30)),
         ),
@@ -706,4 +838,17 @@ fn a_listing_too_long_to_note_what_was_handed_on_is_named() {
     let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
     assert_eq!(named(&report), ["ExtraSize"]);
     assert_eq!(parts.found_by(FoundBy::TheReference).len(), pages);
+}
+
+#[test]
+fn a_help_file_of_free_pascal_longer_than_the_extra_bytes_held_is_named() {
+    let help = an_ordinary_help_file();
+    let file = that_bears_the_first_identifier_twice(bytes_of(&help));
+    let mut settings = ScanSettings {
+        not_scanned: NotScannedRecords::Kept,
+        ..ScanSettings::default()
+    };
+    settings.limits.extra_content.most_bytes_held = 100_000;
+    let (report, _) = scanned_with(&settings, Vec::new(), &file);
+    assert_eq!(named(&report), ["ExtraSize"]);
 }

@@ -117,10 +117,16 @@ impl<'o> PartSource<'o> for HelpFileMembers<'o> {
                     HeaderRead::OfAnotherFile => {}
                     HeaderRead::Damaged => return Err(damaged(context)),
                     HeaderRead::Holds(header) => {
-                        let Some(walk) = Walk::opened(&self.file, header, context)? else {
+                        let the_reference_opens_it = header.the_reference_opens_it;
+                        let Some(mut walk) = Walk::opened(&self.file, header, context)? else {
                             return Err(damaged(context));
                         };
-                        self.state = State::Members(Box::new(walk));
+                        self.state = if the_reference_opens_it {
+                            State::Members(Box::new(walk))
+                        } else {
+                            walk.every_member_was_read();
+                            State::LeftOut(Box::new(walk))
+                        };
                     }
                 },
                 State::Members(mut walk) => match walk.next_member(&self.file, context)? {
@@ -164,7 +170,8 @@ impl<'o> Walk<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, InputError> {
         let mut system = SystemFiles::default();
-        let mut listing = Listing::starting(Chunks::TheReferenceReads, &header);
+        let mut chunks = Chunks::TheReferenceReads;
+        let mut listing = Listing::starting(chunks, &header);
         let mut anything_listed = false;
         let mut unreadable = false;
         loop {
@@ -179,12 +186,22 @@ impl<'o> Walk<'o> {
                         system.note(name, place);
                     }
                     ListedAs::Member => anything_listed = true,
+                    ListedAs::PassedOver if !header.the_reference_opens_it => {
+                        anything_listed = true;
+                        system.note(name, place);
+                    }
                     ListedAs::PassedOver => {}
                 },
                 Listed::RestOfTheChunkUnreadable => unreadable = true,
                 Listed::ChunkNotAsItSays | Listed::UnusedSpace(_) => {}
-                Listed::ChunkCutShort => return Ok(None),
-                Listed::Ended => break,
+                Listed::ChunkCutShort if chunks == Chunks::TheReferenceReads => return Ok(None),
+                Listed::Ended
+                    if chunks == Chunks::TheReferenceReads && !header.the_reference_opens_it =>
+                {
+                    chunks = Chunks::BesideThem;
+                    listing = Listing::starting(chunks, &header);
+                }
+                Listed::ChunkCutShort | Listed::Ended => break,
             }
         }
         if unreadable && !anything_listed {
@@ -595,7 +612,8 @@ impl<'o> Walk<'o> {
                 return Ok(Step::On);
             }
         };
-        if name_starts_a_member || place.length == 0 || self.system.is_the_content(place) {
+        let was_read_as_a_member = name_starts_a_member && self.header.the_reference_opens_it;
+        if was_read_as_a_member || place.length == 0 || self.system.is_the_content(place) {
             return Ok(Step::On);
         }
         match place.section {
@@ -652,9 +670,12 @@ impl<'o> Walk<'o> {
         the_references_reading: Option<&Rc<dyn ObjectBytes>>,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
+        if self.section(file, beyond)?.is_none() {
+            beyond.reached_silently(Limit::DamagedStructure);
+            return Ok(Step::On);
+        }
         let run = self.run.clone();
         let Some(reading) = self.section(file, beyond)? else {
-            beyond.reached_silently(Limit::DamagedStructure);
             return Ok(Step::On);
         };
         let found = if run.is_some() {
