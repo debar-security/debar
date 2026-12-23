@@ -30,6 +30,7 @@ pub struct StoragesLeftOut<'o> {
     listed: ChargedList<u32>,
     read_by_the_reference: ChargedList<u64>,
     to_inflate: Option<Record>,
+    last_was_listed: bool,
     furthest_end: u64,
     bytes_that_may_be_read_again: u64,
 }
@@ -131,6 +132,7 @@ impl<'o> StoragesLeftOut<'o> {
             listed: listed_highest_first,
             read_by_the_reference: read_by_the_reference_highest_first,
             to_inflate: None,
+            last_was_listed: false,
             furthest_end: 0,
         }
     }
@@ -151,6 +153,9 @@ impl<'o> StoragesLeftOut<'o> {
             let record = record_at(&self.document, at)?;
             if self.next_record == Some(at) {
                 self.next_record = record.as_ref().map(Record::end);
+            }
+            if record.is_none() && self.last_was_listed {
+                name_damage(context);
             }
             let Some(record) = record.filter(|record| record.kind == STORAGE) else {
                 continue;
@@ -192,6 +197,7 @@ impl<'o> StoragesLeftOut<'o> {
             (Some(record), Some(listed)) => record.min(listed),
             (record, listed) => record.or(listed)?,
         };
+        self.last_was_listed = listed == Some(at);
         while self.next_listed().is_some_and(|listed| listed <= at) {
             self.listed.pop();
         }

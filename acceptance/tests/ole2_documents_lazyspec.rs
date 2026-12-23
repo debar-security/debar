@@ -2648,6 +2648,15 @@ fn storages_that_are_damaged_or_left_out_are_named(
         "{requirement}: a storage the reference reads is scanned once"
     );
 
+    let slides = office_art(0, 0, PLAIN_ATOM, &[0x20; 700]);
+    let past_the_end = ole2_document(&presentation_listing(&slides, &[1 << 20]));
+    let (_, findings) = detected_natively(directory, image, &past_the_end);
+    assert_eq!(
+        limits_named(&findings),
+        ["damaged-structure"],
+        "{requirement}: a listed place past the stream's end"
+    );
+
     let before_1997 = [&[3, 0, 0, 0, 0xff, 0xff, 0, 0][..], &[0x20; 6000]].concat();
     let before_1997 = ole2_document(&[Node::stream("PowerPoint Document", &before_1997)]);
     let (_, findings) = detected_natively(directory, image, &before_1997);
@@ -2915,7 +2924,7 @@ fn directories_that_multiply_work() -> [Hostile; 5] {
 
 type DocumentOf = fn(usize) -> Vec<u8>;
 
-fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 3] {
+fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 4] {
     [
         ("compressed streams beside pictures", |streams| {
             let compressed = |number: usize| {
@@ -2944,6 +2953,13 @@ fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 3] {
                 )
             };
             ole2_document(&beside_pictures((0..streams).map(compressed).collect()))
+        }),
+        ("projects whose modules have one name", |streams| {
+            let project = |number: usize| {
+                let held = vec![project_the_reference_reads_nothing_of(MODULE_SOURCE)];
+                Node::storage(&format!("S{number}"), held)
+            };
+            ole2_document(&(0..streams).map(project).collect::<Vec<Node>>())
         }),
         ("presentations sharing one stream", |streams| {
             let records: Vec<Vec<u8>> = (0..streams)
@@ -3569,6 +3585,51 @@ fn a_short_ole2_stream_is_read_from_the_mini_stream_whatever_the_header_says() {
             );
         }
     }
+}
+
+#[test]
+fn a_stream_the_header_puts_in_the_mini_stream_is_scanned_whole_though_both_places_start_alike() {
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    const STREAM_SECTOR: u32 = 64;
+    const ROOT: usize = 0;
+    let payload = text_holding(
+        MEMBER_BODY,
+        "past the first mini sector",
+        LARGE_SECTOR_BYTES,
+    );
+    let with_filler_of = |sectors: usize| {
+        ole2_document_in_sectors_of(
+            LARGE_SECTOR_BYTES,
+            &[
+                Node::stream("WordDocument", &vec![0x20; sectors * LARGE_SECTOR_BYTES]),
+                Node::stream("Payload", &payload),
+                Node::stream("Small", &[0x20; 100]),
+            ],
+        )
+    };
+    let (document, layout) = with_filler_of(2);
+    let start = entry_field(&document, layout, 2, DIRECTORY_START_FIELD);
+    let missing = usize::try_from(STREAM_SECTOR - start).unwrap();
+    let (mut document, layout) = with_filler_of(2 + missing);
+    assert_eq!(
+        entry_field(&document, layout, 2, DIRECTORY_START_FIELD),
+        STREAM_SECTOR
+    );
+    let mini_stream = entry_field(&document, layout, ROOT, DIRECTORY_START_FIELD);
+    let next_of_the_mini_stream = LARGE_SECTOR_BYTES + 4 * usize::try_from(mini_stream).unwrap();
+    document[next_of_the_mini_stream..next_of_the_mini_stream + 4]
+        .copy_from_slice(&STREAM_SECTOR.to_le_bytes());
+    document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+        .copy_from_slice(&8192u32.to_le_bytes());
+
+    let hash = md5_line(&payload, "Test.Payload");
+    let (directory, compiled) = databases_with("ole2-two-places", &[("local.hdb", hash.as_str())]);
+    let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+    assert_eq!(
+        names,
+        ["Test.Member.UNOFFICIAL", "Test.Payload.UNOFFICIAL"],
+        "{findings}"
+    );
 }
 
 #[test]
