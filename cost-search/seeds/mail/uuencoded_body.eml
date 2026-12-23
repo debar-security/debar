@@ -1,0 +1,10 @@
+From: a@example.com
+To: b@example.org
+Subject: uuencoded file
+Date: Tue, 01 Dec 2026 10:00:00 +0000
+Content-Type: text/plain
+
+The file follows.
+
+
+Thanks.

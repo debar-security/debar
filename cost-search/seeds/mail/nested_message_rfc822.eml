@@ -1,0 +1,30 @@
+From: alice@example.com
+To: bob@example.org
+Subject: Fwd: Original message
+Date: Tue, 01 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============5884339222969227643=="
+
+--===============5884339222969227643==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+See the message below.
+
+--===============5884339222969227643==
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+Content-Disposition: attachment
+
+From: carol@example.net
+To: alice@example.com
+Subject: Original message
+Date: Tue, 01 Dec 2026 10:00:00 +0000
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+This is the forwarded original.
+
+--===============5884339222969227643==--

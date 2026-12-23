@@ -26,7 +26,7 @@ pub struct ToolBesideTheLayers {
     pub may_use: &'static [&'static str],
 }
 
-pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
+pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 4] = [
     ToolBesideTheLayers {
         name: "debar-updater",
         may_use: &["debar-clamav-update-rules", "debar-image", "debar-platform"],
@@ -34,6 +34,16 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     ToolBesideTheLayers {
         name: "debar-compiler",
         may_use: &["debar-image", "debar-platform", "debar-clamav-signatures"],
+    },
+    ToolBesideTheLayers {
+        name: "cost-search",
+        may_use: &[
+            "acceptance",
+            "debar-clamav-signatures",
+            "debar-image",
+            "debar-platform",
+            "debar-scan",
+        ],
     },
     ToolBesideTheLayers {
         name: "debar-fuzz",
