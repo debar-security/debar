@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
@@ -97,28 +98,47 @@ pub fn file_of_the_package<'o>(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamsOfOneName {
+    FirstThatConverts,
+    Every,
+}
+
+pub struct StreamsBesideAProject<'s> {
+    pub named: &'s dyn Fn(&str) -> Result<Vec<StreamChain>, InputError>,
+    pub of_one_name: StreamsOfOneName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectStreams {
+    Found,
+    SomeMissing,
+}
+
 pub fn project_text_of<'o>(
     sectors: &Rc<Sectors<'o>>,
     dir: StreamChain,
-    streams_beside_it: &dyn Fn(&str) -> Vec<StreamChain>,
+    beside_it: &StreamsBesideAProject<'_>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<(), ModuleError> {
+) -> Result<ProjectStreams, ModuleError> {
     let work = context.work();
-    let located = match located_project(sectors, dir, streams_beside_it, context)? {
-        ProjectLocation::Located(located) => located,
-        ProjectLocation::LeftOutAndNamed | ProjectLocation::NotAProject => return Ok(()),
+    let (located, streams) = match located_project(sectors, dir, beside_it, context)? {
+        ProjectLocation::Located(located, streams) => (located, streams),
+        ProjectLocation::LeftOutAndNamed | ProjectLocation::NotAProject => {
+            return Ok(ProjectStreams::Found);
+        }
         ProjectLocation::WithoutUnicodeModuleNames => {
             if context.records_wanted() || context.facts_wanted() {
                 pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
             }
-            return Ok(());
+            return Ok(ProjectStreams::Found);
         }
         ProjectLocation::Damaged => {
             context.reached_silently(Limit::DamagedStructure);
-            return Ok(());
+            return Ok(ProjectStreams::Found);
         }
     };
     let checked = checked_text(sectors, located, context.largest_vba_module(), &work)?;
@@ -132,17 +152,16 @@ pub fn project_text_of<'o>(
         production.as_mut(),
         context.most_written_before_admission(),
     )?;
-    if context.admit_a_view(pulled.length).is_err() {
-        return Ok(());
+    if context.admit_a_view(pulled.length).is_ok() {
+        pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
     }
-    pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
-    Ok(())
+    Ok(streams)
 }
 
 fn located_project(
     sectors: &Rc<Sectors<'_>>,
     dir: StreamChain,
-    streams_beside_it: &dyn Fn(&str) -> Vec<StreamChain>,
+    beside_it: &StreamsBesideAProject<'_>,
     context: &mut ModuleContext,
 ) -> Result<ProjectLocation, InputError> {
     let Some(dir_stream) = ChainedStream::measured(Rc::clone(sectors), dir)? else {
@@ -173,27 +192,40 @@ fn located_project(
         }
     };
     let mut streams_named: BTreeMap<String, Rc<[StreamChain]>> = BTreeMap::new();
-    Ok(ProjectLocation::Located(
-        segments
-            .into_iter()
-            .map(|segment| match segment {
-                ProjectSegment::Text(text) => LocatedSegment::Text(text),
-                ProjectSegment::Source(source) => {
-                    let chains = Rc::clone(
-                        streams_named
-                            .entry(source.stream_name.clone())
-                            .or_insert_with(|| streams_beside_it(&source.stream_name).into()),
-                    );
-                    LocatedSegment::Source {
-                        stream_name: source.stream_name,
-                        chains,
-                        offset: source.offset,
-                        codepage: source.codepage,
-                    }
-                }
-            })
-            .collect(),
-    ))
+    let mut streams = ProjectStreams::Found;
+    let mut located = Vec::new();
+    for segment in segments {
+        let source = match segment {
+            ProjectSegment::Text(text) => {
+                located.push(LocatedSegment::Text(text));
+                continue;
+            }
+            ProjectSegment::Source(source) => source,
+        };
+        let chains = match streams_named.entry(source.stream_name.clone()) {
+            Entry::Occupied(looked_up) => Rc::clone(looked_up.get()),
+            Entry::Vacant(place) => {
+                Rc::clone(place.insert((beside_it.named)(&source.stream_name)?.into()))
+            }
+        };
+        if chains.is_empty() {
+            streams = ProjectStreams::SomeMissing;
+        }
+        let of = |chains| LocatedSegment::Source {
+            stream_name: source.stream_name.clone(),
+            chains,
+            offset: source.offset,
+            codepage: source.codepage,
+        };
+        match beside_it.of_one_name {
+            StreamsOfOneName::FirstThatConverts => located.push(of(chains)),
+            StreamsOfOneName::Every if chains.is_empty() => located.push(of(chains)),
+            StreamsOfOneName::Every => {
+                located.extend(chains.iter().map(|chain| of(Rc::from([*chain]))));
+            }
+        }
+    }
+    Ok(ProjectLocation::Located(located, streams))
 }
 
 pub fn listing_and_pictures_of<'o>(
@@ -239,7 +271,7 @@ fn listing<'o>(
 }
 
 enum ProjectLocation {
-    Located(Vec<LocatedSegment>),
+    Located(Vec<LocatedSegment>, ProjectStreams),
     Damaged,
     NotAProject,
     WithoutUnicodeModuleNames,

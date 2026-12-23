@@ -1,9 +1,12 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
@@ -11,20 +14,28 @@ use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
 use crate::ole2::header::Geometry;
-use crate::ole2::powerpoint_storages::PowerPointStorages;
+use crate::ole2::powerpoint_storages::StoragesLeftOut;
+use crate::ole2::presentation_directory::{
+    CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
+};
 use crate::ole2::projects_left_out::{ProjectsLeftOut, StreamsToLookIn};
 use crate::ole2::sectors::Sectors;
-use crate::ole2::stream_bytes::{ChainedStream, ClaimedUnits};
+use crate::ole2::stream_bytes::{
+    BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
+};
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, carries_the_compressed_stream_mark, child,
-    file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
+    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, ProjectStreams, StreamsBesideAProject,
+    StreamsOfOneName, carries_the_compressed_stream_mark, child, file_of_the_package,
+    inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
 use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
-const BITMAPS_HELD: u64 = 6;
+const BITMAPS_BESIDE_THE_UNITS_READ: u64 = 5;
+const CURRENT_USER_BYTES_READ: u64 = 20;
+const HANDED_OVER_HELD_BYTES: u64 = 128;
 
 pub enum NotLookedFor {
     PastTheDeepestStorage,
@@ -38,10 +49,53 @@ pub enum StreamsHandedOver {
     NotAtAll,
 }
 
-#[derive(Debug, Clone, Copy)]
 pub struct ReadByTheReference {
     pub findings: Findings,
     pub streams: StreamsHandedOver,
+    pub storages: Option<StoragesHandedOver>,
+    pub a_project_lacks_a_stream: bool,
+}
+
+impl ReadByTheReference {
+    pub const fn with(findings: Findings, streams: StreamsHandedOver) -> Self {
+        Self {
+            findings,
+            streams,
+            storages: None,
+            a_project_lacks_a_stream: false,
+        }
+    }
+}
+
+pub struct StoragesHandedOver(ChargedList<(StreamChain, u64)>);
+
+impl StoragesHandedOver {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self(ChargedList::within(memory))
+    }
+
+    pub fn note(&mut self, presentation: StreamChain, at: u64) {
+        if !self.0.pushed((presentation, at)) {
+            self.0.clear();
+        }
+    }
+
+    fn of(&self, presentation: StreamChain, memory: &BoundedMemory) -> ChargedList<u64> {
+        let mut places = ChargedList::within(memory);
+        for (_, at) in self
+            .0
+            .as_slice()
+            .iter()
+            .filter(|(chain, _)| *chain == presentation)
+        {
+            if !places.pushed(*at) {
+                places.clear();
+                break;
+            }
+        }
+        places.sort_by_key(|at| Reverse(*at));
+        places
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,16 +111,29 @@ pub struct StreamsLeftOut<'o> {
     charge: VisitedCharge,
     reached: Visited,
     read_whole_by_the_reference: Visited,
-    claimed: ClaimedUnits,
+    linked: Visited,
+    units_read: UnitsRead,
+    handed_over: BTreeMap<StreamChain, HandedOver>,
+    decoded: BTreeSet<(StreamChain, String)>,
+    held_for_what_was_read: GrowingRoom,
+    presentations: ChargedList<Presentation>,
+    current_edits: BTreeSet<u32>,
     directory: DirectoryInOrder,
     findings: Findings,
-    storages: Option<Box<PowerPointStorages<'o>>>,
+    storages: Option<Box<StoragesLeftOut<'o>>>,
     projects: Option<ProjectsLeftOut>,
     holds_a_project_directory: bool,
-    left_a_stream_out: bool,
+    projects_wanted: ProjectsWanted,
     farthest_link: i32,
     lost_something: bool,
     places: Places,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ProjectsWanted {
+    None,
+    OfFoldersNotReadWhole,
+    Every,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +142,27 @@ enum Places {
     NoneLeft,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Presentation {
+    chain: StreamChain,
+    the_reference_reads_alike: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HandedOver {
+    is_compressed: bool,
+    lies_where_the_other_reading_puts_it: bool,
+    given: Given,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Given {
+    storages: bool,
+    as_stored: bool,
+    inflated: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct LeftToHandOver {
     as_stored: bool,
     inflated: bool,
@@ -109,7 +197,9 @@ impl<'o> StreamsLeftOut<'o> {
         let Some(as_the_reference_does) = read_apart(as_the_reference_reads.clone()) else {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
-        let Some(charge) = as_the_reference_does.visited_charge_for_each_of(BITMAPS_HELD) else {
+        let Some(charge) = as_the_reference_does.visited_charge_for_each_of(
+            BITMAPS_BESIDE_THE_UNITS_READ.saturating_add(BITMAPS_OF_THE_UNITS_READ),
+        ) else {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
         let mut reached = Visited::new(&charge);
@@ -126,20 +216,38 @@ impl<'o> StreamsLeftOut<'o> {
             };
             (sectors, Some(as_the_reference_does))
         };
+        let projects_wanted = if by_the_reference.findings.project.names_a_macro_stream
+            && !by_the_reference.a_project_lacks_a_stream
+        {
+            ProjectsWanted::None
+        } else {
+            ProjectsWanted::Every
+        };
+        let memory = context.regenerated_reading();
+        let bytes_that_may_be_read_again = sectors
+            .document()
+            .length()
+            .saturating_add(memory.most().unwrap_or(u64::MAX));
         Ok(Ok(Self {
             sectors,
             read_otherwise_by_the_reference,
             by_the_reference,
             reached,
             read_whole_by_the_reference: Visited::new(&charge),
-            claimed: ClaimedUnits::new(&charge),
+            linked: Visited::new(&charge),
+            units_read: UnitsRead::none_yet(&charge, bytes_that_may_be_read_again),
+            handed_over: BTreeMap::new(),
+            decoded: BTreeSet::new(),
+            held_for_what_was_read: memory.growing_room(),
+            presentations: ChargedList::within(memory),
+            current_edits: BTreeSet::new(),
             directory: DirectoryInOrder::starting(&charge),
             charge,
             findings: Findings::default(),
             storages: None,
             projects: None,
             holds_a_project_directory: false,
-            left_a_stream_out: false,
+            projects_wanted,
             farthest_link: 0,
             lost_something: reads_alike && read_by_the_reference.a_stream_was_not_read_whole(),
             places: Places::Left,
@@ -184,13 +292,17 @@ impl<'o> StreamsLeftOut<'o> {
         }
         if let Some(storages) = &mut self.storages {
             match storages.next(context)? {
-                Some(storage) => pending.push_back(child(storage.bytes)),
+                Some(storage) => pending.push_back(child(storage)),
                 None => self.storages = None,
             }
             return Ok(LeftOutStep::On);
         }
         if !self.directory.has_ended() {
             self.next_entry(context, pending)?;
+            return Ok(LeftOutStep::On);
+        }
+        if let Some(presentation) = self.presentations.pop() {
+            self.storages = self.storages_left_out(presentation, context)?;
             return Ok(LeftOutStep::On);
         }
         let projects = match self.projects.take() {
@@ -202,25 +314,67 @@ impl<'o> StreamsLeftOut<'o> {
             return Ok(LeftOutStep::Ended);
         };
         let projects = &*projects;
-        project_text_of(
-            &self.sectors,
+        let sectors = &self.sectors;
+        let streams = project_text_of(
+            sectors,
             project.directory,
-            &|name| projects.streams_named(project.folder, name),
+            &StreamsBesideAProject {
+                named: &|name| projects.streams_named(sectors, project.folder, name),
+                of_one_name: StreamsOfOneName::Every,
+            },
             context,
             pending,
         )?;
+        self.lost_something |= streams == ProjectStreams::SomeMissing;
         Ok(LeftOutStep::On)
     }
 
+    fn storages_left_out(
+        &mut self,
+        presentation: Presentation,
+        context: &ModuleContext,
+    ) -> Result<Option<Box<StoragesLeftOut<'o>>>, InputError> {
+        let sectors = &self.sectors;
+        let memory = context.regenerated_reading();
+        let Some(stream) = ChainedStream::measured(Rc::clone(sectors), presentation.chain)? else {
+            return Ok(None);
+        };
+        let Some(document) = stream
+            .knowing_where_its_units_lie()?
+            .and_then(ChainedStream::into_an_object)
+        else {
+            return Ok(None);
+        };
+        let Some(listed) = places_listed(&document, &self.current_edits, memory)? else {
+            sectors.note_reading_refused();
+            return Ok(None);
+        };
+        self.lost_something |=
+            !listed.every_edit_was_followed && !is_of_the_format_before_1997(&document)?;
+        let read_by_the_reference = self
+            .by_the_reference
+            .storages
+            .as_ref()
+            .filter(|_| presentation.the_reference_reads_alike)
+            .map_or_else(
+                || ChargedList::within(memory),
+                |storages| storages.of(presentation.chain, memory),
+            );
+        Ok(Some(Box::new(StoragesLeftOut::of(
+            document,
+            listed.highest_first,
+            read_by_the_reference,
+        ))))
+    }
+
     fn projects_left_out(&self) -> Result<ProjectsLeftOut, InputError> {
-        let all_of_them = !self.by_the_reference.findings.project.names_a_macro_stream;
-        if !self.holds_a_project_directory || !(all_of_them || self.left_a_stream_out) {
-            return Ok(ProjectsLeftOut::default());
-        }
-        let look_in = if all_of_them {
-            StreamsToLookIn::EveryFolder
-        } else {
-            StreamsToLookIn::FoldersNotReadWhole(&self.read_whole_by_the_reference)
+        let look_in = match self.projects_wanted {
+            _ if !self.holds_a_project_directory => return Ok(ProjectsLeftOut::default()),
+            ProjectsWanted::None => return Ok(ProjectsLeftOut::default()),
+            ProjectsWanted::OfFoldersNotReadWhole => {
+                StreamsToLookIn::FoldersNotReadWhole(&self.read_whole_by_the_reference)
+            }
+            ProjectsWanted::Every => StreamsToLookIn::EveryFolder,
         };
         ProjectsLeftOut::found_in(
             &self.sectors,
@@ -250,6 +404,9 @@ impl<'o> StreamsLeftOut<'o> {
         let entry = raw.entry(place.index);
         for link in [entry.left, entry.right, entry.child].into_iter().flatten() {
             self.farthest_link = self.farthest_link.max(link.0);
+            if !self.linked.first_visit(link.0) {
+                self.projects_wanted = ProjectsWanted::Every;
+            }
         }
         let name = raw.whole_name();
         if let Some(name) = &name {
@@ -260,6 +417,7 @@ impl<'o> StreamsLeftOut<'o> {
             EntryType::Storage => {}
             EntryType::Root if entry.index == FIRST_ENTRY => {
                 self.sectors.set_mini_stream_start(entry.start_sector());
+                self.sectors.follow_the_mini_stream_to_its_end()?;
             }
             EntryType::Root | EntryType::Unknown => {
                 self.lost_something |= entry.chain.declared_size > 0;
@@ -276,10 +434,26 @@ impl<'o> StreamsLeftOut<'o> {
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
+        if let Some(name) = name {
+            self.findings.note_a_streams_name(name);
+        }
+        if name == Some(CURRENT_USER_STREAM) {
+            self.note_the_current_edit(entry.chain)?;
+        }
         let reached = !self.reached.first_visit(entry.index.0);
         let named_alike = entry.name.as_deref() == name;
+        let is_a_presentation = name == Some(PRESENTATION_STREAM);
+        if let Some(handed_over) = self.handed_over.get(&entry.chain).copied() {
+            let read_alike = reached && self.lies_alike(handed_over);
+            let left = self.still_left(entry.chain, name, handed_over, read_alike, named_alike);
+            if left.is_nothing() && (handed_over.given.storages || !is_a_presentation) {
+                self.note_who_read(entry, read_alike && named_alike);
+                return Ok(());
+            }
+        }
         if reached
             && named_alike
+            && !is_a_presentation
             && self.read_otherwise_by_the_reference.is_none()
             && let Some(beginning) = ChainedStream::beginning(
                 &self.sectors,
@@ -292,32 +466,119 @@ impl<'o> StreamsLeftOut<'o> {
                 .left_to_hand_over(reached, named_alike, is_compressed)
                 .is_nothing()
             {
-                self.read_whole_by_the_reference.first_visit(entry.index.0);
+                self.note_who_read(entry, true);
                 return Ok(());
             }
         }
-        let Some(claimed) = ChainedStream::claiming_its_units(
+        let read = match ChainedStream::read_alone(
             &self.sectors,
             entry.chain,
-            &mut self.claimed,
+            &mut self.units_read,
             self.read_otherwise_by_the_reference.as_deref(),
-        )?
-        else {
-            return Ok(());
+        )? {
+            ReadAlone::Read(read) => *read,
+            ReadAlone::SharesMoreThanMayBeReadAgain => {
+                context.reached_silently(Limit::ExtraSize);
+                self.note_who_read(entry, false);
+                return Ok(());
+            }
+            ReadAlone::WithoutMemory => return Ok(()),
         };
-        self.lost_something |= !claimed.is_read_whole;
-        let read_alike = reached
-            && (self.read_otherwise_by_the_reference.is_none()
-                || claimed.lies_where_the_other_reading_puts_it);
-        if read_alike && named_alike {
+        let is_new = !self.handed_over.contains_key(&entry.chain);
+        self.lost_something |= !read.is_read_whole || (is_new && read.shares_what_another_holds);
+        let stream = read.stream;
+        let mut handed_over = HandedOver {
+            is_compressed: self.is_compressed(&stream)?,
+            lies_where_the_other_reading_puts_it: read.lies_where_the_other_reading_puts_it,
+            ..self
+                .handed_over
+                .get(&entry.chain)
+                .copied()
+                .unwrap_or_default()
+        };
+        let read_alike = reached && self.lies_alike(handed_over);
+        self.note_who_read(entry, read_alike && named_alike);
+        if is_a_presentation && !handed_over.given.storages {
+            let presentation = Presentation {
+                chain: entry.chain,
+                the_reference_reads_alike: read_alike && named_alike,
+            };
+            handed_over.given.storages = self.sectors.kept(&mut self.presentations, presentation);
+        }
+        let left = self.still_left(entry.chain, name, handed_over, read_alike, named_alike);
+        self.note_what_is_handed_over(entry.chain, name, handed_over, left);
+        self.handed_over(stream, name, left, context, pending)
+    }
+
+    fn still_left(
+        &self,
+        chain: StreamChain,
+        name: Option<&str>,
+        handed_over: HandedOver,
+        read_alike: bool,
+        named_alike: bool,
+    ) -> LeftToHandOver {
+        let left = self.left_to_hand_over(read_alike, named_alike, handed_over.is_compressed);
+        LeftToHandOver {
+            as_stored: left.as_stored && !handed_over.given.as_stored,
+            inflated: left.inflated && !handed_over.given.inflated,
+            decoded: left.decoded
+                && name.is_some_and(|name| {
+                    (name == PACKAGE_STREAM || Findings::are_read_from_a_stream_named(name))
+                        && !self.decoded.contains(&(chain, name.to_owned()))
+                }),
+        }
+    }
+
+    fn note_what_is_handed_over(
+        &mut self,
+        chain: StreamChain,
+        name: Option<&str>,
+        before: HandedOver,
+        now: LeftToHandOver,
+    ) {
+        let handed_over = HandedOver {
+            given: Given {
+                as_stored: before.given.as_stored || now.as_stored,
+                inflated: before.given.inflated || now.inflated,
+                ..before.given
+            },
+            ..before
+        };
+        let held = &mut self.held_for_what_was_read;
+        if self.handed_over.contains_key(&chain) || held.grown_by(HANDED_OVER_HELD_BYTES) {
+            self.handed_over.insert(chain, handed_over);
+        }
+        if let Some(name) = name.filter(|_| now.decoded)
+            && held.grown_by(HANDED_OVER_HELD_BYTES)
+        {
+            self.decoded.insert((chain, name.to_owned()));
+        }
+    }
+
+    fn note_the_current_edit(&mut self, chain: StreamChain) -> Result<(), InputError> {
+        if let Some(current_user) =
+            ChainedStream::beginning(&self.sectors, chain, CURRENT_USER_BYTES_READ)?
+            && let Some(edit) = current_edit(&current_user)?
+        {
+            self.current_edits.insert(edit);
+        }
+        Ok(())
+    }
+
+    fn note_who_read(&mut self, entry: &DirectoryEntry, by_the_reference: bool) {
+        if by_the_reference {
             self.read_whole_by_the_reference.first_visit(entry.index.0);
         } else {
-            self.left_a_stream_out = true;
+            self.projects_wanted = self
+                .projects_wanted
+                .max(ProjectsWanted::OfFoldersNotReadWhole);
         }
-        let stream = claimed.stream;
-        let is_compressed = self.is_compressed(&stream)?;
-        let left = self.left_to_hand_over(read_alike, named_alike, is_compressed);
-        self.handed_over(stream, name, &left, context, pending)
+    }
+
+    const fn lies_alike(&self, handed_over: HandedOver) -> bool {
+        self.read_otherwise_by_the_reference.is_none()
+            || handed_over.lies_where_the_other_reading_puts_it
     }
 
     fn is_compressed(&self, stream: &ChainedStream<'_>) -> Result<bool, InputError> {
@@ -349,7 +610,7 @@ impl<'o> StreamsLeftOut<'o> {
         &mut self,
         stream: ChainedStream<'o>,
         name: Option<&str>,
-        left: &LeftToHandOver,
+        left: LeftToHandOver,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
@@ -368,12 +629,6 @@ impl<'o> StreamsLeftOut<'o> {
         };
         self.findings = self.findings.and(findings);
         let compressed = left.inflated.then(|| stream.read_apart()).flatten();
-        let presentation = decoded_as
-            .filter(|name| *name == PRESENTATION_STREAM)
-            .and_then(|_| stream.read_apart())
-            .and_then(ChainedStream::into_an_object);
-        self.storages = presentation
-            .map(|document| Box::new(PowerPointStorages::the_reference_never_reads(document)));
         let workbook = decoded_as
             .filter(|name| *name == LISTED_WORKBOOK_NAME && findings.lists_a_workbook())
             .and_then(|_| stream.read_apart());
@@ -399,7 +654,7 @@ impl<'o> StreamsLeftOut<'o> {
 }
 
 impl LeftToHandOver {
-    const fn is_nothing(&self) -> bool {
+    const fn is_nothing(self) -> bool {
         !(self.as_stored || self.inflated || self.decoded)
     }
 }

@@ -8,8 +8,7 @@ use std::process::ExitCode;
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
     CONFINEMENT_LINE_PREFIX, CompileError, CompileRules, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
-    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read,
-    settings_every_detection_needs, unfinished_list,
+    UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
@@ -166,10 +165,11 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     first_and_how_many_more(&left_out, MOST_FILES_NAMED)
                 ));
             }
-            if let Some(settings) = settings_every_detection_needs(&compilation.account) {
+            let needed = &compilation.settings_every_signature_needs;
+            if !needed.is_empty() {
                 say(&format!(
                     "nothing here detects under the default settings: every signature needs {} turned on",
-                    settings.join(" or ")
+                    needed.join(" or ")
                 ));
             }
             if compilation.account.uses_the_default_file_types() {

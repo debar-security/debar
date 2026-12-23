@@ -13,6 +13,7 @@ pub struct VisitedCharge {
 pub struct Visited {
     highest: i64,
     words: Vec<u64>,
+    marked: Option<(usize, usize)>,
     _charged: VisitedCharge,
 }
 
@@ -38,6 +39,7 @@ impl Visited {
         Self {
             highest: charge.highest,
             words: Vec::new(),
+            marked: None,
             _charged: charge.clone(),
         }
     }
@@ -59,14 +61,30 @@ impl Visited {
             self.words = vec![0; units.div_ceil(64).max(1)];
         }
         let bit = 1u64 << (number % 64);
-        let Some(word) = self.words.get_mut(number / 64) else {
+        let place = number / 64;
+        let Some(word) = self.words.get_mut(place) else {
             return false;
         };
         if *word & bit != 0 {
             return false;
         }
         *word |= bit;
+        let (first, last) = self.marked.unwrap_or((place, place));
+        self.marked = Some((first.min(place), last.max(place)));
         true
+    }
+
+    pub fn cleared(&mut self) -> u64 {
+        let Some((first, last)) = self.marked.take() else {
+            return 0;
+        };
+        let Some(marked) = self.words.get_mut(first..=last) else {
+            return 0;
+        };
+        marked.fill(0);
+        u64::try_from(marked.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(WORD_BYTES)
     }
 }
 
