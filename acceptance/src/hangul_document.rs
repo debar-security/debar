@@ -37,6 +37,15 @@ pub fn raw_deflate(contents: &[u8]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(contents)
+        .and_then(|()| encoder.finish())
+        .unwrap_or_default()
+}
+
+#[must_use]
 pub fn record(tag: u32, contents: &[u8]) -> Vec<u8> {
     let length = u32::try_from(contents.len()).unwrap_or(u32::MAX);
     [&(tag | (length << 20)).to_le_bytes()[..], contents].concat()

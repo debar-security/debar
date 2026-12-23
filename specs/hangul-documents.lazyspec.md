@@ -21,17 +21,21 @@ What a scan finds inside an HWP 5 document of the Hangul word processor, as a us
 ## No Stream Of An HWP 5 Document Goes Unscanned In Native Mode
 
 - What the reference scanner leaves compressed is scanned inflated as well, as extra content (`extra-content`): a stream of another name, such as an entry of the document history, and every stream where the header is damaged or missing, does not say that the document is compressed, or lies beside a stream that makes the reference scanner read the document as one of Word, PowerPoint or Excel.
-- Bytes after a stream's compressed data are scanned as extra content.
+- Bytes after a stream's compressed data are scanned as extra content, and so is the whole stream as it is stored.
+- A stream that inflates only in part is scanned as what inflates before the damage, whatever its name and the header say. Where that is 256 compressed bytes or more, it names `damaged-structure`.
+- A whole stream is scanned to its last byte, also where the reference scanner stops before it.
+- Four bytes and then zlib data, the form other OLE2 documents hold, are inflated too.
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
 
 ## What An HWP 5 Document Keeps Uncompressed Is No Damage
 
-- A stream of an embedded item that the document's own list says is never compressed, or that starts as a picture or an OLE2 document, is scanned as it is stored and names nothing.
+- A stream of an embedded item that the document's own list says is never compressed, or that starts as a picture or an OLE2 document, is scanned as it is stored, also where its first bytes inflate, and names nothing.
 - A stream of an embedded item that does neither, in a compressed document, and does not inflate names `damaged-structure`.
 
 ## The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode
 
 - A distribution copy enciphers its body text and scripts with a key that lies in front of each. Native mode scans what each deciphers to, inflated where it is compressed, as extra content.
+- Bytes after the compressed data are scanned as they are deciphered.
 - A deciphered stream that does not inflate, in a compressed document, names `damaged-structure`.
 
 ## An HWP 5 Document That Needs A Password Or A Licence Is Named As Encrypted

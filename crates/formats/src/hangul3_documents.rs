@@ -27,7 +27,7 @@ use crate::module::{
     PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::raw_deflate_stream::{self, AfterTheStep};
+use crate::raw_deflate_stream::{self, AfterTheStep, StopsAt};
 
 pub struct Hangul3Documents;
 
@@ -339,7 +339,12 @@ impl<'o> DocumentParts<'o> {
             (largest, left) => largest.or(left),
         };
         let mut production = context.produce()?;
-        let inflated = raw_deflate_stream::inflate(compressed, cut, production.as_mut())?;
+        let stops_at = if context.beyond_the_reference().is_some() {
+            StopsAt::TheEndOfWhatWasRead
+        } else {
+            StopsAt::TheLastByteRead
+        };
+        let inflated = raw_deflate_stream::inflate(compressed, stops_at, cut, production.as_mut())?;
         let read = ObjectWindow {
             offset: starts_at,
             length: inflated.read,
@@ -375,7 +380,10 @@ impl<'o> DocumentParts<'o> {
         }
         let read_by_the_reference = matches!(
             (&inflated.extent, inflated.ended),
-            (Extent::Whole, AfterTheStep::Ended | AfterTheStep::CutShort)
+            (
+                Extent::Whole,
+                AfterTheStep::Ended | AfterTheStep::More | AfterTheStep::CutShort
+            )
         );
         let ended = if ends_as_stated {
             DecodingEnd::WhereTheFormatEndsIt

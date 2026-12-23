@@ -164,6 +164,7 @@ fn hash(object: &[u8]) -> String {
     hashes(&[object]).remove(0)
 }
 
+const BYTES_INFLATED_AT_ONCE: usize = 8_192;
 const EVERYTHING: &str = "Everything An HWP 3 Document Holds Is Scanned Or Named In Native Mode";
 
 #[test]
@@ -252,6 +253,24 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
         );
     }
     a_body_not_as_the_format_says_is_scanned_whole_and_named(&scanned);
+    a_whole_body_is_whole_wherever_its_last_copy_ends(&scanned);
+}
+
+fn a_whole_body_is_whole_wherever_its_last_copy_ends(scanned: &Scanned) {
+    let read = body(&[paragraph(b"t e x t ")], &[]);
+    for past in [1usize, 7, 64, 129, 200, 257] {
+        let behind = vec![0; BYTES_INFLATED_AT_ONCE + past - read.len()];
+        let file = Hangul3Document::compressed([read.as_slice(), &behind].concat()).file();
+        assert!(
+            scanned.natively(&file).contains(&hash(&behind)),
+            "{EVERYTHING}: {past} bytes past what is inflated at once"
+        );
+        assert_eq!(
+            scanned.findings(&file),
+            Vec::<String>::new(),
+            "{EVERYTHING}: {past} bytes past what is inflated at once"
+        );
+    }
 }
 
 fn a_body_not_as_the_format_says_is_scanned_whole_and_named(scanned: &Scanned) {

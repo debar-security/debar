@@ -56,10 +56,21 @@ impl Scanned {
         )
     }
 
-    pub fn findings(&self, document: &[u8]) -> Vec<String> {
+    pub fn detects(&self, document: &[u8]) -> bool {
         let input = self.directory.join("input");
         write_file(&input, document).unwrap();
         let result = native_scan(&self.compiled.image, &[], &input).unwrap();
+        !result["detections"].as_array().unwrap().is_empty()
+    }
+
+    pub fn findings(&self, document: &[u8]) -> Vec<String> {
+        self.findings_under(&[], document)
+    }
+
+    pub fn findings_under(&self, settings: &[&str], document: &[u8]) -> Vec<String> {
+        let input = self.directory.join("input");
+        write_file(&input, document).unwrap();
+        let result = native_scan(&self.compiled.image, settings, &input).unwrap();
         result["findings"]
             .as_array()
             .unwrap()

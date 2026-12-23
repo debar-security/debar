@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::context::ModuleContext;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
@@ -17,8 +17,12 @@ use crate::ole2::hangul_documents::{
 };
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, ReadAlone, StreamChain, UnitsRead};
-use crate::ole2::stream_decoding::{Compressed, CompressedAs, NotWhole, child, inflated_stream};
+use crate::ole2::stream_decoding::{
+    Compressed, CompressedAs, InflatedUpTo, NotWhole, child_owed, inflated_stream,
+};
+use crate::raw_deflate_stream::StopsAt;
 
+const RAW_DEFLATE: CompressedAs = CompressedAs::RawDeflate(StopsAt::TheEndOfWhatWasRead);
 const STREAM_HELD_BYTES: u64 = 128;
 
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +128,7 @@ impl HangulStreamsLeftOut {
         if starts_as_a_distributed_stream(&beginning) {
             let deciphered = DistributedStream::of(read, context.accounts(), context.work())?;
             let as_it_is = deciphered.read_apart();
+            let deciphered_bytes = deciphered.length();
             let mut not_whole = |_: &mut ModuleContext| {
                 Ok(if says_compressed {
                     NotWhole::Damaged
@@ -132,13 +137,23 @@ impl HangulStreamsLeftOut {
                 })
             };
             let compressed = Compressed {
-                method: CompressedAs::RawDeflate,
+                method: RAW_DEFLATE,
                 begins_at: BYTES_BEFORE_THE_CIPHERED,
                 not_whole: &mut not_whole,
             };
-            inflated_stream(Box::new(deciphered), compressed, context, pending)?;
-            if !says_compressed && let Some(as_it_is) = as_it_is {
-                pending.push_back(child(PartBytes::Regenerable(Box::new(as_it_is))));
+            let up_to = inflated_stream(Box::new(deciphered), compressed, context, pending)?;
+            let left_from = match up_to {
+                _ if !says_compressed => 0,
+                Some(InflatedUpTo::TheEnd(up_to)) => {
+                    up_to.saturating_sub(BYTES_BEFORE_THE_CIPHERED)
+                }
+                Some(InflatedUpTo::ByteTheReferenceStopsAt) | None => deciphered_bytes,
+            };
+            if left_from < deciphered_bytes
+                && let Some(as_it_is) = as_it_is
+            {
+                let left = as_it_is.tail_from(left_from);
+                pending.push_back(child_owed(PartBytes::Regenerable(Box::new(left)), context));
             }
             return Ok(true);
         }
@@ -158,7 +173,7 @@ impl HangulStreamsLeftOut {
                 },
             )
         };
-        let compressed = Compressed::from_its_start(CompressedAs::RawDeflate, &mut not_whole);
+        let compressed = Compressed::from_its_start(RAW_DEFLATE, &mut not_whole);
         inflated_stream(Box::new(read), compressed, context, pending)?;
         Ok(true)
     }

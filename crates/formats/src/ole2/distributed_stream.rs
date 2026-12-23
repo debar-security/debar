@@ -8,6 +8,7 @@ use crate::little_endian::Fields;
 use crate::object::Regenerable;
 use crate::ole2::hangul_documents::StreamsBeginning;
 use crate::ole2::stream_bytes::ChainedStream;
+use crate::ole2::stream_tail::StreamTail;
 
 const RECORD_HEADER: [u8; 4] = [0x1c, 0, 0, 0x10];
 const KEY_RECORD_BYTES: usize = 256;
@@ -50,6 +51,16 @@ impl<'o> DistributedStream<'o> {
             work,
             length: ciphered.saturating_sub(ciphered % BLOCK_BYTES),
         })
+    }
+
+    pub fn tail_from(self, from: u64) -> StreamTail<Self> {
+        let lies_where_the_ciphered_does = self.held_by_the_ciphered();
+        StreamTail::of(self, from, lies_where_the_ciphered_does)
+    }
+
+    fn held_by_the_ciphered(&self) -> Option<Box<WhereItLies>> {
+        let accounts = self.accounts.as_ref()?;
+        Some(Box::new(WhereItLies::noted_in(Some(accounts))))
     }
 
     pub fn read_apart(&self) -> Option<Self> {
@@ -130,10 +141,9 @@ impl Regenerable for DistributedStream<'_> {
     }
 
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
-        self.stream.where_it_lies().or_else(|| {
-            let accounts = self.accounts.as_ref()?;
-            Some(Box::new(WhereItLies::noted_in(Some(accounts))))
-        })
+        self.stream
+            .where_it_lies()
+            .or_else(|| self.held_by_the_ciphered())
     }
 }
 

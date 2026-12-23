@@ -17,6 +17,13 @@ pub struct RawDeflateStream<'c, 'o> {
     used: usize,
     read: u64,
     inflated: Vec<u8>,
+    stops_at: StopsAt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopsAt {
+    TheLastByteRead,
+    TheEndOfWhatWasRead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +35,7 @@ pub enum AfterTheStep {
 }
 
 impl<'c, 'o> RawDeflateStream<'c, 'o> {
-    pub fn of(compressed: &'c Object<'o>) -> Result<Self, InputError> {
+    pub fn of(compressed: &'c Object<'o>, stops_at: StopsAt) -> Result<Self, InputError> {
         compressed
             .work()
             .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
@@ -39,12 +46,14 @@ impl<'c, 'o> RawDeflateStream<'c, 'o> {
             used: 0,
             read: 0,
             inflated: Vec::with_capacity(BYTES_INFLATED_AT_ONCE),
+            stops_at,
         })
     }
 
     pub fn next_step(&mut self) -> Result<(&[u8], AfterTheStep), ModuleError> {
         self.inflated.clear();
-        if self.used >= self.input.len() && !self.refilled()? {
+        let all_is_read = self.used >= self.input.len() && !self.refilled()?;
+        if all_is_read && self.stops_at == StopsAt::TheLastByteRead {
             return Ok((&self.inflated, AfterTheStep::CutShort));
         }
         let decoded = self.decoder.decode(
@@ -55,12 +64,25 @@ impl<'c, 'o> RawDeflateStream<'c, 'o> {
         self.used = self.used.saturating_add(decoded.used);
         self.compressed.charge_decoded(self.inflated.len())?;
         let after = match decoded.stop {
+            DeflateStop::InputShort if all_is_read => AfterTheStep::CutShort,
             DeflateStop::OutputFull | DeflateStop::InputShort => AfterTheStep::More,
             DeflateStop::StreamEnd => AfterTheStep::Ended,
             DeflateStop::Corrupt | DeflateStop::NeedsADictionary => AfterTheStep::Damaged,
             DeflateStop::WorkSpent => return Err(ModuleError::Input(InputError::WorkSpent)),
         };
         Ok((&self.inflated, after))
+    }
+
+    fn end_of_what_was_read(&mut self) -> Result<AfterTheStep, ModuleError> {
+        self.stops_at = StopsAt::TheEndOfWhatWasRead;
+        let (inflated, after) = self.next_step()?;
+        Ok(match after {
+            _ if !inflated.is_empty() => AfterTheStep::More,
+            AfterTheStep::Ended => AfterTheStep::Ended,
+            AfterTheStep::More | AfterTheStep::CutShort | AfterTheStep::Damaged => {
+                AfterTheStep::CutShort
+            }
+        })
     }
 
     pub fn compressed_bytes_used(&self) -> u64 {
@@ -88,10 +110,11 @@ pub struct RawInflated {
 
 pub fn inflate(
     compressed: &Object<'_>,
+    stops_at: StopsAt,
     largest_file: Option<u64>,
     production: &mut dyn Production,
 ) -> Result<RawInflated, ModuleError> {
-    let mut stream = RawDeflateStream::of(compressed)?;
+    let mut stream = RawDeflateStream::of(compressed, stops_at)?;
     let mut produced = 0u64;
     let (ended, extent) = loop {
         let (inflated, after) = stream.next_step()?;
@@ -107,9 +130,14 @@ pub fn inflate(
         }
         production.write(inflated)?;
         produced = inflated_up_to;
-        if after != AfterTheStep::More {
-            break (after, Extent::Whole);
-        }
+        let ended = match after {
+            AfterTheStep::More => continue,
+            AfterTheStep::CutShort if stops_at == StopsAt::TheLastByteRead && produced > 0 => {
+                stream.end_of_what_was_read()?
+            }
+            AfterTheStep::Ended | AfterTheStep::CutShort | AfterTheStep::Damaged => after,
+        };
+        break (ended, Extent::Whole);
     };
     Ok(RawInflated {
         produced,

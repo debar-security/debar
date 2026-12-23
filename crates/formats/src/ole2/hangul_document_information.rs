@@ -4,7 +4,7 @@ use crate::little_endian::Fields;
 use crate::module::ModuleError;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
-use crate::raw_deflate_stream::{AfterTheStep, RawDeflateStream};
+use crate::raw_deflate_stream::{AfterTheStep, RawDeflateStream, StopsAt};
 use std::rc::Rc;
 
 const NUMBERS_OF_BINARY_ITEMS: usize = 0x1_0000;
@@ -56,7 +56,7 @@ impl ItemsNeverCompressed {
         else {
             return Ok(items);
         };
-        let mut stream = RawDeflateStream::of(&document)?;
+        let mut stream = RawDeflateStream::of(&document, StopsAt::TheEndOfWhatWasRead)?;
         let mut records = Records::default();
         loop {
             let (inflated, after) = stream.next_step()?;

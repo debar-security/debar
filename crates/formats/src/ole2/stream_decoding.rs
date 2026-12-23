@@ -26,9 +26,10 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
 use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, Inflation, inflate};
 use crate::pulled::{Reading, pull_into};
-use crate::raw_deflate_stream::{self, AfterTheStep, RawInflated};
+use crate::raw_deflate_stream::{self, AfterTheStep, RawInflated, StopsAt};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
+const BYTES_THAT_INFLATE_ONLY_WHERE_COMPRESSED: u64 = 256;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
 pub const BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK: u64 = 6;
 
@@ -45,14 +46,14 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressedAs {
     ZlibBehindItsSize(HeldAtTheDamage),
-    RawDeflate,
+    RawDeflate(StopsAt),
 }
 
 impl CompressedAs {
     const fn starts_at(self) -> u64 {
         match self {
             Self::ZlibBehindItsSize(_) => COMPRESSED_STREAM_MARK_AT,
-            Self::RawDeflate => 0,
+            Self::RawDeflate(_) => 0,
         }
     }
 
@@ -64,13 +65,16 @@ impl CompressedAs {
     ) -> Result<InflatedStream, ModuleError> {
         match self {
             Self::ZlibBehindItsSize(held) => inflate(compressed, largest_file, held, production),
-            Self::RawDeflate => inflated_from_raw_deflate(compressed, largest_file, production),
+            Self::RawDeflate(stops_at) => {
+                inflated_from_raw_deflate(compressed, stops_at, largest_file, production)
+            }
         }
     }
 }
 
 fn inflated_from_raw_deflate(
     compressed: &Object<'_>,
+    stops_at: StopsAt,
     largest_file: Option<u64>,
     production: &mut dyn Production,
 ) -> Result<InflatedStream, ModuleError> {
@@ -79,11 +83,10 @@ fn inflated_from_raw_deflate(
         ended,
         extent,
         read,
-    } = raw_deflate_stream::inflate(compressed, largest_file, production)?;
+    } = raw_deflate_stream::inflate(compressed, stops_at, largest_file, production)?;
     let inflation = match (&extent, ended) {
-        (Extent::Cut { .. }, _) | (Extent::Whole, AfterTheStep::Ended | AfterTheStep::More) => {
-            Inflation::Whole
-        }
+        (Extent::Cut { .. }, _) | (Extent::Whole, AfterTheStep::Ended) => Inflation::Whole,
+        (Extent::Whole, AfterTheStep::More) => Inflation::WithoutItsEnd,
         (Extent::Whole, AfterTheStep::CutShort | AfterTheStep::Damaged) if produced == 0 => {
             Inflation::Failed
         }
@@ -100,7 +103,12 @@ fn inflated_from_raw_deflate(
 pub enum NotWhole {
     Damaged,
     NeverCompressed,
-    NeverCompressedButHandedOn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InflatedUpTo {
+    TheEnd(u64),
+    ByteTheReferenceStopsAt,
 }
 
 pub struct Compressed<'n> {
@@ -131,7 +139,7 @@ pub fn inflated_stream<'o>(
     }: Compressed<'_>,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<Option<u64>, ModuleError> {
+) -> Result<Option<InflatedUpTo>, ModuleError> {
     if stream.length() == 0 {
         return Ok(None);
     }
@@ -170,8 +178,19 @@ pub fn inflated_stream<'o>(
     }
     let ended = match (&inflation, inflation.end()) {
         (Inflation::Whole, end) => end,
-        (Inflation::InPart | Inflation::Failed, early) => match not_whole(context)? {
-            NotWhole::Damaged => {
+        (Inflation::WithoutItsEnd, _) if context.beyond_the_reference().is_some() => {
+            DecodingEnd::WhereTheFormatEndsIt
+        }
+        (_, early) => match not_whole(context)? {
+            NotWhole::NeverCompressed if matches!(inflation, Inflation::Failed) => {
+                released_unfinished(production);
+                owed.was_never_of_this_format("a Hangul stream that was never compressed");
+                return Ok(None);
+            }
+            NotWhole::NeverCompressed if read < BYTES_THAT_INFLATE_ONLY_WHERE_COMPRESSED => {
+                DecodingEnd::WhereTheFormatEndsIt
+            }
+            NotWhole::Damaged | NotWhole::NeverCompressed => {
                 let found_by = FoundBy::TheReference;
                 if let Err(named) = inflation.left_something_or_named_its_damage(found_by, context)
                 {
@@ -180,20 +199,16 @@ pub fn inflated_stream<'o>(
                 }
                 early
             }
-            NotWhole::NeverCompressedButHandedOn if matches!(inflation, Inflation::InPart) => {
-                DecodingEnd::WhereTheFormatEndsIt
-            }
-            NotWhole::NeverCompressed | NotWhole::NeverCompressedButHandedOn => {
-                released_unfinished(production);
-                owed.was_never_of_this_format("a Hangul stream that was never compressed");
-                return Ok(None);
-            }
         },
     };
     let read = begins_at
         .saturating_add(method.starts_at())
         .saturating_add(read);
-    let ended_whole = matches!((&inflation, &extent), (Inflation::Whole, Extent::Whole));
+    let up_to = match (&inflation, &extent) {
+        (Inflation::Whole, Extent::Whole) => Some(InflatedUpTo::TheEnd(read)),
+        (Inflation::WithoutItsEnd, _) => Some(InflatedUpTo::ByteTheReferenceStopsAt),
+        _ => None,
+    };
     pending.push_back(owed.handed_on_as(part_found_by(
         FoundBy::TheReference,
         PartBytes::Decoded {
@@ -204,7 +219,7 @@ pub fn inflated_stream<'o>(
             ended,
         },
     )));
-    Ok(ended_whole.then_some(read))
+    Ok(up_to)
 }
 
 pub fn file_of_the_package<'o>(
@@ -453,6 +468,12 @@ fn listing(
 
 pub const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(part_found_by(FoundBy::TheReference, bytes))
+}
+
+pub fn child_owed<'o>(bytes: PartBytes<'o>, context: &ModuleContext) -> ModuleOutput<'o> {
+    context
+        .content_owed()
+        .handed_on_as(part_found_by(FoundBy::TheReference, bytes))
 }
 
 const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {

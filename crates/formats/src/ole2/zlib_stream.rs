@@ -24,6 +24,7 @@ pub struct InflatedStream {
 pub enum Inflation {
     Failed,
     InPart,
+    WithoutItsEnd,
     Whole,
 }
 
@@ -37,7 +38,7 @@ impl Inflation {
     pub const fn end(&self) -> DecodingEnd {
         match self {
             Self::Whole => DecodingEnd::WhereTheFormatEndsIt,
-            Self::Failed | Self::InPart => DecodingEnd::BeforeIt,
+            Self::Failed | Self::InPart | Self::WithoutItsEnd => DecodingEnd::BeforeIt,
         }
     }
 
@@ -48,7 +49,7 @@ impl Inflation {
     ) -> Result<(), Named> {
         match self {
             Self::Whole => Ok(()),
-            Self::InPart => {
+            Self::InPart | Self::WithoutItsEnd => {
                 context.reached_silently_where_found(found_by, Limit::DamagedStructure);
                 Ok(())
             }

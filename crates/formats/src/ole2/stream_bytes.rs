@@ -126,7 +126,7 @@ impl<'o> ChainedStream<'o> {
         self,
         from: u64,
         accounts: Option<&Accounts>,
-    ) -> Result<Option<StreamTail<'o>>, InputError> {
+    ) -> Result<Option<StreamTail<Self>>, InputError> {
         if from >= self.length {
             return Ok(None);
         }
