@@ -10,7 +10,7 @@ use crate::iso_9660::files_listed::{FilesListed, Listed};
 use crate::iso_9660::path_tables::PathTable;
 use crate::iso_9660::placement::{Descriptor, Placed, begins_as_a_directory};
 use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
-use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, Learned, SaidOfAFile};
+use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
@@ -279,12 +279,11 @@ impl VolumeListing {
             .volume
             .read_at_the_address(address, &mut stored, object)?
         {
-            let learned = self.skipped.learn_from_the_root_itself(
+            self.skipped.learn_from_the_root_itself(
                 &DirectoryRecord::at_the_start_of(&stored),
                 &self.volume,
                 object,
             )?;
-            self.left.something_was_damaged |= learned == Learned::MoreThanAreRead;
         }
         Ok(())
     }

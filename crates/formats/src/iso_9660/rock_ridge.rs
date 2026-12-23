@@ -21,17 +21,10 @@ const AREAS_A_SYSTEM_FOLLOWS: usize = 32;
 const UNITS_FOR_AN_AREA: u64 = 320;
 const BYTES_OF_FIELDS_READ_FOR_A_UNIT: u64 = 4;
 const SKIPPED_WHERE_NONE_IS_STATED: [u8; 2] = [0, 14];
-const MOST_COUNTS_OF_BYTES_SKIPPED: usize = 4;
 
 #[derive(Debug, Clone, Default)]
 pub struct BytesSkippedInEachRecord {
     stated: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Learned {
-    All,
-    MoreThanAreRead,
 }
 
 impl BytesSkippedInEachRecord {
@@ -40,20 +33,15 @@ impl BytesSkippedInEachRecord {
         root_itself: &DirectoryRecord<'_>,
         volume: &Volume,
         object: &Object<'_>,
-    ) -> Result<Learned, InputError> {
+    ) -> Result<(), InputError> {
         let said =
             SaidOfAFile::in_the_system_use_of(root_itself, &Self::default(), volume, object)?;
-        let Some(skipped) = said
-            .skipped_in_each_record
-            .filter(|skipped| !self.stated.contains(skipped))
-        else {
-            return Ok(Learned::All);
-        };
-        if self.stated.len() >= MOST_COUNTS_OF_BYTES_SKIPPED {
-            return Ok(Learned::MoreThanAreRead);
+        if let Some(skipped) = said.skipped_in_each_record
+            && !self.stated.contains(&skipped)
+        {
+            self.stated.push(skipped);
         }
-        self.stated.push(skipped);
-        Ok(Learned::All)
+        Ok(())
     }
 
     fn each(&self) -> &[u8] {
