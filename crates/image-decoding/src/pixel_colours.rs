@@ -28,67 +28,102 @@ impl PixelLayout {
 const RED_SHARE: f32 = 299.0 / 1000.0;
 const GREEN_SHARE: f32 = 587.0 / 1000.0;
 const BLUE_SHARE: f32 = 114.0 / 1000.0;
-const BYTE_STEP: f32 = 1.0 / 255.0;
-const WIDE_STEP: f32 = 1.0 / 65535.0;
+const HALF_A_LEVEL: f32 = 0.5;
+const PICTURE_BYTES_CONVERTED_AT_ONCE: usize = 6 * 1024;
 
 pub(crate) fn grey_row(layout: PixelLayout, decoded: &[u8], grey: &mut [u8]) {
-    let pixels = decoded.chunks_exact(layout.bytes_per_pixel());
+    match layout {
+        PixelLayout::Grey8 => grey_each(decoded, grey, |[level]| level),
+        PixelLayout::GreyAlpha8 => grey_each(decoded, grey, |[level, _alpha]| level),
+        PixelLayout::Grey16 => grey_each(decoded, grey, narrow_wide),
+        PixelLayout::GreyAlpha16 => {
+            grey_each(decoded, grey, |[high, low, _, _]| narrow_wide([high, low]));
+        }
+        PixelLayout::Rgb8 => {
+            grey_each(decoded, grey, |[red, green, blue]| luma(red, green, blue));
+        }
+        PixelLayout::Rgba8 => {
+            grey_each(decoded, grey, |[red, green, blue, _alpha]| {
+                luma(red, green, blue)
+            });
+        }
+        PixelLayout::Rgb16 => grey_each(decoded, grey, wide_luma),
+        PixelLayout::Rgba16 => {
+            grey_each(
+                decoded,
+                grey,
+                |[
+                    red_high,
+                    red_low,
+                    green_high,
+                    green_low,
+                    blue_high,
+                    blue_low,
+                    _,
+                    _,
+                ]| {
+                    wide_luma([
+                        red_high, red_low, green_high, green_low, blue_high, blue_low,
+                    ])
+                },
+            );
+        }
+    }
+}
+
+fn grey_each<const BYTES: usize>(
+    decoded: &[u8],
+    grey: &mut [u8],
+    grey_of: impl Fn([u8; BYTES]) -> u8,
+) {
+    let (pixels, _) = decoded.as_chunks::<BYTES>();
     for (slot, pixel) in grey.iter_mut().zip(pixels) {
-        *slot = grey_of(layout, pixel);
+        *slot = grey_of(*pixel);
     }
 }
 
 pub(crate) fn grey_in_place(layout: PixelLayout, mut picture: Vec<u8>) -> Vec<u8> {
     let bytes_per_pixel = layout.bytes_per_pixel();
-    let mut pixels = 0_usize;
+    let mut converted = [0; PICTURE_BYTES_CONVERTED_AT_ONCE];
     let mut start = 0_usize;
-    while let Some(pixel) = picture.get(start..start.saturating_add(bytes_per_pixel)) {
-        let grey = grey_of(layout, pixel);
-        if let Some(slot) = picture.get_mut(pixels) {
-            *slot = grey;
+    let mut pixels = 0_usize;
+    while let Some(rest) = picture.get(start..) {
+        let taken = rest.len().min(PICTURE_BYTES_CONVERTED_AT_ONCE);
+        let grey_levels = taken.checked_div(bytes_per_pixel).unwrap_or(0);
+        let (Some(decoded), Some(grey)) = (rest.get(..taken), converted.get_mut(..grey_levels))
+        else {
+            break;
+        };
+        if grey.is_empty() {
+            break;
         }
-        pixels = pixels.saturating_add(1);
-        start = start.saturating_add(bytes_per_pixel);
+        grey_row(layout, decoded, grey);
+        let end = pixels.saturating_add(grey_levels);
+        if let Some(slots) = picture.get_mut(pixels..end) {
+            slots.copy_from_slice(grey);
+        }
+        pixels = end;
+        start = start.saturating_add(taken);
     }
     picture.truncate(pixels);
     picture
 }
 
-fn grey_of(layout: PixelLayout, pixel: &[u8]) -> u8 {
-    match (layout, pixel) {
-        (PixelLayout::Grey8 | PixelLayout::GreyAlpha8, [value, ..]) => {
-            let level = narrow_grey(f32::from(*value) * BYTE_STEP);
-            luma(level, level, level)
-        }
-        (PixelLayout::Grey16 | PixelLayout::GreyAlpha16, [high, low, ..]) => {
-            let level = narrow_grey(f32::from(u16::from_be_bytes([*high, *low])) * WIDE_STEP);
-            luma(level, level, level)
-        }
-        (PixelLayout::Rgb8 | PixelLayout::Rgba8, [red, green, blue, ..]) => {
-            luma(*red, *green, *blue)
-        }
-        (
-            PixelLayout::Rgb16 | PixelLayout::Rgba16,
-            [
-                red_high,
-                red_low,
-                green_high,
-                green_low,
-                blue_high,
-                blue_low,
-                ..,
-            ],
-        ) => luma(
-            narrow_wide([*red_high, *red_low]),
-            narrow_wide([*green_high, *green_low]),
-            narrow_wide([*blue_high, *blue_low]),
-        ),
-        _ => 0,
-    }
-}
-
-fn narrow_grey(share: f32) -> u8 {
-    saturated_byte((share * 255.0).round())
+fn wide_luma(
+    [
+        red_high,
+        red_low,
+        green_high,
+        green_low,
+        blue_high,
+        blue_low,
+    ]: [u8; 6],
+) -> u8 {
+    luma(
+        narrow_wide([red_high, red_low]),
+        narrow_wide([green_high, green_low]),
+        narrow_wide([blue_high, blue_low]),
+    )
 }
 
 fn narrow_wide(big_endian: [u8; 2]) -> u8 {
@@ -98,14 +133,6 @@ fn narrow_wide(big_endian: [u8; 2]) -> u8 {
 
 pub(crate) fn grey_of_rgb(red: u8, green: u8, blue: u8) -> u8 {
     luma(red, green, blue)
-}
-
-pub(crate) fn grey_of_grey(level: u8) -> u8 {
-    grey_of(PixelLayout::Grey8, &[level])
-}
-
-pub(crate) fn grey_of_wide_grey(level: u16) -> u8 {
-    grey_of(PixelLayout::Grey16, &level.to_be_bytes())
 }
 
 pub(crate) fn narrowed(level: u16) -> u8 {
@@ -120,7 +147,7 @@ pub(crate) fn level_of_unit_float(value: f32) -> u8 {
 fn luma(red: u8, green: u8, blue: u8) -> u8 {
     let level =
         RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
-    saturated_byte(level.round())
+    saturated_byte(level + HALF_A_LEVEL)
 }
 
 #[cfg(test)]
@@ -140,12 +167,88 @@ mod tests {
         }
     }
 
+    fn rounded_weighted_sum(red: u8, green: u8, blue: u8) -> u8 {
+        let level = 299.0_f32 / 1000.0 * f32::from(red)
+            + 587.0_f32 / 1000.0 * f32::from(green)
+            + 114.0_f32 / 1000.0 * f32::from(blue);
+        crate::float_conversions::saturated_byte(level.round())
+    }
+
+    #[test]
+    fn every_colour_turns_to_its_weighted_sum_rounded() {
+        let mut row = [0; 3 * 256];
+        let mut expected = [0; 256];
+        let mut grey = [0; 256];
+        for red in 0..=u8::MAX {
+            for green in 0..=u8::MAX {
+                for ((pixel, expected), blue) in row
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(&mut expected)
+                    .zip(0..=u8::MAX)
+                {
+                    *pixel = [red, green, blue];
+                    *expected = rounded_weighted_sum(red, green, blue);
+                }
+                grey_row(PixelLayout::Rgb8, &row, &mut grey);
+                assert_eq!(grey, expected, "red {red}, green {green}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_sixteen_bit_grey_level_turns_to_its_share_of_white_rounded() {
+        for level in 0..=u16::MAX {
+            let share = f32::from(level) * (1.0 / 65535.0);
+            assert_eq!(
+                grey_of_one(PixelLayout::Grey16, &level.to_be_bytes()),
+                crate::float_conversions::saturated_byte((share * 255.0).round())
+            );
+        }
+    }
+
+    #[test]
+    fn every_layout_of_one_colour_turns_to_the_same_grey() {
+        for (layout, pixel) in [
+            (PixelLayout::Rgb8, &[200, 100, 50][..]),
+            (PixelLayout::Rgba8, &[200, 100, 50, 7]),
+            (PixelLayout::Rgb16, &[200, 200, 100, 100, 50, 50]),
+            (PixelLayout::Rgba16, &[200, 200, 100, 100, 50, 50, 7, 7]),
+        ] {
+            assert_eq!(grey_of_one(layout, pixel), 124, "{layout:?}");
+        }
+        for (layout, pixel) in [
+            (PixelLayout::Grey8, &[200][..]),
+            (PixelLayout::GreyAlpha8, &[200, 7]),
+            (PixelLayout::Grey16, &[200, 200]),
+            (PixelLayout::GreyAlpha16, &[200, 200, 7, 7]),
+        ] {
+            assert_eq!(grey_of_one(layout, pixel), 200, "{layout:?}");
+        }
+    }
+
     #[test]
     fn a_picture_converted_in_place_matches_one_converted_by_rows() {
-        let picture: Vec<u8> = (0..=u8::MAX).cycle().take(3 * 41).collect();
-        let mut by_rows = vec![0; 41];
-        grey_row(PixelLayout::Rgb8, &picture, &mut by_rows);
-        assert_eq!(grey_in_place(PixelLayout::Rgb8, picture), by_rows);
+        const PIXELS: usize = 5_003;
+        for layout in [
+            PixelLayout::Grey8,
+            PixelLayout::GreyAlpha8,
+            PixelLayout::Grey16,
+            PixelLayout::GreyAlpha16,
+            PixelLayout::Rgb8,
+            PixelLayout::Rgba8,
+            PixelLayout::Rgb16,
+            PixelLayout::Rgba16,
+        ] {
+            let picture: Vec<u8> = (0..=u8::MAX)
+                .cycle()
+                .take(layout.bytes_per_pixel() * PIXELS)
+                .collect();
+            let mut by_rows = vec![0; PIXELS];
+            grey_row(layout, &picture, &mut by_rows);
+            assert_eq!(grey_in_place(layout, picture), by_rows, "{layout:?}");
+        }
     }
 
     #[test]
