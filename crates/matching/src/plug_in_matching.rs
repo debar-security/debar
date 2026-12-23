@@ -615,10 +615,10 @@ fn compiled_lazily(
     let expression = compile_text_lazily(text)?;
     work.charge_setup(SetupWork::ExpressionCompiled {
         text: text.len(),
-        compiled_bytes: expression
-            .forward()
-            .memory_usage()
-            .saturating_add(expression.reverse().memory_usage()),
+        compiled_bytes: [expression.forward(), expression.reverse()]
+            .map(|direction| direction.get_nfa().memory_usage())
+            .into_iter()
+            .fold(0, usize::saturating_add),
     });
     Ok(expression)
 }

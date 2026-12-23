@@ -229,6 +229,38 @@ mod tests {
     }
 
     #[test]
+    fn both_bytes_of_a_sixteen_bit_sample_count_in_their_order() {
+        const LEVEL_ONE: [u8; 2] = [0x00, 0xff];
+        const LEVEL_TWO: [u8; 2] = [0x01, 0xff];
+        const LEVEL_FOURTEEN: [u8; 2] = [0x0d, 0xff];
+        const NONE: [u8; 2] = [0, 0];
+        const ALPHA: [u8; 2] = [0x12, 0x34];
+        assert_eq!(grey_of_one(PixelLayout::Grey16, &LEVEL_ONE), 1);
+        assert_eq!(
+            grey_of_one(PixelLayout::GreyAlpha16, &[LEVEL_ONE, ALPHA].concat()),
+            1
+        );
+        for colour in [
+            [LEVEL_TWO, NONE, NONE],
+            [NONE, LEVEL_ONE, NONE],
+            [NONE, NONE, LEVEL_FOURTEEN],
+        ] {
+            let [red, green, blue] = colour;
+            let expected = if blue == LEVEL_FOURTEEN { 2 } else { 1 };
+            assert_eq!(
+                grey_of_one(PixelLayout::Rgb16, &colour.concat()),
+                expected,
+                "{colour:?}"
+            );
+            assert_eq!(
+                grey_of_one(PixelLayout::Rgba16, &[red, green, blue, ALPHA].concat()),
+                expected,
+                "{colour:?} with alpha"
+            );
+        }
+    }
+
+    #[test]
     fn a_picture_converted_in_place_matches_one_converted_by_rows() {
         const PIXELS: usize = 5_003;
         for layout in [

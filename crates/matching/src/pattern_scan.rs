@@ -1678,12 +1678,6 @@ impl SelectedGroup<'_> {
         self.chains.remove(&signature);
         self.first_part_starts.remove(&signature);
         self.deferred.remove(&signature);
-        if let Some(resting) = self.resting_first_parts.remove(&signature) {
-            self.programs_resting.remove(resting.program.0);
-            for anchor in anchors_shared_as(resting.anchor_bytes(), resting.case) {
-                self.awake.get_mut().forget(anchor);
-            }
-        }
     }
 }
 
@@ -1710,13 +1704,6 @@ impl RestingFirstPart {
                 .saturating_add(u64::from(self.displacement.nearest))
                 .saturating_sub(self.reach),
         )
-    }
-
-    fn anchor_bytes(&self) -> AnchorBytes {
-        match self.anchor {
-            FirstPartAnchor::Long(anchor) => AnchorBytes::Long(anchor),
-            FirstPartAnchor::Short(anchor) => AnchorBytes::Short(anchor),
-        }
     }
 
     fn anchored_by(&self, window: [u8; LONG_ANCHOR_LENGTH]) -> bool {

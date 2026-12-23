@@ -200,6 +200,37 @@ fn potentially_unwanted_entries_count_only_when_asked_for() {
 }
 
 #[test]
+fn an_object_listed_as_malware_and_as_potentially_unwanted_is_reported_as_the_latter() {
+    let malware = listed(
+        HashPurpose::WholeObjectDetection,
+        exact(),
+        md5(),
+        "Malware.Thing",
+    );
+    let unwanted = HashSignature {
+        category: Category::PotentiallyUnwanted,
+        indicator: Indicator::PotentiallyUnwanted,
+        name: "PUA.Thing",
+        ..malware
+    };
+    for signatures in [[malware, unwanted], [unwanted, malware]] {
+        let bytes = image_of(&signatures);
+        let image = Image::open(&bytes).unwrap();
+        let reported = |potentially_unwanted| {
+            names(
+                &image,
+                HashSettings {
+                    potentially_unwanted,
+                    unwanted_categories: UnwantedCategories::Every,
+                },
+            )
+        };
+        assert_eq!(reported(true), ["PUA.Thing"]);
+        assert_eq!(reported(false), ["Malware.Thing"]);
+    }
+}
+
+#[test]
 fn a_false_positive_entry_trusts_the_object() {
     let bytes = image_of(&[
         listed(

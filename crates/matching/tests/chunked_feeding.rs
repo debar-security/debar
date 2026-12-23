@@ -2750,3 +2750,172 @@ fn a_candidate_refused_a_place_among_the_waiting_never_completes() {
     assert_eq!(bounded_to(1), (1, false));
     assert_eq!(bounded_to(0), (0, true));
 }
+
+#[test]
+fn a_candidate_refused_behind_its_own_waiting_leaves_its_place_to_the_next() {
+    let break_of = |maximum| PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(maximum),
+    };
+    let mut elements = exact_run(b"HEAD");
+    elements.push(break_of(20_000));
+    elements.extend(exact_run(b"BODY"));
+    elements.extend([gap(0, 9_000), exactly(b'Q')]);
+    let bytes = image_detecting(&[(Placement::Anywhere, elements)]);
+    let image = Image::open(&bytes).unwrap();
+    let mut object = object_holding(&[
+        (0, &b"HEAD"[..]),
+        (100, b"BODY"),
+        (200, b"HEAD"),
+        (300, b"BODY"),
+        (9_200, b"Q"),
+    ]);
+    object.resize(10_000, BYTE_NO_PATTERN_HOLDS);
+    let bounds = MatchingBounds {
+        queued_reach: Some(64),
+        waiting_candidates: Some(1),
+        ..MatchingBounds::DEFAULT
+    };
+
+    let outcomes = outcomes_fed_in_chunks(&image, &object, &[100], true, &bounds);
+
+    assert!(outcomes.waiting_candidates_given_up);
+    assert_eq!(outcomes.detections.len(), 1);
+}
+
+#[test]
+fn a_type_mark_found_is_searched_for_again_from_its_first_part_wherever_many_share_it() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(RECOGNITION, PartMemory::FirstAndLatestEnds { latest: 8 });
+    for index in 0..40 {
+        let mark = followed_far_away_by(exact_run(b"KLMN"), &own_part(index));
+        assert!(add_type_mark(
+            &mut builder,
+            Placement::Anywhere,
+            mark,
+            ObjectKind::Rar
+        ));
+    }
+    recognising(&mut builder);
+    builder.describe_object_kind(
+        ObjectKind::Rar,
+        KindDescription {
+            recognition: RecognitionRank {
+                always_replaces: true,
+                ..RecognitionRank::default()
+            },
+            ..found_at_every_offset_without_a_count(1)
+        },
+    );
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let mut object = Vec::new();
+    for _ in 0..3 {
+        object.extend(b"KLMNzz".repeat(2_000));
+        object.extend(own_part(7));
+    }
+    object.resize(
+        object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+        BYTE_NO_PATTERN_HOLDS,
+    );
+
+    let found = outcomes_fed_in_chunks(
+        &image,
+        &object,
+        &[object.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    )
+    .types_found;
+
+    let first_and_last_parts: Vec<(u64, u64)> = found
+        .iter()
+        .filter(|found| found.recording != Recording::NotRecorded)
+        .map(|found| (found.offset, found.recognised_at))
+        .collect();
+    assert_eq!(
+        first_and_last_parts,
+        [(0, 12_000), (12_005, 24_005), (24_010, 36_010)],
+        "{found:?}"
+    );
+}
+
+const PROGRAMS_LISTED_BEFORE_THEY_REST: u32 = 700;
+const MOST_UNITS_FOR_THE_VISITS: u64 = 100_000;
+
+#[test]
+fn a_list_of_programs_since_put_to_rest_is_shortened_whatever_their_anchors_length() {
+    for shared in [&b"KL"[..], b"KLMN"] {
+        let beginning = |beside| {
+            let mut elements = exact_run(shared);
+            elements.extend([PatternElement::Byte(MaskedByte::ANY), exactly(beside)]);
+            elements
+        };
+        let mut builder = ImageBuilder::new();
+        for index in 0..PROGRAMS_LISTED_BEFORE_THEY_REST * 2 {
+            let beside = if index < PROGRAMS_LISTED_BEFORE_THEY_REST {
+                b'1'
+            } else {
+                b'2'
+            };
+            let elements = followed_far_away_by(beginning(beside), &own_part(index));
+            add_detection(&mut builder, &format!("Test.Shared-{index}"), elements);
+        }
+        recognising(&mut builder);
+        let bytes = builder.finish().unwrap();
+        let units_to_visit = |times| {
+            let mut object = [shared, b"x1zz"].concat().repeat(500);
+            object.extend([shared, b"x2zz"].concat().repeat(500));
+            object.extend([shared, b"zzzz"].concat().repeat(times));
+            object.resize(
+                object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+                BYTE_NO_PATTERN_HOLDS,
+            );
+            units_spent_on(&bytes, &object)
+        };
+
+        let extra = units_to_visit(20_000) - units_to_visit(10_000);
+
+        assert!(
+            extra < MOST_UNITS_FOR_THE_VISITS,
+            "{extra} units for 10,000 visits more"
+        );
+    }
+}
+
+#[test]
+fn placed_type_marks_are_found_in_the_order_they_were_loaded_in() {
+    const LENGTH: u32 = 5_000;
+    let from_start = Placement::FromStart {
+        distance: 100,
+        shift: 0,
+    };
+    let before_end = Placement::BeforeEnd {
+        distance: LENGTH - 100,
+        shift: 0,
+    };
+    let mut object = object_holding(&[(100, &b"PLACED"[..])]);
+    object.resize(LENGTH as usize, BYTE_NO_PATTERN_HOLDS);
+    for placements in [[from_start, before_end], [before_end, from_start]] {
+        let mut builder = ImageBuilder::new();
+        for (placement, kind) in placements.into_iter().zip(FOUND_KINDS) {
+            let mark = exact_run(b"PLACED");
+            assert!(add_type_mark(&mut builder, placement, mark, kind));
+        }
+        recognising(&mut builder);
+        let bytes = builder.finish().unwrap();
+        let image = Image::open(&bytes).unwrap();
+        let kinds: Vec<ObjectKind> = outcomes_fed_in_chunks(
+            &image,
+            &object,
+            &[object.len()],
+            true,
+            &MatchingBounds::DEFAULT,
+        )
+        .types_found
+        .into_iter()
+        .map(|found| found.kind)
+        .collect();
+        assert_eq!(kinds, FOUND_KINDS[..2], "{placements:?}");
+    }
+}
