@@ -27,6 +27,7 @@ use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
 use crate::apple_disk_image::trailer::{Trailer, lies_within};
 use crate::apple_disk_image::unpacked_by_the_reference::{Unpacked, unpacked_by_the_reference};
 use crate::byte_store::{StoreError, released_unfinished};
+use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::{
@@ -68,13 +69,15 @@ impl FormatModule for AppleDiskImages {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(DiskImage {
             image: object,
             data_fork_starts_at: 0,
             list_starts_at: 0,
             the_walk_of_the_reference_ended: false,
+            a_table_was_read: false,
+            tables_in_the_list: ChargedList::within(context.regenerated_reading()),
             phase: Phase::Opening,
             pending: VecDeque::new(),
         }))
@@ -120,6 +123,8 @@ struct DiskImage<'o> {
     data_fork_starts_at: u64,
     list_starts_at: u64,
     the_walk_of_the_reference_ended: bool,
+    a_table_was_read: bool,
+    tables_in_the_list: ChargedList<[u8; 32]>,
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
 }
@@ -165,23 +170,33 @@ impl<'o> DiskImage<'o> {
             Phase::PropertyList {
                 list,
                 resource_fork,
-            } => Phase::DataInTheList {
-                data: Box::new(DataInTheList::of(&list)?),
-                resource_fork,
-            },
+            } => {
+                let data = Box::new(DataInTheList::of(&list)?);
+                if data.is_ill_formed() {
+                    context.reached_beyond_the_reference(Limit::DamagedStructure);
+                }
+                Phase::DataInTheList {
+                    data,
+                    resource_fork,
+                }
+            }
             Phase::DataInTheList {
                 mut data,
                 resource_fork,
-            } => match data.next()? {
-                Some(listed) => {
+            } => {
+                if let Some(listed) = data.next()? {
                     self.data_read(&listed, context)?;
                     Phase::DataInTheList {
                         data,
                         resource_fork,
                     }
+                } else {
+                    if !self.a_table_was_read {
+                        context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    }
+                    self.resource_fork_opened(resource_fork, context)?
                 }
-                None => self.resource_fork_opened(resource_fork, context)?,
-            },
+            }
             Phase::ResourceFork {
                 fork,
                 mut resources,
@@ -305,6 +320,8 @@ impl<'o> DiskImage<'o> {
                 return Ok(Some(owed));
             }
         };
+        self.a_table_was_read = true;
+        let _ = self.tables_in_the_list.pushed(table.digest(&self.image)?);
         table.put_in_the_order_of_sectors(&self.image)?;
         let unpacked =
             match unpacked_by_the_reference(&self.image, self.list_starts_at, &table, context) {
@@ -391,7 +408,10 @@ impl<'o> DiskImage<'o> {
             ReadAs::EverythingInTheElement,
         );
         match BlockTable::read(&mut text, &image, &beyond.regenerated_reading().clone())? {
-            TableRead::Table(table) => self.image_of(table, owed, context, beyond),
+            TableRead::Table(table) => {
+                let _ = self.tables_in_the_list.pushed(table.digest(&image)?);
+                self.image_of(table, owed, context, beyond)
+            }
             TableRead::NoRoom => {
                 context
                     .left_out_where_found(FoundBy::DebarAlone, Limit::ExtraSize)
@@ -415,10 +435,25 @@ impl<'o> DiskImage<'o> {
     ) -> Result<(), ModuleError> {
         let owed = context.content_owed();
         self.beyond_the_reference(owed, context, |image, owed, context, beyond| {
-            let mut bytes = WindowRead { window: table, at: 0 };
+            let mut bytes = WindowRead {
+                window: table,
+                at: 0,
+            };
             let source = bytes.window.clone();
             match BlockTable::read(&mut bytes, &source, &beyond.regenerated_reading().clone())? {
-                TableRead::Table(table) => image.image_of(table, owed, context, beyond),
+                TableRead::Table(table) => {
+                    let digest = table.digest(&source)?;
+                    let known = image.tables_in_the_list.as_slice();
+                    let looked_at = u64::try_from(known.len()).unwrap_or(u64::MAX);
+                    source.work().charge_within_the_budget(looked_at)?;
+                    if known.contains(&digest) {
+                        owed.was_never_of_this_format(
+                            "a block table the property list holds as well",
+                        );
+                        return Ok(());
+                    }
+                    image.image_of(table, owed, context, beyond)
+                }
                 TableRead::NoRoom => {
                     context
                         .left_out_where_found(FoundBy::DebarAlone, Limit::ExtraSize)
@@ -442,6 +477,7 @@ impl<'o> DiskImage<'o> {
         context: &mut ModuleContext,
         beyond: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
+        self.a_table_was_read = true;
         let runs = table.runs.as_slice();
         if !runs.iter().any(|run| run.holding.holds_data()) {
             owed.was_never_of_this_format("a block table whose runs hold no bytes");

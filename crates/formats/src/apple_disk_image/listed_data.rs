@@ -155,6 +155,10 @@ impl<'o> DataInTheList<'o> {
         })
     }
 
+    pub const fn is_ill_formed(&self) -> bool {
+        self.ill_formed.is_some()
+    }
+
     pub fn next(&mut self) -> Result<Option<ListedData<'o>>, InputError> {
         loop {
             let placed = self.list.next()?;

@@ -428,6 +428,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_disk_images"
+path = "../crates/formats/fuzz_targets/apple_disk_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
 test = false

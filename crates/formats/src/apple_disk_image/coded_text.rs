@@ -22,8 +22,14 @@ pub struct CodedText<'o> {
     held_at: usize,
     in_a_section: bool,
     ended: bool,
-    refused: bool,
-    letters_were_passed_over: bool,
+    read: Read,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    EveryLetter,
+    SomeLetters,
+    Refused,
 }
 
 enum Letter {
@@ -42,19 +48,18 @@ impl<'o> CodedText<'o> {
             held_at: 0,
             in_a_section: false,
             ended: false,
-            refused: false,
-            letters_were_passed_over: false,
+            read: Read::EveryLetter,
         }
     }
 
     pub const fn was_refused(&self) -> bool {
-        self.refused
+        matches!(self.read, Read::Refused)
     }
 
     pub fn rest_is_read_alike(&mut self) -> Result<bool, InputError> {
         let mut passed_over = [0u8; BYTES_IN_A_GROUP];
         while self.fill(&mut passed_over)? > 0 {}
-        Ok(!self.refused && !self.letters_were_passed_over)
+        Ok(self.read == Read::EveryLetter)
     }
 
     pub fn fill(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
@@ -94,7 +99,9 @@ impl<'o> CodedText<'o> {
                 Letter::Padding => None,
                 Letter::End => {
                     self.ended = true;
-                    self.letters_were_passed_over |= count > 0;
+                    if count > 0 {
+                        self.some_letters_are_passed_over();
+                    }
                     return Ok(());
                 }
             };
@@ -103,11 +110,15 @@ impl<'o> CodedText<'o> {
             .iter()
             .position(Option::is_none)
             .unwrap_or(LETTERS_IN_A_GROUP);
-        self.refused = whole < 2;
+        if whole < 2 {
+            self.read = Read::Refused;
+        }
         self.hold(&group.map(|letter| letter.unwrap_or(0)), whole);
         if whole < LETTERS_IN_A_GROUP {
             self.ended = true;
-            self.letters_were_passed_over |= group.iter().skip(whole).any(Option::is_some);
+            if group.iter().skip(whole).any(Option::is_some) {
+                self.some_letters_are_passed_over();
+            }
             self.look_for_letters_behind_the_padding()?;
         }
         Ok(())
@@ -131,11 +142,17 @@ impl<'o> CodedText<'o> {
         Ok(())
     }
 
+    fn some_letters_are_passed_over(&mut self) {
+        if self.read == Read::EveryLetter {
+            self.read = Read::SomeLetters;
+        }
+    }
+
     fn look_for_letters_behind_the_padding(&mut self) -> Result<(), InputError> {
         loop {
             match self.next_letter()? {
                 Letter::Value(_) => {
-                    self.letters_were_passed_over = true;
+                    self.some_letters_are_passed_over();
                     return Ok(());
                 }
                 Letter::Padding => {}

@@ -106,11 +106,11 @@ pub fn image_of_the_runs<'o>(
                 length: present,
             });
         }
-        let Some(decoder) = measured.image.decoder_of(&in_its_place.run) else {
+        let Some(opened) = measured.image.decoder_of(&in_its_place.run) else {
             measured.undecoded = true;
             continue;
         };
-        let (length, decoding) = match length_decoded(decoder, starts_at, beyond)? {
+        let (length, decoding) = match length_decoded(opened, starts_at, beyond)? {
             Ok(decoded) => decoded,
             Err(limit) => return Ok(Err(limit)),
         };
@@ -204,11 +204,7 @@ impl<'o> ImageOfRuns<'o> {
                     .image
                     .read_at(placed.run.offset.saturating_add(within), into);
             }
-            Holding::Adc
-            | Holding::Zlib
-            | Holding::Bzip2
-            | Holding::Lzfse
-            | Holding::Lzma => {}
+            Holding::Adc | Holding::Zlib | Holding::Bzip2 | Holding::Lzfse | Holding::Lzma => {}
         }
         let mut reading = self.reading.borrow_mut();
         let goes_on = reading
@@ -294,9 +290,7 @@ impl ObjectBytes for ImageOfRuns<'_> {
                 next_starts_at
             };
             let taken = usize::try_from(stops_at.saturating_sub(at)).unwrap_or(usize::MAX);
-            let (part, following) = rest
-                .split_at_mut_checked(taken)
-                .ok_or_else(outside)?;
+            let (part, following) = rest.split_at_mut_checked(taken).ok_or_else(outside)?;
             match placed.filter(|_| is_in_the_run) {
                 Some(placed) => {
                     self.read_from_a_run(index, placed, at, part)?;

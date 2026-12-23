@@ -9,7 +9,8 @@ const MOST_ATTRIBUTES_COMPARED: usize = 16;
 const MOST_PREFIXES_KEPT: usize = 16;
 const NAME_HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
 const NAME_HASH_FACTOR: u64 = 0x100_0000_01b3;
-const ENCODINGS_THAT_ARE_UTF8_OR_ITS_OWN_MARK: [&[u8]; 4] = [b"UTF-8", b"UTF8", b"UTF-16", b"UTF16"];
+const ENCODINGS_THAT_ARE_UTF8_OR_ITS_OWN_MARK: [&[u8]; 4] =
+    [b"UTF-8", b"UTF8", b"UTF-16", b"UTF16"];
 const ONE_BYTE_ENCODINGS: [&[u8]; 10] = [
     b"ISO-8859-",
     b"ISO8859-",
@@ -119,7 +120,7 @@ pub struct PropertyList<'o> {
     prefixes: Vec<Prefix>,
     entities_may_be_declared: bool,
     a_root_was_read: bool,
-    anything_was_read: bool,
+    first_token_at: u64,
     fault_in_this_token: bool,
     ill_formed: Option<IllFormed>,
 }
@@ -132,13 +133,14 @@ struct Tag {
 
 impl<'o> PropertyList<'o> {
     pub fn read_from(list: Object<'o>) -> Result<Self, InputError> {
+        let characters = ListCharacters::of(list)?;
         Ok(Self {
-            characters: ListCharacters::of(list)?,
+            first_token_at: characters.at(),
+            characters,
             open: Vec::new(),
             prefixes: Vec::new(),
             entities_may_be_declared: false,
             a_root_was_read: false,
-            anything_was_read: false,
             fault_in_this_token: false,
             ill_formed: None,
         })
@@ -180,7 +182,6 @@ impl<'o> PropertyList<'o> {
         } else {
             self.text(starts_at)?
         };
-        self.anything_was_read = true;
         Ok(Some(Placed {
             token,
             ends_at: self.characters.at(),
@@ -268,11 +269,9 @@ impl<'o> PropertyList<'o> {
                 self.fault_in_this_token = true;
             }
         }
-        let name_is_whole = tag.prefix.is_none_or(|prefix| {
-            self.prefixes
-                .iter()
-                .any(|declared| declared.hash == prefix)
-        });
+        let name_is_whole = tag
+            .prefix
+            .is_none_or(|prefix| self.prefixes.iter().any(|declared| declared.hash == prefix));
         Ok(Token::Start {
             name: tag.name,
             depth,
@@ -400,7 +399,7 @@ impl<'o> PropertyList<'o> {
     }
 
     fn instruction(&mut self, starts_at: u64) -> Result<Token, InputError> {
-        let is_first = !self.anything_was_read;
+        let is_first = starts_at == self.first_token_at;
         let target = self.name()?;
         self.fault_in_this_token |= target.name.length == 0;
         if target.name.is(b"xml") && target.prefix.is_none() {
@@ -654,12 +653,11 @@ impl<'o> PropertyList<'o> {
         let mut name = ShortName::EMPTY;
         let ended = loop {
             match ahead.next()? {
-                None => break false,
                 Some(next) if next.ascii == b';' => break true,
                 Some(next) if next.ascii == b'#' || goes_on_a_name(next.ascii) => {
                     name.push(next.ascii);
                 }
-                Some(_) => break false,
+                None | Some(_) => break false,
             }
         };
         let referred = if ended { referred_to(&name) } else { None };
@@ -760,9 +758,7 @@ fn piece_the_markup_ends_in(
     Ok(u64::MAX)
 }
 
-pub fn piece_showing_the_next_node(
-    mut following: ListCharacters<'_>,
-) -> Result<u64, InputError> {
+pub fn piece_showing_the_next_node(mut following: ListCharacters<'_>) -> Result<u64, InputError> {
     let starts_at = following.at();
     let shown_unended = piece_of(starts_at.saturating_add(TEXT_READ_WITHOUT_ITS_END));
     match following.peeked()?.map(|next| next.ascii) {
@@ -781,11 +777,13 @@ pub fn piece_showing_the_next_node(
         }
         following.next()?;
     }
-    Ok(if following.at() >= starts_at.saturating_add(TEXT_READ_WITHOUT_ITS_END) {
-        shown_unended
-    } else {
-        u64::MAX
-    })
+    Ok(
+        if following.at() >= starts_at.saturating_add(TEXT_READ_WITHOUT_ITS_END) {
+            shown_unended
+        } else {
+            u64::MAX
+        },
+    )
 }
 
 fn referred_to(name: &ShortName) -> Option<u8> {
@@ -811,12 +809,9 @@ fn character_numbered(digits: &[u8], radix: u32) -> Option<u8> {
         return None;
     }
     let number = u32::from_str_radix(digits, radix).ok()?;
-    let is_allowed = matches!(number, 0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x1_0000..=0x10_ffff);
-    is_allowed.then(|| {
-        u8::try_from(number)
-            .unwrap_or(NOT_ASCII)
-            .min(NOT_ASCII)
-    })
+    let is_allowed =
+        matches!(number, 0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x1_0000..=0x10_ffff);
+    is_allowed.then(|| u8::try_from(number).unwrap_or(NOT_ASCII).min(NOT_ASCII))
 }
 
 pub const fn is_space(byte: u8) -> bool {

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod any_partition;
 mod apple_disk_image;
 mod arj_main_header;
 mod aspack_packed_executables;
@@ -126,6 +127,7 @@ pub use picture_fingerprint::{
 };
 pub use scan_room::ScanRoom;
 
+pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
@@ -175,6 +177,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &APPLE_DISK_IMAGES,
+    &PARTITIONS_OF_ANY_KIND,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

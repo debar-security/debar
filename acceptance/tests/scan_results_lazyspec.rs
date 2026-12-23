@@ -1500,7 +1500,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1513,7 +1513,6 @@ const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
-    ("CL_TYPE_DMG", "dmg-image"),
     ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
@@ -1556,10 +1555,9 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 8] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
-    ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
     (
         "CL_TYPE_XML_WORD",
         "word-2003-xml-document",
@@ -2852,7 +2850,6 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
 const DISK_IMAGE_LENGTH: usize = 160 * 512;
 const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
 const SECTOR: usize = 2_048;
-const DMG_TRAILER: usize = 512;
 const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
 
 fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
@@ -2882,7 +2879,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
         (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
     ]);
-    let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
     let hfs_plus = |mark: &[u8]| {
         disk_image(&[
             (HFS_PLUS_VOLUME_HEADER, mark),
@@ -2904,7 +2900,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             Some("udf-image"),
         ),
         ("iso-9660", iso_9660, Some("iso-9660-image")),
-        ("dmg", dmg, Some("dmg-image")),
         (
             "hfs-plus",
             hfs_plus(b"H+\0\x04\x80\0"),

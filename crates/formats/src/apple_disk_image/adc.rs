@@ -106,9 +106,7 @@ impl<'o> Adc<'o> {
 
     fn more_input(&mut self) -> Result<bool, InputError> {
         let left = self.packed.length().saturating_sub(self.read);
-        let wanted = usize::try_from(left)
-            .unwrap_or(usize::MAX)
-            .min(INPUT_BYTES);
+        let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(INPUT_BYTES);
         self.input.clear();
         self.taken = 0;
         if wanted == 0 {

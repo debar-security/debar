@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod apple_disk_image;
 pub mod authenticode_signing;
 pub mod bzip2_files;
 pub mod cabinet;

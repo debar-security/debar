@@ -1,4 +1,5 @@
 use debar_platform::input::InputError;
+use sha2::{Digest as _, Sha256};
 
 use crate::apple_disk_image::order_of_equal_runs::SortedAsTheReferenceDoes;
 use crate::apple_disk_image::trailer::{big_endian_u32, big_endian_u64};
@@ -13,6 +14,7 @@ const MARK: [u8; 4] = *b"mish";
 const DATA_START_AT: usize = 24;
 const RUN_COUNT_AT: usize = 200;
 const UNITS_FOR_A_RUN: u64 = 16;
+const UNITS_FOR_A_RUN_HASHED: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holding {
@@ -39,6 +41,20 @@ impl Holding {
             0x8000_0008 => Self::Lzma,
             0x7fff_fffe | 0xffff_ffff => Self::Nothing,
             _ => Self::Unknown,
+        }
+    }
+
+    const fn place(self) -> u8 {
+        match self {
+            Self::Zeros => 0,
+            Self::Stored => 1,
+            Self::Adc => 2,
+            Self::Zlib => 3,
+            Self::Bzip2 => 4,
+            Self::Lzfse => 5,
+            Self::Lzma => 6,
+            Self::Nothing => 7,
+            Self::Unknown => 8,
         }
     }
 
@@ -130,6 +146,22 @@ impl BlockTable {
         }
         let work = source.work();
         SortedAsTheReferenceDoes { work: &work }.sort(self.runs.as_mut_slice())
+    }
+
+    pub fn digest(&self, source: &Object<'_>) -> Result<[u8; 32], InputError> {
+        let runs = u64::try_from(self.runs.len()).unwrap_or(u64::MAX);
+        source
+            .work()
+            .charge_within_the_budget(runs.saturating_mul(UNITS_FOR_A_RUN_HASHED))?;
+        let mut hasher = Sha256::new();
+        hasher.update(self.data_starts_at.to_be_bytes());
+        for run in self.runs.as_slice() {
+            hasher.update([run.holding.place()]);
+            for field in [run.first_sector, run.sectors, run.offset, run.length] {
+                hasher.update(field.to_be_bytes());
+            }
+        }
+        Ok(hasher.finalize().into())
     }
 
     fn is_in_the_order_of_sectors(&self) -> bool {

@@ -6,10 +6,16 @@
 )]
 
 use std::io::Write;
+use std::io::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
+};
+use acceptance::bzip2_files::bzip2_file;
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -22,7 +28,9 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 ";
+const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -78,6 +86,44 @@ fn planted_ole2_document() -> Planted {
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
     }
+}
+
+fn planted_disk_image() -> Planted {
+    const SECTORS: usize = 3;
+    let [first, second, third, fourth, fifth] =
+        MARKERS.map(|marker| text_starting_with(marker, SECTORS * SECTOR));
+    let holding = |name, holding, packed| {
+        Partition::named(name)
+            .followed_by(holding, SECTORS, packed)
+            .followed_by(Holding::Ignored, 1, Vec::new())
+            .terminated()
+    };
+    let written = apple_disk_image(&DiskImage::of(vec![
+        holding("stored", Holding::Stored, first),
+        holding("zlib", Holding::Zlib, zlib(&second)),
+        holding("adc", Holding::Adc, adc_run(&third)),
+        holding("bzip2", Holding::Bzip2, bzip2_file(&fourth)),
+        holding(
+            "lzma",
+            Holding::Lzma,
+            compressed_xz_file(&fifth, Check::Crc32).unwrap(),
+        ),
+    ]));
+    let end = written.bytes.len();
+    Planted {
+        name: "dmg",
+        structure: vec![
+            written.property_list.clone(),
+            end - TRAILER_BYTES + DMG_MAGIC_BYTES..end,
+        ],
+        file: written.bytes,
+    }
+}
+
+fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
 }
 
 fn scanner(directory: &Path) -> (Image, Scanner) {
@@ -153,12 +199,21 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     silent
 }
 
-#[test]
-fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    let directory = scratch_directory("containers-accounted-for").unwrap();
+fn never_loses_a_part_silently(planted: &Planted) {
+    let directory =
+        scratch_directory(&format!("containers-accounted-for-{}", planted.name)).unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
+    let silent = silent_losses(&scanner, planted);
     write_file(&directory.join(planted.name), &planted.file).unwrap();
     assert_eq!(silent, [], "{}", planted.name);
+}
+
+#[test]
+fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_loses_a_part_silently(&planted_ole2_document());
+}
+
+#[test]
+fn a_disk_image_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_loses_a_part_silently(&planted_disk_image());
 }

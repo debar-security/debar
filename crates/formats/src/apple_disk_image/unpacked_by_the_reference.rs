@@ -180,8 +180,7 @@ fn run_unpacked(
             && !is_a_whole_piece;
         if !is_left_out {
             let before = produced;
-            produced = produced
-                .saturating_add(u64::try_from(filled.written).unwrap_or(u64::MAX));
+            produced = produced.saturating_add(u64::try_from(filled.written).unwrap_or(u64::MAX));
             if passes_what_is_declared(run, before, produced) {
                 return Ok(RunUnpacked::Refused);
             }

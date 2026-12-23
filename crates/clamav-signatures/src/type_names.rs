@@ -163,7 +163,7 @@ const EXECUTABLES: [ObjectKind; 4] = [
 
 const OWN_BYTES_NOT_MATCHED: [ObjectKind; 2] = [ObjectKind::Html, ObjectKind::Ignored];
 
-const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
+const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 12] = [
     ObjectKind::Gzip,
     ObjectKind::CpioOld,
     ObjectKind::Zip,
@@ -175,6 +175,7 @@ const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
     ObjectKind::OldTar,
     ObjectKind::Tnef,
     ObjectKind::AnyPartition,
+    ObjectKind::HfsPlusPartition,
 ];
 
 const MATCHED_AS: [(ObjectKind, ObjectKind); 1] = [(ObjectKind::Text, ObjectKind::Untyped)];
