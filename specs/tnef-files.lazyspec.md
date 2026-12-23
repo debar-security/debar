@@ -29,6 +29,7 @@ What a scan finds inside a TNEF file, the `winmail.dat` that Outlook and Exchang
 - What such a file holds before the damage is scanned as above, and the bytes that cannot be read as the format defines are scanned as one object.
 - Zeros, a line end, or zeros and then a line end after the last attribute are not damage.
 - What follows an unknown identifier before an embedded object is scanned as an object of its own beside the whole value.
+- Where attachments are scanned joined, damage that only the joined object shows is not named if each of them was also scanned by itself; it is named if one of them was not.
 - Rich text compressed in a way the format does not define names `undecoded-compression`.
 
 ## A TNEF File In A Mail Is Opened As One Given Alone

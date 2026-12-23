@@ -39,9 +39,13 @@ pub fn handed_on<'o>(
     };
     Ok(Some(owed.handed_on_as(Part {
         bytes,
-        role: PartRole::Child {
-            kind: None,
-            found_by: FoundBy::TheReference,
+        role: if joined.pieces == 1 {
+            PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            }
+        } else {
+            PartRole::ReadingOfOtherParts { kind: None }
         },
     })))
 }

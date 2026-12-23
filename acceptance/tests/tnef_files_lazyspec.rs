@@ -735,6 +735,56 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
         "{REQUIREMENT}: what cannot be read is scanned once"
     );
 
+    let harmless_file = tnef_file(&[message_text(BODY, b"nothing to find\n")]);
+    let harmless_text = b"nothing here\n".as_slice();
+    let harmless_list = property_list(&[property(TEXT_VALUE, PR_BODY, &[harmless_text])]);
+    let two_files = tnef_file(&[
+        rendering(),
+        title(b"first"),
+        data(&harmless_file),
+        rendering(),
+        title(b"second"),
+        data(harmless_text),
+    ]);
+    for (case, file, settings, limits) in [
+        (
+            "two files, joined by the reference",
+            &two_files,
+            vec![],
+            vec![],
+        ),
+        (
+            "the second is left out",
+            &two_files,
+            vec!["--limits.extra-files=7"],
+            vec!["extra-files", DAMAGED],
+        ),
+        (
+            "the first is damaged by itself",
+            &tnef_file(&[
+                title(b"first"),
+                data(&[&harmless_file, harmless_text].concat()),
+                data(harmless_text),
+            ]),
+            vec![],
+            vec![DAMAGED],
+        ),
+        (
+            "the file that holds them is damaged as well",
+            &tnef_file(&[
+                title(b"first"),
+                data(&harmless_file),
+                data(harmless_text),
+                message_properties(&[&harmless_list, b"more".as_slice()].concat()),
+            ]),
+            vec![],
+            vec![DAMAGED],
+        ),
+    ] {
+        let seen = scanned(&directory, &compiled.image, file, &settings);
+        assert_eq!(seen.limits_named, limits, "{REQUIREMENT}: {case}");
+    }
+
     let harmless = tnef_file(&[version(), title(b"a.txt"), data(b"nothing to find\n")]);
     for (file, verdict) in [
         (harmless.clone(), "clean"),
