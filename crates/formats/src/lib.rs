@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod alz;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -88,6 +89,7 @@ pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
     Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
 };
+pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
@@ -178,6 +180,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &EGG_ARCHIVES,
+    &ALZ_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

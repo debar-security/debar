@@ -544,6 +544,27 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/bzip2_stream.rs",
+        name: "LARGEST_BLOCK",
+        basis: Basis::Format {
+            fact: "a bzip2 block holds at most 900,000 bytes, and an ALZ block, which gives no level, is one of the highest level",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/alz/records.rs",
+        name: "LARGEST_WIDTH",
+        basis: Basis::Format {
+            fact: "an ALZ member gives its sizes in 1, 2, 4 or 8 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/alz/members.rs",
+        name: "LARGEST_MEMBER_LEFT_UNSCANNED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-egg-alz.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/egg/texts.rs",
         name: "LARGEST_SIZE_IN_TWO_BYTES",
         basis: Basis::Format {

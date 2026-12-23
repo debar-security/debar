@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../../acceptance/tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../../../acceptance/tests/builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
@@ -12,7 +15,7 @@ mod egg_archive;
 #[allow(dead_code)]
 mod scans_by_one_module;
 
-use debar_formats::{EGG_ARCHIVES, FormatModule};
+use debar_formats::{ALZ_ARCHIVES, EGG_ARCHIVES, FormatModule};
 use debar_scan::Verdict;
 use scans_by_one_module::scanned_by;
 
@@ -21,6 +24,8 @@ const DECODED_BYTES_FOR_A_UNIT_AT_MOST: u64 = 8;
 const EGG_DEFLATE: u8 = 1;
 const EGG_BZIP2: u8 = 2;
 const EGG_LZMA: u8 = 4;
+const ALZ_BZIP2: u8 = 1;
+const ALZ_DEFLATE: u8 = 2;
 const ZEROS_IN_BZIP2: [u8; 47] = [
     0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x2d, 0x1a, 0x41, 0xa6, 0x00, 0x06,
     0x20, 0xc8, 0x00, 0xc0, 0x00, 0x00, 0x02, 0x00, 0x08, 0x20, 0x00, 0x30, 0xcc, 0x05, 0x29, 0xa6,
@@ -66,5 +71,25 @@ fn an_egg_block_decoded_and_not_handed_on_is_paid_for_by_the_byte() {
         let halves = checked_against.split_at(ZEROS / 2);
         let archive = egg_archive::solid_egg_archive(&[("a", halves.0), ("b", halves.1)], &[block]);
         decoding_is_paid_for(&EGG_ARCHIVES, &archive, named);
+    }
+}
+
+#[test]
+fn an_alz_file_decoded_and_not_handed_on_is_paid_for_by_the_byte() {
+    let checked_against = vec![1u8; ZEROS];
+    let in_deflate = alz_archive::deflated(&vec![0u8; ZEROS]);
+    let in_alz_blocks = alz_archive::blocks_as_alz_holds_them(&ZEROS_IN_BZIP2);
+    for (method, packed, named) in [
+        (ALZ_DEFLATE, in_deflate, "deflate"),
+        (ALZ_BZIP2, in_alz_blocks, "bzip2"),
+    ] {
+        let entry = alz_archive::Entry::packed_as("a", method, &checked_against, packed);
+        let archive = [
+            alz_archive::alz_archive(&[]),
+            entry.bytes(),
+            alz_archive::ending(),
+        ]
+        .concat();
+        decoding_is_paid_for(&ALZ_ARCHIVES, &archive, named);
     }
 }

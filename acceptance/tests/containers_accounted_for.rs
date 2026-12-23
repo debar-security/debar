@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
@@ -27,10 +30,12 @@ const MARKERS: [&[u8]; 5] = [
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
+0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const EGG_MAGIC_BYTES: usize = 4;
+const ALZ_MAGIC_BYTES: usize = 4;
 
 struct Planted {
     name: &'static str,
@@ -145,6 +150,29 @@ fn planted_solid_egg_archive() -> Planted {
     }
 }
 
+fn planted_alz_archive() -> Planted {
+    let mut file = alz_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(ALZ_MAGIC_BYTES..file.len()).collect();
+    for (marker, is_stored) in MARKERS.iter().zip([true, false, false, true, false]) {
+        let contents = text_starting_with(marker, 500);
+        let entry = if is_stored {
+            alz_archive::Entry::stored("file", &contents)
+        } else {
+            alz_archive::Entry::deflated("file", &contents)
+        };
+        structure.push(file.len()..file.len() + entry.header().len());
+        file.extend_from_slice(&entry.bytes());
+    }
+    let ending = alz_archive::ending();
+    structure.push(file.len()..file.len() + ending.len());
+    file.extend_from_slice(&ending);
+    Planted {
+        name: "alz",
+        file,
+        structure,
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -226,6 +254,7 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_ole2_document(),
         planted_egg_archive(),
         planted_solid_egg_archive(),
+        planted_alz_archive(),
     ] {
         let silent = silent_losses(&scanner, &planted);
         write_file(&directory.join(planted.name), &planted.file).unwrap();

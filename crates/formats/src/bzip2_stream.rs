@@ -1,4 +1,5 @@
 mod randomised_blocks;
+mod symbol_words;
 
 use std::sync::LazyLock;
 
@@ -6,6 +7,7 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::bzip2_stream::randomised_blocks::FlippedBits;
+use crate::bzip2_stream::symbol_words::SymbolWords;
 use crate::compressed_bits::HighBitsFirst;
 use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
@@ -19,6 +21,9 @@ const LARGEST_LEVEL: u8 = b'9';
 const BLOCK_BYTES_PER_LEVEL: u32 = 100_000;
 const BLOCK_MAGIC: [u8; 6] = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
 const END_OF_STREAM_MAGIC: [u8; 6] = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
+const ALZ_BLOCK_MAGIC: [u8; 4] = *b"DLZ\x01";
+const ALZ_END_OF_STREAM_MAGIC: [u8; 4] = *b"DLZ\x02";
+const LARGEST_BLOCK: u32 = 900_000;
 const FEWEST_GROUPS: u32 = 2;
 const MOST_GROUPS: u32 = 6;
 const MOST_SELECTORS_KEPT: usize = 18_002;
@@ -32,13 +37,28 @@ const BYTES_BEFORE_A_COUNT: u32 = 4;
 const CRC_POLYNOMIAL: u32 = 0x04c1_1db7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockHeads {
+    Bzip2 { randomised: RandomisedBlocks },
+    Alz,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RandomisedBlocks {
     Refused,
     Decoded,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BlockRead {
+    pub starts_at_bit: u64,
+    pub ends_at_bit: u64,
+    pub words_reach: u64,
+    pub randomised: bool,
+}
+
 pub struct Bzip2<'o> {
-    randomised_blocks: RandomisedBlocks,
+    heads: BlockHeads,
+    last_block: BlockRead,
     bits: HighBitsFirst<'o>,
     largest_block: u32,
     combined_crc: u32,
@@ -89,7 +109,7 @@ struct Block {
     run_byte: u8,
     run_left: u32,
     crc: u32,
-    stored_crc: u32,
+    stored_crc: Option<u32>,
     flipped: Option<FlippedBits>,
 }
 
@@ -101,7 +121,10 @@ enum Read<T> {
 impl<'o> Bzip2<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
-            randomised_blocks: RandomisedBlocks::Refused,
+            heads: BlockHeads::Bzip2 {
+                randomised: RandomisedBlocks::Refused,
+            },
+            last_block: BlockRead::default(),
             work: compressed.work(),
             bits: HighBitsFirst::new(compressed),
             largest_block: 0,
@@ -113,10 +136,26 @@ impl<'o> Bzip2<'o> {
 
     pub fn decoding_randomised_blocks(compressed: Object<'o>) -> Self {
         Self {
-            randomised_blocks: RandomisedBlocks::Decoded,
+            heads: BlockHeads::Bzip2 {
+                randomised: RandomisedBlocks::Decoded,
+            },
             symbols_paid: SymbolsPaid::AsTheyAreDecoded,
             ..Self::new(compressed)
         }
+    }
+
+    pub fn of_alz_blocks(compressed: Object<'o>) -> Self {
+        Self {
+            heads: BlockHeads::Alz,
+            largest_block: LARGEST_BLOCK,
+            state: State::BlockHeader,
+            symbols_paid: SymbolsPaid::AsTheyAreDecoded,
+            ..Self::new(compressed)
+        }
+    }
+
+    pub const fn last_block(&self) -> BlockRead {
+        self.last_block
     }
 
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
@@ -188,7 +227,9 @@ impl<'o> Bzip2<'o> {
             self.state = State::Ended(Event::Failed);
             return false;
         }
-        self.combined_crc = self.combined_crc.rotate_left(1) ^ block.stored_crc;
+        if let Some(stored) = block.stored_crc {
+            self.combined_crc = self.combined_crc.rotate_left(1) ^ stored;
+        }
         self.state = State::BlockHeader;
         true
     }
@@ -221,6 +262,34 @@ impl<'o> Bzip2<'o> {
     }
 
     fn block_header(&mut self) -> Result<State, InputError> {
+        self.last_block = BlockRead {
+            starts_at_bit: self.bits.bits_taken(),
+            ..BlockRead::default()
+        };
+        match self.heads {
+            BlockHeads::Bzip2 { .. } => self.bzip2_block_header(),
+            BlockHeads::Alz => self.alz_block_header(),
+        }
+    }
+
+    fn alz_block_header(&mut self) -> Result<State, InputError> {
+        let mut magic = [0u8; ALZ_BLOCK_MAGIC.len()];
+        for into in &mut magic {
+            match self.byte()? {
+                None => return Ok(State::Ended(Event::InputEnded)),
+                Some(byte) => *into = byte,
+            }
+        }
+        if magic == ALZ_END_OF_STREAM_MAGIC {
+            return Ok(State::Ended(Event::StreamEnded));
+        }
+        if magic != ALZ_BLOCK_MAGIC {
+            return Ok(State::Ended(Event::Failed));
+        }
+        self.emitting()
+    }
+
+    fn bzip2_block_header(&mut self) -> Result<State, InputError> {
         let Some(first) = self.byte()? else {
             return Ok(State::Ended(Event::InputEnded));
         };
@@ -246,6 +315,10 @@ impl<'o> Bzip2<'o> {
             };
             return Ok(State::Ended(ended));
         }
+        self.emitting()
+    }
+
+    fn emitting(&mut self) -> Result<State, InputError> {
         self.work
             .charge_setup_within_the_budget(SetupWork::Bzip2Block)?;
         Ok(match self.block()? {
@@ -256,15 +329,22 @@ impl<'o> Bzip2<'o> {
     }
 
     fn block(&mut self) -> Result<Option<Read<Block>>, InputError> {
-        let Some(stored_crc) = self.bits.bits(32)? else {
-            return Ok(None);
+        let stored_crc = match self.heads {
+            BlockHeads::Alz => None,
+            BlockHeads::Bzip2 { randomised } => {
+                let Some(stored_crc) = self.bits.bits(32)? else {
+                    return Ok(None);
+                };
+                let Some(is_randomised) = self.bits.bit()? else {
+                    return Ok(None);
+                };
+                if is_randomised && randomised == RandomisedBlocks::Refused {
+                    return Ok(Some(Read::Invalid));
+                }
+                self.last_block.randomised = is_randomised;
+                Some(stored_crc)
+            }
         };
-        let Some(randomised) = self.bits.bit()? else {
-            return Ok(None);
-        };
-        if randomised && self.randomised_blocks == RandomisedBlocks::Refused {
-            return Ok(Some(Read::Invalid));
-        }
         let Some(origin) = self.bits.bits(24)? else {
             return Ok(None);
         };
@@ -301,7 +381,8 @@ impl<'o> Bzip2<'o> {
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
-        let flipped = randomised.then(FlippedBits::from_the_start);
+        self.last_block.ends_at_bit = self.bits.bits_taken();
+        let flipped = self.last_block.randomised.then(FlippedBits::from_the_start);
         Ok(Some(
             inverted(vector, origin).map_or(Read::Invalid, |vector| {
                 Read::Value(Block::new(vector, origin, stored_crc, flipped))
@@ -417,10 +498,11 @@ impl<'o> Bzip2<'o> {
         let mut decoded = 0u32;
         let mut run = 0u32;
         let mut run_weight = 1u32;
-        let mut paid_up_to = self.bits.bits_taken();
+        let mut begins_at = self.bits.bits_taken();
+        let mut words = SymbolWords::starting_at(begins_at);
+        let mut paid_up_to = begins_at;
         loop {
             if decoded.is_multiple_of(SYMBOLS_PER_GROUP) {
-                let begins_at = self.bits.bits_taken();
                 self.charge_symbols(begins_at.saturating_sub(paid_up_to), SYMBOLS_PER_GROUP)?;
                 paid_up_to = begins_at;
             }
@@ -437,6 +519,9 @@ impl<'o> Bzip2<'o> {
                 Decoded::InputEnded => return Ok(None),
                 Decoded::NoSuchCode => return Ok(Some(Read::Invalid)),
             };
+            let ends_at = self.bits.bits_taken();
+            words.hold_a_symbol(begins_at, ends_at);
+            begins_at = ends_at;
             if symbol == RUN_A || symbol == RUN_B {
                 if run_weight >= LONGEST_RUN_WEIGHT {
                     return Ok(Some(Read::Invalid));
@@ -458,6 +543,7 @@ impl<'o> Bzip2<'o> {
                 run_weight = 1;
             }
             if symbol == end_of_block {
+                self.last_block.words_reach = words.reach();
                 return Ok(Some(Read::Value(vector)));
             }
             if vector.len() >= largest {
@@ -508,7 +594,12 @@ fn inverted(mut vector: Vec<u32>, origin: u32) -> Option<Vec<u32>> {
 }
 
 impl Block {
-    fn new(vector: Vec<u32>, origin: u32, stored_crc: u32, flipped: Option<FlippedBits>) -> Self {
+    fn new(
+        vector: Vec<u32>,
+        origin: u32,
+        stored_crc: Option<u32>,
+        flipped: Option<FlippedBits>,
+    ) -> Self {
         let length = u32::try_from(vector.len()).unwrap_or(0);
         let at = vector
             .get(usize::try_from(origin).unwrap_or(0))
@@ -528,8 +619,9 @@ impl Block {
         }
     }
 
-    const fn crc_holds(&self) -> bool {
-        self.repeats != BYTES_BEFORE_A_COUNT && !self.crc == self.stored_crc
+    fn crc_holds(&self) -> bool {
+        self.repeats != BYTES_BEFORE_A_COUNT
+            && self.stored_crc.is_none_or(|stored| !self.crc == stored)
     }
 
     fn finished(&self) -> bool {

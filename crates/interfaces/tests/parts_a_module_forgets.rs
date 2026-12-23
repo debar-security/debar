@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "../../../acceptance/tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../../../acceptance/tests/builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
@@ -16,8 +19,8 @@ mod ole2_document;
 mod scans_by_one_module;
 
 use debar_formats::{
-    AccountsForItself, EGG_ARCHIVES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PartSource, Stage,
+    ALZ_ARCHIVES, AccountsForItself, EGG_ARCHIVES, FormatModule, ModuleContext, ModuleError,
+    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -151,4 +154,20 @@ fn a_file_of_a_solid_egg_archive_a_module_forgets_is_named_whichever_it_is() {
         .collect();
     let archive = egg_archive::solid_egg_archive(&named, &blocks);
     each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, files.len());
+}
+
+#[test]
+fn a_file_of_an_alz_archive_a_module_forgets_is_named_whichever_it_is() {
+    let entries: Vec<alz_archive::Entry> = (0u32..6)
+        .map(|name| {
+            let contents = text(name, 20_000);
+            if name.is_multiple_of(2) {
+                alz_archive::Entry::stored("file", &contents)
+            } else {
+                alz_archive::Entry::deflated("file", &contents)
+            }
+        })
+        .collect();
+    let archive = alz_archive::alz_archive(&entries);
+    each_part_forgotten_is_named(&ALZ_ARCHIVES, &archive, entries.len());
 }

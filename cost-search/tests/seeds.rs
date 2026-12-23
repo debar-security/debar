@@ -80,6 +80,7 @@ fn the_seeds_open_every_kind_a_format_module_opens() {
         "MicrosoftCabinet",
         "Rar",
         "Egg",
+        "Alz",
         "PosixTar",
         "OldTar",
         "CpioOld",
@@ -114,6 +115,7 @@ fn an_archive_rebuilt_from_its_parts_is_opened_as_that_archive() {
         ("7z", "SevenZip"),
         ("rar", "Rar"),
         ("egg", "Egg"),
+        ("alz", "Alz"),
         ("ole2", "Ole2"),
     ] {
         let seeds = seeds();

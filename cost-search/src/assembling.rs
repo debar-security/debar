@@ -4,6 +4,7 @@ use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::tar_archive::{self, tar_archive};
 use acceptance::zip_archive::{self, zip_archive};
 
+use crate::alz_archive::{self, alz_archive};
 use crate::cpio_archive::{self, Variant, cpio_archive};
 use crate::egg_archive::{self, egg_archive, solid_egg_archive};
 use crate::rar_archive::{self, Format, rar_archive};
@@ -32,11 +33,12 @@ pub enum Assembly {
     Rar5,
     Egg,
     EggSolid,
+    Alz,
     Ole2,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 15] = [
+pub const EVERY_ASSEMBLY: [Assembly; 16] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -50,6 +52,7 @@ pub const EVERY_ASSEMBLY: [Assembly; 15] = [
     Assembly::Rar5,
     Assembly::Egg,
     Assembly::EggSolid,
+    Assembly::Alz,
     Assembly::Ole2,
     Assembly::SignaturesAndAnObject,
 ];
@@ -89,6 +92,12 @@ impl Assembly {
                     .collect::<Vec<_>>(),
             ),
             Self::EggSolid => solid_egg(parts),
+            Self::Alz => alz_archive(
+                &parts
+                    .iter()
+                    .map(|part| alz_archive::Entry::deflated(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
             Self::Rar4 => rar(parts, Format::Rar4),
             Self::Rar5 => rar(parts, Format::Rar5),
             Self::Ole2 => ole2_document(&nodes(parts)),

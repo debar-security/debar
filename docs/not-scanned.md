@@ -230,9 +230,16 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: An encrypted file needs a password. AZO is not described in public by its maker; the scanner whose signatures Debar supports does not decode it either. A volume holds only its own part of a file.
 - **Status**: Never silent. Encrypted files: with password support for the other archives. AZO: not built yet.
 
+## ALZ files Debar cannot decode
+
+- **What**: Encrypted files of an ALZ archive, files of a method no ALZ writer is known to use, files of an archive in several volumes that go on in another one, and files that do not decode or do not match the size and check their header lists.
+- **What Debar does instead**: Each file is tested against container signatures, the archive's other files are scanned, and what decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on. The archive is reported not wholly scanned, naming `encrypted`, `undecoded-compression`, `missing-volume` or `damaged-structure` (`specs/alz-archives.lazyspec.md`, "An ALZ File Debar Cannot Decode Is Named" and "A Damaged ALZ Is Never Clean").
+- **Why**: An encrypted file needs a password. A volume holds only its own part of a file.
+- **Status**: Never silent. Encrypted files: with password support for the other archives.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What**: ARJ, LHA and LZH, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.

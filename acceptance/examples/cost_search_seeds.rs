@@ -10,6 +10,9 @@
     clippy::panic
 )]
 
+#[path = "../tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../tests/builders/aspack_packed.rs"]
 mod aspack_packed;
 #[path = "../tests/builders/bmps.rs"]
@@ -219,6 +222,18 @@ fn archives() {
             &[("notes.txt", TEXT), ("data.csv", CSV)],
             &[Block::deflated(&[TEXT, CSV].concat())],
         ),
+    );
+    use alz_archive::{Entry as AlzEntry, alz_archive, blocks_as_alz_holds_them};
+    let bzip2 = blocks_as_alz_holds_them(&acceptance::bzip2_files::bzip2_file(TEXT));
+    out(
+        "alz",
+        "stored_bzip2_and_deflated.alz",
+        &alz_archive(&[
+            AlzEntry::directory("folder"),
+            AlzEntry::stored("folder\\notes.txt", TEXT),
+            AlzEntry::packed_as("more.txt", 1, TEXT, bzip2),
+            AlzEntry::deflated("data.csv", CSV),
+        ]),
     );
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
     for (variant, name) in [
