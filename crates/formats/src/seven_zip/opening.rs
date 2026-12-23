@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::archive_header::{
@@ -19,15 +20,17 @@ pub const LARGEST_ALLOCATION: u64 = 1 << 30;
 const MAJOR_VERSION: u8 = 0;
 const START_HEADER_CHECK_AT: usize = 8;
 const START_HEADER_CHECKED_FROM: usize = 12;
+const HEADER_CHECKED_AT_ONCE: u64 = 64 * 1024;
 const RECOVERY_SEARCH_BYTES: u64 = 500;
-const HELD_PER_HEADER_BYTE: u64 = 16;
+pub const HELD_PER_HEADER_BYTE: u64 = 16;
 const HEAP_HELD_PER_HEADER_BYTE_ACCOUNTED: u64 = 4;
 const DECODED_HEADER_GROWTH: u64 = 2;
 const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
 
 pub enum Opened {
     Archive(Box<Archive>),
-    Nothing,
+    Empty,
+    NothingWhereItSaysMore,
     NoNextHeader,
     Damaged { at: u64 },
     Encrypted,
@@ -39,13 +42,46 @@ pub struct Archive {
     pub header: ArchiveHeader,
     pub data_start: u64,
     pub header_ended_short: bool,
+    pub packs_reach_past_the_header: bool,
     _header_charged: HistoryCharged,
 }
 
-struct NextHeader {
+pub struct NextHeader {
     offset: u64,
     length: u64,
     check: u32,
+}
+
+impl NextHeader {
+    pub fn within(&self, archive: &Object<'_>) -> Option<ObjectWindow> {
+        let offset = START_HEADER_BYTES.checked_add(self.offset)?;
+        offset
+            .checked_add(self.length)
+            .is_some_and(|end| end <= archive.length())
+            .then_some(ObjectWindow {
+                offset,
+                length: self.length,
+            })
+    }
+
+    pub fn check_holds_over(
+        &self,
+        archive: &Object<'_>,
+        header: ObjectWindow,
+    ) -> Result<bool, InputError> {
+        let mut crc = Crc::new();
+        let mut piece = Vec::new();
+        let mut at = header.offset;
+        while at < header.end() {
+            let length = header.end().saturating_sub(at).min(HEADER_CHECKED_AT_ONCE);
+            piece.resize(usize::try_from(length).unwrap_or(0), 0);
+            archive.read_at(at, &mut piece)?;
+            archive.charge_decoded(piece.len())?;
+            crc.update(&piece);
+            at = at.saturating_add(length);
+        }
+        Ok(crc.sum() == self.check)
+    }
 }
 
 pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Opened, InputError> {
@@ -53,12 +89,17 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         return Ok(Opened::NoNextHeader);
     };
     if next.length == 0 {
-        return Ok(Opened::Nothing);
+        let says_it_is_empty = next.offset == 0 && start_header(archive)? == StartHeader::Holds;
+        return Ok(if says_it_is_empty {
+            Opened::Empty
+        } else {
+            Opened::NothingWhereItSaysMore
+        });
     }
-    let Some(header_at) = START_HEADER_BYTES.checked_add(next.offset).filter(|at| {
-        at.checked_add(next.length)
-            .is_some_and(|end| end <= archive.length())
-    }) else {
+    let Some(ObjectWindow {
+        offset: header_at, ..
+    }) = next.within(archive)
+    else {
         return Ok(Opened::Damaged { at: 0 });
     };
     if next.length > LARGEST_ALLOCATION {
@@ -119,9 +160,17 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         return Ok(damaged);
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
+    let packs_reach_past_the_header = header
+        .streams
+        .pack_sizes
+        .iter()
+        .flatten()
+        .try_fold(data_start, |end, size| end.checked_add(*size))
+        .is_none_or(|end| end > header_at || data_start < START_HEADER_BYTES);
     Ok(Opened::Archive(Box::new(Archive {
         header,
         data_start,
+        packs_reach_past_the_header,
         header_ended_short,
         _header_charged: header_charged,
     })))
@@ -159,7 +208,7 @@ pub fn start_header(archive: &Object<'_>) -> Result<StartHeader, InputError> {
     )
 }
 
-fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
+pub fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
     if archive.length() < START_HEADER_BYTES {
         return Ok(None);
     }

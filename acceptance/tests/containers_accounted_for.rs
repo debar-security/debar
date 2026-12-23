@@ -10,6 +10,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::seven_zip_archive::{
+    Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
+};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -22,7 +25,10 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 ";
+const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
+const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -30,6 +36,7 @@ struct Planted {
     name: &'static str,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
+    resealed: fn(&mut [u8]),
 }
 
 fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
@@ -77,7 +84,52 @@ fn planted_ole2_document() -> Planted {
         name: "ole2",
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        resealed: |_| {},
     }
+}
+
+fn planted_7z_archive() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let written = seven_zip_archive(&SevenZipArchive::new(
+        &[
+            Folder::of(Method::Lzma2),
+            Folder::of(Method::Copy),
+            Folder::of(Method::Lzma),
+        ],
+        vec![
+            Entry::file("one", &text_starting_with(first, 200), 0),
+            Entry::file("two", &text_starting_with(second, 900), 0),
+            Entry::file("three", &text_starting_with(third, 70), 1),
+            Entry::file("four", &text_starting_with(fourth, 300), 1),
+            Entry::file("five", &text_starting_with(fifth, 400), 2),
+        ],
+    ))
+    .unwrap();
+    Planted {
+        name: "7z",
+        structure: vec![
+            SEVEN_ZIP_MAGIC_BYTES..SEVEN_ZIP_START_HEADER_BYTES,
+            written.header,
+        ],
+        file: written.bytes,
+        resealed: a_7z_archives_header_resealed,
+    }
+}
+
+fn a_7z_archives_header_resealed(file: &mut [u8]) {
+    let field = |file: &[u8], at: usize| {
+        usize::try_from(u64::from_le_bytes(file[at..at + 8].try_into().unwrap())).ok()
+    };
+    let header = field(file, 12)
+        .and_then(|offset| offset.checked_add(SEVEN_ZIP_START_HEADER_BYTES))
+        .zip(field(file, 20))
+        .and_then(|(start, length)| Some(start..start.checked_add(length)?));
+    if let Some(header) = header.and_then(|header| file.get(header)) {
+        let check = crc32(header).to_le_bytes();
+        file[28..32].copy_from_slice(&check);
+    }
+    let check = crc32(&file[12..32]).to_le_bytes();
+    file[8..12].copy_from_slice(&check);
 }
 
 fn scanner(directory: &Path) -> (Image, Scanner) {
@@ -144,8 +196,12 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
                 continue;
             }
             file[at] = changed;
-            if seen(scanner, &file) == Seen::Silent {
-                silent.push((at, changed));
+            let mut resealed = file.clone();
+            (planted.resealed)(&mut resealed);
+            for damaged in [&file, &resealed] {
+                if seen(scanner, damaged) == Seen::Silent {
+                    silent.push((at, changed));
+                }
             }
         }
         file[at] = whole;
@@ -157,8 +213,9 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    for planted in [planted_ole2_document(), planted_7z_archive()] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

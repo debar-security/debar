@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
 use std::collections::VecDeque;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
@@ -17,7 +17,7 @@ use crate::seven_zip::folder_on_demand::{
     FolderOnDemand, FolderToDecode, Member, MemberBytes, end_of_the_last,
 };
 use crate::seven_zip::opening::{
-    Archive, LARGEST_ALLOCATION, Opened, StartHeader, opened, start_header,
+    Archive, LARGEST_ALLOCATION, Opened, START_HEADER_BYTES, StartHeader, opened, start_header,
 };
 use crate::seven_zip::walk::{Content, FileRecord, Walk};
 
@@ -122,6 +122,9 @@ impl Entries<'_> {
                 if archive.header_ended_short {
                     context.reached_silently(Limit::DamagedStructure);
                 }
+                if archive.packs_reach_past_the_header {
+                    named_where_a_scan_says_what_it_left_out(context);
+                }
                 let folder_packs = folder_packs(&archive);
                 self.state = State::Walking(Box::new(Walking {
                     archive,
@@ -131,7 +134,18 @@ impl Entries<'_> {
                     encrypted: false,
                 }));
             }
-            Opened::Nothing => {}
+            Opened::Empty => {
+                if !context.found_inside_another() && self.object.length() > START_HEADER_BYTES {
+                    named_where_a_scan_says_what_it_left_out(context);
+                }
+            }
+            Opened::NothingWhereItSaysMore => {
+                if !context.found_inside_another()
+                    || start_header(&self.object)? != StartHeader::Fails
+                {
+                    named_where_a_scan_says_what_it_left_out(context);
+                }
+            }
             Opened::NoNextHeader if context.found_inside_another() => {}
             Opened::NoNextHeader => return Err(ModuleError::Damaged { at: 0 }),
             Opened::Damaged { .. }
@@ -150,6 +164,12 @@ impl Entries<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn named_where_a_scan_says_what_it_left_out(context: &mut ModuleContext) {
+    if context.records_wanted() {
+        context.reached_silently(Limit::DamagedStructure);
     }
 }
 
@@ -405,6 +425,10 @@ impl<'o> Walking<'o> {
                 decoder_memory: context.decoder_memory(),
                 length,
                 check: folder.check,
+                run: context.decoded_run(),
+                read_apart: context
+                    .accounts()
+                    .map(|accounts| accounts.read_apart(object)),
                 members,
                 starts_failed,
             },

@@ -11,6 +11,7 @@ use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::lzma_history::{OutputKept, OutputSoFar, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop};
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::{BranchFilter, MainCoder};
@@ -18,6 +19,7 @@ use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 
 pub const PIECE_BYTES: usize = 64 * 1024;
+const MOST_END_MARKER_BYTES: u64 = 32;
 const SMALLEST_HISTORY: u64 = 4096;
 const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
 const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
@@ -56,6 +58,8 @@ pub struct CoderBytes<'o> {
     input_short: bool,
     filtered_to_the_end: bool,
     failed_at: Option<u64>,
+    read_apart: Option<Object<'o>>,
+    end_marker_bytes: u64,
 }
 
 enum Coder<'o> {
@@ -166,11 +170,34 @@ impl<'o> CoderBytes<'o> {
             input_short: false,
             filtered_to_the_end: false,
             failed_at: None,
+            read_apart: None,
+            end_marker_bytes: 0,
         })
+    }
+
+    #[must_use]
+    pub fn accounting_for_its_end_through(mut self, read_apart: Option<Object<'o>>) -> Self {
+        self.read_apart = read_apart;
+        self
     }
 
     pub const fn ending(&self) -> Ending {
         self.ending
+    }
+
+    pub fn packed_read(&self) -> ObjectWindow {
+        let read_to = match (&self.coder, self.ending) {
+            (Coder::Ppmd { .. }, Ending::Whole) => self.packed_end,
+            _ => self
+                .packed_end
+                .saturating_sub(self.packed_left())
+                .saturating_add(self.end_marker_bytes),
+        };
+        let offset = self.source.packed.offset;
+        ObjectWindow {
+            offset,
+            length: read_to.saturating_sub(offset),
+        }
     }
 
     pub const fn ended_short(&self) -> bool {
@@ -292,6 +319,7 @@ impl<'o> CoderBytes<'o> {
             }
             Decompressed::Going | Decompressed::InputShort if lzma_ends_with_its_length => {
                 self.ending = Ending::Whole;
+                self.take_an_end_marker_after_the_length()?;
             }
             Decompressed::GoingInsideAMatch if at_the_end => self.ending = Ending::Failed,
             Decompressed::InputShort if packed_used_up => self.ending = Ending::Failed,
@@ -340,6 +368,41 @@ impl<'o> CoderBytes<'o> {
                 self.coder = Coder::Done;
                 self.ending = Ending::Failed;
             }
+        }
+        Ok(())
+    }
+
+    fn packed_left(&self) -> u64 {
+        let held = self.input.len().saturating_sub(self.input_taken);
+        self.packed_end
+            .saturating_sub(self.packed_at)
+            .saturating_add(u64::try_from(held).unwrap_or(u64::MAX))
+    }
+
+    fn take_an_end_marker_after_the_length(&mut self) -> Result<(), InputError> {
+        let left = self.packed_left();
+        if left == 0 || left > MOST_END_MARKER_BYTES {
+            return Ok(());
+        }
+        let (Some(read_apart), Coder::Lzma { decoder, .. }) = (&self.read_apart, &mut self.coder)
+        else {
+            return Ok(());
+        };
+        let mut rest = self
+            .input
+            .get(self.input_taken..)
+            .unwrap_or_default()
+            .to_vec();
+        let held = rest.len();
+        rest.resize(usize::try_from(left).unwrap_or(held), 0);
+        match read_apart.read_at(self.packed_at, rest.get_mut(held..).unwrap_or_default()) {
+            Ok(()) => {}
+            Err(InputError::WorkSpent) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let step = decoder.decode(&rest, &mut Vec::new(), 1);
+        if step.stop == LzmaStop::EndMarker {
+            self.end_marker_bytes = u64::try_from(step.consumed).unwrap_or(0);
         }
         Ok(())
     }

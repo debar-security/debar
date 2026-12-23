@@ -148,6 +148,8 @@ pub struct Archive {
     pub header_declared_beyond: u64,
     pub packed_padding: Vec<(usize, usize)>,
     pub unlisted: Vec<(usize, Vec<u8>)>,
+    pub after_packed: Vec<(usize, Vec<u8>)>,
+    pub before_packed: Vec<u8>,
 }
 
 impl Archive {
@@ -166,6 +168,22 @@ impl Archive {
             header_declared_beyond: 0,
             packed_padding: Vec::new(),
             unlisted: Vec::new(),
+            after_packed: Vec::new(),
+            before_packed: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_bytes_after_the_packed_data_of(mut self, folder: usize, bytes: &[u8]) -> Self {
+        self.after_packed.push((folder, bytes.to_vec()));
+        self
+    }
+
+    #[must_use]
+    pub fn with_bytes_before_the_packed_data(self, bytes: &[u8]) -> Self {
+        Self {
+            before_packed: bytes.to_vec(),
+            ..self
         }
     }
 
@@ -257,37 +275,12 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
             files.push(contents.clone());
         }
     }
-    let mut data = Vec::new();
+    let mut data = archive.before_packed.clone();
     let mut packed = Vec::new();
     let mut streams = Vec::new();
     let mut coded = Vec::new();
     for (index, (folder, files)) in archive.folders.iter().zip(&folder_contents).enumerate() {
-        let unlisted = archive
-            .unlisted
-            .iter()
-            .find(|(holding, _)| *holding == index)
-            .map(|(_, bytes)| bytes.as_slice());
-        let mut coded_folder = coded_folder(
-            *folder,
-            &[files.concat().as_slice(), unlisted.unwrap_or_default()].concat(),
-        )?;
-        coded_folder.unused_stream = unlisted.is_some();
-        if let Some((_, declared)) = archive
-            .declared_unpacked
-            .iter()
-            .find(|(declaring, _)| *declaring == index)
-        {
-            coded_folder.unpacked_length = *declared;
-            coded_folder.unused_stream = true;
-        }
-        if let Some((_, padding)) = archive
-            .packed_padding
-            .iter()
-            .find(|(padded, _)| *padded == index)
-            && let Some(first) = coded_folder.pack_streams.first_mut()
-        {
-            first.resize(first.len().saturating_add(*padding), 0);
-        }
+        let coded_folder = folder_as_the_archive_says(archive, index, *folder, files)?;
         let start = START_HEADER_BYTES.saturating_add(data.len());
         let mut folder_streams = Vec::new();
         for stream in &coded_folder.pack_streams {
@@ -302,7 +295,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     let mut header = vec![HEADER];
     streams_info(
         &mut header,
-        0,
+        length(archive.before_packed.len()),
         &coded,
         &folder_contents,
         &Substreams {
@@ -348,6 +341,49 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
         streams,
         header: header_at..header_end,
     })
+}
+
+fn folder_as_the_archive_says(
+    archive: &Archive,
+    index: usize,
+    folder: Folder,
+    files: &[Vec<u8>],
+) -> io::Result<CodedFolder> {
+    let unlisted = archive
+        .unlisted
+        .iter()
+        .find(|(holding, _)| *holding == index)
+        .map(|(_, bytes)| bytes.as_slice());
+    let mut coded = coded_folder(
+        folder,
+        &[files.concat().as_slice(), unlisted.unwrap_or_default()].concat(),
+    )?;
+    coded.unused_stream = unlisted.is_some();
+    if let Some((_, declared)) = archive
+        .declared_unpacked
+        .iter()
+        .find(|(declaring, _)| *declaring == index)
+    {
+        coded.unpacked_length = *declared;
+        coded.unused_stream = true;
+    }
+    if let Some((_, padding)) = archive
+        .packed_padding
+        .iter()
+        .find(|(padded, _)| *padded == index)
+        && let Some(first) = coded.pack_streams.first_mut()
+    {
+        first.resize(first.len().saturating_add(*padding), 0);
+    }
+    if let Some((_, after)) = archive
+        .after_packed
+        .iter()
+        .find(|(followed, _)| *followed == index)
+        && let Some(last) = coded.pack_streams.last_mut()
+    {
+        last.extend_from_slice(after);
+    }
+    Ok(coded)
 }
 
 #[must_use]

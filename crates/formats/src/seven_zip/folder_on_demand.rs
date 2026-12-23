@@ -3,6 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
+use crate::accounts::{DecodedFrom, DecodedRun, DecodingEnd, WhereItLies};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
@@ -12,7 +13,7 @@ use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedRead};
 use crate::seven_zip::walk::{FileRecord, FolderPlace};
 use crate::solid_blocks::SolidBlockKept;
 
@@ -47,18 +48,20 @@ pub enum MemberBytes<'o> {
     NotDecoded,
 }
 
-pub struct FolderToDecode {
+pub struct FolderToDecode<'o> {
     pub source: FolderSource,
     pub decoder_memory: DecoderMemory,
     pub length: u64,
     pub check: Option<u32>,
+    pub run: DecodedRun,
+    pub read_apart: Option<Object<'o>>,
     pub members: Vec<Member>,
     pub starts_failed: bool,
 }
 
 pub struct FolderOnDemand<'o> {
     object: Object<'o>,
-    folder: FolderToDecode,
+    folder: FolderToDecode<'o>,
     kept_until: u64,
     bytes: Option<FolderBytes<'o>>,
     kept: FolderKept,
@@ -128,7 +131,7 @@ impl OutputSoFar for FolderSoFar<'_> {
 impl<'o> FolderOnDemand<'o> {
     pub fn opened(
         object: &Object<'o>,
-        folder: FolderToDecode,
+        folder: FolderToDecode<'o>,
         within_the_solid_blocks: SolidBlockKept,
     ) -> Result<Self, ModuleError> {
         let bytes = FolderBytes::new(
@@ -136,8 +139,15 @@ impl<'o> FolderOnDemand<'o> {
             folder.source,
             Reading::First,
             folder.decoder_memory.clone(),
-        )?;
+        )?
+        .accounting_for_its_end_through(folder.read_apart.clone());
         let member_crcs = folder.members.iter().map(|_| Crc::new()).collect();
+        if folder.source.packed_as_its_bytes().is_none() {
+            folder.run.is_in_use(ObjectWindow {
+                offset: 0,
+                length: folder.length,
+            });
+        }
         Ok(Self {
             object: object.clone(),
             kept_until: end_of_the_last(&folder.members),
@@ -181,6 +191,9 @@ impl<'o> FolderOnDemand<'o> {
 
     pub fn finish(mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         if self.verdict_given {
+            if let Some(bytes) = &self.bytes {
+                self.account_for(&bytes.packed_read(), context);
+            }
             return Ok(());
         }
         self.verdict_given = true;
@@ -193,7 +206,7 @@ impl<'o> FolderOnDemand<'o> {
             return Ok(());
         };
         let ending = bytes.ending();
-        let (ending, ended_short, check) = if ending == Ending::HistoryOutgrown {
+        let (ending, ended_short, check, packed_read) = if ending == Ending::HistoryOutgrown {
             if self.cut_by_the_history {
                 return Ok(());
             }
@@ -202,18 +215,40 @@ impl<'o> FolderOnDemand<'o> {
                 context.reached_silently(Limit::LargestDecoderHistory);
                 return Ok(());
             }
-            (again.ending, again.ended_short, again.check)
+            (
+                again.ending,
+                again.ended_short,
+                again.check,
+                again.packed_read,
+            )
         } else {
             if bytes.failed_then_cut_by_the_history() && !self.cut_by_the_history {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
-            (ending, bytes.ended_short(), self.crc.sum())
+            (
+                ending,
+                bytes.ended_short(),
+                self.crc.sum(),
+                bytes.packed_read(),
+            )
         };
         let checked = self.folder.check.is_none_or(|expected| expected == check);
         if ending != Ending::Whole || ended_short || !checked || self.folder.starts_failed {
             context.reached_silently(Limit::DamagedStructure);
         }
+        self.account_for(&packed_read, context);
         Ok(())
+    }
+
+    fn account_for(&self, packed_read: &PackedRead, context: &ModuleContext) {
+        if self.folder.source.packed_as_its_bytes().is_some() {
+            return;
+        }
+        let mut lies = WhereItLies::noted_in(context.accounts());
+        for window in &packed_read.windows {
+            lies.read_on_from(*window);
+        }
+        self.folder.run.was_decoded_from(lies, packed_read.ended);
     }
 
     fn starting_member_fails(&mut self, context: &mut ModuleContext) -> bool {
@@ -310,7 +345,17 @@ impl<'o> FolderOnDemand<'o> {
                     length: size,
                 }],
             },
-            None => PartBytes::Kept(kept),
+            None => PartBytes::Decoded {
+                kept,
+                from: DecodedFrom::ARun {
+                    run: self.folder.run.clone(),
+                    window: ObjectWindow {
+                        offset,
+                        length: size,
+                    },
+                },
+                ended: DecodingEnd::WhereTheFormatEndsIt,
+            },
         }
     }
 
@@ -346,12 +391,15 @@ impl<'o> FolderOnDemand<'o> {
 
     fn decode_again_unfiltered(&mut self) -> Result<(), ModuleError> {
         self.decoded_again_unfiltered = true;
-        self.bytes = Some(FolderBytes::new(
-            self.object.clone(),
-            self.folder.source.unfiltered(),
-            Reading::First,
-            self.folder.decoder_memory.clone(),
-        )?);
+        self.bytes = Some(
+            FolderBytes::new(
+                self.object.clone(),
+                self.folder.source.unfiltered(),
+                Reading::First,
+                self.folder.decoder_memory.clone(),
+            )?
+            .accounting_for_its_end_through(self.folder.read_apart.clone()),
+        );
         self.kept = FolderKept::default();
         self.carried.clear();
         self.carried_from = 0;
@@ -551,7 +599,8 @@ impl<'o> FolderOnDemand<'o> {
             self.folder.source.held_in_memory(),
             Reading::Again,
             self.folder.decoder_memory.clone(),
-        )?;
+        )?
+        .accounting_for_its_end_through(self.folder.read_apart.clone());
         let mut crc = Crc::new();
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
@@ -568,6 +617,7 @@ impl<'o> FolderOnDemand<'o> {
                 || bytes.failed_then_cut_by_the_history(),
             ended_short: bytes.ended_short(),
             check: crc.sum(),
+            packed_read: bytes.packed_read(),
         })
     }
 }
@@ -577,6 +627,7 @@ struct CheckedAgain {
     cut_by_the_history: bool,
     ended_short: bool,
     check: u32,
+    packed_read: PackedRead,
 }
 
 fn crc_of_zeros(count: u64) -> Crc {
@@ -727,6 +778,7 @@ mod tests {
         let mut reserved = blocks.keep();
         reserved.reserve(most).unwrap();
         let object = Object::held(archive, WorkMeter::unlimited());
+        let held = ProducedBytesHeld::default();
         let mut folder = FolderOnDemand::opened(
             &object,
             FolderToDecode {
@@ -734,13 +786,14 @@ mod tests {
                 decoder_memory: crate::decoder_history::DecoderMemory::of_its_own(LARGEST_HISTORY),
                 length,
                 check: None,
+                run: context(&held).decoded_run(),
+                read_apart: None,
                 members: members.clone(),
                 starts_failed: false,
             },
             reserved,
         )
         .unwrap();
-        let held = ProducedBytesHeld::default();
         let still_reserved = || most - blocks.keep().reserve_what_fits(u64::MAX);
 
         for member in &members {
