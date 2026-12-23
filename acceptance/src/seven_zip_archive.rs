@@ -150,6 +150,13 @@ pub struct Archive {
     pub unlisted: Vec<(usize, Vec<u8>)>,
     pub after_packed: Vec<(usize, Vec<u8>)>,
     pub before_packed: Vec<u8>,
+    pub beside_the_packed_header: Option<BesideThePackedHeader>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BesideThePackedHeader {
+    AnotherStream(Vec<u8>),
+    MoreOfItsStream(Vec<u8>),
 }
 
 impl Archive {
@@ -170,6 +177,7 @@ impl Archive {
             unlisted: Vec::new(),
             after_packed: Vec::new(),
             before_packed: Vec::new(),
+            beside_the_packed_header: None,
         }
     }
 
@@ -183,6 +191,19 @@ impl Archive {
     pub fn with_bytes_before_the_packed_data(self, bytes: &[u8]) -> Self {
         Self {
             before_packed: bytes.to_vec(),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_an_encoded_header_beside(
+        self,
+        method: Method,
+        beside: BesideThePackedHeader,
+    ) -> Self {
+        Self {
+            header_method: Some(method),
+            beside_the_packed_header: Some(beside),
             ..self
         }
     }
@@ -312,6 +333,17 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
         encoded.unpacked_length = encoded
             .unpacked_length
             .saturating_add(archive.header_declared_beyond);
+        match &archive.beside_the_packed_header {
+            Some(BesideThePackedHeader::AnotherStream(bytes)) => {
+                encoded.pack_streams.push(bytes.clone());
+            }
+            Some(BesideThePackedHeader::MoreOfItsStream(bytes)) => {
+                if let Some(stream) = encoded.pack_streams.last_mut() {
+                    stream.extend_from_slice(bytes);
+                }
+            }
+            None => {}
+        }
         let offset = length(data.len());
         for stream in &encoded.pack_streams {
             data.extend_from_slice(stream);

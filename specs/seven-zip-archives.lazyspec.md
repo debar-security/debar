@@ -123,9 +123,9 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 ## A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them
 
 - An archive with nothing detected is `incomplete`, never `clean`, when its packed data or what a folder decodes to holds bytes that no file handed on for scanning was read from and nothing else names.
-- Packed data that no file's folder decodes, that lies before the first folder's, or that follows what a folder decodes names `bytes-in-use` with the cause `not-accounted-for`.
+- Packed data that no file's folder decodes, that lies before the first folder's, that follows what a folder decodes, or that an encoded header calls its own and is not decoded from names `bytes-in-use` with the cause `not-accounted-for`.
 - The part of a decoded folder that no listed file holds names `content-found-and-not-handed-on` with the same cause.
 - An archive that gives no header and holds more bytes, or whose packed data reaches past its header, names `damaged-structure`.
-- Padding of one repeated byte, an LZMA end marker after the declared size, and the record RomVault writes before the header name nothing.
+- Padding of one repeated byte, an LZMA end marker after the declared size, a declared size of zero included, and the record RomVault writes before the header name nothing.
 - An intact archive whose files are all scanned names nothing, whatever its folders and methods.
 - The comparison report does not change.
