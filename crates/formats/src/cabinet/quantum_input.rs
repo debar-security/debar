@@ -1,0 +1,184 @@
+use debar_platform::input::InputError;
+
+use crate::cabinet::data_blocks::{BlockOpened, DataBlocks};
+use crate::cabinet::decoder_input::InputHalt;
+use crate::object::Object;
+
+const INPUT_READ_BYTES: usize = 4096;
+const BYTE_AFTER_EACH_BLOCK: u8 = 0xff;
+const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
+const WORD_BITS: u32 = 16;
+const REFILLED_WITHIN_A_LONG_READ_AT: u32 = 16;
+const BYTE_BITS: u32 = 8;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadBits {
+    pub value: u32,
+    pub not_in_the_file: u32,
+}
+
+pub struct QuantumInput<'o> {
+    cabinet: Object<'o>,
+    blocks: DataBlocks,
+    held: Vec<u8>,
+    held_from_the_file: Vec<bool>,
+    used: usize,
+    block_end_due: bool,
+    ended: bool,
+    waiting: ReadBits,
+    bits_waiting: u32,
+}
+
+impl<'o> QuantumInput<'o> {
+    pub const fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
+        Self {
+            cabinet,
+            blocks,
+            held: Vec::new(),
+            held_from_the_file: Vec::new(),
+            used: 0,
+            block_end_due: false,
+            ended: false,
+            waiting: ReadBits {
+                value: 0,
+                not_in_the_file: 0,
+            },
+            bits_waiting: 0,
+        }
+    }
+
+    pub const fn cabinet(&self) -> &Object<'o> {
+        &self.cabinet
+    }
+
+    pub const fn read_up_to(&self) -> u64 {
+        self.blocks.read_up_to()
+    }
+
+    pub fn first_word_of_a_frame(&mut self) -> Result<ReadBits, InputHalt> {
+        if self.bits_waiting < WORD_BITS {
+            self.refill()?;
+        }
+        Ok(self.taken(WORD_BITS))
+    }
+
+    pub fn shifted_in(&mut self, count: u32) -> Result<ReadBits, InputHalt> {
+        self.gathered(count, 0)
+    }
+
+    pub fn number(&mut self, bits: u32) -> Result<ReadBits, InputHalt> {
+        self.gathered(bits, REFILLED_WITHIN_A_LONG_READ_AT)
+    }
+
+    pub fn start_after_the_next_block_end_mark(&mut self) -> Result<(), InputHalt> {
+        self.taken(self.bits_waiting % BYTE_BITS);
+        loop {
+            self.cabinet.charge_decoded(1)?;
+            if self.bits_waiting < BYTE_BITS {
+                self.refill()?;
+            }
+            if self.taken(BYTE_BITS).value == u32::from(BYTE_AFTER_EACH_BLOCK) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn gathered(&mut self, count: u32, refilled_at: u32) -> Result<ReadBits, InputHalt> {
+        if count <= self.bits_waiting && self.bits_waiting > refilled_at {
+            return Ok(self.taken(count));
+        }
+        let mut gathered = ReadBits::default();
+        let mut wanted = count;
+        while wanted > 0 {
+            if self.bits_waiting <= refilled_at {
+                self.refill()?;
+            }
+            let run = wanted.min(self.bits_waiting);
+            let next = self.taken(run);
+            gathered.value = shifted_left(gathered.value, run) | next.value;
+            gathered.not_in_the_file =
+                shifted_left(gathered.not_in_the_file, run) | next.not_in_the_file;
+            wanted = wanted.saturating_sub(run);
+        }
+        Ok(gathered)
+    }
+
+    fn taken(&mut self, count: u32) -> ReadBits {
+        self.bits_waiting = self.bits_waiting.saturating_sub(count);
+        let left = self.bits_waiting;
+        let kept = shifted_left(1, count).wrapping_sub(1);
+        ReadBits {
+            value: shifted_right(self.waiting.value, left) & kept,
+            not_in_the_file: shifted_right(self.waiting.not_in_the_file, left) & kept,
+        }
+    }
+
+    fn refill(&mut self) -> Result<(), InputHalt> {
+        for _ in 0..WORD_BITS / BYTE_BITS {
+            if self.used >= self.held.len() {
+                self.read()?;
+            }
+            let byte = self.held.get(self.used).copied().ok_or(InputHalt::Failed)?;
+            let from_the_file = self
+                .held_from_the_file
+                .get(self.used)
+                .copied()
+                .unwrap_or(false);
+            self.used = self.used.saturating_add(1);
+            self.waiting.value = shifted_left(self.waiting.value, BYTE_BITS) | u32::from(byte);
+            self.waiting.not_in_the_file = shifted_left(self.waiting.not_in_the_file, BYTE_BITS)
+                | if from_the_file { 0 } else { u32::from(u8::MAX) };
+            self.bits_waiting = self.bits_waiting.saturating_add(BYTE_BITS);
+        }
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<(), InputHalt> {
+        self.held.clear();
+        self.held_from_the_file.clear();
+        self.used = 0;
+        if !self.read_blocks()? {
+            self.held.clear();
+            return Err(InputHalt::Failed);
+        }
+        if self.held.is_empty() {
+            if self.ended {
+                return Err(InputHalt::Failed);
+            }
+            self.ended = true;
+            self.held.extend_from_slice(&BYTES_AFTER_THE_INPUT);
+        }
+        Ok(())
+    }
+
+    fn read_blocks(&mut self) -> Result<bool, InputError> {
+        while self.held.len() < INPUT_READ_BYTES {
+            let unread = self.blocks.unread_in_the_block();
+            if unread > 0 {
+                let room = INPUT_READ_BYTES.saturating_sub(self.held.len());
+                let wanted = unread.min(u64::try_from(room).unwrap_or(u64::MAX));
+                self.blocks
+                    .read_into(&self.cabinet, wanted, &mut self.held)?;
+                self.held_from_the_file.resize(self.held.len(), true);
+            } else if std::mem::take(&mut self.block_end_due) {
+                self.held.push(BYTE_AFTER_EACH_BLOCK);
+                self.held_from_the_file.push(false);
+            } else {
+                match self.blocks.open_next(&self.cabinet)? {
+                    BlockOpened::Opened => self.block_end_due = true,
+                    BlockOpened::NoneLeft => break,
+                    BlockOpened::Unreadable => return Ok(false),
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn shifted_left(value: u32, count: u32) -> u32 {
+    value.checked_shl(count).unwrap_or(0)
+}
+
+fn shifted_right(value: u32, count: u32) -> u32 {
+    value.checked_shr(count).unwrap_or(0)
+}
