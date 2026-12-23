@@ -3,9 +3,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::rar::content_check::ListedCheck;
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, CommentEncoding, CommentInAHeader, Content,
-    Decoder, Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, MainHeader, Obscured,
+    Block, BlockKind, CommentCharacters, CommentData, CommentInAHeader, Content, Decoder,
+    Encryption, EntryData, EntryKind, FieldsHeld, FileHeader, HeaderCheck, MainHeader, Obscured,
     OldStyleComment, Rar4Compression, Rar4Method, Read, Refusal,
 };
 use crate::rar::names::rar4_name;
@@ -25,6 +26,7 @@ const FILE_HEADER: u16 = 21;
 const FIELDS_THAT_HOLD_THE_HEADER_SIZE: usize = 12;
 const PACKED_SIZE_AT: usize = 0;
 const UNPACKED_SIZE_AT: usize = 4;
+const CHECKSUM_AT: usize = 8;
 const HEADER_SIZE_AT: usize = 10;
 const ATTRIBUTES_AT: usize = 16;
 const FLAGS_AT: usize = 17;
@@ -128,7 +130,7 @@ fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         next_at,
         cut_short: fields.missing,
         fields: FieldsHeld::of(fields.missing || refused, false),
-        crc_holds: true,
+        check: HeaderCheck::Holds,
     }))
 }
 
@@ -152,11 +154,11 @@ fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<OldStyleCom
                     content: Content::Stored,
                 },
                 encrypted: false,
-                check: CommentCheck::Unchecked,
+                check: None,
                 refused_by_its_header: false,
                 opens_no_window: false,
                 obscured: Obscured::Plain,
-                encoding: CommentEncoding::OfTheArchive,
+                characters: CommentCharacters::Bytes,
             })),
         );
     }
@@ -177,11 +179,11 @@ fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<OldStyleCom
                 content: Content::Compressed(Decoder::Rar4(RAR15_COMPRESSION)),
             },
             encrypted: false,
-            check: CommentCheck::Unchecked,
+            check: None,
             refused_by_its_header: false,
             opens_no_window: false,
             obscured: Obscured::ByTheCommentKey,
-            encoding: CommentEncoding::OfTheArchive,
+            characters: CommentCharacters::Bytes,
         })),
     )
 }
@@ -197,6 +199,7 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     }
     let packed_size = u64::from(fields.u32_at(PACKED_SIZE_AT));
     let declared_size = u64::from(fields.u32_at(UNPACKED_SIZE_AT));
+    let checksum = fields.u16_at(CHECKSUM_AT);
     let attributes = fields.byte(ATTRIBUTES_AT);
     let flags = fields.byte(FLAGS_AT);
     let version = fields.byte(VERSION_AT);
@@ -236,7 +239,7 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         },
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
-        listed_crc: None,
+        listed_check: Some(ListedCheck::Rar14Checksum(checksum)),
         comment_in_its_header: (flags & FILE_COMMENT != 0).then(|| {
             Box::new(CommentInAHeader::Unread(ObjectWindow {
                 offset: name_end,
@@ -250,7 +253,7 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
         next_at: data_at.saturating_add(packed_size),
         cut_short: fields.missing,
         fields: FieldsHeld::of(fields.missing, false),
-        crc_holds: true,
+        check: HeaderCheck::Holds,
     }))
 }
 
@@ -309,6 +312,7 @@ mod tests {
         assert_eq!(file.data.at, 25);
         assert_eq!(file.data.packed_size, 5);
         assert_eq!(file.data.declared_size, Some(9));
+        assert_eq!(file.listed_check, Some(ListedCheck::Rar14Checksum(0x1234)));
         assert!(file.encrypted());
         assert_eq!(
             file.data.content,

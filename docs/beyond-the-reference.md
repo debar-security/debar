@@ -134,15 +134,15 @@ Each case is one `##` section with the same fields, in this order:
 
 ## All of a RAR archive's comments are scanned
 
-- **Debar reports**: the detections in a comment past the text the reference scanner reads of it (its first zero byte, its 65,535th byte or its first character outside ASCII), in a comment marked as UTF-16 as UTF-8 text too, and in the comments the reference scanner passes over: after a file, a second one, and inside a RAR 1.5 to 2.x file's own header.
+- **Debar reports**: the detections in a comment past the text the reference scanner reads of it (its first zero byte, its 65,535th byte, its first character outside ASCII, or the last byte it drops from a RAR 1.3 to 4.x comment outside ASCII), in a comment marked as UTF-16 as UTF-8 text too, and in the comments the reference scanner passes over: after a file, a second one, inside a RAR 1.5 to 2.x file's own header, and the archive's own before a first file whose header holds one.
 - **The reference scanner reports**: only what matches in the text it reads of the archive comment.
 - **Settings that matter**: native mode only, with RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report does not change.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "All Of A RAR Comment Is Scanned As Extra Content".
-- **Never a false positive because**: the bytes matched are the comment's own, decoded by the decoder that reads the archive comment and checked against its CRC-32 where it has one.
+- **Never a false positive because**: the bytes matched are the comment's own, decoded by the decoder that reads the archive comment and checked against the CRC-32 or BLAKE2sp hash its header lists, where it lists one.
 
 ## A RAR archive holding data no file was read from is named as not wholly scanned
 
-- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a RAR archive in which a block's data or part of what a file decodes to was read into nothing that is scanned; `damaged-structure`, or `missing-volume` in a volume, for one with a file that does not decode to the size and CRC-32 its header lists. The archive is then `incomplete` where nothing is detected.
+- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a RAR archive in which a block's data or part of what a file decodes to was read into nothing that is scanned; `damaged-structure` for one with a file that does not decode to the size and the checksum its header lists, or `missing-volume` where that file continues a solid stream that began in an earlier volume. The archive is then `incomplete` where nothing is detected.
 - **The reference scanner reports**: nothing found, and no word that content was left out.
 - **Settings that matter**: native mode only. The comparison report does not change.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It".

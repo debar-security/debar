@@ -1,5 +1,3 @@
-use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
@@ -8,9 +6,11 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::comment_text::{CommentTextOfAStream, ContentExtent};
+use crate::rar::content_check::CheckBeingMade;
 use crate::rar::declared_size::DeclaredSize;
 use crate::rar::entry_production::{
-    Decoded, DecodedComment, DecodingDone, Reading, WholeCommentBeingKept, not_negative, produced,
+    CommentWanted, Decoded, DecodedComment, DecodingDone, Reading, Wanted, WholeCommentBeingKept,
+    not_negative, produced,
 };
 use crate::rar::headers::{EntryData, Rar4Compression, Rar4Method};
 use crate::rar::rar_bits::PackedBits;
@@ -107,8 +107,7 @@ impl Rar3ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar4Compression,
-        most_kept: Option<u64>,
-        found_by: FoundBy,
+        wanted: Wanted,
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
         let (packed, limits) =
@@ -120,7 +119,7 @@ impl Rar3ArchiveDecoder {
             };
         let mut lost_to = None;
         let memory = context.decoder_memory();
-        let decoded = produced(&packed, limits, most_kept, found_by, context, |sink| {
+        let decoded = produced(&packed, limits, wanted, context, |sink| {
             let ending = self.decoded_into(
                 &packed,
                 data,
@@ -145,7 +144,7 @@ impl Rar3ArchiveDecoder {
         data: &EntryData,
         compression: Rar4Compression,
         kept: CommentKept,
-        digested: bool,
+        wanted: CommentWanted,
         context: &mut ModuleContext,
     ) -> Result<DecodedComment, ModuleError> {
         let (packed, mut limits) =
@@ -155,19 +154,15 @@ impl Rar3ArchiveDecoder {
                     return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut crc = flate2::Crc::new();
-        let mut text = CommentTextOfAStream::new();
+        let mut check = wanted.listed_check.map(CheckBeingMade::against);
+        let mut text = CommentTextOfAStream::new(wanted.characters);
         let mut extent = ContentExtent::new();
         let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
         let last_write_only = matches!(kept, CommentKept::LastWrite);
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-            if digested {
-                work.charge_bytes_within_the_budget(
-                    ByteWork::Digested,
-                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                )?;
-                crc.update(bytes);
+            if let Some(check) = &mut check {
+                check.take(bytes, &work)?;
             }
             if !last_write_only {
                 text.take(bytes);
@@ -177,7 +172,7 @@ impl Rar3ArchiveDecoder {
         };
         let memory = context.decoder_memory();
         let ending = self.decoded_into(&packed, data, compression, &mut sink, kept, &memory)?;
-        limits.extend(if digested {
+        limits.extend(if check.is_some() {
             ending.named_for_a_comment()
         } else {
             ending.named_for_a_file()
@@ -185,7 +180,7 @@ impl Rar3ArchiveDecoder {
         let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
         let text = match ending.last_write.bytes {
             Some(last) => {
-                let mut text = CommentTextOfAStream::new();
+                let mut text = CommentTextOfAStream::new(wanted.characters);
                 text.take(&last);
                 Some(text.text())
             }
@@ -193,7 +188,7 @@ impl Rar3ArchiveDecoder {
         };
         Ok(DecodedComment {
             text,
-            crc: digested.then(|| crc.sum()),
+            check_holds: check.is_none_or(CheckBeingMade::holds),
             limits,
             dropped_by_the_reference,
             extent,

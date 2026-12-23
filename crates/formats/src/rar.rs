@@ -1,7 +1,9 @@
 mod archive_end;
+mod blake2sp;
 mod blocks;
 mod bytes_in_use;
 mod comment_text;
+mod content_check;
 mod declared_size;
 mod entries;
 mod entry_production;

@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 
 use crate::module::ObjectWindow;
+use crate::rar::content_check::ListedCheck;
 
 pub const UNKNOWN_SIZE_PASSED: u64 = 0x7fff_ffff_7fff_ffff;
 
@@ -31,7 +32,20 @@ pub struct Block {
     pub next_at: u64,
     pub cut_short: bool,
     pub fields: FieldsHeld,
-    pub crc_holds: bool,
+    pub check: HeaderCheck,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderCheck {
+    Holds,
+    HoldsUpToTheCommentInIt,
+    Fails,
+}
+
+impl HeaderCheck {
+    pub const fn of(holds: bool) -> Self {
+        if holds { Self::Holds } else { Self::Fails }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +80,7 @@ impl Block {
         };
         !self.cut_short
             && self.fields != FieldsHeld::NotAll
-            && self.crc_holds
+            && self.check != HeaderCheck::Fails
             && self.next_at <= object_length
             && !size_taken_as_nothing
     }
@@ -150,7 +164,7 @@ pub struct FileHeader {
     pub entry: EntryKind,
     pub split_before: bool,
     pub split_after: bool,
-    pub listed_crc: Option<u32>,
+    pub listed_check: Option<ListedCheck>,
     pub comment_in_its_header: Option<Box<CommentInAHeader>>,
 }
 
@@ -216,11 +230,11 @@ impl EntryData {
 pub struct CommentData {
     pub data: EntryData,
     pub encrypted: bool,
-    pub check: CommentCheck,
+    pub check: Option<ListedCheck>,
     pub refused_by_its_header: bool,
     pub opens_no_window: bool,
     pub obscured: Obscured,
-    pub encoding: CommentEncoding,
+    pub characters: CommentCharacters,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +244,9 @@ pub enum CommentInAHeader {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommentEncoding {
-    OfTheArchive,
+pub enum CommentCharacters {
+    Bytes,
+    Utf8,
     Utf16LittleEndian,
 }
 
@@ -239,13 +254,6 @@ pub enum CommentEncoding {
 pub enum Obscured {
     Plain,
     ByTheCommentKey,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommentCheck {
-    Crc32(u32),
-    LowCrc16(u16),
-    Unchecked,
 }
 
 pub const LARGEST_COMMENT_READ: u64 = 16 * 1024 * 1024;

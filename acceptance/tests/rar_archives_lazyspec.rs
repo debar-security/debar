@@ -62,6 +62,11 @@ const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
 const RAR4_COMMENT_AT: usize = 7 + 13;
+const COMMENT_HOLDING_THE_BODY: &[u8] = b"a comment holding INNERBODYTEXT";
+const ITS_BLAKE2SP: [u8; 32] = [
+    0x54, 0x7b, 0x91, 0xf7, 0x15, 0xe2, 0x33, 0x06, 0x54, 0x86, 0xcc, 0xf7, 0x6b, 0xf5, 0x41, 0xde,
+    0xb6, 0x49, 0x07, 0x7f, 0x63, 0xe5, 0x6e, 0x11, 0x90, 0x35, 0x72, 0x12, 0x08, 0xb2, 0x3a, 0x72,
+];
 const RAR4_COMMENT_METHOD_AT: usize = RAR4_COMMENT_AT + 25;
 const RAR7_HEADER_WITH_RAR5_DISTANCES: u64 = 0x10_0000;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
@@ -682,6 +687,125 @@ fn rar5_comment_text_is_converted_as_names_are(file: &[u8]) {
     );
 }
 
+fn a_rar4_comment_is_converted_from_the_characters_it_is_stored_in(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases("rar4-comment-characters", "");
+    for (comment, wide, text) in [
+        (
+            b"notes: caf\xe9 INNERBODYTEXT.".to_vec(),
+            false,
+            &b"notes: caf\xe9 INNERBODYTEXT\0"[..],
+        ),
+        (
+            b"notes: caf\xe9 INNERBODYTEXT\0".to_vec(),
+            false,
+            b"notes: caf\xe9 INNERBODYTEXT\0",
+        ),
+        (
+            in_utf_16("notes INNERBODYTEXT\0and more"),
+            true,
+            b"notes INNERBODYTEXT\0",
+        ),
+        (
+            in_utf_16("notes INNERBODYTEXT caf\u{e9}s"),
+            true,
+            b"notes INNERBODYTEXT caf\0",
+        ),
+        (
+            in_utf_16("notes: caf\u{e9}\u{fffe}\u{e0e9} INNERBODYTEXT"),
+            true,
+            b"notes: caf_\xe9 INNERBODYTEXT\0",
+        ),
+    ] {
+        let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)]);
+        for commented in [
+            archive.clone().with_comment(&comment),
+            archive.with_packed_comment(&comment, rar3_compression::compressed(&comment)),
+        ] {
+            let archive = if wide {
+                marked_as_utf_16(&commented)
+            } else {
+                commented.bytes()
+            };
+            let found = objects(&directory, &compiled.image, &archive, &[]);
+            assert_eq!(
+                hashes(&members(&found)),
+                [sha256(text), sha256(file)],
+                "{REQUIREMENT} {}",
+                String::from_utf8_lossy(text)
+            );
+            assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
+        }
+    }
+}
+
+fn a_comment_is_checked_against_the_blake2sp_hash_its_header_lists(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases("rar-comment-blake2sp", "");
+    let mut another = ITS_BLAKE2SP;
+    another[0] ^= 1;
+    for packed in [None, Some(compressed(COMMENT_HOLDING_THE_BODY))] {
+        for (digest, holds) in [(ITS_BLAKE2SP, true), (another, false)] {
+            let mut header = Entry::named(b"CMT", COMMENT_HOLDING_THE_BODY);
+            if let Some(packed) = &packed {
+                header = header.packed_as(packed.clone());
+            }
+            header.checksum = Checksum::Blake2sp(digest);
+            let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", file)])
+                .with_comment_header(header)
+                .bytes();
+            let found = objects(&directory, &compiled.image, &archive, &[]);
+            let text = [COMMENT_HOLDING_THE_BODY, b"\0"].concat();
+            if holds {
+                assert_eq!(
+                    hashes(&members(&found)),
+                    [sha256(&text), sha256(file)],
+                    "{REQUIREMENT}"
+                );
+                assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
+            } else {
+                assert_eq!(hashes(&members(&found)), [sha256(file)], "{REQUIREMENT}");
+                assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+            }
+        }
+    }
+}
+
+fn a_comment_before_a_file_whose_header_holds_one_is_left_to_a_scan(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases_holding(
+        "rar-comment-beside-a-files",
+        "",
+        &[(
+            "starts.ndb",
+            &format!(
+                "Test.Starts:0:0:{}\n",
+                lowercase_hex(COMMENT_HOLDING_THE_BODY)
+            ),
+        )],
+    );
+    let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)]);
+    let block = comment_block(b"of the file");
+    for commented in [
+        archive.clone().with_comment(COMMENT_HOLDING_THE_BODY),
+        archive.with_old_style_comment(COMMENT_HOLDING_THE_BODY),
+    ] {
+        let archive = with_a_comment_block_in_the_first_files_header(&commented, &block);
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert_eq!(hashes(&members(&reported)), [sha256(file)], "{REQUIREMENT}");
+        assert_eq!(limits(&reported[0]), ["damaged-structure"], "{REQUIREMENT}");
+        let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            native["detections"].to_string().contains("Test.Starts"),
+            "{REQUIREMENT} {native}"
+        );
+        assert!(
+            everything_named(&native).is_empty(),
+            "{REQUIREMENT} {native}"
+        );
+    }
+}
+
 #[test]
 fn a_rars_comment_is_scanned_before_its_entries() {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
@@ -752,6 +876,9 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
     rar5_comment_text_is_converted_as_names_are(&file);
+    a_rar4_comment_is_converted_from_the_characters_it_is_stored_in(&file);
+    a_comment_is_checked_against_the_blake2sp_hash_its_header_lists(&file);
+    a_comment_before_a_file_whose_header_holds_one_is_left_to_a_scan(&file);
     a_comment_is_withheld_when_an_opening_header_is_broken(comment);
     a_comment_refused_for_depth_ends_the_walk(comment, &file);
     a_comment_refused_for_scan_size_ends_the_walk(comment, &file);
@@ -6443,17 +6570,72 @@ fn archives_with_a_marker_in_a_comment(marker: &str, file: &Entry) -> Vec<(Strin
     archives
 }
 
+fn in_utf_16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn without_a_zero_byte_or_over_a_pieces_end_a_utf_16_comment_is_text_too(file: &Entry) {
+    const REQUIREMENT: &str = "All Of A RAR Comment Is Scanned As Extra Content";
+    const UNITS_OF_A_PIECE: usize = 32 * 1024;
+    let no_zero_byte = "\u{6f22}\u{5b57}\u{6f22}\u{5b57}";
+    let around_the_end = "around \u{1f600} the end";
+    let mut over_a_pieces_end = "q".repeat(UNITS_OF_A_PIECE - "around ".len() - 1);
+    over_a_pieces_end.push_str(around_the_end);
+    let signatures = format!(
+        "Test.NoZero:0:0:{}\nTest.Pair:0:*:{}\n",
+        lowercase_hex(no_zero_byte.as_bytes()),
+        lowercase_hex(around_the_end.as_bytes()),
+    );
+    let (directory, compiled) =
+        databases_holding("rar-utf-16-comment", "", &[("text.ndb", &signatures)]);
+    for (comment, name) in [
+        (no_zero_byte, "Test.NoZero"),
+        (over_a_pieces_end.as_str(), "Test.Pair"),
+    ] {
+        let archive = marked_as_utf_16(
+            &Archive::new(Format::Rar4, std::slice::from_ref(file))
+                .with_comment(&in_utf_16(comment)),
+        );
+        let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+        assert!(
+            native["detections"].to_string().contains(name),
+            "{REQUIREMENT}: {name} {native}"
+        );
+        assert!(everything_named(&native).is_empty(), "{REQUIREMENT}");
+    }
+}
+
+fn a_utf_16_comments_text_over_a_limit_is_named(file: &Entry) {
+    const REQUIREMENT: &str = "All Of A RAR Comment Is Scanned As Extra Content";
+    let (directory, compiled) = databases("rar-utf-16-comment-limit", "");
+    let archive = marked_as_utf_16(
+        &Archive::new(Format::Rar4, std::slice::from_ref(file))
+            .with_comment(&in_utf_16(&"\u{6f22}".repeat(20_000))),
+    );
+    let whole = debar_scan(&directory, &compiled.image, &archive, &[]);
+    assert_eq!(whole["verdict"], json!("clean"), "{REQUIREMENT}");
+    for (settings, named) in [
+        (&["--limits.file-size=50000B"][..], "file-size"),
+        (&["--limits.extra-size=50000B"], "extra-size"),
+    ] {
+        let limited = debar_scan(&directory, &compiled.image, &archive, settings);
+        assert_eq!(limited["verdict"], json!("incomplete"), "{REQUIREMENT}");
+        let mut every = everything_named(&limited);
+        every.dedup();
+        assert_eq!(every, [named], "{REQUIREMENT}");
+    }
+}
+
 #[test]
 fn all_of_a_rar_comment_is_scanned_as_extra_content() {
     const REQUIREMENT: &str = "All Of A RAR Comment Is Scanned As Extra Content";
     const MARKER: &str = "INNERBODYTEXT";
     const WORDS: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}";
-    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     let file = Entry::file("a.txt", &text_holding(b"words", "a file", 5));
     let words = format!(
-        "Test.Utf8:0:*:{}\nTest.Utf16:0:*:{}\n",
+        "Test.Utf8:0:0:{}\nTest.Utf16:0:0:{}\n",
         lowercase_hex(WORDS.as_bytes()),
-        lowercase_hex(&wide(WORDS)),
+        lowercase_hex(&in_utf_16(WORDS)),
     );
     let (directory, compiled) =
         databases_holding("rar-whole-comment", "", &[("words.ndb", &words)]);
@@ -6477,7 +6659,8 @@ fn all_of_a_rar_comment_is_scanned_as_extra_content() {
         assert_eq!(native["verdict"], json!("clean"), "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         let below: Vec<Value> = reported[1..].to_vec();
-        let read_whole_by_the_reference = what == "Rar4 stored, after a character outside ASCII";
+        let read_whole_by_the_reference =
+            what.starts_with("Rar4 ") && what.ends_with("after a character outside ASCII");
         assert!(
             read_whole_by_the_reference
                 || !every_detection(&below)
@@ -6487,16 +6670,19 @@ fn all_of_a_rar_comment_is_scanned_as_extra_content() {
         );
     }
 
-    let comment = wide(&format!("{WORDS} \u{1f600} {MARKER}"));
-    let in_utf_16 = marked_as_utf_16(
+    let comment = in_utf_16(&format!("{WORDS} \u{1f600} {MARKER}"));
+    let archive = marked_as_utf_16(
         &Archive::new(Format::Rar4, std::slice::from_ref(&file))
             .with_packed_comment(&comment, rar3_compression::compressed(&comment)),
     );
-    let native = debar_scan(&directory, &compiled.image, &in_utf_16, &[]);
+    let native = debar_scan(&directory, &compiled.image, &archive, &[]);
     let found = native["detections"].to_string();
     for name in ["Test.Utf8", "Test.Utf16", "Test.Inner"] {
         assert!(found.contains(name), "{REQUIREMENT}: {name} {native}");
     }
+
+    without_a_zero_byte_or_over_a_pieces_end_a_utf_16_comment_is_text_too(&file);
+    a_utf_16_comments_text_over_a_limit_is_named(&file);
 
     let failing = {
         let mut block = comment_block(b"a comment whose check fails");
@@ -6511,17 +6697,5 @@ fn all_of_a_rar_comment_is_scanned_as_extra_content() {
         everything_named(&native),
         ["damaged-structure"],
         "{REQUIREMENT}"
-    );
-
-    let commented = Archive::new(Format::Rar4, std::slice::from_ref(&file))
-        .with_old_style_comment(b"holding INNERBODYTEXT");
-    let commented =
-        with_a_comment_block_in_the_first_files_header(&commented, &comment_block(b"of the file"));
-    let found = objects(&directory, &compiled.image, &commented, &[]);
-    assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
-    assert_eq!(
-        distinct(members(&found)[0]),
-        ["Test.Inner.UNOFFICIAL"],
-        "{REQUIREMENT}: the archive's comment beside a file's"
     );
 }
