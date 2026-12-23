@@ -11,6 +11,7 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
+use crate::pdf::held_by_the_format::HeldByTheFormat;
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
@@ -63,6 +64,7 @@ pub struct Extraction<'d, 'o> {
     pub still_encrypted: bool,
     pub read_by_the_reference: &'d mut Option<ReadByTheReference>,
     pub by_the_format: &'d mut ObjectReader,
+    pub held: &'d mut HeldByTheFormat<'o>,
     pub read_again: &'d mut Option<DocumentBytes<'o>>,
 }
 
@@ -296,7 +298,7 @@ impl<'o> Extraction<'_, 'o> {
         Ok((window, measured))
     }
 
-    fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
+    pub fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
         self.decryption
             .map_or(ScriptStrings::AsStored, |decryption| {
                 ScriptStrings::Decrypted(decryption.of_a_string(object.id))

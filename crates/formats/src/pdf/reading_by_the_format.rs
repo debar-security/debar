@@ -9,11 +9,12 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::Extraction;
 use crate::pdf::filter_chain::{ChainVerdict, Content, StreamWindow, decoded_beyond_the_reference};
 use crate::pdf::filters::Decoding;
+use crate::pdf::held_by_the_format::{PartByTheFormat, scripts_in};
 use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    FilterRead, Holds, Neighbours, ObjectReader, StreamDictionary, StreamRead, Unsettled,
-    WhatFollows,
+    FilterRead, Holds, Neighbours, ObjectRead, ObjectReader, StreamDictionary, StreamRead,
+    Unsettled, WhatFollows, references_of_an_array,
 };
 
 const LINE_END_BYTES: u64 = 2;
@@ -77,7 +78,7 @@ pub fn is_read_by_the_format_too(context: &ModuleContext) -> bool {
 }
 
 struct StreamByTheFormat<'o> {
-    holds_more_than_its_data: bool,
+    is_a_pages_content: bool,
     read: StreamRead,
     window: StreamWindow<'o>,
 }
@@ -95,6 +96,9 @@ impl<'o> Extraction<'_, 'o> {
         let found = match found {
             Some(ReadAgain::Otherwise(found)) => Some(found),
             Some(ReadAgain::TheSame) | None => None,
+            Some(ReadAgain::AScript { start, length }) => {
+                return self.script_the_reference_missed(index, (start, length), context);
+            }
             Some(ReadAgain::Unsettled) => {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
                 None
@@ -117,18 +121,99 @@ impl<'o> Extraction<'_, 'o> {
         if found.read.dictionary.unsettled == Some(Unsettled::NotBuilt) {
             return Ok(None);
         }
-        self.scanned_as_the_format_reads_it(&found, context)
+        let Some(part) = self.scanned_as_the_format_reads_it(&found, context)? else {
+            return Ok(None);
+        };
+        if found.is_a_pages_content {
+            self.keep_for_its_page_text(&part, context);
+        }
+        if let Some(objects) = found.read.dictionary.objects_held {
+            self.keep_for_its_objects(part.clone(), objects, context);
+        }
+        Ok(Some(part.into()))
+    }
+
+    pub fn page_content_by_the_format(
+        &mut self,
+        index: usize,
+        context: &mut ModuleContext,
+    ) -> Result<Option<PartByTheFormat>, ModuleError> {
+        let mut reader = std::mem::take(&mut self.held.pages_reader);
+        let found = self.content_of_a_page(index, &mut reader, context);
+        self.held.pages_reader = reader;
+        match contained_beyond_the_reference(FoundBy::DebarAlone, found, context)? {
+            Some(ContentOfAPage::AStream(found)) => {
+                name_what_is_left(&found, context);
+                if found.read.dictionary.unsettled == Some(Unsettled::NotBuilt) {
+                    return Ok(None);
+                }
+                self.scanned_as_the_format_reads_it(&found, context)
+            }
+            Some(ContentOfAPage::Unsettled) => {
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+                Ok(None)
+            }
+            Some(ContentOfAPage::NoStream) | None => Ok(None),
+        }
+    }
+
+    fn content_of_a_page(
+        &mut self,
+        index: usize,
+        reader: &mut ObjectReader,
+        context: &ModuleContext,
+    ) -> Result<ContentOfAPage<'o>, ModuleError> {
+        let Some(object) = self.table.get(index).cloned() else {
+            return Ok(ContentOfAPage::NoStream);
+        };
+        let Some(read) = self.object_read(index, &object, reader, context)? else {
+            return Ok(ContentOfAPage::NoStream);
+        };
+        match read.follows {
+            WhatFollows::Stream(read) if read.length == 0 => Ok(ContentOfAPage::NoStream),
+            WhatFollows::Stream(read) => Ok(self
+                .stream_by_the_format(&object, read, true)
+                .map_or(ContentOfAPage::Unsettled, |found| {
+                    ContentOfAPage::AStream(Box::new(found))
+                })),
+            WhatFollows::Unsettled if object.marks.has(Mark::Stream) => {
+                Ok(ContentOfAPage::Unsettled)
+            }
+            WhatFollows::Unsettled => Ok(ContentOfAPage::NoStream),
+            WhatFollows::NoStream => {
+                if let Some(bytes) = self.read_again.as_ref() {
+                    let end = object.start.saturating_add(object.size);
+                    references_of_an_array(bytes, object.start, end, &|id| {
+                        self.page_content(id);
+                    });
+                    bytes.take_failure()?;
+                }
+                Ok(ContentOfAPage::NoStream)
+            }
+        }
+    }
+
+    fn script_the_reference_missed(
+        &self,
+        index: usize,
+        place: (u64, u64),
+        context: &mut ModuleContext,
+    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+        let (Some(object), Some(bytes)) = (self.table.get(index), self.read_again.as_ref()) else {
+            return Ok(None);
+        };
+        scripts_in(bytes, place, &self.script_strings(object), context)
     }
 
     fn scanned_as_the_format_reads_it(
         &self,
         found: &StreamByTheFormat<'o>,
         context: &mut ModuleContext,
-    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+    ) -> Result<Option<PartByTheFormat>, ModuleError> {
         let StreamByTheFormat { read, window, .. } = found;
         let decoding = decoding_of(&read.dictionary.filters);
         if decoding.is_empty() && !window.is_deciphered() {
-            return Ok(Some(PartBytes::Window {
+            return Ok(Some(PartByTheFormat::InTheDocument {
                 offset: self.header.saturating_add(window.offset),
                 length: window.length,
             }));
@@ -144,7 +229,7 @@ impl<'o> Extraction<'_, 'o> {
         } else if verdict.first_filter_damaged.is_some() || refused_as_text(&verdict, &decoding) {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
-        Ok(decoded.decoded.map(PartBytes::Kept))
+        Ok(decoded.decoded.map(PartByTheFormat::Kept))
     }
 
     fn stream_read_otherwise(
@@ -153,56 +238,101 @@ impl<'o> Extraction<'_, 'o> {
         by_the_reference: Option<ReadByTheReference>,
         context: &ModuleContext,
     ) -> Result<ReadAgain<'o>, ModuleError> {
-        let (Some(object), Some(work)) =
-            (self.table.get(index), context.work_beyond_the_reference())
-        else {
+        let Some(object) = self.table.get(index).cloned() else {
             return Ok(ReadAgain::TheSame);
+        };
+        let mut reader = std::mem::take(self.by_the_format);
+        let read = self.object_read(index, &object, &mut reader, context);
+        *self.by_the_format = reader;
+        let Some(read) = read? else {
+            return Ok(ReadAgain::TheSame);
+        };
+        let read = match read.follows {
+            WhatFollows::Stream(read) => read,
+            WhatFollows::Unsettled if object.marks.has(Mark::Stream) => {
+                return Ok(ReadAgain::Unsettled);
+            }
+            WhatFollows::NoStream
+                if read.names.of_a_script && !object.marks.has(Mark::JavaScript) =>
+            {
+                return Ok(ReadAgain::AScript {
+                    start: object.start,
+                    length: read.end.saturating_sub(object.start),
+                });
+            }
+            WhatFollows::Unsettled | WhatFollows::NoStream => return Ok(ReadAgain::TheSame),
+        };
+        if read.length == 0 || !is_scanned_as_an_object(&read.dictionary, &object) {
+            return Ok(ReadAgain::TheSame);
+        }
+        let differs_by_a_line_end = by_the_reference
+            .is_some_and(|reference| holds_all_but_a_line_end_of(&reference, &object, &read));
+        let is_no_file =
+            object.marks.has(Mark::Contents) || read.dictionary.holds == Holds::SomethingElse;
+        if by_the_reference.is_some_and(|reference| agree(&reference, &object, &read))
+            || differs_by_a_line_end && is_no_file
+        {
+            return Ok(ReadAgain::TheSame);
+        }
+        let is_a_pages_content = object.marks.has(Mark::Contents) && !differs_by_a_line_end;
+        Ok(self
+            .stream_by_the_format(&object, read, is_a_pages_content)
+            .map_or(ReadAgain::Unsettled, |found| {
+                ReadAgain::Otherwise(Box::new(found))
+            }))
+    }
+
+    fn stream_by_the_format(
+        &self,
+        object: &PdfObject,
+        read: StreamRead,
+        is_a_pages_content: bool,
+    ) -> Option<StreamByTheFormat<'o>> {
+        let bytes = self.read_again.as_ref()?;
+        let window = StreamWindow::new(bytes.object().clone(), read.start, read.length);
+        let window = match deciphering(self.decryption, &read.dictionary, object) {
+            Deciphering::Copied => window,
+            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
+            Deciphering::Refused => return None,
+        };
+        Some(StreamByTheFormat {
+            is_a_pages_content,
+            read,
+            window,
+        })
+    }
+
+    fn object_read(
+        &mut self,
+        index: usize,
+        object: &PdfObject,
+        reader: &mut ObjectReader,
+        context: &ModuleContext,
+    ) -> Result<Option<ObjectRead>, ModuleError> {
+        let Some(work) = context.work_beyond_the_reference() else {
+            return Ok(None);
         };
         let bytes = &*self.read_again.get_or_insert_with(|| {
             let document = self.document.object().clone();
             self.document
                 .read_beside(document.read_again_and_metered_by(work))
         });
-        let follows = read_object(self.by_the_format, bytes, self.table, index, object);
+        let read = read_object(reader, bytes, self.table, index, object.start);
         bytes.take_failure()?;
-        let read = match follows {
-            WhatFollows::Stream(read) => read,
-            WhatFollows::Unsettled if object.marks.has(Mark::Stream) => {
-                return Ok(ReadAgain::Unsettled);
-            }
-            WhatFollows::Unsettled | WhatFollows::NoStream => return Ok(ReadAgain::TheSame),
-        };
-        if read.length == 0 || !is_scanned_as_an_object(&read.dictionary, object) {
-            return Ok(ReadAgain::TheSame);
-        }
-        let differs_by_a_line_end = by_the_reference
-            .is_some_and(|reference| holds_all_but_a_line_end_of(&reference, object, &read));
-        let is_no_file =
-            object.marks.has(Mark::Contents) || read.dictionary.holds == Holds::SomethingElse;
-        if by_the_reference.is_some_and(|reference| agree(&reference, object, &read))
-            || differs_by_a_line_end && is_no_file
-        {
-            return Ok(ReadAgain::TheSame);
-        }
-        let window = StreamWindow::new(bytes.object().clone(), read.start, read.length);
-        let window = match deciphering(self.decryption, &read.dictionary, object) {
-            Deciphering::Copied => window,
-            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
-            Deciphering::Refused => return Ok(ReadAgain::Unsettled),
-        };
-        Ok(ReadAgain::Otherwise(Box::new(StreamByTheFormat {
-            holds_more_than_its_data: (object.marks.has(Mark::Contents)
-                || read.dictionary.holds == Holds::Objects)
-                && !differs_by_a_line_end,
-            read,
-            window,
-        })))
+        Ok(Some(read))
     }
+}
+
+enum ContentOfAPage<'o> {
+    AStream(Box<StreamByTheFormat<'o>>),
+    NoStream,
+    Unsettled,
 }
 
 enum ReadAgain<'o> {
     TheSame,
     Otherwise(Box<StreamByTheFormat<'o>>),
+    AScript { start: u64, length: u64 },
     Unsettled,
 }
 
@@ -211,8 +341,8 @@ fn read_object(
     bytes: &DocumentBytes<'_>,
     table: &ObjectTable,
     index: usize,
-    object: &PdfObject,
-) -> WhatFollows {
+    start: u64,
+) -> ObjectRead {
     let in_the_document = |index: usize| {
         table
             .get(index)
@@ -222,7 +352,7 @@ fn read_object(
         in_the_document(index.saturating_add(1)).map_or_else(|| bytes.length(), |next| next.start);
     reader.read(
         bytes,
-        object.start,
+        start,
         &Neighbours {
             next_object,
             object_at: &|id| {
@@ -348,8 +478,8 @@ fn name_what_is_left(found: &StreamByTheFormat<'_>, context: &mut ModuleContext)
     if found.read.ends_inside_another_object {
         context.reached_beyond_the_reference(Limit::DamagedStructure);
     }
-    if found.holds_more_than_its_data {
-        context.reached_beyond_the_reference(Limit::NotBuilt);
+    if dictionary.holds == Holds::Objects && dictionary.objects_held.is_none() {
+        context.reached_beyond_the_reference(Limit::DamagedStructure);
     }
 }
 
@@ -357,6 +487,7 @@ fn name_what_is_left(found: &StreamByTheFormat<'_>, context: &mut ModuleContext)
 mod tests {
     #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+    use std::fmt::Write as _;
     use std::io::Write as _;
 
     use debar_image::{FoundBy, ObjectKind};
@@ -519,18 +650,37 @@ mod tests {
         assert_eq!(compared.extra_work, 0);
     }
 
+    fn of_pages_naming(contents: usize) -> Vec<u8> {
+        let mut header = String::new();
+        let mut pages = String::new();
+        for content in 0..contents {
+            write!(header, "{content} {} ", pages.len()).unwrap();
+            write!(pages, "<</Contents {} 0 R>> ", FIRST_CONTENT + content).unwrap();
+        }
+        format!(
+            "<</Desc (a stream)/Type/ObjStm/N {contents}/First {}/Length {}>>\nstream\n{header}{pages}\nendstream",
+            header.len(),
+            header.len() + pages.len()
+        )
+        .into_bytes()
+    }
+
+    const FIRST_CONTENT: usize = 100_000;
+
     #[test]
     fn streams_that_all_claim_one_far_end_are_read_in_proportion_to_the_document() {
         const TWICE_WITH_SOME_ROOM: u64 = 3;
         let claiming_one_end = |streams: usize| {
-            let unit =
-                "1 0 obj\n<</Filter/ASCIIHexDecode/Length 0000000000>>\nstream\n41 42\nendobj\n";
+            let unit = "100000 0 obj\n<</Filter/ASCIIHexDecode/Length 0000000000>>\nstream\n28 41 29\nendobj\n";
             let end = unit.len() * streams;
-            let mut document = b"%PDF-1.7\n".to_vec();
+            let mut document = document(&[of_pages_naming(streams)]);
             for stream in 0..streams {
-                let data_at = unit.len() * stream + unit.find("41 42").unwrap();
+                let data_at = unit.len() * stream + unit.find("28 41").unwrap();
                 let length = format!("{:010}", end - data_at);
-                document.extend_from_slice(unit.replace("0000000000", &length).as_bytes());
+                let claiming = unit
+                    .replace("0000000000", &length)
+                    .replace("100000 0", &format!("{} 0", FIRST_CONTENT + stream));
+                document.extend_from_slice(claiming.as_bytes());
             }
             document.extend_from_slice(b"\nendstream\nendobj\n");
             document

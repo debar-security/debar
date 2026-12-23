@@ -11,6 +11,7 @@ use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
+use crate::pdf::held_by_the_format::HeldByTheFormat;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
@@ -45,6 +46,7 @@ pub struct OpenDocument<'o> {
     read_by_the_reference: Option<ReadByTheReference>,
     to_be_read_by_the_format: Option<usize>,
     by_the_format: ObjectReader,
+    held: HeldByTheFormat<'o>,
     read_again: Option<DocumentBytes<'o>>,
 }
 
@@ -161,6 +163,7 @@ fn open<'o>(
         read_by_the_reference: None,
         to_be_read_by_the_format: None,
         by_the_format: ObjectReader::default(),
+        held: HeldByTheFormat::default(),
         read_again: None,
     }))
 }
@@ -194,6 +197,9 @@ impl<'o> OpenDocument<'o> {
             }
         }
         loop {
+            if let Some(held) = self.extraction().next_held(context)? {
+                return Ok(Next::Output(child(held, FoundBy::DebarAlone)));
+            }
             if let Some(index) = self.to_be_read_by_the_format.take() {
                 let by_the_reference = self.read_by_the_reference.take();
                 let stream =
@@ -204,7 +210,10 @@ impl<'o> OpenDocument<'o> {
                 }
             }
             if self.next >= self.table.len() {
-                return Ok(Next::Ended);
+                let text = self.extraction().next_page_text(context)?;
+                return Ok(text.map_or(Next::Ended, |text| {
+                    Next::Output(child(text, FoundBy::DebarAlone))
+                }));
             }
             let index = self.next;
             self.next = self.next.saturating_add(1);
@@ -250,6 +259,7 @@ impl<'o> OpenDocument<'o> {
             still_encrypted,
             read_by_the_reference: &mut self.read_by_the_reference,
             by_the_format: &mut self.by_the_format,
+            held: &mut self.held,
             read_again: &mut self.read_again,
         }
     }

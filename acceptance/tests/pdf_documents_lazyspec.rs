@@ -926,7 +926,10 @@ fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_rea
 
     an_attachment_read_from_the_right_place_is_scanned_once(REQUIREMENT);
     only_a_damaged_attachment_is_named(REQUIREMENT);
-    what_a_stream_holds_beside_its_data_is_named(REQUIREMENT);
+    the_text_of_a_page_the_reference_does_not_reach_is_scanned(REQUIREMENT);
+    the_text_of_a_page_both_readings_reach_is_scanned_once(REQUIREMENT);
+    the_objects_of_an_object_stream_the_reference_misreads_are_scanned(REQUIREMENT);
+    what_a_stream_holds_and_cannot_be_read_is_named(REQUIREMENT);
     a_stream_is_read_to_the_length_its_dictionary_gives(REQUIREMENT);
     an_attachment_in_an_encrypted_pdf_is_deciphered(REQUIREMENT);
     a_stream_of_an_unknown_length_leaves_out_the_line_end_that_closes_it(REQUIREMENT);
@@ -1182,23 +1185,188 @@ fn an_attachment_read_from_the_right_place_is_scanned_once(requirement: &str) {
     }
 }
 
-fn what_a_stream_holds_beside_its_data_is_named(requirement: &str) {
-    let (directory, compiled) = databases("pdf-streams-holding-more");
-    let input = directory.join("holding-more.pdf");
-    let objects = zlib(b"5 0 << /Quiet true >>");
-    let object_stream = attachment(
-        &format!("{APPLICATION_TYPE} /Type/ObjStm /N 1 /First 4 {FLATE}"),
+fn drawn_page() -> Vec<u8> {
+    let drawing = b"0 0 612 792 re
+"
+    .repeat(20);
+    let shown = b"BT /F1 12 Tf 72 712 Td
+[(Hello) -250 ( PDF   Page)] TJ
+ET
+";
+    [&drawing[..], shown].concat()
+}
+
+fn misread(keys: &str, data: &[u8]) -> Vec<u8> {
+    attachment(
+        &format!("{APPLICATION_TYPE} {keys} {FLATE}"),
         "",
         ON_ITS_OWN_LINE,
-        &objects,
+        &zlib(data),
+    )
+}
+
+fn object_stream(members: &[&[u8]]) -> Vec<u8> {
+    let mut header = String::new();
+    let mut held = Vec::new();
+    for (number, member) in (20..).zip(members) {
+        write!(header, "{number} {} ", held.len()).unwrap();
+        held.extend_from_slice(member);
+        held.push(b' ');
+    }
+    misread(
+        &format!("/Type/ObjStm /N {} /First {}", members.len(), header.len()),
+        &[header.as_bytes(), &held].concat(),
+    )
+}
+
+fn the_text_of_a_page_the_reference_does_not_reach_is_scanned(requirement: &str) {
+    let (directory, compiled) = databases("pdf-page-texts-not-reached");
+    let read_right = stream(FLATE, &zlib(&drawn_page()));
+    let misread_content = misread("", &drawn_page());
+    let page: &[u8] = b"<< /Type /Page /Contents 3 0 R >>";
+    let page_of_an_array: &[u8] = b"<< /Type /Page /Contents [9 0 R 3 0 R] >>";
+    let annotated: &[u8] = b"<< /Contents (a >> note) >>";
+    let catalog: &[u8] = b"<< /Type /Catalog >>";
+    for (objects_held, case) in [
+        (
+            vec![catalog, page, &misread_content],
+            "a content the reference misreads",
+        ),
+        (
+            vec![catalog, &object_stream(&[annotated, page]), &read_right],
+            "a page in an object stream the reference misreads",
+        ),
+        (
+            vec![
+                &object_stream(&[page_of_an_array]),
+                &read_right,
+                b"[2 0 R 3 0 R]",
+                catalog,
+                catalog,
+                catalog,
+                catalog,
+                catalog,
+                b"[3 0 R 9 0 R]",
+            ],
+            "contents listed by an array that lists itself",
+        ),
+    ] {
+        let document = pdf(&objects_held);
+        for (options, copies) in [(&[][..], 0), (&[UNPROVED], 1)] {
+            let found = objects(&directory, &compiled.image, &document, options);
+            let texts: Vec<&Value> = found
+                .iter()
+                .filter(|object| object["sha256"] == sha256(PAGE_TEXT))
+                .collect();
+            assert_eq!(texts.len(), copies, "{requirement}: {case} {options:?}");
+            for text in texts {
+                assert_eq!(text["depth"], 1, "{requirement}: {case}");
+                assert_eq!(
+                    detections(text),
+                    ["Test.PageText.UNOFFICIAL"],
+                    "{requirement}: {case}"
+                );
+            }
+        }
+    }
+}
+
+fn the_text_of_a_page_both_readings_reach_is_scanned_once(requirement: &str) {
+    let (directory, compiled) = databases("pdf-page-texts-reached-twice");
+    let page: &[u8] = b"<< /Type /Page /Contents 3 0 R >>";
+    let document = pdf(&[
+        page,
+        &object_stream(&[page]),
+        &stream(FLATE, &zlib(&drawn_page())),
+    ]);
+    for options in [&[][..], &[UNPROVED]] {
+        assert_eq!(
+            copies_reported(&directory, &compiled.image, &document, options, PAGE_TEXT),
+            1,
+            "{requirement}: {options:?}"
+        );
+    }
+}
+
+fn the_objects_of_an_object_stream_the_reference_misreads_are_scanned(requirement: &str) {
+    let (directory, compiled) = databases("pdf-objects-not-reached");
+    let action: &[u8] = b"<< /OpenAction << /S /Launch /F (PDFSTREAMBODY.exe) >> >>";
+    let held = object_stream(&[
+        b"<< /Quiet true >>",
+        b"<< /T (>>) /S /JavaScript /JS (var body = 'PDFSCRIPTBODY';) >>",
+        b"[ << /S /JavaScript /JS (var listed = 'PDFSCRIPTBODY';) >> ]",
+        action,
+    ]);
+    let document = pdf(&[b"<< /Type /Catalog >>", &held]);
+    let scripts: [&[u8]; 2] = [
+        b"var body = 'PDFSCRIPTBODY';",
+        b"var listed = 'PDFSCRIPTBODY';",
+    ];
+    for script in scripts {
+        let found = objects(&directory, &compiled.image, &document, &[UNPROVED]);
+        let script = holding(&found, script).unwrap();
+        assert_eq!(script["depth"], 1, "{requirement}");
+        assert_eq!(
+            detections(script),
+            ["Test.Script.UNOFFICIAL"],
+            "{requirement}"
+        );
+    }
+    for (options, copies) in [(&[][..], 0), (&[UNPROVED], 1)] {
+        let with_the_space_after_it = [action, b" "].concat();
+        assert_eq!(
+            copies_reported(
+                &directory,
+                &compiled.image,
+                &document,
+                options,
+                &with_the_space_after_it
+            ),
+            copies,
+            "{requirement}: {options:?}"
+        );
+    }
+    let script = b"<< /T (>>) /S /JavaScript /JS (var direct = 'PDFSCRIPTBODY';) >>";
+    let document = pdf(&[b"<< /Type /Catalog >>", script]);
+    let found = objects(&directory, &compiled.image, &document, &[UNPROVED]);
+    assert!(
+        holding(&found, b"var direct = 'PDFSCRIPTBODY';").is_some(),
+        "{requirement}: a script after a misleading string"
     );
-    write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &object_stream])).unwrap();
-    let scanned = native_scan(&compiled.image, &[], &input).unwrap();
-    assert_eq!(scanned["verdict"], "incomplete", "{requirement}: {scanned}");
-    assert_eq!(
-        scanned["findings"][0]["limit"], "not-built",
-        "{requirement}: {scanned}"
-    );
+}
+
+fn what_a_stream_holds_and_cannot_be_read_is_named(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-holding-more");
+    let input = directory.join("holding-more.pdf");
+    let quiet: &[u8] = b"<< /Quiet true >>";
+    let long = [b"<< /Quiet (".as_slice(), &[b'a'; 400], b") >>"].concat();
+    let covering_one_another = [b"20 0 21 0 22 0 23 0 ".as_slice(), &long].concat();
+    for (held, named, case) in [
+        (object_stream(&[quiet, quiet]), None, "whole objects"),
+        (
+            misread("/Type/ObjStm /N 1", b"20 0 << /Quiet true >>"),
+            Some("damaged-structure"),
+            "no place for its first object",
+        ),
+        (
+            misread("/Type/ObjStm /N 4 /First 20", &covering_one_another),
+            Some("damaged-structure"),
+            "objects that cover one another",
+        ),
+        (
+            object_stream(&[b"<< /Type /Page /Contents 77 0 R >>"]),
+            Some("not-built"),
+            "a page whose content is not found",
+        ),
+    ] {
+        write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &held])).unwrap();
+        let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+        assert_eq!(
+            scanned["findings"][0]["limit"].as_str(),
+            named,
+            "{requirement}: {case}: {scanned}"
+        );
+    }
 }
 
 fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {

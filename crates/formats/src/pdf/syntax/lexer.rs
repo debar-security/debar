@@ -56,8 +56,22 @@ pub enum Token {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndsInsideAToken;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NamesSeen {
+    pub of_a_script: bool,
+    pub of_an_action: bool,
+}
+
+impl NamesSeen {
+    fn note(&mut self, name: &Word) {
+        self.of_a_script |= name.is(b"JS") || name.is(b"JavaScript");
+        self.of_an_action |= name.is(b"Launch") || name.is(b"OpenAction");
+    }
+}
+
 pub struct Lexer<'t, T: Searchable + ?Sized> {
     text: &'t T,
+    names_seen: NamesSeen,
     at: u64,
     end: u64,
     ahead: Vec<u8>,
@@ -75,6 +89,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     pub fn within(text: &'t T, from: u64, end: u64) -> Self {
         Self {
             text,
+            names_seen: NamesSeen::default(),
             at: from,
             end: end.min(text.length()),
             ahead: Vec::new(),
@@ -84,6 +99,10 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
 
     pub const fn at(&self) -> u64 {
         self.at
+    }
+
+    pub const fn names_seen(&self) -> NamesSeen {
+        self.names_seen
     }
 
     pub const fn go_back_to(&mut self, at: u64) {
@@ -99,7 +118,11 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         let token = match byte {
             b'[' => Token::ArrayOpen,
             b']' => Token::ArrayClose,
-            b'/' => Token::Name(self.name()),
+            b'/' => {
+                let name = self.name();
+                self.names_seen.note(&name);
+                Token::Name(name)
+            }
             b'(' => self.literal_string()?,
             b'<' if self.taken(b'<') => Token::DictionaryOpen,
             b'<' => self.hex_string()?,

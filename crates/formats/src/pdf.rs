@@ -9,6 +9,7 @@ mod extraction;
 mod file_key;
 mod filter_chain;
 mod filters;
+mod held_by_the_format;
 mod javascript;
 mod names;
 mod object_dictionary;
