@@ -110,6 +110,12 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged beyond that file, at the instructions a unit stands for.
 - This holds for names with a script and without one, for strings that end and strings that do not, and for names and references within a comment.
 
+## Testing An Archive's Entries Against Container Signatures Never Costs More Than Twice What It Is Charged
+
+- Twice as many entries add at most twice the instructions that the work units they add to `limits.scan-time` stand for.
+- This holds for the entries of ZIP, TAR, cpio, CAB, 7z, RAR 4 and RAR 5 archives, and of ZIPs found inside another file.
+- This holds for entries with names of 4,000 bytes, for names that keep little and names that keep most of a signature's regular expression in play, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
+
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.

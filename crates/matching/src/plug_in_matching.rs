@@ -15,12 +15,13 @@ use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
 use crate::executable_layout::{LayoutState, placed_starts};
+use crate::expression_search::{
+    ExpressionSearchFailure, FirstMatchEnd, LazyExpressionCache, SharedSearch,
+    first_match_ends_sharing_one_read, search_in_place, search_in_place_from_its_end,
+    search_lazily,
+};
 use crate::logical_state::ObjectContext;
 use crate::logical_state::{CountedMatches, LogicalState};
-use crate::paged_expression_search::{
-    FirstMatchEnd, PagedSearchFailure, SharedSearch, first_match_ends_sharing_one_read,
-    search_in_place, search_in_place_from_its_end, search_lazily,
-};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
@@ -505,11 +506,11 @@ impl From<AutomatonMalformed> for ExpressionFailure {
     }
 }
 
-impl From<PagedSearchFailure> for ExpressionFailure {
-    fn from(failure: PagedSearchFailure) -> Self {
+impl From<ExpressionSearchFailure> for ExpressionFailure {
+    fn from(failure: ExpressionSearchFailure) -> Self {
         match failure {
-            PagedSearchFailure::Unsearchable => Self::Malformed,
-            PagedSearchFailure::Input(error) => Self::Input(error),
+            ExpressionSearchFailure::Unsearchable => Self::Malformed,
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
         }
     }
 }
@@ -865,7 +866,7 @@ fn paged_starts<'m>(
         }
         RecordedForm::Text => {
             let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
-            let mut cache = expression.create_cache();
+            let mut cache = LazyExpressionCache::of(&expression);
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
