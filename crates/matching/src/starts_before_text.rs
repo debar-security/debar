@@ -90,7 +90,7 @@ impl<'a> StartsBeforeText<'a> {
             )?;
             match end {
                 MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
-                MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
+                MatchEnd::NotKnown => return Ok(FirstMatch::NoneBefore(start)),
                 MatchEnd::Nowhere => self.no_match_starts_at(start, searched)?,
             }
             self.wasted_up_to_now(allowance, searched);
@@ -327,7 +327,7 @@ mod tests {
                     );
                     match found_or_not_known {
                         FirstMatch::Known(_) => assert_eq!(found_or_not_known, found),
-                        FirstMatch::NoneBefore(start) | FirstMatch::ByThreadsFrom(start) => {
+                        FirstMatch::NoneBefore(start) => {
                             given_up += 1;
                             soon_spent.went_without_for(400_000);
                             assert!(expected.is_none_or(|(first, _)| first >= start));

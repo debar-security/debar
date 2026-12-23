@@ -423,7 +423,7 @@ pub(crate) fn search_lazily(
             return Ok(FirstMatch::Known(found?));
         }
     }
-    Ok(FirstMatch::ByThreadsFrom(from))
+    Ok(FirstMatch::NoneBefore(from))
 }
 
 pub(crate) fn search_by_threads(
@@ -449,7 +449,7 @@ pub(crate) fn search_by_threads(
 pub(crate) enum MatchEnd {
     At(usize),
     Nowhere,
-    DearerThanThreads,
+    NotKnown,
 }
 
 pub(crate) fn end_of_the_match_starting_at(
@@ -460,20 +460,23 @@ pub(crate) fn end_of_the_match_starting_at(
     searched: &SearchedWork<'_>,
 ) -> Result<MatchEnd, ExpressionSearchFailure> {
     searched.expression_worked(ExpressionWork::LazySearchStarted)?;
-    cache.forward.search_begun();
-    if cache.forward.gave_up() {
-        return Ok(MatchEnd::DearerThanThreads);
+    let cache = cache
+        .from_one_start
+        .get_or_insert_with(|| MeasuredCache::of(expression.forward()));
+    cache.search_begun();
+    if cache.gave_up() {
+        return Ok(MatchEnd::NotKnown);
     }
     let end = match_end(
-        &mut LazyStepping::charging(expression.forward(), &mut cache.forward, searched),
+        &mut LazyStepping::charging(expression.forward(), cache, searched),
         subject,
         from,
         Anchored::Yes,
         SearchedFor::WhereTheMatchEnds,
         searched,
     );
-    if cache.forward.gave_up() {
-        return Ok(MatchEnd::DearerThanThreads);
+    if cache.gave_up() {
+        return Ok(MatchEnd::NotKnown);
     }
     Ok(end?.map_or(MatchEnd::Nowhere, MatchEnd::At))
 }
@@ -539,12 +542,12 @@ pub(crate) fn matches_lazily(
 pub(crate) enum FirstMatch {
     Known(Option<(usize, usize)>),
     NoneBefore(usize),
-    ByThreadsFrom(usize),
 }
 
 pub(crate) struct LazyExpressionCache {
     forward: MeasuredCache,
     reverse: MeasuredCache,
+    from_one_start: Option<MeasuredCache>,
     threads: Option<ThreadSearch>,
 }
 
@@ -553,6 +556,7 @@ impl LazyExpressionCache {
         Self {
             forward: MeasuredCache::of(expression.forward()),
             reverse: MeasuredCache::of(expression.reverse()),
+            from_one_start: None,
             threads: None,
         }
     }
@@ -1063,7 +1067,7 @@ mod tests {
     ) -> Found {
         match search_lazily(expression, cache, subject, from, anchored, searched)? {
             FirstMatch::Known(found) => Ok(found),
-            FirstMatch::NoneBefore(from) | FirstMatch::ByThreadsFrom(from) => {
+            FirstMatch::NoneBefore(from) => {
                 search_by_threads(expression, cache, subject, from, anchored, searched)
             }
         }

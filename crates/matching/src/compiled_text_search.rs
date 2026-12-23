@@ -74,9 +74,6 @@ impl<'a> CompiledTextSearch<'a> {
         let from = match self.first_match_by_shortcuts(from, searched)? {
             FirstMatch::Known(found) => return Ok(found),
             FirstMatch::NoneBefore(start) => start,
-            FirstMatch::ByThreadsFrom(start) => {
-                return self.first_match_by_threads(subject, start, searched);
-            }
         };
         let charged_before = searched.charged_parts();
         let lazily = search_lazily(
@@ -93,9 +90,7 @@ impl<'a> CompiledTextSearch<'a> {
         }
         match self.first_match_by_shortcuts(from, searched)? {
             FirstMatch::Known(found) => Ok(found),
-            FirstMatch::NoneBefore(start) | FirstMatch::ByThreadsFrom(start) => {
-                self.first_match_by_threads(subject, start, searched)
-            }
+            FirstMatch::NoneBefore(start) => self.first_match_by_threads(subject, start, searched),
         }
     }
 
@@ -263,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_whose_automaton_makes_too_many_states_is_followed_by_threads_from_there() {
+    fn a_start_whose_automaton_makes_too_many_states_is_searched_from_again_without_shortcuts() {
         let letters = drawn(b"ab", 60_000);
         let object = [
             b"..a".as_slice(),
@@ -284,7 +279,7 @@ mod tests {
                 &SearchedWork::charging(&work),
             )
             .unwrap();
-            assert!(matches!(ended, MatchEnd::DearerThanThreads), "{expression}");
+            assert!(matches!(ended, MatchEnd::NotKnown), "{expression}");
 
             let (found, _) = found_and_units(expression, &object, true);
             assert_eq!(found, [(2, object.len() - 4)], "{expression}");
@@ -374,5 +369,20 @@ mod tests {
         let (found, units) = found_and_units(EXPRESSION, &object, false);
         assert!(by_threads.is_none() && found.is_empty());
         assert!(3 * units < 2 * work.spent(), "{units} of {}", work.spent());
+    }
+
+    #[test]
+    fn starts_tried_in_vain_do_not_stop_the_lazy_automaton_the_whole_search_uses() {
+        const EXPRESSION: &str = r"(?s-u)[ -~]*?[ab]{0,4000}Q[ab]{3}zz";
+        let object = [
+            drawn(b"ab", 2_300),
+            b"\x80ab".repeat(600_000),
+            b"zz".to_vec(),
+        ]
+        .concat();
+        let (found, units) = found_and_units(EXPRESSION, &object, true);
+        let (_, units_without) = found_and_units(EXPRESSION, &object, false);
+        assert_eq!(found, []);
+        assert!(units < 3 * units_without, "{units} against {units_without}");
     }
 }

@@ -61,7 +61,7 @@ impl<'a> StartsTried<'a> {
             )?;
             match end {
                 MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
-                MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
+                MatchEnd::NotKnown => return Ok(FirstMatch::NoneBefore(start)),
                 MatchEnd::Nowhere => from = start.saturating_add(1),
             }
             allowance.reach(start);
@@ -149,7 +149,7 @@ mod tests {
                         FirstMatch::Known(found) => {
                             assert_eq!(found, expected, "{text} {object:?}");
                         }
-                        FirstMatch::NoneBefore(from) | FirstMatch::ByThreadsFrom(from) => {
+                        FirstMatch::NoneBefore(from) => {
                             assert!(
                                 expected.is_none_or(|(start, _)| start >= from),
                                 "{text} {object:?}: {expected:?} before {from}"
