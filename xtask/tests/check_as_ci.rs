@@ -9,7 +9,6 @@ use std::process::{Command, Output};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
-const SHARES: [&str; 2] = ["1/2", "2/2"];
 const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "failed=0",
     "if [ \"$PART\" = 1/2 ]; then",
@@ -17,9 +16,10 @@ const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "exit \"$failed\"",
 ];
 const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
-echo "$(basename "$0") $* [${GH_TOKEN-no token}]" >> "$COMMANDS_RUN"
+echo "$(basename "$0") $* [${GH_TOKEN-no token}] [${NEXTEST_PROFILE-every test}]" >> "$COMMANDS_RUN"
 case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
 "#;
+const EDITS_WHILE_CHECKING: &str = "#!/bin/sh\necho edited >> in-toolchain\n";
 const COMMITS_WHILE_CHECKING: &str =
     "#!/bin/sh\ngit commit --quiet --allow-empty --message later\n";
 
@@ -32,6 +32,12 @@ fn repository_root() -> PathBuf {
 
 fn read(relative: &str) -> String {
     fs::read_to_string(repository_root().join(relative)).unwrap()
+}
+
+fn shares_of(job: &str) -> Vec<&str> {
+    job.lines()
+        .find_map(|line| line.trim().strip_prefix("part: [")?.strip_suffix(']'))
+        .map_or_else(|| vec![""], |shares| shares.split(", ").collect())
 }
 
 fn commands_ci_runs() -> BTreeSet<String> {
@@ -65,7 +71,7 @@ fn commands_ci_runs() -> BTreeSet<String> {
                 continue;
             }
             let command = command.trim_end_matches(" || failed=1");
-            for share in SHARES {
+            for share in shares_of(job) {
                 commands.insert(command.replace("\"$PART\"", share));
             }
         }
@@ -151,18 +157,23 @@ impl Checkout {
     }
 
     fn check(&self, failing: &str) -> Output {
+        self.command(failing).output().unwrap()
+    }
+
+    fn command(&self, failing: &str) -> Command {
         let path = std::env::var("PATH").unwrap();
-        Command::new(self.directory.join(SCRIPT))
+        let mut command = Command::new(self.directory.join(SCRIPT));
+        command
             .env("PATH", format!("{}:{path}", self.stand_ins.display()))
             .env("COMMANDS_RUN", &self.commands_run)
             .env("FAILING", failing)
             .env("GH_TOKEN", "a-token")
+            .env_remove("DEBAR_TOOLCHAIN_IMAGE")
             .env("GIT_AUTHOR_NAME", "A")
             .env("GIT_AUTHOR_EMAIL", "a@example.org")
             .env("GIT_COMMITTER_NAME", "A")
-            .env("GIT_COMMITTER_EMAIL", "a@example.org")
-            .output()
-            .unwrap()
+            .env("GIT_COMMITTER_EMAIL", "a@example.org");
+        command
     }
 
     fn commands_run(&self) -> String {
@@ -232,7 +243,7 @@ fn one_failed_command_fails_the_whole_and_the_rest_still_run() {
             assert!(shown.contains(&format!("the reason {arguments} failed")));
             assert_eq!(
                 checkout.commands_run().lines().count(),
-                commands.len() + 1,
+                commands.len() + 2,
                 "{command}"
             );
         }
@@ -268,18 +279,99 @@ fn it_refuses_a_branch_that_lacks_a_commit_of_main() {
 }
 
 #[test]
-fn it_does_not_pass_a_checkout_that_changed_while_it_was_checked() {
-    let checkout = Checkout::new("changed");
-    checkout.stand_in(
-        "crates/clamav-signatures/fetch-pinned-databases",
-        COMMITS_WHILE_CHECKING,
-    );
-    checkout.commit("a command that commits");
+fn it_refuses_untracked_files_git_is_told_not_to_show() {
+    let checkout = Checkout::new("untracked-hidden");
+    checkout.git(&["config", "status.showUntrackedFiles", "no"]);
+    fs::write(checkout.directory.join("forgotten.rs"), "").unwrap();
 
     let output = checkout.check("nothing fails");
 
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(result_line(&output).ends_with(" checkout"));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
+fn it_compares_with_main_as_it_is_now_whatever_the_clone_fetches() {
+    let checkout = Checkout::new("narrow-clone");
+    checkout.git(&["checkout", "--quiet", "main"]);
+    checkout.commit("later on main");
+    checkout.git(&["push", "--quiet", "origin", "main"]);
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "the-work"]);
+    checkout.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/the-work:refs/remotes/origin/the-work",
+    ]);
+    checkout.git(&["checkout", "--quiet", "the-work"]);
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn it_refuses_when_main_cannot_be_fetched() {
+    let checkout = Checkout::new("no-origin");
+    checkout.git(&["fetch", "--quiet", "origin", "main"]);
+    checkout.git(&["remote", "set-url", "origin", "/nowhere"]);
+
+    let output = checkout.check("nothing fails");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
+fn it_refuses_another_toolchain_than_the_one_ci_runs() {
+    let checkout = Checkout::new("another-toolchain");
+
+    let output = checkout
+        .command("nothing fails")
+        .env("DEBAR_TOOLCHAIN_IMAGE", "another")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(checkout.commands_run(), "");
+}
+
+#[test]
+fn it_does_not_pass_a_checkout_that_changed_while_it_was_checked() {
+    for (name, change) in [
+        ("committed", COMMITS_WHILE_CHECKING),
+        ("edited", EDITS_WHILE_CHECKING),
+    ] {
+        let checkout = Checkout::new(name);
+        checkout.stand_in("crates/clamav-signatures/fetch-pinned-databases", change);
+        checkout.commit("a command that changes the checkout");
+
+        let output = checkout.check("nothing fails");
+
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        assert!(result_line(&output).contains(" checkout;"), "{name}");
+    }
+}
+
+#[test]
+fn it_leaves_the_tests_that_need_ipv6_to_ci_only_where_there_is_none() {
+    let with = Checkout::new("ipv6");
+    let without = Checkout::new("no-ipv6");
+
+    let complete = with.check("nothing fails");
+    let partial = without.check("/proc/net/if_inet6");
+
+    assert!(!result_line(&complete).contains("IPv6"));
+    assert!(
+        with.commands_run()
+            .contains("--shard 1/2 [a-token] [every test]")
+    );
+    assert_eq!(partial.status.code(), Some(0), "{partial:?}");
+    assert!(result_line(&partial).contains("the tests that need IPv6"));
+    assert!(
+        without
+            .commands_run()
+            .contains("--shard 1/2 [a-token] [without-ipv6]")
+    );
 }
 
 #[test]
@@ -289,7 +381,7 @@ fn it_says_so_when_github_refuses_the_token_the_workflow_audit_asks_with() {
     let output = checkout.check("gh api rate_limit");
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("for want of a GH_TOKEN"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("(no GH_TOKEN it accepts)"));
     assert!(
         checkout
             .commands_run()

@@ -23,7 +23,7 @@ jobs:
           || (github.event.action != 'labeled' && github.event.action != 'unlabeled')
           || startsWith(github.event.label.name, 'goal: ')
           || github.event.label.name == 'claimed')
-        && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
+        && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.conclusion != 'skipped'))
       }}
     concurrency:
       group: goals-dashboard-compute

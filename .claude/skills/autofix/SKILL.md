@@ -77,7 +77,7 @@ Every finding is fixed in one round, then the same questions go to a fresh revie
 1. The targeted checks of Step 3, waited on until they report (unattended.md, **The turn is the run**). A failure is fixed at its cause (Step 3 again) or, when the environment is at fault, the issue is released (unattended.md).
 2. `./in-toolchain cargo xtask check-claim <issue>`.
 3. The `pr` skill: a draft pull request, a **Root cause** section after **What changes**, and every decision the run made alone under **What needs a decision**. Then `./check-as-ci` and, once it ends with `PASSED`, `./in-toolchain cargo xtask ready-for-review`, which starts CI's long jobs.
-4. Wait for CI's required checks on the pushed head (unattended.md, **The turn is the run**). A red result is fixed at its cause and pushed again within the run; one the run cannot fix stays on its pull request for a person: the run turns it back to a draft (`gh pr ready <n> --undo`), re-claims its issues so the board shows them In Progress (`./in-toolchain cargo xtask claim <issue>...`), and comments the failing check on it.
+4. Wait for CI's required checks on the pushed head (unattended.md, **The turn is the run**). On a red result the run turns the pull request back into a draft, fixes the cause, and marks it ready again as in step 3; one the run cannot fix stays on its pull request for a person: the run turns it back to a draft (`gh pr ready <n> --undo`), re-claims its issues so the board shows them In Progress (`./in-toolchain cargo xtask claim <issue>...`), and comments the failing check on it.
 
 ## 6. Clean up after the run
 

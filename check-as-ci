@@ -9,9 +9,13 @@ refuse() {
     exit 2
 }
 
+uncommitted_changes() {
+    git status --porcelain --untracked-files=normal
+}
+
 checkout_state() {
     git rev-parse HEAD
-    git status --porcelain
+    uncommitted_changes
 }
 
 step() {
@@ -27,11 +31,13 @@ step() {
 }
 
 [ "$#" -eq 0 ] || refuse "it takes no arguments"
-uncommitted="$(git status --porcelain)"
+[ -z "${DEBAR_TOOLCHAIN_IMAGE:-}" ] ||
+    refuse "CI runs the image toolchain-image names, not DEBAR_TOOLCHAIN_IMAGE: unset it"
+uncommitted="$(uncommitted_changes)"
 [ -z "$uncommitted" ] || refuse "CI sees only commits; commit or remove these first:
 $uncommitted"
 git fetch --quiet origin main || refuse "cannot fetch origin's main, which CI merges the branch into"
-git merge-base --is-ancestor origin/main HEAD ||
+git merge-base --is-ancestor FETCH_HEAD HEAD ||
     refuse "CI checks the branch merged into main, and main has commits the branch lacks: git merge origin/main"
 
 commit="$(git rev-parse HEAD)"
@@ -42,10 +48,15 @@ mkdir -p "$logs"
 echo "check-as-ci: $commit, logs in $logs"
 began_all="$(date +%s)"
 
-left_to_ci="the other architecture, the same image on both, ClusterFuzzLite and CodeQL"
+left_to_ci="the other architecture, the same image on both, ClusterFuzzLite, CodeQL"
 if ! ./in-toolchain gh api rate_limit </dev/null >"$logs/github-token.log" 2>&1; then
     unset GH_TOKEN
-    left_to_ci="$left_to_ci, and what the workflow audit asks GitHub, for want of a GH_TOKEN it accepts"
+    left_to_ci="$left_to_ci, what the workflow audit asks GitHub (no GH_TOKEN it accepts)"
+fi
+unset NEXTEST_PROFILE
+if ! ./in-toolchain test -e /proc/net/if_inet6 </dev/null >"$logs/ipv6.log" 2>&1; then
+    export NEXTEST_PROFILE=without-ipv6
+    left_to_ci="$left_to_ci, the tests that need IPv6 (this machine has none)"
 fi
 
 failed=
@@ -76,9 +87,8 @@ if [ "$(checkout_state)" != "$state" ]; then
 fi
 
 minutes=$((($(date +%s) - began_all + 59) / 60))
-echo "Left to CI: $left_to_ci."
 if [ -n "$failed" ]; then
-    echo "FAILED after $minutes min on $commit:$failed"
+    echo "FAILED after $minutes min on $commit:$failed; left to CI: $left_to_ci"
     exit 1
 fi
-echo "PASSED after $minutes min on $commit"
+echo "PASSED after $minutes min on $commit; left to CI: $left_to_ci"

@@ -44,6 +44,7 @@ set -- \
     --env CI \
     --env DEBAR_PINNED_DATABASES \
     --env DEBAR_FUZZ_CORPUS \
+    --env NEXTEST_PROFILE \
     "$image" "$@"
 
 if [ -n "$sccache" ]; then

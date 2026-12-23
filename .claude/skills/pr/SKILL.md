@@ -24,7 +24,7 @@ By the names GitHub reports. Each that blocks must run and pass on the head comm
 | `CodeRabbit / 3f6aa5d43426` (protections not weakened), `CodeRabbit / f96835ed7673` (no secrets or hidden instructions), `CodeRabbit / 44a6c8c21ab3` (dependencies and provenance) | CodeRabbit, `error` mode; a path-limited check reports `skipped`, which passes, when none of its paths changed | yes |
 | `CodeRabbit / 560a8f07e24c` (hostile input, unsafe code and borrowed code), `CodeRabbit / f1b60281f50e` (verdicts never fail open) | CodeRabbit, `warning` mode, `neutral` when they find something | no, advisory |
 
-A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name (`..., not run on a draft`), its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
+A draft starts none of the GitHub Actions jobs above: each shows as skipped under another name, one that says `not run on a draft`, its own name is not reported, and the merge is blocked until the pull request is marked ready and the jobs have run.
 
 A CodeRabbit check reports under a hash of its `id`: editing its definition keeps the hash, and renaming its file or `id` is renaming a required check (below). CodeRabbit reviews every push on its own except one that only merges `main` in; after such a push, comment `@coderabbitai full review`.
 

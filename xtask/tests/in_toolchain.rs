@@ -52,7 +52,7 @@ fn docker_arguments(directory: &Path, certificates: Option<&Path>) -> Vec<String
 
 #[test]
 fn the_container_trusts_the_certificates_the_machine_names() {
-    let directory = new_directory("named");
+    let directory = new_directory("named, with a space");
     let certificates = directory.join("bundle.pem");
     fs::write(&certificates, "certificates").unwrap();
 
@@ -74,7 +74,11 @@ fn the_container_trusts_the_certificates_the_machine_names() {
 fn a_machine_that_names_no_certificates_leaves_the_images_own() {
     let directory = new_directory("unnamed");
 
-    for certificates in [None, Some(directory.join("absent.pem"))] {
+    for certificates in [
+        None,
+        Some(directory.join("absent.pem")),
+        Some(PathBuf::from("in-toolchain")),
+    ] {
         let arguments = docker_arguments(&directory, certificates.as_deref());
 
         assert!(

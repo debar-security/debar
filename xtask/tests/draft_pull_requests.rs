@@ -20,7 +20,8 @@ struct Job {
     key: String,
     name: String,
     condition: String,
-    waits_for_others: bool,
+    waits_for: Vec<String>,
+    text: String,
 }
 
 fn workflows_directory() -> PathBuf {
@@ -76,16 +77,23 @@ fn jobs_a_pull_request_reaches() -> Vec<Job> {
                     key: key.to_owned(),
                     name: String::new(),
                     condition: String::new(),
-                    waits_for_others: false,
+                    waits_for: Vec::new(),
+                    text: String::new(),
                 });
             }
             let Some(job) = jobs.last_mut() else { continue };
+            job.text.push_str(line);
+            job.text.push('\n');
             if let Some(name) = line.strip_prefix("    name: ") {
                 name.clone_into(&mut job.name);
             } else if let Some(condition) = line.strip_prefix("    if: ") {
                 job.condition = unwrapped(condition);
-            } else if line.starts_with("    needs:") {
-                job.waits_for_others = true;
+            } else if let Some(needs) = line.strip_prefix("    needs: ") {
+                job.waits_for = needs
+                    .trim_matches(['[', ']'])
+                    .split(", ")
+                    .map(str::to_owned)
+                    .collect();
             }
         }
     }
@@ -156,6 +164,7 @@ fn a_job_a_draft_leaves_out_never_reports_under_its_own_name() {
         );
     }
     for needed in NAMES_A_MERGE_NEEDS {
+        assert!(jobs.iter().all(|job| job.name != needed), "{needed}");
         let reporting = jobs
             .iter()
             .filter(|job| job.name == name_left_out_of_drafts(needed))
@@ -165,19 +174,38 @@ fn a_job_a_draft_leaves_out_never_reports_under_its_own_name() {
 }
 
 #[test]
-fn a_job_that_judges_others_runs_whatever_became_of_them() {
+fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
     let judges: Vec<Job> = jobs_a_pull_request_reaches()
         .into_iter()
-        .filter(|job| job.waits_for_others)
+        .filter(|job| !job.waits_for.is_empty())
         .collect();
 
     assert!(!judges.is_empty());
     for job in judges {
-        assert!(
-            job.condition.starts_with("always() && "),
-            "{} in {}",
-            job.key,
-            job.workflow
-        );
+        let place = format!("{} in {}", job.key, job.workflow);
+        assert!(job.condition.starts_with("always() && "), "{place}");
+        let judgement = job
+            .text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("run: "))
+            .unwrap();
+        let mut expected = Vec::new();
+        for judged in &job.waits_for {
+            let result = format!(": ${{{{ needs.{judged}.result }}}}");
+            let variable = job
+                .text
+                .lines()
+                .find_map(|line| line.trim().strip_suffix(&result))
+                .unwrap();
+            expected.push(format!("test \"${variable}\" = success"));
+        }
+        assert_eq!(judgement, expected.join(" && "), "{place}");
+    }
+}
+
+#[test]
+fn no_failure_in_a_pull_requests_jobs_is_let_through() {
+    for (workflow, text) in workflows_a_pull_request_starts() {
+        assert!(!text.contains("continue-on-error"), "{workflow}");
     }
 }
