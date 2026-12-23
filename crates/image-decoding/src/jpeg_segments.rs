@@ -1,6 +1,11 @@
-use crate::jpeg_huffman_tables::{HuffmanTable, MOST_SYMBOLS, PAST_THE_LONGEST_CODE, TableClass};
+use crate::PictureWork;
+use crate::jpeg_huffman_tables::{
+    HuffmanTable, LONGEST_CODE, MOST_SYMBOLS, PAST_THE_LONGEST_CODE, TableClass,
+};
 
 pub(crate) const MOST_COMPONENTS: usize = 4;
+const MARK_LENGTH: usize = 2;
+const HUFFMAN_TABLE_HEAD_LENGTH: usize = LONGEST_CODE + 1;
 pub(crate) const ZIGZAG_TO_NATURAL: [usize; 80] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
@@ -264,6 +269,10 @@ impl DecoderState {
             }
             previous = byte;
         }
+    }
+
+    pub(crate) fn every_component_is_in_the_first_scan(&self) -> bool {
+        !self.progressive && self.scan.components == self.declared_components
     }
 
     fn name_rgb_by_its_component_ids(&mut self) {
@@ -533,6 +542,107 @@ impl DecoderState {
     }
 }
 
+pub(crate) struct MarksCounted {
+    pub(crate) scans: u64,
+    pub(crate) restarts: u64,
+    pub(crate) longest_restart_interval: u64,
+    segments: u64,
+    huffman_tables: u64,
+}
+
+impl MarksCounted {
+    pub(crate) fn of(object: &[u8]) -> Self {
+        let mut counted = Self {
+            scans: 0,
+            restarts: 0,
+            longest_restart_interval: 0,
+            segments: 0,
+            huffman_tables: 0,
+        };
+        let mut tables_counted_to = 0_usize;
+        for (position, pair) in object.windows(MARK_LENGTH).enumerate() {
+            let [MARK, byte] = *pair else {
+                continue;
+            };
+            if byte == MARK || byte == STUFFING {
+                continue;
+            }
+            counted.segments = counted.segments.saturating_add(1);
+            let after = position.saturating_add(MARK_LENGTH);
+            match Marker::of(byte) {
+                Marker::StartOfScan => counted.scans = counted.scans.saturating_add(1),
+                Marker::Restart => counted.restarts = counted.restarts.saturating_add(1),
+                Marker::RestartInterval => {
+                    counted.longest_restart_interval = counted
+                        .longest_restart_interval
+                        .max(restart_interval_in(segment_after(object, after)));
+                }
+                Marker::HuffmanTables => {
+                    let segment = segment_after(object, after);
+                    let tables = if position < tables_counted_to {
+                        length_of_a_huffman_table(segment)
+                            .map_or(0, |_| segment.len().div_ceil(HUFFMAN_TABLE_HEAD_LENGTH))
+                    } else {
+                        let (tables, length) = huffman_tables_in(segment);
+                        tables_counted_to = position.saturating_add(length);
+                        tables
+                    };
+                    counted.huffman_tables = counted
+                        .huffman_tables
+                        .saturating_add(u64::try_from(tables).unwrap_or(u64::MAX));
+                }
+                _ => {}
+            }
+        }
+        counted
+    }
+
+    pub(crate) const fn read_times(&self, readings: u64) -> PictureWork {
+        PictureWork {
+            segments_read: self.segments.saturating_mul(readings),
+            huffman_tables_derived: self.huffman_tables.saturating_mul(readings),
+            ..PictureWork::NONE
+        }
+    }
+}
+
+fn restart_interval_in(segment: &[u8]) -> u64 {
+    match segment {
+        [high, low] => u64::from(u16::from_be_bytes([*high, *low])),
+        _ => 0,
+    }
+}
+
+fn segment_after(object: &[u8], position: usize) -> &[u8] {
+    let segment = object.get(position..).unwrap_or_default();
+    let declared = match segment {
+        [high, low, ..] => usize::from(u16::from_be_bytes([*high, *low])),
+        _ => 0,
+    };
+    segment
+        .get(2..declared.min(segment.len()))
+        .unwrap_or_default()
+}
+
+fn huffman_tables_in(segment: &[u8]) -> (usize, usize) {
+    let mut tables = 0_usize;
+    let mut position = 0_usize;
+    while let Some(length) = segment.get(position..).and_then(length_of_a_huffman_table) {
+        tables = tables.saturating_add(1);
+        position = position.saturating_add(length);
+    }
+    (tables, position)
+}
+
+fn length_of_a_huffman_table(rest: &[u8]) -> Option<usize> {
+    let [information, counts @ ..] = rest.first_chunk::<HUFFMAN_TABLE_HEAD_LENGTH>()?;
+    let symbols: usize = counts.iter().map(|count| usize::from(*count)).sum();
+    let read_by_the_decoder = information >> 4 <= 1
+        && usize::from(information & 0x0f) < MOST_COMPONENTS
+        && symbols <= MOST_SYMBOLS;
+    read_by_the_decoder.then(|| HUFFMAN_TABLE_HEAD_LENGTH.saturating_add(symbols))
+}
+
 fn read_exif(cursor: &mut ByteCursor<'_>) -> Result<(), Corrupt> {
     let mut length = usize::from(cursor.word_or_zero());
     length = length.checked_sub(2).ok_or(Corrupt)?;
@@ -603,4 +713,48 @@ fn skip_segment(cursor: &mut ByteCursor<'_>) -> Result<(), Corrupt> {
     }
     cursor.skip(usize::from(length.wrapping_sub(2)));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MarksCounted;
+
+    fn tables_marked(object: &[u8]) -> u64 {
+        MarksCounted::of(object).huffman_tables
+    }
+
+    fn segment(tables: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(tables.len().saturating_add(2)).unwrap_or(0);
+        [&[0xff, 0xc4][..], &length.to_be_bytes(), tables].concat()
+    }
+
+    fn table(information: u8, symbols: &[u8]) -> Vec<u8> {
+        let mut table = vec![information];
+        table.extend([0; 15]);
+        table.push(u8::try_from(symbols.len()).unwrap_or(0));
+        table.extend_from_slice(symbols);
+        table
+    }
+
+    #[test]
+    fn every_table_of_a_segment_is_counted() {
+        let tables = [table(0, &[1, 2, 3]), table(0x13, &[]), table(0x10, &[7])].concat();
+        assert_eq!(tables_marked(&segment(&tables)), 3);
+        assert_eq!(tables_marked(&segment(&tables).repeat(2)), 6);
+    }
+
+    #[test]
+    fn a_table_the_decoder_refuses_ends_the_count_of_its_segment() {
+        for refused in [table(0x20, &[]), table(0x04, &[]), vec![0xff; 17]] {
+            let tables = [table(0, &[1]), refused, table(0, &[1])].concat();
+            assert_eq!(tables_marked(&segment(&tables)), 1);
+        }
+    }
+
+    #[test]
+    fn tables_marked_inside_the_symbols_of_another_are_counted_too() {
+        let hidden = segment(&table(0, &[]).repeat(4));
+        let around = segment(&table(0x10, &hidden));
+        assert!(tables_marked(&around) >= 5);
+    }
 }

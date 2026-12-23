@@ -32,10 +32,11 @@ use bmps::{
     bmp_of_runs_past_a_full_row, tall_bmp,
 };
 use jpegs::{
-    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, jpeg_declaring_a_large_picture,
-    jpeg_expected_fingerprints, jpeg_fixtures, jpeg_of_empty_scans, jpeg_of_progressive_scans,
-    jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
-    with_a_progressive_mark_only_the_header_walk_reads,
+    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, SegmentsPlace, colour, grey,
+    jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures, jpeg_of_empty_scans,
+    jpeg_of_progressive_scans, jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
+    repeated_to, segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads,
+    with_segments,
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
@@ -1082,13 +1083,52 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
     cases
 }
 
-#[test]
-fn decoding_a_picture_never_costs_more_than_it_is_charged() {
-    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
-    let (directory, fingerprinting) = databases("picture-fingerprint-cost");
-    let (_scratch, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
+fn jpegs_of_many_segments() -> Vec<(String, Vec<u8>)> {
+    const LENGTH: usize = 60_000;
+    let whole = colour(16, 16, (1, 1)).encoded();
+    let progressive = grey(16, 16).progressive(0).encoded();
+    let of_every_kind = segments_of_every_kind();
+    let mut cases = Vec::new();
+    for (kind, segment) in &of_every_kind {
+        let segments = repeated_to(segment, LENGTH);
+        cases.extend([
+            (
+                format!("jpeg: {kind}"),
+                with_segments(&whole, &segments, &SegmentsPlace::BeforeTheFrame),
+            ),
+            (
+                format!("progressive jpeg: {kind}"),
+                with_segments(&progressive, &segments, &SegmentsPlace::BeforeTheFrame),
+            ),
+            (
+                format!("progressive jpeg, between scans: {kind}"),
+                with_segments(&progressive, &segments, &SegmentsPlace::BeforeTheSecondScan),
+            ),
+            (
+                format!("tiff of a jpeg strip: {kind}"),
+                tiffs::tiff_of_a_jpeg_strip_with_segments(&segments),
+            ),
+        ]);
+    }
+    let (_, dearest) = &of_every_kind[0];
+    cases.extend([2, 4].map(|times| {
+        (
+            format!("progressive jpeg of {times} times as many huffman tables"),
+            with_segments(
+                &progressive,
+                &repeated_to(dearest, LENGTH * times),
+                &SegmentsPlace::BeforeTheFrame,
+            ),
+        )
+    }));
+    cases
+}
+
+fn overspent(test: &str, cases: Vec<(String, Vec<u8>)>) -> Vec<String> {
+    let (directory, fingerprinting) = databases(test);
+    let (_scratch, not_fingerprinting) = databases_with(&format!("{test}-unloaded"), None);
     let mut overspent = Vec::new();
-    for (name, file) in cost_cases() {
+    for (name, file) in cases {
         let input = directory.join("cost-input");
         write_file(&input, &file).unwrap();
         let instructions = |image: &Path| {
@@ -1105,5 +1145,23 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
             ));
         }
     }
+    overspent
+}
+
+#[test]
+fn decoding_a_picture_never_costs_more_than_it_is_charged() {
+    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+    let cases = cost_cases()
+        .into_iter()
+        .map(|(name, file)| (name.to_owned(), file))
+        .collect();
+    let overspent = overspent("picture-fingerprint-cost", cases);
+    assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+}
+
+#[test]
+fn reading_the_segments_of_a_jpeg_never_costs_more_than_it_is_charged() {
+    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+    let overspent = overspent("jpeg-segments-cost", jpegs_of_many_segments());
     assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
 }
