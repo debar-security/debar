@@ -53,10 +53,10 @@ impl StatesBytesInUse for SevenZipArchives {
     fn bytes_in_use(
         &self,
         object: &Object<'_>,
-        accounts: &Accounts,
+        _accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        bytes_in_use::bytes_in_use(object, accounts, each)
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
 

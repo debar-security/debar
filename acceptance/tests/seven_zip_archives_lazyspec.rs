@@ -6,8 +6,9 @@ use std::process::Command;
 
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::seven_zip_archive::{
-    Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, RangeCodedDamage, branch_filtered,
-    crc32, seven_zip_archive, split_by_bcj2, start_header, stored_lzma2,
+    Archive, BesideThePackedHeader, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY,
+    RangeCodedDamage, branch_filtered, crc32, seven_zip_archive, split_by_bcj2, start_header,
+    stored_lzma2,
 };
 use acceptance::{
     CompiledImage, Failure, Outcome, comparison_report_objects, compile, detections, lowercase_hex,
@@ -2232,6 +2233,14 @@ fn archives_holding_bytes_no_file_was_read_from() -> Outcome<Vec<(String, Vec<u8
                 whole().with_bytes_before_the_packed_data(&left),
                 BYTES_IN_USE,
             ),
+            (
+                "a stream an encoded header calls its own",
+                whole().with_an_encoded_header_beside(
+                    Method::Lzma,
+                    BesideThePackedHeader::AnotherStream(left.clone()),
+                ),
+                BYTES_IN_USE,
+            ),
         ] {
             archives.push((
                 format!("{method:?}, {layout}"),
@@ -2307,8 +2316,17 @@ fn a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them() 
         Folder::with_branches(Method::Lzma2, Branches::Arm),
         Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
         Folder::with_branches(Method::Lzma, Branches::X86InFourStreams),
+        Folder::with_branches(Method::LzmaEndingInAMarker, Branches::X86InFourStreams),
     ];
     let mut whole = Vec::new();
+    let empty = Archive::new(
+        &[Folder::of(Method::LzmaEndingInAMarker)],
+        vec![Entry::empty_file("empty")],
+    );
+    whole.push((
+        "a folder that holds an end marker alone".to_owned(),
+        seven_zip_archive(&empty)?.bytes,
+    ));
     for folder in intact {
         let mut archive = plain_archive_of(folder);
         archive.folders.truncate(2);
