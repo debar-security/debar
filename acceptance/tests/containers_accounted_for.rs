@@ -6,7 +6,6 @@
 )]
 
 use std::io::Write;
-use std::io::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 

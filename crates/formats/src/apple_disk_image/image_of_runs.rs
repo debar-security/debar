@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, WhereItLies};
 use crate::apple_disk_image::block_table::{BlockTable, Holding, Run};
+use crate::apple_disk_image::partition_checksum::PartitionChecksum;
 use crate::apple_disk_image::run_decoder::RunDecoder;
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
@@ -50,6 +51,7 @@ struct Reading<'o> {
 
 pub struct Measured<'o> {
     pub image: ImageOfRuns<'o>,
+    pub checksum: PartitionChecksum,
     pub damaged: bool,
     pub undecoded: bool,
 }
@@ -72,6 +74,7 @@ pub fn image_of_the_runs<'o>(
             most_state: 0,
             largest_decoder: beyond.decoder_memory().room_left(),
         },
+        checksum: PartitionChecksum::of_nothing(),
         damaged: false,
         undecoded: false,
     };
@@ -111,7 +114,8 @@ pub fn image_of_the_runs<'o>(
             measured.undecoded = true;
             continue;
         };
-        let (length, decoding) = match length_decoded(opened, starts_at, beyond)? {
+        let decoded = length_decoded(opened, &in_its_place, beyond, &mut measured.checksum, image)?;
+        let (length, decoding) = match decoded {
             Ok(decoded) => decoded,
             Err(limit) => return Ok(Err(limit)),
         };
@@ -136,24 +140,22 @@ pub fn image_of_the_runs<'o>(
 
 fn length_decoded(
     mut decoder: RunDecoder<'_>,
-    starts_at: u64,
+    placed: &Placed,
     beyond: &mut ModuleContext,
+    checksum: &mut PartitionChecksum,
+    image: &Object<'_>,
 ) -> Result<Result<(u64, Decoding), Limit>, InputError> {
-    match &decoder {
-        RunDecoder::Zeros { left } => return Ok(Ok((*left, Decoding::Ended))),
-        RunDecoder::Stored { stored, .. } => return Ok(Ok((stored.length(), Decoding::Ended))),
-        RunDecoder::Adc(..)
-        | RunDecoder::Zlib(..)
-        | RunDecoder::Bzip2(..)
-        | RunDecoder::Lzfse(..)
-        | RunDecoder::Lzma(_) => {}
+    if let RunDecoder::Zeros { left } = &decoder {
+        checksum.zeros(&placed.run, image)?;
+        return Ok(Ok((*left, Decoding::Ended)));
     }
     let mut piece = vec![0u8; PIECE_BYTES];
     let mut length = 0u64;
     loop {
         let filled = decoder.fill(&mut piece)?;
+        checksum.decoded(&placed.run, piece.get(..filled.written).unwrap_or_default());
         length = length.saturating_add(u64::try_from(filled.written).unwrap_or(u64::MAX));
-        if let Err(limit) = beyond.admit_a_declared_size(starts_at.checked_add(length)) {
+        if let Err(limit) = beyond.admit_a_declared_size(placed.starts_at.checked_add(length)) {
             return Ok(Err(limit));
         }
         if filled.decoding != Decoding::Going || filled.written == 0 {
@@ -172,6 +174,7 @@ impl<'o> ImageOfRuns<'o> {
                 .saturating_add(LZMA_STATE_BESIDE_ITS_OUTPUT)
                 .min(self.largest_decoder),
             Holding::Zeros
+            | Holding::Ignored
             | Holding::Stored
             | Holding::Zlib
             | Holding::Bzip2
@@ -200,7 +203,7 @@ impl<'o> ImageOfRuns<'o> {
     ) -> Result<(), InputError> {
         let within = offset.saturating_sub(placed.starts_at);
         match placed.run.holding {
-            Holding::Zeros | Holding::Nothing | Holding::Unknown => {
+            Holding::Zeros | Holding::Ignored | Holding::Nothing | Holding::Unknown => {
                 into.fill(0);
                 return Ok(());
             }

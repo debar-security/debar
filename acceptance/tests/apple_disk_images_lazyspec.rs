@@ -110,6 +110,12 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+fn gzip(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn one_run(name: &str, holding: Holding, contents: &[u8]) -> Partition {
     let packed = match holding {
         Holding::Zlib => zlib(contents),
@@ -247,6 +253,7 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
         list.replace_range(at..at + with.len(), with);
         list
     };
+    let (before_the_third, third_and_on) = list.split_at(third_table);
     let cases = [
         (list.clone(), every.clone()),
         (list.replacen("bWlza", "bW *-!lza", 1), every.clone()),
@@ -263,10 +270,10 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
             without(0),
         ),
         (
-            [&list[..third_table], "\u{1}", &list[third_table..]].concat(),
+            [before_the_third, "\u{1}", third_and_on].concat(),
             every[..2].to_vec(),
         ),
-        (list[..third_table].to_owned(), every[..2].to_vec()),
+        (before_the_third.to_owned(), every[..2].to_vec()),
     ];
     for (case, (list, expected)) in cases.into_iter().enumerate() {
         let image = with_the_list(&written.bytes, written.property_list.start, list.as_bytes());
@@ -451,6 +458,22 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
     let whole = DiskImage::of(vec![ordinary.clone()]);
     let clean = scanned(&directory, &compiled.image, &apple_disk_image(&whole).bytes);
     assert_eq!(clean.verdict, "clean", "{REQUIREMENT}: {:?}", clean.named);
+
+    let mut sum = flate2::Crc::new();
+    sum.update(&text_of("nothing", 30));
+    for (left_over, verdict) in [
+        (text_of("nothing", 1), "clean"),
+        (gzip(&text_of(FIRST, 1)), "detected"),
+    ] {
+        let beside_a_block = ordinary
+            .clone()
+            .followed_by(Holding::Comment, 0, left_over)
+            .summing_to(sum.sum());
+        let written = apple_disk_image(&DiskImage::of(vec![beside_a_block])).bytes;
+        let seen = scanned(&directory, &compiled.image, &written);
+        assert_eq!(seen.verdict, verdict, "{REQUIREMENT}: {:?}", seen.named);
+        assert_eq!(seen.named, Vec::<String>::new(), "{REQUIREMENT}");
+    }
 
     let unknown = Partition::named("unknown")
         .followed_by(Holding::Other(0x8000_0009), 1, text_of("unknown", 1))

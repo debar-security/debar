@@ -3,6 +3,9 @@ use std::ops::Range;
 pub const SECTOR: usize = 512;
 pub const TRAILER_BYTES: usize = 512;
 const TABLE_HEADER_BYTES: usize = 204;
+const TABLE_CHECKSUM_AT: usize = 64;
+const CHECKSUM_OF_TABLES_AT: usize = 352;
+const CRC32: u32 = 2;
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const LONGEST_ADC_LITERAL: usize = 128;
 const LONGEST_ADC_PHRASE: usize = 67;
@@ -55,6 +58,7 @@ pub struct Run {
 pub struct Partition {
     pub name: String,
     pub runs: Vec<Run>,
+    pub checksum: Option<u32>,
 }
 
 impl Partition {
@@ -63,7 +67,14 @@ impl Partition {
         Self {
             name: name.to_owned(),
             runs: Vec::new(),
+            checksum: None,
         }
+    }
+
+    #[must_use]
+    pub const fn summing_to(mut self, checksum: u32) -> Self {
+        self.checksum = Some(checksum);
+        self
     }
 
     #[must_use]
@@ -147,7 +158,16 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
         bytes.extend_from_slice(&resource_fork(&tables));
     }
     let resource_fork = fork_at..bytes.len();
+    let checksums: Option<Vec<u8>> = image
+        .partitions
+        .iter()
+        .map(|partition| partition.checksum)
+        .try_fold(Vec::new(), |mut sums, checksum| {
+            sums.extend_from_slice(&checksum?.to_be_bytes());
+            Some(sums)
+        });
     bytes.extend_from_slice(&trailer(
+        checksums.as_deref(),
         data_fork,
         &property_list,
         &resource_fork,
@@ -172,6 +192,10 @@ pub fn block_table(partition: &Partition, places: &[Range<usize>], data_at: u64)
     table.extend_from_slice(&0u64.to_be_bytes());
     table.extend_from_slice(&sectors.to_be_bytes());
     table.extend_from_slice(&data_at.to_be_bytes());
+    if let Some(checksum) = partition.checksum {
+        table.resize(TABLE_CHECKSUM_AT, 0);
+        table.extend_from_slice(&checksum_field(checksum));
+    }
     table.resize(TABLE_HEADER_BYTES.saturating_sub(4), 0);
     table.extend_from_slice(&narrow(partition.runs.len()).to_be_bytes());
     for (run, place) in partition.runs.iter().zip(places) {
@@ -291,7 +315,15 @@ fn resource_fork(tables: &[Vec<u8>]) -> Vec<u8> {
     fork
 }
 
+fn checksum_field(checksum: u32) -> Vec<u8> {
+    [CRC32, 32, checksum]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect()
+}
+
 fn trailer(
+    checksums_of_tables: Option<&[u8]>,
     data_fork: usize,
     property_list: &Range<usize>,
     resource_fork: &Range<usize>,
@@ -320,6 +352,12 @@ fn trailer(
     };
     for field in [list_at, property_list.len()] {
         trailer.extend_from_slice(&wide(field).to_be_bytes());
+    }
+    if let Some(checksums) = checksums_of_tables {
+        let mut sum = flate2::Crc::new();
+        sum.update(checksums);
+        trailer.resize(CHECKSUM_OF_TABLES_AT, 0);
+        trailer.extend_from_slice(&checksum_field(sum.sum()));
     }
     trailer.resize(TRAILER_BYTES, 0);
     trailer

@@ -13,6 +13,14 @@ pub struct SortedAsTheReferenceDoes<'w> {
     pub work: &'w WorkMeter,
 }
 
+enum StillToSort<'r> {
+    Nothing,
+    Both {
+        smaller: &'r mut [Run],
+        larger: &'r mut [Run],
+    },
+}
+
 struct Split {
     below: usize,
     above: usize,
@@ -20,25 +28,42 @@ struct Split {
 
 impl SortedAsTheReferenceDoes<'_> {
     pub fn sort(&self, runs: &mut [Run]) -> Result<(), InputError> {
+        let mut waiting: Vec<&mut [Run]> = Vec::new();
         let mut rest = runs;
-        while rest.len() > LONGEST_SORTED_BY_INSERTION {
-            let pivot = self.pivot_of(rest)?;
-            rest.swap(0, pivot);
-            let Some(split) = self.split(rest)? else {
-                return self.sort_by_insertion(rest);
+        loop {
+            rest = match self.next_to_sort(rest)? {
+                StillToSort::Both { smaller, larger } => {
+                    waiting.push(larger);
+                    smaller
+                }
+                StillToSort::Nothing => match waiting.pop() {
+                    Some(next) => next,
+                    None => return Ok(()),
+                },
             };
-            let above_starts_at = rest.len().saturating_sub(split.above);
-            let (front, above) = rest.split_at_mut(above_starts_at);
-            let below = front.get_mut(..split.below).unwrap_or_default();
-            let (smaller, larger) = if below.len() < above.len() {
-                (below, above)
-            } else {
-                (above, below)
-            };
-            self.sort(smaller)?;
-            rest = larger;
         }
-        self.sort_by_insertion(rest)
+    }
+
+    fn next_to_sort<'r>(&self, runs: &'r mut [Run]) -> Result<StillToSort<'r>, InputError> {
+        if runs.len() <= LONGEST_SORTED_BY_INSERTION {
+            self.sort_by_insertion(runs)?;
+            return Ok(StillToSort::Nothing);
+        }
+        let pivot = self.pivot_of(runs)?;
+        runs.swap(0, pivot);
+        let Some(split) = self.split(runs)? else {
+            self.sort_by_insertion(runs)?;
+            return Ok(StillToSort::Nothing);
+        };
+        let above_starts_at = runs.len().saturating_sub(split.above);
+        let (front, above) = runs.split_at_mut(above_starts_at);
+        let below = front.get_mut(..split.below).unwrap_or_default();
+        let (smaller, larger) = if below.len() < above.len() {
+            (below, above)
+        } else {
+            (above, below)
+        };
+        Ok(StillToSort::Both { smaller, larger })
     }
 
     fn compared(&self, runs: &[Run], one: usize, other: usize) -> Result<Ordering, InputError> {
@@ -211,18 +236,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_table_is_sorted_within_a_small_stack() {
+    fn a_long_table_is_sorted_in_every_order_it_comes_in() {
         const RUNS: u64 = 60_000;
-        std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                for scattered in [1, 7, 29_989, RUNS - 1] {
-                    let runs = sorted((0..RUNS).map(|at| (at * scattered) % RUNS));
-                    assert!(runs.is_sorted_by_key(|run| run.first_sector), "{scattered}");
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        for scattered in [1, 7, 29_989, RUNS - 1] {
+            let runs = sorted((0..RUNS).map(|at| (at * scattered) % RUNS));
+            assert!(runs.is_sorted_by_key(|run| run.first_sector), "{scattered}");
+        }
     }
 }

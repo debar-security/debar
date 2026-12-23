@@ -290,7 +290,10 @@ fn a_letter_written_as_a_reference_led_by_zeros_is_that_letter() {
 #[test]
 fn a_table_whose_element_has_the_last_of_many_prefixes_is_read() {
     let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
-    let declared: String = (0..40).map(|n| format!(" xmlns:p{n}=\"u\"")).collect();
+    let declared = (0..40)
+        .map(|n| format!(" xmlns:p{n}=\"u\""))
+        .collect::<Vec<String>>()
+        .concat();
     let seen = scanned(&with_its_list(&image, |list| {
         list.replacen("<plist", &format!("<plist{declared}"), 1)
             .replacen("<data>", "<p39:data>", 1)
@@ -309,4 +312,91 @@ fn a_property_list_of_nothing_but_references_is_read_to_its_end() {
     }));
     assert_eq!(seen.times_holding(&text(1, 5)), 1);
     assert_eq!(seen.named(), Vec::<String>::new());
+}
+
+const NOT_ACCOUNTED_FOR: NotScannedCause = NotScannedCause::NotAccountedFor;
+const CHECKSUM_OF_TABLES_FROM_THE_END: usize = 512 - 360;
+
+fn sum_of(contents: &[u8]) -> u32 {
+    let mut sum = flate2::Crc::new();
+    sum.update(contents);
+    sum.sum()
+}
+
+fn leaving_bytes_in_no_run() -> (DiskImage, Vec<u8>) {
+    let left_over = text(77, 3);
+    let zeros = vec![0u8; 70 * SECTOR];
+    let first = Partition::named("first")
+        .followed_by(Holding::Zlib, 5, zlib(&text(1, 5)))
+        .followed_by(Holding::Comment, 0, Vec::new())
+        .followed_by(Holding::Zeros, 70, Vec::new())
+        .followed_by(Holding::Ignored, 9, Vec::new())
+        .followed_by(Holding::Stored, 2, text(2, 2))
+        .terminated()
+        .summing_to(sum_of(&[text(1, 5), zeros, text(2, 2)].concat()));
+    let free = Partition::named("free")
+        .followed_by(Holding::Ignored, 9, Vec::new())
+        .terminated()
+        .summing_to(0);
+    let second = holding(3, Holding::Lzfse, 8).summing_to(sum_of(&text(3, 8)));
+    let mut image = DiskImage::of(vec![first, free, second]);
+    image.partitions[0].runs[1].packed.clone_from(&left_over);
+    (image, left_over)
+}
+
+fn names_bytes_not_accounted_for(seen: &Scanned) -> bool {
+    seen.report
+        .not_scanned
+        .iter()
+        .any(|left| left.cause == NOT_ACCOUNTED_FOR)
+}
+
+#[test]
+fn bytes_in_no_run_are_left_over_when_every_checksum_of_the_image_holds() {
+    let (image, left_over) = leaving_bytes_in_no_run();
+    let seen = whole(&image);
+    assert_eq!(
+        seen.report.verdict,
+        Verdict::NothingFound,
+        "{:?}",
+        seen.named()
+    );
+    assert_eq!(seen.times_holding(&left_over), 1);
+}
+
+#[test]
+fn bytes_in_no_run_are_named_when_a_checksum_of_the_image_does_not_hold() {
+    let (image, _) = leaving_bytes_in_no_run();
+    for the_partition in 0..image.partitions.len() {
+        let mut image = image.clone();
+        let sum = image.partitions[the_partition].checksum.unwrap();
+        image.partitions[the_partition].checksum = Some(sum ^ 1);
+        let seen = whole(&image);
+        assert!(names_bytes_not_accounted_for(&seen), "{the_partition}");
+        image.partitions[the_partition].checksum = None;
+        let seen = whole(&image);
+        assert!(names_bytes_not_accounted_for(&seen), "{the_partition}");
+    }
+    let mut file = written(&image);
+    let of_the_tables = file.len() - CHECKSUM_OF_TABLES_FROM_THE_END;
+    file[of_the_tables] ^= 1;
+    assert!(names_bytes_not_accounted_for(&scanned(&file)));
+}
+
+#[test]
+fn bytes_only_a_table_the_list_lost_names_are_named() {
+    let (image, _) = leaving_bytes_in_no_run();
+    let whole_file = written(&image);
+    let last_table = whole_file
+        .windows(6)
+        .rposition(|bytes| bytes == b"<data>")
+        .unwrap();
+    let mut without_the_last = whole_file;
+    without_the_last[last_table + 1..last_table + 5].copy_from_slice(b"date");
+    let end = without_the_last
+        .windows(7)
+        .rposition(|bytes| bytes == b"</data>")
+        .unwrap();
+    without_the_last[end + 2..end + 6].copy_from_slice(b"date");
+    assert!(names_bytes_not_accounted_for(&scanned(&without_the_last)));
 }

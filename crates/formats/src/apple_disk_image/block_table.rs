@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::apple_disk_image::order_of_equal_runs::SortedAsTheReferenceDoes;
-use crate::apple_disk_image::trailer::{big_endian_u32, big_endian_u64};
+use crate::apple_disk_image::trailer::{big_endian_u32, big_endian_u64, crc32_at};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
@@ -12,6 +12,7 @@ const HEADER_BYTES: usize = 204;
 const RUN_BYTES: usize = 40;
 const MARK: [u8; 4] = *b"mish";
 const DATA_START_AT: usize = 24;
+const CHECKSUM_AT: usize = 64;
 const RUN_COUNT_AT: usize = 200;
 const UNITS_FOR_A_RUN: u64 = 16;
 const UNITS_FOR_A_RUN_HASHED: u64 = 32;
@@ -19,6 +20,7 @@ const UNITS_FOR_A_RUN_HASHED: u64 = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holding {
     Zeros,
+    Ignored,
     Stored,
     Adc,
     Zlib,
@@ -32,7 +34,8 @@ pub enum Holding {
 impl Holding {
     const fn of(kind: u32) -> Self {
         match kind {
-            0 | 2 => Self::Zeros,
+            0 => Self::Zeros,
+            2 => Self::Ignored,
             1 => Self::Stored,
             0x8000_0004 => Self::Adc,
             0x8000_0005 => Self::Zlib,
@@ -55,18 +58,19 @@ impl Holding {
             Self::Lzma => 6,
             Self::Nothing => 7,
             Self::Unknown => 8,
+            Self::Ignored => 9,
         }
     }
 
     pub const fn is_read_by_the_reference(self) -> bool {
         matches!(
             self,
-            Self::Zeros | Self::Stored | Self::Adc | Self::Zlib | Self::Bzip2
+            Self::Zeros | Self::Ignored | Self::Stored | Self::Adc | Self::Zlib | Self::Bzip2
         )
     }
 
     pub const fn holds_data(self) -> bool {
-        !matches!(self, Self::Zeros | Self::Nothing)
+        !matches!(self, Self::Zeros | Self::Ignored | Self::Nothing)
     }
 }
 
@@ -92,6 +96,7 @@ impl Run {
 pub struct BlockTable {
     pub runs: ChargedList<Run>,
     pub data_starts_at: u64,
+    pub checksum: Option<u32>,
 }
 
 pub enum TableRead {
@@ -117,6 +122,7 @@ impl BlockTable {
         let mut table = Self {
             runs: ChargedList::within(memory),
             data_starts_at: big_endian_u64(&header, DATA_START_AT),
+            checksum: crc32_at(&header, CHECKSUM_AT),
         };
         for _ in 0..big_endian_u32(&header, RUN_COUNT_AT) {
             let mut run = [0u8; RUN_BYTES];

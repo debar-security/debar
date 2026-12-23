@@ -1,10 +1,12 @@
 mod adc;
 mod block_table;
+mod bytes_in_no_run;
 mod coded_text;
 mod image_of_runs;
 mod list_characters;
 mod listed_data;
 mod order_of_equal_runs;
+mod partition_checksum;
 mod property_list;
 mod run_decoder;
 mod trailer;
@@ -21,9 +23,11 @@ use crate::accounts::{
     StatesBytesInUse, everything_in,
 };
 use crate::apple_disk_image::block_table::{BlockTable, Holding, TableBytes, TableRead};
+use crate::apple_disk_image::bytes_in_no_run::{BytesInNoRun, RunsOfTheTables};
 use crate::apple_disk_image::coded_text::{CodedText, ReadAs};
 use crate::apple_disk_image::image_of_runs::image_of_the_runs;
 use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
+use crate::apple_disk_image::partition_checksum::PartitionChecksum;
 use crate::apple_disk_image::trailer::{Trailer, lies_within};
 use crate::apple_disk_image::unpacked_by_the_reference::{Unpacked, unpacked_by_the_reference};
 use crate::byte_store::{StoreError, released_unfinished};
@@ -78,6 +82,7 @@ impl FormatModule for AppleDiskImages {
             the_walk_of_the_reference_ended: false,
             a_table_was_read: false,
             tables_in_the_list: ChargedList::within(context.regenerated_reading()),
+            runs_of_the_tables: RunsOfTheTables::within(context.regenerated_reading()),
             phase: Phase::Opening,
             pending: VecDeque::new(),
         }))
@@ -125,6 +130,7 @@ struct DiskImage<'o> {
     the_walk_of_the_reference_ended: bool,
     a_table_was_read: bool,
     tables_in_the_list: ChargedList<[u8; 32]>,
+    runs_of_the_tables: RunsOfTheTables,
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
 }
@@ -143,6 +149,8 @@ enum Phase<'o> {
         fork: Object<'o>,
         resources: ResourceFork<'o>,
     },
+    EveryTableRead,
+    BytesInNoRun(BytesInNoRun),
     Finished,
 }
 
@@ -174,6 +182,7 @@ impl<'o> DiskImage<'o> {
                 let data = Box::new(DataInTheList::of(&list)?);
                 if data.is_ill_formed() {
                     context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    self.runs_of_the_tables.a_table_was_met();
                 }
                 Phase::DataInTheList {
                     data,
@@ -211,17 +220,50 @@ impl<'o> DiskImage<'o> {
                 }
                 Ok(NextResource::Damaged) => {
                     context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    self.runs_of_the_tables.a_table_was_met();
                     Phase::ResourceFork { fork, resources }
                 }
-                Ok(NextResource::NoMore) => Phase::Finished,
+                Ok(NextResource::NoMore) => Phase::EveryTableRead,
                 Err(error) => {
                     left_out_for_want_of_work(error.into(), context)?;
                     Phase::Finished
                 }
             },
+            Phase::EveryTableRead => self.bytes_in_no_run(context)?,
+            Phase::BytesInNoRun(mut left_over) => match left_over.next() {
+                Some(window) => {
+                    self.pending.push_back(ModuleOutput::Part(Part {
+                        bytes: PartBytes::Window {
+                            offset: window.offset,
+                            length: window.length,
+                        },
+                        role: PartRole::Child {
+                            kind: None,
+                            found_by: FoundBy::DebarAlone,
+                        },
+                    }));
+                    Phase::BytesInNoRun(left_over)
+                }
+                None => Phase::Finished,
+            },
             Phase::Finished => Phase::Finished,
         };
         Ok(())
+    }
+
+    fn bytes_in_no_run(&mut self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
+        let Some(beyond) = context.beyond_the_reference() else {
+            return Ok(Phase::Finished);
+        };
+        let image = self.image.clone().read_again_and_metered_by(beyond.work());
+        let memory = context.regenerated_reading().clone();
+        match self.runs_of_the_tables.bytes_in_none(&image, &memory) {
+            Ok(left_over) => Ok(left_over.map_or(Phase::Finished, Phase::BytesInNoRun)),
+            Err(error) => {
+                left_out_for_want_of_work(error.into(), context)?;
+                Ok(Phase::Finished)
+            }
+        }
     }
 
     fn opened(&mut self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
@@ -265,7 +307,7 @@ impl<'o> DiskImage<'o> {
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(window), Some(beyond)) = (window, context.beyond_the_reference()) else {
-            return Ok(Phase::Finished);
+            return Ok(Phase::EveryTableRead);
         };
         let fork = self
             .image
@@ -289,6 +331,7 @@ impl<'o> DiskImage<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let owed = context.content_owed();
+        self.runs_of_the_tables.a_table_was_met();
         let owed = if listed.read_by_the_reference && !self.the_walk_of_the_reference_ended {
             match self.read_as_the_reference_does(listed, owed, context)? {
                 Some(owed) => owed,
@@ -341,6 +384,7 @@ impl<'o> DiskImage<'o> {
             Unpacked::Partition {
                 kept,
                 lies,
+                checksum,
                 is_the_whole_partition,
             } => {
                 let part = Part {
@@ -355,6 +399,8 @@ impl<'o> DiskImage<'o> {
                     },
                 };
                 if is_the_whole_partition && is_read_alike && self.data_fork_starts_at == 0 {
+                    self.runs_of_the_tables
+                        .a_table_was_read(&table, 0, &checksum, &self.image)?;
                     self.pending.push_back(owed.handed_on_as(part));
                     return Ok(None);
                 }
@@ -419,6 +465,9 @@ impl<'o> DiskImage<'o> {
                 Ok(())
             }
             TableRead::NotATable => {
+                if !listed.read_by_the_reference {
+                    self.runs_of_the_tables.it_was_no_table_of_its_own();
+                }
                 let text = CodedText::new(
                     listed.text.metered_by(beyond.work()),
                     ReadAs::EverythingInTheElement,
@@ -434,6 +483,7 @@ impl<'o> DiskImage<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let owed = context.content_owed();
+        self.runs_of_the_tables.a_table_was_met();
         self.beyond_the_reference(owed, context, |image, owed, context, beyond| {
             let mut bytes = WindowRead {
                 window: table,
@@ -447,6 +497,7 @@ impl<'o> DiskImage<'o> {
                     let looked_at = u64::try_from(known.len()).unwrap_or(u64::MAX);
                     source.work().charge_within_the_budget(looked_at)?;
                     if known.contains(&digest) {
+                        image.runs_of_the_tables.it_was_no_table_of_its_own();
                         owed.was_never_of_this_format(
                             "a block table the property list holds as well",
                         );
@@ -478,15 +529,25 @@ impl<'o> DiskImage<'o> {
         beyond: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         self.a_table_was_read = true;
+        let image = self.image.clone().read_again_and_metered_by(beyond.work());
         let runs = table.runs.as_slice();
         if !runs.iter().any(|run| run.holding.holds_data()) {
             owed.was_never_of_this_format("a block table whose runs hold no bytes");
+            let mut checksum = PartitionChecksum::of_nothing();
+            for run in runs {
+                checksum.zeros(run, &image)?;
+            }
+            self.runs_of_the_tables.a_table_was_read(
+                &table,
+                self.data_fork_starts_at,
+                &checksum,
+                &image,
+            )?;
             return Ok(());
         }
         if runs.iter().any(|run| run.holding == Holding::Unknown) {
             context.reached_beyond_the_reference(Limit::UndecodedCompression);
         }
-        let image = self.image.clone().read_again_and_metered_by(beyond.work());
         table.put_in_the_order_of_sectors(&image)?;
         let measured = match image_of_the_runs(
             &image,
@@ -510,6 +571,12 @@ impl<'o> DiskImage<'o> {
                 Limit::UndecodedCompression
             });
         }
+        self.runs_of_the_tables.a_table_was_read(
+            &table,
+            self.data_fork_starts_at,
+            &measured.checksum,
+            &image,
+        )?;
         let kind = partition_kind(&measured.image, context)?;
         self.pending.push_back(owed.handed_on_as(Part {
             bytes: PartBytes::Regenerable(Box::new(measured.image)),

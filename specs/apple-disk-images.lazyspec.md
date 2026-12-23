@@ -45,5 +45,5 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 ## A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It
 
 - `undecoded-compression` is named for a block compressed by a method Debar does not know, `damaged-structure` for a block or property list that is damaged, and `missing-volume` for one segment of an image of several.
-- `bytes-in-use` is named, with the cause `not-accounted-for`, for bytes of the image's data fork no scanned partition was read from.
+- `bytes-in-use` is named, with the cause `not-accounted-for`, for bytes of the image's data fork no scanned partition was read from, unless they are left over: each table's checksum is that of what its blocks hold, and the image's checksum that of its tables. Bytes left over are scanned as an object of their own.
 - An image that is whole, with nothing detected, is `clean`.

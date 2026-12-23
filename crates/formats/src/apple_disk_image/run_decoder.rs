@@ -24,7 +24,7 @@ pub enum RunDecoder<'o> {
 impl<'o> RunDecoder<'o> {
     pub fn of(run: &Run, held: Object<'o>, memory: &DecoderMemory) -> Result<Option<Self>, Limit> {
         Ok(Some(match run.holding {
-            Holding::Zeros => Self::Zeros {
+            Holding::Zeros | Holding::Ignored => Self::Zeros {
                 left: run.bytes_declared(),
             },
             Holding::Stored => Self::Stored {

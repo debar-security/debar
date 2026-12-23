@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::apple_disk_image::block_table::{BlockTable, Holding, Run, SECTOR_BYTES};
+use crate::apple_disk_image::partition_checksum::PartitionChecksum;
 use crate::apple_disk_image::run_decoder::RunDecoder;
 use crate::byte_store::{Production, released_unfinished};
 use crate::context::ModuleContext;
@@ -20,6 +21,7 @@ pub enum Unpacked {
     Partition {
         kept: Rc<dyn ObjectBytes>,
         lies: WhereItLies,
+        checksum: PartitionChecksum,
         is_the_whole_partition: bool,
     },
     NothingToUnpack,
@@ -53,12 +55,19 @@ pub fn unpacked_by_the_reference(
         return Ok(Unpacked::EndsTheWalk);
     }
     let mut lies = WhereItLies::noted_in(context.accounts());
+    let mut checksum = PartitionChecksum::of_nothing();
     let mut production = context.produce()?;
-    match runs_unpacked(image, table, context, &mut lies, production.as_mut()) {
+    let mut written = Written {
+        lies: &mut lies,
+        checksum: &mut checksum,
+        production: production.as_mut(),
+    };
+    match runs_unpacked(image, table, context, &mut written) {
         Ok(RunUnpacked::Whole { is_as_declared }) => Ok(Unpacked::Partition {
             is_the_whole_partition: is_as_declared && table.data_starts_at == 0,
             kept: production.finished(),
             lies,
+            checksum,
         }),
         Ok(RunUnpacked::Refused) => {
             released_unfinished(production);
@@ -99,12 +108,17 @@ fn sectors_counted(
     Ok(Some(sectors))
 }
 
+struct Written<'w> {
+    lies: &'w mut WhereItLies,
+    checksum: &'w mut PartitionChecksum,
+    production: &'w mut dyn Production,
+}
+
 fn runs_unpacked(
     image: &Object<'_>,
     table: &BlockTable,
     context: &ModuleContext,
-    lies: &mut WhereItLies,
-    production: &mut dyn Production,
+    written: &mut Written<'_>,
 ) -> Result<RunUnpacked, ModuleError> {
     let mut all_as_declared = true;
     for run in table.runs.as_slice() {
@@ -112,8 +126,8 @@ fn runs_unpacked(
             all_as_declared &= run.holding == Holding::Nothing;
             continue;
         }
-        let starts_at = production.length();
-        match run_unpacked(image, run, context, lies, production)? {
+        let starts_at = written.production.length();
+        match run_unpacked(image, run, context, written)? {
             RunUnpacked::Whole { is_as_declared } => {
                 all_as_declared &= is_as_declared && run.first_byte() == starts_at;
             }
@@ -129,8 +143,7 @@ fn run_unpacked(
     image: &Object<'_>,
     run: &Run,
     context: &ModuleContext,
-    lies: &mut WhereItLies,
-    production: &mut dyn Production,
+    written: &mut Written<'_>,
 ) -> Result<RunUnpacked, ModuleError> {
     let holds_bytes = run.holding.holds_data();
     if holds_bytes && run.length == 0 {
@@ -161,7 +174,7 @@ fn run_unpacked(
         Ok(None) => return Ok(RunUnpacked::Refused),
         Err(limit) => return Err(crate::byte_store::StoreError::Refused(limit).into()),
     };
-    lies.read_on_from(window);
+    written.lies.read_on_from(window);
     let keeps_whole_pieces_when_cut = run.holding == Holding::Bzip2;
     let largest_file = context.largest_file();
     let mut piece = vec![0u8; PIECE_BYTES];
@@ -186,7 +199,8 @@ fn run_unpacked(
             }
             if run.holding == Holding::Bzip2
                 && largest_file.is_some_and(|largest| {
-                    production
+                    written
+                        .production
                         .length()
                         .saturating_add(u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX))
                         > largest
@@ -194,7 +208,9 @@ fn run_unpacked(
             {
                 return Err(crate::byte_store::StoreError::Refused(Limit::LargestFile).into());
             }
-            production.write(piece.get(..filled.written).unwrap_or_default())?;
+            let piece = piece.get(..filled.written).unwrap_or_default();
+            written.checksum.decoded(run, piece);
+            written.production.write(piece)?;
         }
         if ends {
             if run.holding == Holding::Zlib && produced == 0 {
@@ -216,6 +232,7 @@ const fn passes_what_is_declared(run: &Run, before: u64, decoded: u64) -> bool {
             pieces.saturating_mul(8192) > run.bytes_declared()
         }
         Holding::Zeros
+        | Holding::Ignored
         | Holding::Stored
         | Holding::Lzfse
         | Holding::Lzma
