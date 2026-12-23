@@ -2667,7 +2667,7 @@ mod expression_search_cost {
         repeated: &'static str,
     }
 
-    const SHAPES: [Shape; 10] = [
+    const SHAPES: [Shape; 15] = [
         Shape {
             described: "a class of bytes met now and then",
             expression: |number| format!("[0-9]{{3}}[a-f]{{4}}{number}"),
@@ -2721,6 +2721,36 @@ mod expression_search_cost {
             expression: |number| format!("[ab]*a[ab]{{15}}Z[^{number}]"),
             options: "g",
             repeated: "abbaababbbabaabbZ",
+        },
+        Shape {
+            described: "words far apart, too many ways to match to be compiled ahead",
+            expression: |number| format!("some.{{0,900}}words.{{0,900}}q{number}?"),
+            options: "sg",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "a look behind and a look ahead",
+            expression: |number| format!("(?<!a)some(?= [a-z]{{1,9}}{number})"),
+            options: "",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "a word written twice",
+            expression: |number| format!(r"([a-z]{{2,9}}) \1{number}"),
+            options: "",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "a long run before a look ahead",
+            expression: |number| format!("s.{{0,60}}[0-9]{number}(?!x)"),
+            options: "s",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "a short run up to a word written before",
+            expression: |number| format!(r"(wo)[a-z ]{{0,40}}?\1{number}"),
+            options: "",
+            repeated: "some words ",
         },
         Shape {
             described: "a run longer than any in the file",

@@ -8,6 +8,7 @@ mod digests;
 mod executable_icons;
 mod executable_layout;
 mod expression_search;
+mod expression_threads;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;

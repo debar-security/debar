@@ -50,6 +50,10 @@ impl<'w> SearchedWork<'w> {
         Ok(())
     }
 
+    pub(crate) fn expression_worked(&self, done: ExpressionWork) -> Result<(), InputError> {
+        self.work.charge_expression_within_the_budget(done)
+    }
+
     pub(crate) fn walked(&mut self, bytes: usize, walked: Walked) -> Result<(), InputError> {
         self.searched(bytes)?;
         self.work

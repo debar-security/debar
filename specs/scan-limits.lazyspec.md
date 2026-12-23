@@ -126,7 +126,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 - A file twice as long, or twice as many signatures with a regular expression, adds at most twice the instructions that the work units it adds to `limits.scan-time` stand for.
 - This holds where the expression's trigger is met, for expressions with text every match holds and without any, for that text absent from the file, throughout it, and beside matches, for expressions reported at every match, and for expressions whose repeats are too large to be compiled ahead of the scan.
-- It is shown for expressions without look-around or backreferences.
+- This holds for expressions with look-around and with backreferences too, and for expressions with too many ways to match for an automaton to serve.
 
 ## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit
 

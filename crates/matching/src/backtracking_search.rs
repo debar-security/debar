@@ -46,11 +46,12 @@ const BYTES_LOOKED_THROUGH_AT_A_TIME: usize = 16 * 1024;
 const PARTS_OF_A_UNIT_IN_BYTES: usize = 1024;
 const SLOTS_PASSED_OVER_FOR_A_UNIT: usize = 32;
 const PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH: usize = 8;
-const UNITS_FOR_A_NESTED_SEARCH: u64 = 18;
+const UNITS_FOR_A_NESTED_SEARCH: u64 = 26;
 const UNITS_FOR_A_START: u64 = 2;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
-const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
+const PARTS_FOR_ANOTHER_TRY: u64 = 14 * PARTS_OF_A_UNIT;
+const PARTS_FOR_LOOKING_FOR_THE_NEXT_START: u64 = 4 * PARTS_OF_A_UNIT;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +305,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         let Some(wanted) = may_start else {
             return Ok(Some(from));
         };
+        Self::charge(work, PARTS_FOR_LOOKING_FOR_THE_NEXT_START)?;
         self.first_between(work, from, last.saturating_add(1), wanted)
     }
 }

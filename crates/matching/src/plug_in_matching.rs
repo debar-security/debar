@@ -610,6 +610,9 @@ fn expression_starts<'m>(
     let Some(mut subject) = subject_of(record, request, object_length) else {
         return Ok((Vec::new(), None));
     };
+    if first_start > subject.end {
+        return Ok((Vec::new(), None));
+    }
     if !subject.anchored {
         subject.searched_from = first_start.saturating_sub(subject.start);
     }
