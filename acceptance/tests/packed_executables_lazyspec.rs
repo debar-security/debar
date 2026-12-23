@@ -1451,7 +1451,7 @@ fn spending_the_extra_content_work_on_an_image_only_debar_unpacks_leaves_later_m
         limits.contains(&"extra-content-work".to_owned()),
         "{scanned}"
     );
-    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-work".to_owned()), "{scanned}");
 }
 
 fn loading_its_data_one_byte_in(mut executable: Vec<u8>) -> Vec<u8> {
@@ -1492,7 +1492,7 @@ fn the_reference_lzma_attempt_unpacks_whatever_the_extra_content_work_left() {
         limits.contains(&"extra-content-work".to_owned()),
         "{scanned}"
     );
-    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-work".to_owned()), "{scanned}");
 }
 
 fn unpacking_in_a_cabinet_counts_its_history_held(

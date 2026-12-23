@@ -270,7 +270,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
                 out_of_time
                     .limits_named
                     .contains(&"extra-content-work".to_owned())
-                    && !out_of_time.limits_named.contains(&"scan-time".to_owned()),
+                    && !out_of_time.limits_named.contains(&"scan-work".to_owned()),
                 "{REQUIREMENT} {format:?} in {carried_in}: {:?}",
                 out_of_time.limits_named
             );
