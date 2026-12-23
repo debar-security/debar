@@ -439,7 +439,7 @@ impl VolumeListing {
                 self.left.for_want_of_room |= !self.boot_catalogs.pushed(block);
                 continue;
             }
-            if ended && a_volume_of_its_own_starts_at(object, &self.volume, sector)? {
+            if ended && a_volume_of_its_own_starts_at(object, &self.volume, from_sector, sector)? {
                 break;
             }
             ended |= descriptor.kind() == TERMINATOR;

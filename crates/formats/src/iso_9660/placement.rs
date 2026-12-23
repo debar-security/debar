@@ -22,6 +22,8 @@ const BLOCK_SIZE_AT: usize = 128;
 const PATH_TABLE_SIZE_AT: usize = 132;
 const FIELDS_THAT_AGREE_IN_A_DESCRIPTOR: usize = 3;
 const MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE: u64 = 15;
+const TERMINATOR: u8 = 0xff;
+const LAST_SECTOR_A_PARTITION_MAY_BE_DESCRIBED_IN: u64 = 100;
 const SECTORS_A_SYSTEM_LOOKS_IN: std::ops::RangeInclusive<u64> = 16..=100;
 const UDF_IDENTIFIERS: [&[u8]; 3] = [b"BEA01", b"NSR02", b"NSR03"];
 const OTHER_RECOGNISED_IDENTIFIERS: [&[u8]; 3] = [b"TEA01", b"BOOT2", b"CDW02"];
@@ -152,8 +154,17 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
             return place.named_where_its_root_is_none(placement);
         }
         let where_the_object_starts = place.where_the_object_starts(evidence)?;
-        if matches!(where_the_object_starts, Placement::At(_)) {
-            return place.named_where_its_root_is_none(where_the_object_starts);
+        if place.holds_a_root_that_is_its_own_parent(&where_the_object_starts)? {
+            return Ok(where_the_object_starts);
+        }
+        let where_a_partition_starts = place.where_a_partition_starts(evidence)?;
+        if place.holds_a_root_that_is_its_own_parent(&where_a_partition_starts)? {
+            return Ok(where_a_partition_starts);
+        }
+        for placement in [where_the_object_starts, where_a_partition_starts] {
+            if matches!(placement, Placement::At(_)) {
+                return place.named_where_its_root_is_none(placement);
+            }
         }
     }
     if let Some(found) =
@@ -475,9 +486,57 @@ impl Place<'_, '_> {
     }
 }
 
+impl Place<'_, '_> {
+    fn holds_a_root_that_is_its_own_parent(
+        &self,
+        placement: &Placement,
+    ) -> Result<bool, InputError> {
+        let Placement::At(placed) = placement else {
+            return Ok(false);
+        };
+        Ok(!placed.another_reading_may_be_meant
+            && self.a_root_is_its_own_parent_in(&placed.volume)?)
+    }
+
+    fn where_a_partition_starts(&self, evidence: RootEvidence) -> Result<Placement, InputError> {
+        let whole = Volume {
+            starts_at: 0,
+            sector_bytes: self.sector_bytes,
+            block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
+            object_length: self.object.length(),
+        };
+        if self.mark_at.checked_rem(self.sector_bytes) != Some(0) {
+            return Ok(Placement::NoPlaceHoldsItsRoot);
+        }
+        let mut is_behind_the_first_ones = false;
+        for sector in SYSTEM_AREA_SECTORS..=LAST_SECTOR_A_PARTITION_MAY_BE_DESCRIBED_IN {
+            let first_at = whole.sector_at(sector);
+            let Some(descriptor) =
+                Descriptor::read(self.object, &whole, sector)?.filter(|_| first_at < self.mark_at)
+            else {
+                break;
+            };
+            if is_behind_the_first_ones
+                && descriptor.is_of_the_standard()
+                && let Some(found) =
+                    self.volume_with_its_first_descriptor_at(Some(first_at), evidence)?
+            {
+                return self.beside_the_first_descriptors_of(&found);
+            }
+            is_behind_the_first_ones |=
+                descriptor.is_of_the_standard() && descriptor.kind() == TERMINATOR;
+            if sector == SYSTEM_AREA_SECTORS && !descriptor.is_of_the_standard() {
+                break;
+            }
+        }
+        Ok(Placement::NoPlaceHoldsItsRoot)
+    }
+}
+
 pub fn a_volume_of_its_own_starts_at(
     object: &Object<'_>,
     volume: &Volume,
+    first_descriptor: u64,
     sector: u64,
 ) -> Result<bool, InputError> {
     let mark_at = volume.sector_at(sector);
@@ -493,10 +552,13 @@ pub fn a_volume_of_its_own_starts_at(
         block_sizes: vec![volume.block_bytes],
         root: &root,
     };
-    let its_own = place
-        .volume_with_its_first_descriptor_at(Some(mark_at), RootEvidence::StatesItsPlace)?
-        .filter(|found| found.volume.starts_at != volume.starts_at);
-    Ok(its_own.is_some() && !place.a_root_is_its_own_parent_in(volume)?)
+    let of_its_own = Volume {
+        starts_at: volume.sector_at(sector.saturating_sub(first_descriptor)),
+        ..*volume
+    };
+    Ok(of_its_own.starts_at != volume.starts_at
+        && place.evidence_of_a_root_in(&of_its_own)? == Some(RootEvidence::StatesItsPlace)
+        && !place.a_root_is_its_own_parent_in(volume)?)
 }
 
 pub fn begins_as_a_directory(
