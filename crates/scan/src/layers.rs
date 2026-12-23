@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, HandsOn, Object, Regenerable, ReleasedLater};
+use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -26,7 +26,7 @@ pub(crate) enum Arrival {
     View,
     Embedded(Embedding),
     Retyped,
-    ReadAgain(HandsOn),
+    ReadAgain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::NormalisedPart | Self::View => true,
-            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain(_) => false,
+            Self::TopLevel | Self::Embedded(_) | Self::Retyped | Self::ReadAgain => false,
         }
     }
 }
@@ -135,7 +135,7 @@ impl<'o> Layer<'o> {
 
     fn object_its_children_lie_in(&self) -> LayerId {
         self.parent
-            .filter(|_| matches!(self.arrival, Arrival::ReadAgain(_)))
+            .filter(|_| matches!(self.arrival, Arrival::ReadAgain))
             .unwrap_or(self.id)
     }
 
@@ -212,7 +212,7 @@ impl<'o> Layers<'o> {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
-        child.depth = if matches!(arrival, Arrival::ReadAgain(_)) {
+        child.depth = if matches!(arrival, Arrival::ReadAgain) {
             place.parent_depth
         } else {
             place.parent_depth.saturating_add(1)
@@ -221,9 +221,9 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
-    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>, hands_on: HandsOn) {
+    pub(crate) fn push_read_again(&mut self, bytes: Object<'o>) {
         let depth = self.current().depth;
-        self.push(Arrival::ReadAgain(hands_on), bytes);
+        self.push(Arrival::ReadAgain, bytes);
         self.current_mut().depth = depth;
     }
 
@@ -380,7 +380,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .filter(|layer| {
                 !matches!(
                     layer.arrival,
-                    Arrival::View | Arrival::NormalisedPart | Arrival::ReadAgain(_)
+                    Arrival::View | Arrival::NormalisedPart | Arrival::ReadAgain
                 )
             })
     }

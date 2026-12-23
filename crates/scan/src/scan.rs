@@ -2,13 +2,13 @@ use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
     Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError, ModuleOutput,
-    Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table, links_in,
-    program_executable_facts, recognised_picture, run_program_charged,
+    Object, ObjectWindow, OpenedAs, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
+    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    links_in, program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -752,7 +752,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place,
             ..
         } = waiting;
-        if let (Arrival::ReadAgain(_), Some(kind)) = (arrival, kind) {
+        if let (Arrival::ReadAgain, Some(kind)) = (arrival, kind) {
             let of = place.parent();
             self.layers.push_in_its_place(arrival, bytes, place);
             return self.opened_as_what_it_is_read_again_as(kind, of);
@@ -1182,13 +1182,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match self.content {
             Content::Required => {
                 let bytes = WaitingBytes::Found(bytes);
-                let arrival = Arrival::ReadAgain(found.hands_on);
+                let arrival = Arrival::ReadAgain;
                 self.left_waiting(arrival, Some(found.kind), bytes, None)?;
                 Ok(Flow::Continue)
             }
             Content::Extra => {
                 let of = self.current().id;
-                self.layers.push_read_again(bytes, found.hands_on);
+                self.layers.push_read_again(bytes);
                 self.opened_as_what_it_is_read_again_as(found.kind, of)
             }
         }
@@ -1863,14 +1863,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let read_again_handing_on = match self.current().arrival {
-            Arrival::ReadAgain(hands_on) => Some(hands_on),
-            Arrival::TopLevel
-            | Arrival::Part
-            | Arrival::NormalisedPart
-            | Arrival::View
-            | Arrival::Embedded(_)
-            | Arrival::Retyped => None,
+        let opened_as = if self.current().arrival == Arrival::ReadAgain {
+            OpenedAs::AKindItsBeginningShows
+        } else {
+            OpenedAs::TheKindItIsTypedAs
         };
         let context = ModuleContext::new(
             ContextOfTheObject {
@@ -1898,9 +1894,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &self.decoder_history_held,
             &self.regenerated_reading,
         )
-        .reading_again(read_again_handing_on)
+        .opening_as(opened_as)
         .checking_links(
-            if read_again_handing_on.is_none() && self.image.monitors_addresses()? {
+            if opened_as == OpenedAs::TheKindItIsTypedAs && self.image.monitors_addresses()? {
                 LinksInMail::Checked
             } else {
                 LinksInMail::NotChecked

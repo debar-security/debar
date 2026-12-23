@@ -13,7 +13,6 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
-use crate::module::HandsOn;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -59,7 +58,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
-    read_again_handing_on: Option<HandsOn>,
+    opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
 }
 
@@ -217,6 +216,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenedAs {
+    TheKindItIsTypedAs,
+    AKindItsBeginningShows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinksInMail {
     Checked,
     NotChecked,
@@ -293,20 +298,20 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
-            read_again_handing_on: None,
+            opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
     }
 
     #[must_use]
-    pub const fn reading_again(mut self, hands_on: Option<HandsOn>) -> Self {
-        self.read_again_handing_on = hands_on;
+    pub const fn opening_as(mut self, opened_as: OpenedAs) -> Self {
+        self.opened_as = opened_as;
         self
     }
 
     #[must_use]
-    pub const fn read_again_handing_on(&self) -> Option<HandsOn> {
-        self.read_again_handing_on
+    pub const fn opened_as(&self) -> OpenedAs {
+        self.opened_as
     }
 
     #[must_use]

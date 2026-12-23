@@ -4,29 +4,27 @@ use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::LinksInMail;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::boundaries::{is_boundary_end, is_boundary_start};
-use crate::mail::header_text::{contains, starts_with_ignoring_case};
+use crate::mail::boundaries::{delimits, starts_a_part};
+use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding, states_an_encoding};
-use crate::mail::lines::{Reading, without_line_ends};
-use crate::mail::message::{
-    MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
+use crate::mail::lines::{Reading, charge_work_on, without_line_ends};
+use crate::mail::marker_lines::{
+    encoding_named_by, is_a_binhex_notice, names_an_encoding, starts_yenc_data,
 };
-use crate::mail::message_start::message_an_ordinary_reader_opens;
+use crate::mail::message::{
+    MailboxSeparators, Markers, Message, is_folded_into, read_a_header, read_inner_message,
+};
+use crate::mail::message_start::{MessageHolds, message_an_ordinary_reader_opens};
+use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
-use crate::mail::similarity::similarity;
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };
 use crate::mail::text_lines::TextPosition;
-use crate::mail::typed_bounces::{LineTyping, typed_bounces};
-use crate::module::HandsOn;
+use crate::mail::typed_bounces::{LineTyping, TypedBounce, typed_bounces};
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
-const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex 4.0)";
-const BINHEX_SIMILARITY: i32 = 90;
-const YENC_BEGIN: &[u8] = b"=ybegin line=";
-const ENCODING_HEADER: &[u8] = b"Content-Transfer-Encoding";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -126,22 +124,34 @@ pub struct Plan {
     pub texts_with_links: ChargedItems<Output>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Part,
+    OwnTextOfTheObject,
+}
+
 #[derive(Clone)]
 struct Part {
     message: Message,
+    standing: Standing,
     yenc_used: bool,
 }
 
 impl Part {
-    const fn new(message: Message) -> Self {
+    const fn new(message: Message, standing: Standing) -> Self {
         Self {
             message,
+            standing,
             yenc_used: false,
         }
     }
 
     fn headers(&mut self) -> &mut PartHeaders {
         &mut self.message.headers
+    }
+
+    fn is_the_objects_own_text(&self) -> bool {
+        self.standing == Standing::OwnTextOfTheObject
     }
 }
 
@@ -151,7 +161,7 @@ pub struct Walker<'r, 'o> {
     most_files: Option<u64>,
     deepest_level: u32,
     links: LinksInMail,
-    hands_on: HandsOn,
+    standing: Standing,
     files: u64,
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
@@ -159,6 +169,7 @@ pub struct Walker<'r, 'o> {
     bounces_handed_on_from: Option<u64>,
     texts_with_links: ChargedList<Output>,
     memory: BoundedMemory,
+    notable: NotableLines,
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
@@ -168,7 +179,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         most_files: Option<u64>,
         deepest_level: u32,
         links: LinksInMail,
-        hands_on: HandsOn,
+        standing: Standing,
         memory: &BoundedMemory,
     ) -> Self {
         Self {
@@ -177,7 +188,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             most_files,
             deepest_level,
             links,
-            hands_on,
+            standing,
             files: 0,
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
@@ -185,7 +196,13 @@ impl<'r, 'o> Walker<'r, 'o> {
             bounces_handed_on_from: None,
             texts_with_links: ChargedList::within(memory),
             memory: memory.clone(),
+            notable: NotableLines::none_read_yet(),
         }
+    }
+
+    pub fn note_the_lines_of(&mut self, lines: &mut StoredLines<'_>) -> Result<(), InputError> {
+        self.notable = NotableLines::none_read_yet();
+        lines.note_every_line_in(&mut self.notable)
     }
 
     fn reached(&mut self, limit: Limit) {
@@ -237,7 +254,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         let has_body = self.has_lines(message.body)?;
         let status = if has_body {
-            self.body(Part::new(message), None, 0)?
+            self.body(Part::new(message, self.standing), None, 0)?
         } else {
             Status::Done
         };
@@ -262,7 +279,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 to,
             };
             let mut lines = StoredLines::new(self.object, span, Reading::First);
-            while lines.next_line()?.is_some() {}
+            self.note_the_lines_of(&mut lines)?;
             self.note_the_limits_of_the_lines(&lines);
             if let Some(blocks) = lines.take_uuencoded_blocks() {
                 self.planned_in_the_folder(Planned::UuencodedBlocks(blocks));
@@ -281,11 +298,14 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn mailbox_message(&mut self, span: Span) -> Result<Option<Status>, InputError> {
-        let whole = Part::new(Message {
-            headers: PartHeaders::default(),
-            body: Some(span),
-            markers: Markers::FromEveryLine,
-        });
+        let whole = Part::new(
+            Message {
+                headers: PartHeaders::default(),
+                body: Some(span),
+                markers: Markers::FromEveryLine,
+            },
+            self.standing,
+        );
         let outer_has_markers = self.markers(&whole)?.any();
         let Some(inner) = read_inner_message(self.object, span, outer_has_markers)? else {
             return Ok(None);
@@ -294,7 +314,8 @@ impl<'r, 'o> Walker<'r, 'o> {
         if !self.has_lines(inner.body)? {
             return Ok(Some(Status::Done));
         }
-        self.body(Part::new(inner), None, 0).map(Some)
+        self.body(Part::new(inner, self.standing), None, 0)
+            .map(Some)
     }
 
     fn planned(self, status: Status) -> Plan {
@@ -381,7 +402,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             MediaType::Audio | MediaType::Image | MediaType::Video => {}
         }
         if !text_given && let Some(text) = &own_text {
-            self.typed_bounces(text)?;
+            self.typed_bounces(text, main.standing)?;
         }
         status = self.tail(main, status)?;
         Ok(status)
@@ -393,9 +414,10 @@ impl<'r, 'o> Walker<'r, 'o> {
             markers.encoding_line.is_some()
         } else if let (Some(encoding_line), Some(body)) = (markers.encoding_line, main.message.body)
         {
-            if self.hands_on == HandsOn::EveryPart
+            if !main.is_the_objects_own_text()
                 || markers.encoding_line_states_an_encoding
                     && !self.held_by_a_bounce(encoding_line.position)
+                    && self.is_encoded_below(encoding_line, body.to)?
             {
                 self.planned_in_the_folder(
                     Output::Bounce {
@@ -418,7 +440,11 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(status)
     }
 
-    fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
+    fn typed_bounces(
+        &mut self,
+        text: &[TextSegment],
+        standing: Standing,
+    ) -> Result<(), InputError> {
         let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
         if found.cut {
             self.reached(Limit::RegeneratedReadingMemory);
@@ -431,8 +457,8 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         for bounce in bounces {
-            if self.hands_on == HandsOn::OnlyWhatIsEncoded {
-                let Some(from) = self.encoded_message_at(bounce.from)? else {
+            if standing == Standing::OwnTextOfTheObject {
+                let Some(from) = self.message_holding_what_is_encoded(&bounce)? else {
                     continue;
                 };
                 self.bounces_handed_on_from.get_or_insert(from);
@@ -448,17 +474,67 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(())
     }
 
-    fn encoded_message_at(&self, from: TextPosition) -> Result<Option<u64>, InputError> {
-        let Some(from) = from.stored_at() else {
+    fn message_holding_what_is_encoded(
+        &mut self,
+        bounce: &TypedBounce,
+    ) -> Result<Option<u64>, InputError> {
+        let Some(from) = bounce.from.stored_at() else {
             return Ok(None);
         };
-        let Some(message) = self.object.onward_from(from) else {
+        let to = bounce
+            .until
+            .and_then(TextPosition::stored_at)
+            .unwrap_or(self.object.length());
+        let Some(holds) = self.message_between(from, to)? else {
+            return Ok(None);
+        };
+        let is_encoded = match holds {
+            MessageHolds::WhatIsEncoded => true,
+            MessageHolds::Parts => self.parts_are_found_between(from, to)?,
+            MessageHolds::TextOfItsSender => false,
+        };
+        Ok(is_encoded.then_some(from))
+    }
+
+    fn message_between(&self, from: u64, to: u64) -> Result<Option<MessageHolds>, InputError> {
+        let Some(message) = self.object.window(from, to.saturating_sub(from)) else {
             return Ok(None);
         };
         let found = message_an_ordinary_reader_opens(&message)?;
-        Ok(found
-            .is_some_and(|found| found.hands_on == HandsOn::EveryPart)
-            .then_some(from))
+        Ok(found.map(|found| found.holds))
+    }
+
+    fn parts_are_found_between(&mut self, from: u64, to: u64) -> Result<bool, InputError> {
+        let whole = Span {
+            from: Mark {
+                position: from,
+                storing: Storing::reading_headers(),
+            },
+            to,
+        };
+        let Some(message) = read_inner_message(self.object, whole, false)? else {
+            return Ok(false);
+        };
+        let headers = &message.headers;
+        if headers.encodings.iter().any(|encoding| encoding.decodes()) {
+            return Ok(true);
+        }
+        let Some(body) = message.body else {
+            return Ok(false);
+        };
+        if headers.media_type == MediaType::Message {
+            return Ok(self.message_between(body.from.position, body.to)?.is_some());
+        }
+        let Some(boundary) = headers.boundary().map(without_line_ends) else {
+            return Ok(false);
+        };
+        let mut lines = StoredLines::new(self.object, body, Reading::Again);
+        while let Some(line) = lines.next_line()? {
+            if starts_a_part(self.object, line.text(), boundary)? {
+                return Ok(!boundary.is_empty());
+            }
+        }
+        Ok(false)
     }
 
     fn held_by_a_bounce(&self, position: u64) -> bool {
@@ -490,7 +566,12 @@ impl<'r, 'o> Walker<'r, 'o> {
             if inner.body.is_none() {
                 return Ok(Status::Failed);
             }
-            return self.body(Part::new(inner), None, level.saturating_add(1));
+            let standing = if self.message_between(body.from.position, body.to)?.is_some() {
+                Standing::Part
+            } else {
+                main.standing
+            };
+            return self.body(Part::new(inner, standing), None, level.saturating_add(1));
         }
         if subtype.eq_ignore_ascii_case(b"disposition-notification") {
             return Ok(Status::Done);
@@ -506,10 +587,10 @@ impl<'r, 'o> Walker<'r, 'o> {
         text_given: bool,
         level: u32,
     ) -> Result<Option<Status>, InputError> {
-        let Some(boundary) = main.message.headers.parameter(b"boundary") else {
+        let Some(boundary) = main.message.headers.boundary() else {
             return Ok(None);
         };
-        let boundary = without_line_ends(&boundary).to_vec();
+        let boundary = without_line_ends(boundary).to_vec();
         if main.message.headers.subtype.is_empty() {
             main.headers().subtype = b"alternative".to_vec();
         }
@@ -518,9 +599,10 @@ impl<'r, 'o> Walker<'r, 'o> {
         };
         let markers = self.markers(main)?;
         let mut lines = StoredLines::new(self.object, body, Reading::Again);
-        if !self.found_the_first_part(main, &markers, &boundary, &mut lines)? {
+        let Some(standing) = self.found_the_first_part(main, &markers, &boundary, &mut lines)?
+        else {
             return Ok(None);
-        }
+        };
         let subtype = subtype_of(&main.message.headers.subtype);
         let mut section = Section {
             main_alive: true,
@@ -542,17 +624,20 @@ impl<'r, 'o> Walker<'r, 'o> {
             };
             let Some(first) = first else {
                 if !section.main_alive || markers.binhex_line.is_some() {
-                    section.kept.push(Some(Part::new(Message {
-                        headers: PartHeaders::default(),
-                        body: None,
-                        markers: Markers::FromEveryLine,
-                    })));
+                    section.kept.push(Some(Part::new(
+                        Message {
+                            headers: PartHeaders::default(),
+                            body: None,
+                            markers: Markers::FromEveryLine,
+                        },
+                        standing,
+                    )));
                 }
                 break;
             };
-            let part = Self::read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
+            let part = self.read_part(&mut lines, first, &boundary, &mut in_headers, body.to)?;
             self.note_the_limits_of(&part);
-            self.part_as_read(main, &mut section, subtype, part)?;
+            self.part_as_read(main, &mut section, subtype, Part::new(part, standing))?;
         }
         self.note_the_limits_of_the_lines(&lines);
         if section.kept_too_many || section.kept.len() >= MOST_PARTS_KEPT {
@@ -583,13 +668,17 @@ impl<'r, 'o> Walker<'r, 'o> {
         markers: &FoundMarkers,
         boundary: &[u8],
         lines: &mut StoredLines<'_>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<Option<Standing>, InputError> {
         while let Some(line) = lines.next_line()? {
             if line.text.is_none() {
                 continue;
             }
-            if is_boundary_start(line.text(), Some(boundary)) {
-                return Ok(true);
+            if starts_a_part(self.object, line.text(), boundary)? {
+                return Ok(Some(if boundary.is_empty() {
+                    main.standing
+                } else {
+                    Standing::Part
+                }));
             }
             if markers.binhex_line == Some(line.mark.position) {
                 self.binhex_export(main)?;
@@ -599,10 +688,11 @@ impl<'r, 'o> Walker<'r, 'o> {
                     .is_some_and(|mark| mark.position == next.mark.position)
                 && main.message.headers.encoding() == TransferEncoding::AsWritten
             {
-                return Ok(true);
+                return Ok(Some(main.standing));
             }
+            lines.pass_over_lines_without(Notable::DelimitersAndMarkers, &self.notable);
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn part_as_read(
@@ -610,7 +700,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         main: &mut Part,
         section: &mut Section<'_>,
         subtype: Subtype,
-        part: Message,
+        part: Part,
     ) -> Result<(), InputError> {
         match subtype {
             Subtype::Mixed
@@ -636,7 +726,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             }
             Subtype::Related | Subtype::Encrypted | Subtype::Signed | Subtype::Parallel => {
                 if section.kept.len() < MOST_PARTS_KEPT {
-                    section.kept.push(Some(Part::new(part)));
+                    section.kept.push(Some(part));
                 } else {
                     section.kept_too_many = true;
                 }
@@ -727,7 +817,7 @@ impl<'r, 'o> Walker<'r, 'o> {
                 self.one_part(
                     main,
                     &mut section.main_alive,
-                    part.message,
+                    Part::new(part.message, part.standing),
                     &mut section.status,
                     text,
                     section.level.saturating_add(1),
@@ -744,6 +834,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn read_part(
+        &self,
         lines: &mut StoredLines<'_>,
         first: StoredLine,
         boundary: &[u8],
@@ -756,16 +847,16 @@ impl<'r, 'o> Walker<'r, 'o> {
         let mut current = Some(first);
         while let Some(line) = current.take() {
             if *in_headers {
-                Self::part_header_line(lines, line, &mut part, in_headers)?;
-            } else if is_boundary_end(line.text(), boundary) && line.text.is_some() {
+                self.part_header_line(lines, line, &mut part, in_headers)?;
+            } else if let Some(text) = line.text.as_deref()
+                && let Some(delimits) = delimits(self.object, text, boundary)?
+            {
+                *in_headers = delimits.starts_a_part();
                 body_to = line.mark.position;
                 break;
-            } else if line.text.is_some() && is_boundary_start(line.text(), Some(boundary)) {
-                *in_headers = true;
-                body_to = line.mark.position;
-                break;
-            } else if body_from.is_none() {
-                body_from = Some(line.mark);
+            } else {
+                body_from.get_or_insert(line.mark);
+                lines.pass_over_lines_without(Notable::Delimiters, &self.notable);
             }
             current = lines.next_line()?;
         }
@@ -777,6 +868,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn part_header_line(
+        &self,
         lines: &mut StoredLines<'_>,
         line: StoredLine,
         part: &mut PartHeaders,
@@ -818,7 +910,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             full.extend_from_slice(next.text());
             current = next;
         }
-        part.read_header_line(&full);
+        read_a_header(self.object, part, &full)?;
         Ok(())
     }
 
@@ -826,7 +918,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         &mut self,
         main: &mut Part,
         main_alive: &mut bool,
-        message: Message,
+        mut part: Part,
         status: &mut Status,
         text: Option<&mut Vec<TextSegment>>,
         level: u32,
@@ -834,7 +926,6 @@ impl<'r, 'o> Walker<'r, 'o> {
         if *status != Status::Done {
             return Ok(());
         }
-        let mut part = Part::new(message);
         let mut adds_to_text = false;
         match part.message.headers.media_type {
             MediaType::Application
@@ -898,6 +989,9 @@ impl<'r, 'o> Walker<'r, 'o> {
 
     fn binhex_export(&mut self, message: &mut Part) -> Result<(), InputError> {
         if message.message.headers.encoding() == TransferEncoding::AsWritten {
+            if message.is_the_objects_own_text() {
+                return Ok(());
+            }
             message.headers().add_transfer_encoding(b"x-binhex");
         }
         if self.export(message, ExportRule::ByWhatTheExportLeaves)? {
@@ -952,16 +1046,14 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         let count = exports.outputs.len();
         for (index, (encoding, decoding, from)) in exports.outputs.into_iter().enumerate() {
-            if self.hands_on == HandsOn::OnlyWhatIsEncoded && decoding == Decoding::AsWritten {
+            let lines = Span {
+                from: from.unwrap_or(body.from),
+                to: body.to,
+            };
+            if part.is_the_objects_own_text() && self.decodes_nothing(lines, encoding, decoding)? {
                 continue;
             }
-            let output = Output::Lines {
-                lines: Span {
-                    from: from.unwrap_or(body.from),
-                    to: body.to,
-                },
-                decoding,
-            };
+            let output = Output::Lines { lines, decoding };
             let last = index.saturating_add(1) == count && exports.completed;
             let at_once = last
                 && match rule {
@@ -979,6 +1071,72 @@ impl<'r, 'o> Walker<'r, 'o> {
             }
         }
         Ok(exports.completed)
+    }
+
+    fn is_encoded_below(&self, encoding_line: Mark, to: u64) -> Result<bool, InputError> {
+        let below = Span {
+            from: encoding_line,
+            to,
+        };
+        let mut lines = StoredLines::new(self.object, below, Reading::Again);
+        let mut headers = PartHeaders::default();
+        if let Some(line) = lines.next_line()? {
+            headers.add_transfer_encoding(encoding_named_by(line.text()));
+            charge_work_on(self.object, headers.take_work_of_comparing_names_in_bytes())?;
+        }
+        let mut is_below_the_header = false;
+        while let Some(line) = lines.next_line()? {
+            let text = line.text().trim_ascii_end();
+            if text.is_empty() {
+                is_below_the_header = true;
+            } else if is_below_the_header {
+                if headers.encodings.contains(&TransferEncoding::Base64) && !is_base64(text) {
+                    return Ok(false);
+                }
+                return self.changes_when_decoded(
+                    Span {
+                        from: line.mark,
+                        to,
+                    },
+                    &headers.encodings,
+                );
+            }
+        }
+        Ok(false)
+    }
+
+    fn changes_when_decoded(
+        &self,
+        body: Span,
+        encodings: &[TransferEncoding],
+    ) -> Result<bool, InputError> {
+        for encoding in encodings {
+            if !self.decodes_nothing(body, *encoding, decoding_of(*encoding))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn decodes_nothing(
+        &self,
+        body: Span,
+        encoding: TransferEncoding,
+        decoding: Decoding,
+    ) -> Result<bool, InputError> {
+        match decoding {
+            Decoding::AsWritten => Ok(encoding != TransferEncoding::Binhex),
+            Decoding::Base64 | Decoding::YEnc => Ok(false),
+            Decoding::QuotedPrintable => {
+                let mut lines = StoredLines::new(self.object, body, Reading::Again);
+                while let Some(line) = lines.next_line()? {
+                    if holds_an_escape(line.text()) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+        }
     }
 
     fn text_of(&mut self, part: &Part) -> Result<Option<TextSegment>, InputError> {
@@ -1020,24 +1178,19 @@ impl<'r, 'o> Walker<'r, 'o> {
             let Some(text) = line.text.as_deref() else {
                 continue;
             };
-            if found.encoding_line.is_none()
-                && starts_with_ignoring_case(text, ENCODING_HEADER)
-                && !contains(text, b"7bit")
+            if found.encoding_line.is_none() && names_an_encoding(text) && !contains(text, b"7bit")
             {
                 found.encoding_line = Some(line.mark);
-                found.encoding_line_states_an_encoding = text
-                    .split_at_checked(ENCODING_HEADER.len())
-                    .is_some_and(|(_, value)| {
-                        states_an_encoding(value.trim_ascii_start().trim_prefix(b":"))
-                    });
-            } else if found.binhex_line.is_none()
-                && contains(text, b"BinHex")
-                && similarity(text, BINHEX_NOTICE) > BINHEX_SIMILARITY
-            {
+                found.encoding_line_states_an_encoding =
+                    states_an_encoding(self.object, encoding_named_by(text))?;
+            } else if found.binhex_line.is_none() && is_a_binhex_notice(self.object, text)? {
                 found.binhex_line = Some(line.mark.position);
-            } else if found.yenc_data.is_none() && text.starts_with(YENC_BEGIN) {
+            } else if found.yenc_data.is_none() && starts_yenc_data(text) {
                 found.yenc_data = Some(YencStart::AfterTheLastLine);
                 awaiting_yenc_data = true;
+            }
+            if !awaiting_yenc_data {
+                lines.pass_over_lines_without(Notable::Markers, &self.notable);
             }
         }
         if lines.ended_at_the_line_fold_limit() {
@@ -1055,12 +1208,10 @@ struct Exports {
 
 fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> Exports {
     if headers.encodings.is_empty() {
-        if headers.parameter(b"filename").is_none() {
-            if headers.parameter(b"name").is_none() {
-                headers.add_parameter(b"name=attachment");
-            } else {
-                headers.add_transfer_encoding(b"7-bit");
-            }
+        if headers.filename().is_none() {
+            headers.add_parameter(b"name=attachment");
+        } else if !headers.has_filename() {
+            headers.add_transfer_encoding(b"7-bit");
         }
         if headers.encodings.is_empty() {
             return Exports {
@@ -1107,6 +1258,21 @@ fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> 
         through_the_loop: true,
         completed: true,
     }
+}
+
+fn holds_an_escape(text: &[u8]) -> bool {
+    let ends_in_one = text.trim_ascii_end().ends_with(b"=");
+    ends_in_one
+        || text.windows(3).any(|escape| {
+            escape
+                .strip_prefix(b"=")
+                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
+fn is_base64(text: &[u8]) -> bool {
+    text.iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
 }
 
 const fn decoding_of(encoding: TransferEncoding) -> Decoding {
@@ -1159,5 +1325,102 @@ fn active_text(
     match inherited {
         Some(list) => list.push(segment),
         None => own.get_or_insert_with(Vec::new).push(segment),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+    use crate::mail::message::{FirstLineEnds, Opened, open_message_file};
+    use crate::mail::output::produce;
+
+    const LINE_LENGTH: usize = 64;
+    const LINES_BEFORE_THE_LAST_OF_A_STRETCH: usize = 15;
+
+    fn line(text: &str) -> String {
+        format!("{text:x<width$}\n", width = LINE_LENGTH - 1)
+    }
+
+    fn lines_before_the_last_of_a_stretch() -> String {
+        line("words").repeat(LINES_BEFORE_THE_LAST_OF_A_STRETCH)
+    }
+
+    fn contents_of(message: &str) -> Vec<Vec<u8>> {
+        let object = Object::held(
+            message.as_bytes().to_vec(),
+            debar_matching::WorkMeter::unlimited(),
+        );
+        let Opened::Message(message) =
+            open_message_file(&object, FirstLineEnds::AtALineFeed).unwrap()
+        else {
+            panic!("not a message");
+        };
+        let mut walker = Walker::new(
+            &object,
+            None,
+            None,
+            64,
+            LinksInMail::NotChecked,
+            Standing::Part,
+            &BoundedMemory::bounded_by(None),
+        );
+        walker
+            .note_the_lines_of(&mut StoredLines::new(
+                &object,
+                message.body.unwrap(),
+                Reading::First,
+            ))
+            .unwrap();
+        let plan = walker.walk(message, None).unwrap();
+        plan.at_once
+            .chain(plan.folder.filter_map(|planned| match planned {
+                Planned::Output(output) => Some(output),
+                Planned::UuencodedBlocks(_) => None,
+            }))
+            .map(|output| {
+                let mut production = ProducedInMemory::default();
+                produce(&object, &output, &mut production, u64::MAX).unwrap();
+                production.bytes
+            })
+            .collect()
+    }
+
+    #[test]
+    fn yenc_data_that_starts_a_stretch_of_plain_lines_is_decoded() {
+        let message = format!(
+            "From: a\nContent-Type: application/x; name=a\n\n{}{}KKK\n{}",
+            lines_before_the_last_of_a_stretch(),
+            line("=ybegin line=128 "),
+            line("words").repeat(64)
+        );
+        assert!(
+            contents_of(&message)
+                .iter()
+                .any(|content| content.starts_with(b"!!!"))
+        );
+    }
+
+    #[test]
+    fn an_encoding_named_far_into_the_lines_before_any_delimiter_starts_a_part() {
+        let message = format!(
+            "From: a\nContent-Type: multipart/mixed; boundary=q\n\n{}\
+             Content-Transfer-Encoding: base64\n\nUEFZTE9BRA==\n",
+            line("words").repeat(64)
+        );
+        assert!(contents_of(&message).contains(&b"PAYLOAD".to_vec()));
+    }
+
+    #[test]
+    fn a_delimiter_that_ends_a_stretch_starts_the_part_after_it() {
+        let boundary = "Q".repeat(LINE_LENGTH - 3);
+        let message = format!(
+            "From: a\nContent-Type: multipart/mixed; boundary={boundary}\n\n{}--{boundary}\n\
+             Content-Type: application/x\n\nPAYLOAD\n",
+            lines_before_the_last_of_a_stretch(),
+        );
+        assert!(contents_of(&message).contains(&b"PAYLOAD\n".to_vec()));
     }
 }

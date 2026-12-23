@@ -156,6 +156,33 @@ fn the_signature_compiler_using_the_matching_engine_is_reported() {
 }
 
 #[test]
+fn the_cost_search_may_scan_and_borrow_the_acceptance_tests_builders() {
+    let workspace = workspace(vec![
+        member(
+            "cost-search",
+            &[
+                ("acceptance", DependencyKind::Normal),
+                ("debar-scan", DependencyKind::Normal),
+            ],
+        ),
+        member("acceptance", &[]),
+        member("debar-scan", &[]),
+    ]);
+
+    assert_eq!(layer_findings(&workspace), vec![]);
+}
+
+#[test]
+fn a_product_crate_using_the_cost_search_is_reported() {
+    let workspace = workspace(vec![
+        member("debar-scan", &[("cost-search", DependencyKind::Normal)]),
+        member("cost-search", &[]),
+    ]);
+
+    assert_eq!(layer_findings(&workspace).len(), 1);
+}
+
+#[test]
 fn a_layer_using_a_tool_beside_the_layers_is_reported() {
     let workspace = workspace(vec![
         member("debar", &[("debar-compiler", DependencyKind::Normal)]),
@@ -222,6 +249,7 @@ deny = [
     assert!(findings.contains(&LayerFinding::DenyWrappersDisagree {
         crate_name: "debar-image".to_owned(),
         expected: vec![
+            "cost-search".to_owned(),
             "debar".to_owned(),
             "debar-clamav-signatures".to_owned(),
             "debar-compiler".to_owned(),
@@ -241,7 +269,11 @@ fn a_layer_crate_missing_from_the_cargo_deny_bans_is_reported() {
 
     assert!(findings.contains(&LayerFinding::DenyWrappersDisagree {
         crate_name: "debar-scan".to_owned(),
-        expected: vec!["debar".to_owned(), "debar-fuzz".to_owned()],
+        expected: vec![
+            "cost-search".to_owned(),
+            "debar".to_owned(),
+            "debar-fuzz".to_owned(),
+        ],
         found: None,
     }));
 }

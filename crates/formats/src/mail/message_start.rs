@@ -4,7 +4,6 @@ use memchr::{memchr, memchr2, memrchr2};
 
 use crate::mail::headers::states_an_encoding;
 use crate::mail::stored::is_c_blank;
-use crate::module::HandsOn;
 use crate::object::Object;
 
 const FIRST_READ: u64 = 128;
@@ -30,7 +29,14 @@ const MEDIA_TYPES_HOLDING_PARTS: [&[u8]; 2] = [b"multipart", b"message"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageFound {
     pub starts_at: u64,
-    pub hands_on: HandsOn,
+    pub holds: MessageHolds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageHolds {
+    Parts,
+    WhatIsEncoded,
+    TextOfItsSender,
 }
 
 pub fn message_an_ordinary_reader_opens(
@@ -40,11 +46,8 @@ pub fn message_an_ordinary_reader_opens(
         MessageStart::Found(found) => Some(found),
         MessageStart::HeaderGoesOn {
             starts_at,
-            states_what_is_encoded: true,
-        } => Some(MessageFound {
-            starts_at,
-            hands_on: HandsOn::EveryPart,
-        }),
+            stated: Some(holds),
+        } => Some(MessageFound { starts_at, holds }),
         MessageStart::HeaderGoesOn { .. } | MessageStart::Nowhere => None,
     })
 }
@@ -88,7 +91,7 @@ enum MessageStart {
     Found(MessageFound),
     HeaderGoesOn {
         starts_at: u64,
-        states_what_is_encoded: bool,
+        stated: Option<MessageHolds>,
     },
     Nowhere,
 }
@@ -104,40 +107,36 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
     let mut header = HeaderSeen::default();
     let starts_at = lines.next_starts_at();
     let mut is_the_first_line = true;
+    let object = lines.ahead.object;
     while let Some(line) = lines.next()? {
         if std::mem::take(&mut is_the_first_line) && line.starts_with(MAILBOX_SEPARATOR) {
             continue;
         }
         if line.is_empty() {
-            return Ok(header.hands_on().map_or(MessageStart::Nowhere, |hands_on| {
-                MessageStart::Found(MessageFound {
-                    starts_at,
-                    hands_on,
-                })
+            let holds = header.what_its_message_holds(lines.ahead.object)?;
+            return Ok(holds.map_or(MessageStart::Nowhere, |holds| {
+                MessageStart::Found(MessageFound { starts_at, holds })
             }));
         }
-        match header.read(line) {
+        match header.read(line, object)? {
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
-            HeaderStep::HoldsWhatIsNotAsWritten => {
-                return Ok(MessageStart::Found(MessageFound {
-                    starts_at,
-                    hands_on: HandsOn::EveryPart,
-                }));
+            HeaderStep::Holds(holds) => {
+                return Ok(MessageStart::Found(MessageFound { starts_at, holds }));
             }
             HeaderStep::NotAHeader => return Ok(MessageStart::Nowhere),
         }
     }
     Ok(MessageStart::HeaderGoesOn {
         starts_at,
-        states_what_is_encoded: header.stated_what_is_not_as_written(),
+        stated: header.stated_content(object)?,
     })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderStep {
     Going,
-    HoldsWhatIsNotAsWritten,
+    Holds(MessageHolds),
     NotAHeader,
 }
 
@@ -162,50 +161,50 @@ struct ContentStated {
 }
 
 impl HeaderSeen {
-    fn hands_on(&self) -> Option<HandsOn> {
-        if self.stated_what_is_not_as_written() {
-            Some(HandsOn::EveryPart)
-        } else if self.names_a_sender && self.names_another_field_of_mail {
-            Some(HandsOn::OnlyWhatIsEncoded)
-        } else {
-            None
-        }
+    fn what_its_message_holds(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<Option<MessageHolds>, InputError> {
+        let names_a_sender = self.names_a_sender && self.names_another_field_of_mail;
+        Ok(self
+            .stated_content(object)?
+            .or_else(|| names_a_sender.then_some(MessageHolds::TextOfItsSender)))
     }
 
     const fn is_of_mail(&self) -> bool {
         self.names_a_sender || self.names_another_field_of_mail || self.states_its_content
     }
 
-    fn stated_what_is_not_as_written(&self) -> bool {
+    fn stated_content(&self, object: &Object<'_>) -> Result<Option<MessageHolds>, InputError> {
         self.unfinished
             .as_ref()
-            .is_some_and(ContentStated::is_not_as_written)
+            .map_or(Ok(None), |stated| stated.holds(object))
     }
 
-    fn read(&mut self, line: &[u8]) -> HeaderStep {
+    fn read(&mut self, line: &[u8], object: &Object<'_>) -> Result<HeaderStep, InputError> {
         if line.first().copied().is_some_and(is_c_blank) {
             if let Some(stated) = &mut self.unfinished {
                 stated.go_on_with(line);
             }
-            return HeaderStep::Going;
+            return Ok(HeaderStep::Going);
         }
-        if self.stated_what_is_not_as_written() {
-            return HeaderStep::HoldsWhatIsNotAsWritten;
+        if let Some(holds) = self.stated_content(object)? {
+            return Ok(HeaderStep::Holds(holds));
         }
         self.unfinished = None;
         let Some((name, value)) = field_of(line) else {
             let goes_on_past_what_is_kept = line.len() >= LINE_START_BYTES_KEPT;
-            return if self.is_of_mail() || goes_on_past_what_is_kept {
+            return Ok(if self.is_of_mail() || goes_on_past_what_is_kept {
                 HeaderStep::Going
             } else {
                 HeaderStep::NotAHeader
-            };
+            });
         };
         if !name
             .first()
             .is_some_and(|first| begins_a_known_name(*first))
         {
-            return HeaderStep::Going;
+            return Ok(HeaderStep::Going);
         }
         let is_named = |known: &[u8]| name.eq_ignore_ascii_case(known);
         self.names_a_sender |= is_named(SENDER);
@@ -227,7 +226,7 @@ impl HeaderSeen {
             stated.go_on_with(value);
             stated
         });
-        HeaderStep::Going
+        Ok(HeaderStep::Going)
     }
 }
 
@@ -253,17 +252,17 @@ impl ContentStated {
         self.goes_on |= self.value.len() >= LINE_START_BYTES_KEPT;
     }
 
-    fn is_not_as_written(&self) -> bool {
+    fn holds(&self, object: &Object<'_>) -> Result<Option<MessageHolds>, InputError> {
         let stated = self.value.split(|byte| *byte == b';').next();
         let stated = stated.unwrap_or_default();
         match self.field {
             ContentField::Type => {
-                let Some(media) = media_type_of(stated) else {
-                    return self.goes_on || holds_parts(stated);
-                };
-                holds_parts(media)
+                let holds_parts = media_type_of(stated).map_or(self.goes_on, holds_parts);
+                Ok(holds_parts.then_some(MessageHolds::Parts))
             }
-            ContentField::TransferEncoding => states_an_encoding(stated),
+            ContentField::TransferEncoding => {
+                Ok(states_an_encoding(object, stated)?.then_some(MessageHolds::WhatIsEncoded))
+            }
         }
     }
 }
@@ -468,7 +467,7 @@ mod tests {
 
     fn opened_from(text: &[u8]) -> Option<u64> {
         found_in(text)
-            .filter(|found| found.hands_on == HandsOn::EveryPart)
+            .filter(|found| found.holds != MessageHolds::TextOfItsSender)
             .map(|found| found.starts_at)
     }
 
@@ -534,7 +533,7 @@ mod tests {
                     found_in(header.as_bytes()),
                     Some(MessageFound {
                         starts_at: 0,
-                        hands_on: HandsOn::OnlyWhatIsEncoded
+                        holds: MessageHolds::TextOfItsSender
                     }),
                     "{header:?}"
                 );
@@ -565,12 +564,12 @@ mod tests {
             "\"base64\"; words",
             "base 64",
         ] {
-            assert!(states_an_encoding(encoding.as_bytes()), "{encoding}");
             let header = format!("X-Odd: 1\nContent-Transfer-Encoding: {encoding}\n\nQUJD");
             assert_eq!(opened_from(header.as_bytes()), Some(0), "{encoding}");
         }
         for as_written in ["7bit", " 8BIT ", "\"binary\"", "", ";", "chunked", "other"] {
-            assert!(!states_an_encoding(as_written.as_bytes()), "{as_written}");
+            let header = format!("X-Odd: 1\nContent-Transfer-Encoding: {as_written}\n\nQUJD");
+            assert_eq!(opened_from(header.as_bytes()), None, "{as_written}");
         }
     }
 
@@ -581,10 +580,14 @@ mod tests {
             opened_from(format!("X-Odd: 1\nbroken\n{encoded}").as_bytes()),
             None
         );
-        assert_eq!(
-            opened_from(format!("X-Odd: 1\nTo: a\nbroken\n{encoded}").as_bytes()),
-            Some(0)
-        );
+        for of_mail in ["To: a", "MIME-Version: 1.0", "Content-Type: text/plain"] {
+            assert_eq!(
+                opened_from(format!("X-Odd: 1\n{of_mail}\nbroken\n{encoded}").as_bytes()),
+                Some(0),
+                "{of_mail}"
+            );
+        }
+        assert_eq!(opened_from(format!(": a\n{encoded}").as_bytes()), None);
     }
 
     #[test]
@@ -596,6 +599,8 @@ mod tests {
             "Content-Type: text/plain\nContent-Transfer-Encoding: 7bit\n\nwords\n",
             "2026-12-23 10:00:01 INFO started\n2026-12-23 10:00:02 INFO done\n",
             "headers = {\n  \"Content-Type\": \"multipart/form-data\"\n}\n",
+            "X-Odd: 1\nContent-Type: the type of the message\n\nwords\n",
+            "X-Odd: 1\nContent-Type: multipart\n\nwords\n",
             "HTTP/1.1 200 OK\nContent-Type: multipart/mixed\n\n",
             ":\n:\n",
             "\n\n\n",
@@ -635,6 +640,44 @@ mod tests {
         ] {
             assert!(!may_begin_a_message(text.as_bytes()), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_header_states_its_content_whatever_field_follows_it() {
+        for content in [
+            "Content-Type: multipart/mixed; boundary=b\n",
+            "Content-Transfer-Encoding: base64\n",
+        ] {
+            let message = format!("X-Odd: 1\n{content}X-Odd: 2\nContent-Type: text/plain\n\n");
+            assert_eq!(opened_from(message.as_bytes()), Some(0), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn a_content_type_folded_past_what_is_kept_of_it_is_taken_for_one_of_parts() {
+        let folded = " (a comment on the type)\n".repeat(60);
+        let message = format!("X-Odd: 1\nContent-Type:\n{folded} multipart/mixed\n\n");
+        assert_eq!(opened_from(message.as_bytes()), Some(0));
+    }
+
+    #[test]
+    fn every_line_read_for_a_header_and_every_name_compared_is_charged() {
+        let spent = |text: String| {
+            let work = WorkMeter::allowing(u64::MAX);
+            message_an_ordinary_reader_opens(&Object::held(text.into_bytes(), work.clone()))
+                .unwrap();
+            work.spent()
+        };
+        let header = |line: &str| spent(format!("X-Odd: 1\n{}", line.repeat(4_096)));
+        let plain = header("X-Other: abcdefgh ij\n");
+        let few_lines = spent("X".repeat(21 * 4_096));
+        assert!(plain > few_lines, "{plain} for lines, {few_lines} for one");
+        let of_content = header("Content-Type: text/a\n");
+        assert!(of_content > plain, "{of_content} for types, {plain} others");
+        let encoding = |value: &str| header(&format!("Content-Transfer-Encoding: {value:<400}\n"));
+        let names = encoding(&"xb ".repeat(130));
+        let blank = encoding("7bit");
+        assert!(names > blank * 2, "{names} for many names, {blank} for one");
     }
 
     #[test]

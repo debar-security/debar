@@ -50,16 +50,17 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content
 
 - An object the databases type as anything but mail or MHTML is a message by its header: the lines from its first line that is not empty, after a byte order mark if it has one, to the next empty line.
-- The header is a message's when it states a `multipart` or `message` content type or a transfer encoding that changes what is written, such as `base64`, or when it names a `From` beside a `To`, `Cc`, `Subject`, `Date`, `Received` or `Message-ID`, in any letter case and whatever fields come first.
+- The header is a message's when it states a content type of `multipart/` or `message/` or a transfer encoding that changes what is written, such as `base64`, or when it names a `From` beside a `To`, `Cc`, `Subject`, `Date`, `Received` or `Message-ID`, in any letter case and whatever fields come first.
 - A field's name holds no space, quotation mark or control character. A line that is no field and continues none ends the search, unless a field above it is one of these, a content header or `MIME-Version`. Text, source code and logs without such a header have no parts.
-- Its parts are the objects they would be in a mail message, one level below it, scanned as extra content (`specs/extra-content.lazyspec.md`).
+- Its parts are the objects they would be in a mail message, but for text as it is written, one level below it, scanned as extra content (`specs/extra-content.lazyspec.md`).
 - Its type stays the one the databases give it, in every result and for every signature, and its own bytes are not matched as mail.
 
-## A Header That Only Names A Sender Hands On Nothing That Is As It Is Written
+## Text Is Handed On As It Is Written Only From Parts That Are Found
 
-- When the header of such an object states neither parts nor an encoding, its body is not an object of its own, since the object's own bytes already hold it as it stands.
-- Only what is encoded in the body is: a uuencoded or yEnc block, what follows a line stating an encoding, and a message whose own header states parts or an encoding.
-- So a table, a list of records or a note that begins with such names has no parts and reaches no limit, however long it is and however often it repeats them.
+- What the header of an object not typed as mail says of its content is not enough for a part: its body is not an object of its own, since the object's own bytes already hold it as it stands.
+- Parts are found where a line of the body is the boundary the header states for its `multipart` type, or where the body of a `message` type begins with a message's header. Each is then an object of its own, encoded or not.
+- What is encoded is handed on without them: the body when the header states an encoding and decoding changes it, a uuencoded or yEnc block, what follows a line stating an encoding and is written in it, and a message in the text whose own header states an encoding or has parts that are found.
+- So a table, a list of requests or a note that begins with such names or states a content type has no parts and reaches no limit, however long it is and however often it repeats them.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

@@ -559,29 +559,60 @@ fn text_naming_a_sender_over(body: &str) -> String {
 }
 
 #[test]
-fn a_header_that_only_names_a_sender_hands_on_nothing_that_is_as_it_is_written() {
-    const REQUIREMENT: &str =
-        "A Header That Only Names A Sender Hands On Nothing That Is As It Is Written";
-    let (directory, compiled) = databases("mail-naming-only-a-sender");
-    let parts_of = |contents: &str| {
+fn text_is_handed_on_as_it_is_written_only_from_parts_that_are_found() {
+    const REQUIREMENT: &str = "Text Is Handed On As It Is Written Only From Parts That Are Found";
+    let (directory, compiled) = databases("mail-text-as-written");
+    let scanned = |contents: &str| {
         let found = objects(&directory, &compiled.image, contents.as_bytes());
-        assert_eq!(found[0]["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
+        assert_ne!(found[0]["type"], "CL_TYPE_MAIL", "{REQUIREMENT}");
         assert_eq!(limits(&found[0]), Vec::<String>::new(), "{REQUIREMENT}");
+        found
+    };
+    let parts_of = |contents: &str| {
+        let found = scanned(contents);
         sorted_hashes(&children_of(&found, &found[0]))
     };
-    let records = (0..40).fold(String::new(), |mut records, number| {
-        let _ = write!(records, "Train: {number}\nFrom: Sydney\nTo: Perth\n\n");
-        records
+    let trains = repeated(|number| format!("Train: {number}\nFrom: Sydney\nTo: Perth\n\n"));
+    let calls = repeated(|number| {
+        format!("Name: call {number}\nContent-Type: multipart/form-data\nReturns: words\n\n")
     });
-    let quoting = "words\nFrom: a@b\nSubject: s\n\nPARTBODY\n";
+    let requests = repeated(|number| {
+        format!("Host: {number}.test\nContent-Type: multipart/form-data; boundary=x\n\n")
+    });
+    let calls_in = |encoding| {
+        repeated(|number| {
+            format!(
+                "Name: call {number}\nContent-Transfer-Encoding: {encoding}\nReturns: words\n\n"
+            )
+        })
+    };
+    let quoting = "words\nReceived: from x by y\nSubject: s\nFrom: a@b\n\nPARTBODY\n";
+    let quoting_a_request =
+        "words\nReceived: from x by y\nContent-Type: multipart/form-data; boundary=x\n\nPARTBODY\n";
     for as_written in [
         text_naming_a_sender_over("PARTBODY of a table\n"),
         text_naming_a_sender_over(&"words of a table\n".repeat(200_000)),
-        text_naming_a_sender_over(&records),
+        text_naming_a_sender_over(&trains),
         text_naming_a_sender_over(quoting),
+        text_naming_a_sender_over(quoting_a_request),
         text_naming_a_sender_over("Content-Transfer-Encoding: 8bit\n\nPARTBODY\n"),
         text_naming_a_sender_over("Content-Transfer-Encoding: chunked\n\nPARTBODY\n"),
         "X-Odd: 1\nContent-Transfer-Encoding: chunked\n\nPARTBODY\n".to_owned(),
+        "Accept: words\nContent-Type: the type of the message\n\nPARTBODY\n".to_owned(),
+        format!(
+            "Accept: words\nContent-Type: the type of the message\n\n{}",
+            "words of a manual\n".repeat(200_000)
+        ),
+        "Host: a.test\nContent-Transfer-Encoding: quoted-printable\n\nPARTBODY as it is\n"
+            .to_owned(),
+        "Host: a.test\nContent-Type: multipart/form-data\n\nPARTBODY\n".to_owned(),
+        "Host: a.test\nContent-Type: multipart/mixed; boundary=\n\n----\nPARTBODY\n".to_owned(),
+        "Host: a.test\nContent-Type: message/rfc822\n\nPARTBODY of a text\n".to_owned(),
+        "Host: a.test\nContent-Type: message/http\n\nPARTBODY of a text\n".to_owned(),
+        calls,
+        calls_in("quoted-printable"),
+        text_naming_a_sender_over(&calls_in("base64")),
+        requests,
     ] {
         assert_eq!(
             parts_of(&as_written),
@@ -591,31 +622,41 @@ fn a_header_that_only_names_a_sender_hands_on_nothing_that_is_as_it_is_written()
         );
     }
 
-    let uuencoded = "begin 644 a\n(4$%25$)/1%D \n`\nend\n";
-    assert_eq!(
-        parts_of(&text_naming_a_sender_over(&format!("words\n{uuencoded}"))),
-        sorted_sha256(&[b"PARTBODY"]),
-        "{REQUIREMENT}: a uuencoded block"
+    let in_parts = "Content-Type: multipart/mixed; boundary=b\n\n\
+        --b\nContent-Type: application/x-a\n\nPARTBODY\n--b--\n";
+    let in_a_message = "Content-Type: message/rfc822\n\nFrom: a@b\nTo: c@d\n\nPARTBODY\n";
+    let uuencoded = text_naming_a_sender_over("words\nbegin 644 a\n(4$%25$)/1%D \n`\nend\n");
+    let after_a_line = text_naming_a_sender_over(
+        "words\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW5zaWRlCg==\n",
     );
-    let encoded_further_down =
-        "words\nContent-Transfer-Encoding: base64\n\nUEFSVEJPRFkgaW5zaWRlCg==\n";
-    for holding_encoded in [
-        encoded_further_down.to_owned(),
-        format!(
-            "{}From: a@b\nSubject: s\n{PART_IN_BASE64}",
-            "words\n".repeat(300)
-        ),
+    let words = "words\n".repeat(300);
+    let with_an_encoded_message =
+        text_naming_a_sender_over(&format!("{words}From: a@b\nSubject: s\n{PART_IN_BASE64}"));
+    let with_a_message_of_parts =
+        text_naming_a_sender_over(&format!("{words}From: a@b\nSubject: s\n{in_parts}"));
+    for (holding, contents) in [
+        ("parts", format!("X-Odd: 1\n{in_parts}")),
+        ("a message", format!("X-Odd: 1\n{in_a_message}")),
+        ("a uuencoded block", uuencoded),
+        ("what follows a line stating an encoding", after_a_line),
+        ("an encoded message", with_an_encoded_message),
+        ("a message of parts", with_a_message_of_parts),
     ] {
-        let message = text_naming_a_sender_over(&holding_encoded);
-        let found = objects(&directory, &compiled.image, message.as_bytes());
-        assert_eq!(found[0]["type"], "CL_TYPE_TEXT_ASCII", "{REQUIREMENT}");
-        let detected: Vec<String> = found.iter().flat_map(detections).collect();
+        let found = scanned(&contents);
+        let handed_on = children_of(&found, &found[0]);
+        assert_eq!(handed_on.len(), 1, "{REQUIREMENT}: {holding}: {found:?}");
+        let mut detected: Vec<String> = found.iter().skip(1).flat_map(detections).collect();
+        detected.dedup();
         assert_eq!(
             detected,
             ["Test.InPart.UNOFFICIAL"],
-            "{REQUIREMENT}: {message}"
+            "{REQUIREMENT}: {holding}"
         );
     }
+}
+
+fn repeated(record: impl Fn(u32) -> String) -> String {
+    (0..40).map(record).collect()
 }
 
 fn limits(object: &Value) -> Vec<String> {

@@ -10,6 +10,7 @@ pub mod bounds;
 pub mod claim_label;
 pub mod claiming;
 pub mod claims;
+pub mod cost_search;
 pub mod exact_versions;
 pub mod fuzz_allowances;
 pub mod fuzz_corpus;

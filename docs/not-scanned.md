@@ -21,6 +21,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 - **What**: The encoded parts of a message that neither the databases nor Debar take for mail:
   - uuencoded text under a header that names no sender and states no encoding, such as one of `Subject` and `To` alone;
+  - a uuencoded file behind a blank line or a byte-order mark, whose `begin` line is then not the first the databases look at, with no header above it;
+  - BinHex text behind the notice `(This file must be converted with BinHex 4.0)`, where the header does not state it as the encoding and no part holds it;
   - a message behind a null byte, a form feed or any text that is no field;
   - one whose first field has a name that does not end within the file's first 1,024 bytes, or one holding a space or a quotation mark;
   - one that states an encoding no mail reader knows, whose body is then as it is written.

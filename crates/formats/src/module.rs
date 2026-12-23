@@ -123,13 +123,6 @@ pub enum HeaderCheck {
 pub struct ReadAgainAs {
     pub kind: ObjectKind,
     pub starts_at: u64,
-    pub hands_on: HandsOn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandsOn {
-    EveryPart,
-    OnlyWhatIsEncoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
