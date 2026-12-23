@@ -361,7 +361,7 @@ fn members_the_reference_scanner_misses_are_scanned_in_native_mode() {
                 version,
                 &[
                     plain_script(version),
-                    Member::holding("FILE", 1, b"ab".to_vec(), 2),
+                    Member::holding("FILE", 1, b"abc".to_vec(), 3),
                     member(),
                 ],
             )

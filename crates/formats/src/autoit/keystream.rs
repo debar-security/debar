@@ -220,9 +220,11 @@ mod tests {
 
     #[test]
     fn no_block_is_made_past_the_work_allowed() {
-        let work = WorkMeter::allowing(1_000);
-        let mut keystream = Keystream::mersenne(1, &work).unwrap();
-        assert!(keystream.apply(&mut vec![0; 100_000], &work).is_err());
-        assert!(work.spent() <= 1_000);
+        for start in [Keystream::mersenne, Keystream::lagged] {
+            let work = WorkMeter::allowing(1_000);
+            let mut keystream = start(1, &work).unwrap();
+            assert!(keystream.apply(&mut vec![0; 100_000], &work).is_err());
+            assert!(work.spent() <= 1_000);
+        }
     }
 }

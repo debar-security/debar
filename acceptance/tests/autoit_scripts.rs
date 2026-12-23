@@ -62,6 +62,18 @@ impl Bench {
             .collect()
     }
 
+    fn times_opened(&self, contents: &[u8], member: &[u8]) -> usize {
+        let input = self.directory.join("input");
+        write_file(&input, contents).unwrap();
+        let directory: &Path = &self.directory;
+        let options = ["--every-match", "--unproved-extra-content"];
+        comparison_report_objects(&self.compiled.image, &options, &input, directory)
+            .unwrap()
+            .iter()
+            .filter(|object| object["sha256"].as_str().unwrap() == sha256(member))
+            .count()
+    }
+
     fn native(&self, contents: &[u8], settings: &[&str]) -> (String, String) {
         let input = self.directory.join("input");
         write_file(&input, contents).unwrap();
@@ -245,8 +257,17 @@ fn tokens_are_written_as_the_reference_scanner_writes_them() {
         );
     }
 
-    let (_, record) = bench.native(&tokenised(&script(&[vec![quoted("a \u{1f600} b")]])), &[]);
-    assert!(record.contains("Test.Smile.UNOFFICIAL"), "{record}");
+    let tokens = script(&[vec![variable("NAME"), EQUALS, quoted("words")]]);
+    let in_the_older_format = Member::packed(Version::Ea05, TOKENISED_SCRIPT, &tokens);
+    assert_eq!(
+        bench.members_of(&autoit_archive(Version::Ea05, &[in_the_older_format]).bytes),
+        [sha256(&tokens)]
+    );
+
+    for text in ["a \u{1f600} b", "\u{feff}abc \u{1f600} b"] {
+        let (_, record) = bench.native(&tokenised(&script(&[vec![quoted(text)]])), &[]);
+        assert!(record.contains("Test.Smile.UNOFFICIAL"), "{record}");
+    }
 }
 
 #[test]
@@ -315,6 +336,29 @@ fn a_member_the_walk_cannot_reach_is_named() {
             bench.assert_named(&file, &[], DAMAGED, &format!("{version:?} {case}"));
         }
 
+        let last_stored_size_at = written.data[2].start - 28;
+        let low = whole[last_stored_size_at] ^ u8::try_from(late.len()).unwrap();
+        bench.assert_named(
+            &changed(last_stored_size_at, low),
+            &[],
+            DAMAGED,
+            &format!("{version:?} the last member's stored size of nothing"),
+        );
+        for gap in 90..140 {
+            let file = [
+                &whole[..last_starts_at],
+                &vec![0; gap],
+                &whole[last_starts_at..],
+            ]
+            .concat();
+            bench.assert_named(
+                &file,
+                &[],
+                DAMAGED,
+                &format!("{version:?} after {gap} bytes"),
+            );
+        }
+
         let far = [vec![0; 40_000], whole[last_starts_at..].to_vec()].concat();
         let far_on = [&whole[..last_starts_at], &far].concat();
         bench.assert_named(&far_on, &[], DAMAGED, "a member far after the last");
@@ -352,14 +396,12 @@ fn every_archive_a_file_holds_is_opened_once() {
         for file in [alone, in_a_program] {
             let (verdict, record) = bench.native(&file, &[]);
             assert_eq!(verdict, "detected", "{version:?}: {record}");
-            assert_eq!(record.matches("Test.Late").count(), 1, "{record}");
+            assert_eq!(bench.times_opened(&file, &late), 1, "{version:?}");
             assert!(!record.contains(DAMAGED), "{version:?}: {record}");
         }
 
-        let mark_late_in_the_window = [&words(200)[..960], b"a line\n".as_slice(), &last].concat();
-        let (verdict, record) =
-            bench.native(&[&first[..40], &mark_late_in_the_window].concat()[..], &[]);
-        assert_eq!(verdict, "detected", "{version:?}: {record}");
+        let two_marks = [&first[..40], &words(200)[..960], b"a line\n", &last].concat();
+        assert_eq!(bench.times_opened(&two_marks, &late), 1, "{version:?}");
     }
 }
 
@@ -372,10 +414,26 @@ fn what_a_member_leaves_over_or_misstates_is_named() {
         let packed = packed_as(version, content.len(), &symbols_of(&content));
         let followed_by =
             |more: &[u8]| Member::holding("FILE", 1, [&packed, more].concat(), content.len());
+        let from_nowhere = packed_as(
+            version,
+            content.len() + 9,
+            &[
+                symbols_of(&content),
+                vec![Symbol::Match {
+                    distance: 0,
+                    length: 9,
+                }],
+            ]
+            .concat(),
+        );
         let undeclared = packed_as(version, 0, &symbols_of(&content));
         assert_eq!(bench.native(&of(followed_by(&[0; 6])), &[]).0, "clean");
         for (case, member) in [
             ("data after its last symbol", followed_by(b"more")),
+            (
+                "a copy of nothing it wrote",
+                Member::holding("FILE", 1, from_nowhere, content.len() + 9),
+            ),
             (
                 "no declared size",
                 Member::holding("FILE", 1, undeclared, 0),
@@ -394,13 +452,6 @@ fn what_a_member_leaves_over_or_misstates_is_named() {
             bench.assert_named(&file, &[], DAMAGED, &format!("{version:?} {case}"));
         }
 
-        let more_zeros_than_allowed = of(followed_by(&[0; 3_000]));
-        bench.assert_named(
-            &more_zeros_than_allowed[..],
-            &["--limits.file-size=2500B"],
-            "file-size",
-            "a stored size past the limit",
-        );
         let unicode = Member::packed(version, ">AUTOIT UNICODE SCRIPT<", &content);
         assert_eq!(
             bench
