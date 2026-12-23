@@ -248,7 +248,10 @@ impl From<LinkCheckError> for ScanFailure {
 
 impl From<ContainerEntryError> for ScanFailure {
     fn from(error: ContainerEntryError) -> Self {
-        Self::ContainerEntries(error)
+        match error {
+            ContainerEntryError::Input(error) => Self::Input(error),
+            error => Self::ContainerEntries(error),
+        }
     }
 }
 

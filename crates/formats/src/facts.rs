@@ -78,4 +78,6 @@ pub enum Unsupported {
     MailMessageFragment,
     BinhexFile,
     UuencodedText,
+    InnoSetupInstaller,
+    InstallShieldInstaller,
 }

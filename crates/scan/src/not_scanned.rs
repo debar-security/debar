@@ -301,6 +301,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }
         Fact::Unsupported(Unsupported::BinhexFile) => Some(not_built("binhex-file")),
         Fact::Unsupported(Unsupported::UuencodedText) => Some(not_built("uuencoded-file")),
+        Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
+            Some(not_built("inno-setup-installer"))
+        }
+        Fact::Unsupported(Unsupported::InstallShieldInstaller) => {
+            Some(not_built("installshield-installer"))
+        }
         Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent

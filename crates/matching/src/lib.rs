@@ -7,6 +7,7 @@ mod container_entries;
 mod digests;
 mod executable_icons;
 mod executable_layout;
+mod expression_search;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
@@ -17,7 +18,7 @@ mod link_digests;
 mod logical_state;
 mod matching_bounds;
 mod matching_state_bound;
-mod paged_expression_search;
+mod measured_cache;
 mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
@@ -29,6 +30,7 @@ mod settled_bytes;
 mod types_found;
 
 mod verification;
+mod wanted_bytes;
 mod whole_object;
 mod work_meter;
 
@@ -40,7 +42,9 @@ pub use certificate_rules::{
     BlockedCertificates, BlockingRules, CertificateDetection, CertificateUses, EmbeddedCertificate,
     TrustingRule, TrustingRules,
 };
-pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
+pub use container_entries::{
+    ContainerEntry, ContainerEntryError, ContainerSignatureTests, EntryTested,
+};
 pub use debar_platform::input::ObjectBytes;
 pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};

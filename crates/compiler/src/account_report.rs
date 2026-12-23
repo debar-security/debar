@@ -383,6 +383,7 @@ mod tests {
     use debar_image::{
         Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
         ProgramRules, SectionKind, SectionRecord, SignatureProgram, SignatureProgramId,
+        X86InstructionRecord,
     };
 
     fn rules() -> ProgramRules {
@@ -396,6 +397,7 @@ mod tests {
             },
             facts: Vec::new(),
             section_record: SectionRecord::default(),
+            instruction_record: X86InstructionRecord::default(),
             largest_buffer: 1 << 30,
             most_active_frames: 1,
             largest_frame: 8,

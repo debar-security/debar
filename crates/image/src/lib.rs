@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_text;
 mod expression_tree;
 mod fuse_filter;
 mod hash_partition;
@@ -34,6 +35,7 @@ mod top_level_domains;
 mod type_magic;
 mod unwanted_categories;
 mod url_rules;
+mod x86_instruction_records;
 
 pub use backtracking_program::{
     BacktrackingNotCompiled, BacktrackingProgram, BacktrackingProgramMalformed,
@@ -46,13 +48,13 @@ pub use certificate_rules::{
 };
 pub use container_signatures::{
     ContainerSignatureRecord, ContainerSignatures, ContainerSignaturesMalformed,
-    EntryNameExpression,
+    EntryNameAutomaton, EntryNameExpression,
 };
 pub use engine_alerts::{EngineAlert, EngineAlerts, EngineAlertsMalformed};
 pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed};
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
-    automaton_in_place, compile_text, compile_text_lazily,
+    automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
@@ -125,4 +127,9 @@ pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
     RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,
     UrlVerdict,
+};
+pub use x86_instruction_records::{
+    LARGEST_X86_INSTRUCTION_RECORD, X86_OPERATIONS, X86InstructionPlaces, X86InstructionRecord,
+    X86OperandKindNumbers, X86OperandPlaces, X86OperandSizeNumbers, X86Operation,
+    X86RegisterNumbers,
 };
