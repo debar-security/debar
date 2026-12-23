@@ -8,6 +8,9 @@
 
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/quantum_compression.rs"]
+#[allow(dead_code)]
+mod quantum_compression;
 #[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
@@ -924,8 +927,10 @@ const CABINET_FILE_ENTRY_FIXED_BYTES: usize = 16;
 const CABINET_BLOCK_HEADER_BYTES: usize = 8;
 const CABINET_BLOCK_DATA_BYTES: usize = 32 * 1024;
 const CABINET_MSZIP: u16 = 1;
+const CABINET_QUANTUM: u16 = 2;
 const CABINET_LZX: u16 = 3;
 const CABINET_LZX_WINDOW_BITS: u16 = 16;
+const CABINET_QUANTUM_WINDOW_BITS: u16 = 16;
 const MSZIP_MARK: &[u8] = b"CK";
 const LZX_UNCOMPRESSED_BLOCK: u64 = 3;
 const LZX_BLOCK_HEADER_BITS: u32 = 27;
@@ -936,6 +941,7 @@ const DECODED_PAST_A_MEBIBYTE: usize = 2 * 1024 * 1024;
 enum CabinetCompression {
     Mszip,
     Lzx,
+    Quantum,
 }
 
 fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
@@ -949,6 +955,10 @@ fn cabinet_of(compression: CabinetCompression, files: &[Vec<u8>]) -> Vec<u8> {
         CabinetCompression::Lzx => (
             lzx_uncompressed_frames(&folder),
             CABINET_LZX | CABINET_LZX_WINDOW_BITS << 8,
+        ),
+        CabinetCompression::Quantum => (
+            quantum_blocks(&folder),
+            CABINET_QUANTUM | CABINET_QUANTUM_WINDOW_BITS << 8,
         ),
     };
     let names: Vec<Vec<u8>> = (0..files.len())
@@ -1005,6 +1015,23 @@ fn mszip_blocks(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
                 block.len(),
             )
         })
+        .collect()
+}
+
+fn quantum_blocks(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    let window_bits = u32::from(CABINET_QUANTUM_WINDOW_BITS);
+    let steps = quantum_compression::quantum_steps(
+        folder,
+        quantum_compression::QuantumSettings {
+            window_bits,
+            matches: quantum_compression::QuantumMatches::WithinTheWindow,
+        },
+    );
+    quantum_compression::quantum_frames(&steps, window_bits)
+        .unwrap()
+        .into_iter()
+        .zip(folder.chunks(CABINET_BLOCK_DATA_BYTES))
+        .map(|(frame, contents)| (frame, contents.len()))
         .collect()
 }
 
@@ -6728,6 +6755,7 @@ enum RootFormat {
     SevenZip,
     MszipCabinet,
     LzxCabinet,
+    QuantumCabinet,
     Base64Mail,
     QuotedPrintableMail,
     StoredOle2Streams,
@@ -6736,7 +6764,7 @@ enum RootFormat {
     Rar5,
 }
 
-const EVERY_ROOT_FORMAT: [RootFormat; 14] = [
+const EVERY_ROOT_FORMAT: [RootFormat; 15] = [
     RootFormat::Gzip,
     RootFormat::GzipDeclaringOneByte,
     RootFormat::Xz,
@@ -6745,6 +6773,7 @@ const EVERY_ROOT_FORMAT: [RootFormat; 14] = [
     RootFormat::SevenZip,
     RootFormat::MszipCabinet,
     RootFormat::LzxCabinet,
+    RootFormat::QuantumCabinet,
     RootFormat::Base64Mail,
     RootFormat::QuotedPrintableMail,
     RootFormat::StoredOle2Streams,
@@ -6753,7 +6782,7 @@ const EVERY_ROOT_FORMAT: [RootFormat; 14] = [
     RootFormat::Rar5,
 ];
 
-const NESTED_FORMATS: [RootFormat; 16] = [
+const NESTED_FORMATS: [RootFormat; 17] = [
     RootFormat::Gzip,
     RootFormat::Gzip,
     RootFormat::GzipDeclaringOneByte,
@@ -6765,6 +6794,7 @@ const NESTED_FORMATS: [RootFormat; 16] = [
     RootFormat::SevenZip,
     RootFormat::MszipCabinet,
     RootFormat::LzxCabinet,
+    RootFormat::QuantumCabinet,
     RootFormat::Base64Mail,
     RootFormat::QuotedPrintableMail,
     RootFormat::StoredOle2Streams,
@@ -6780,7 +6810,9 @@ impl RootFormat {
             Self::Bzip2 => ObjectKind::Bzip2,
             Self::Zip => ObjectKind::Zip,
             Self::SevenZip => ObjectKind::SevenZip,
-            Self::MszipCabinet | Self::LzxCabinet => ObjectKind::MicrosoftCabinet,
+            Self::MszipCabinet | Self::LzxCabinet | Self::QuantumCabinet => {
+                ObjectKind::MicrosoftCabinet
+            }
             Self::Base64Mail | Self::QuotedPrintableMail => ObjectKind::Mail,
             Self::StoredOle2Streams | Self::InflatedOle2Streams | Self::VbaProjectOle2 => {
                 ObjectKind::Ole2
@@ -6819,7 +6851,7 @@ enum FileShape {
     LargeLeavesUnderstatedBy(Understating),
 }
 
-const CHAINED_FORMATS: [RootFormat; 10] = [
+const CHAINED_FORMATS: [RootFormat; 11] = [
     RootFormat::Gzip,
     RootFormat::Zip,
     RootFormat::Bzip2,
@@ -6829,6 +6861,7 @@ const CHAINED_FORMATS: [RootFormat; 10] = [
     RootFormat::Base64Mail,
     RootFormat::InflatedOle2Streams,
     RootFormat::Rar5,
+    RootFormat::QuantumCabinet,
     RootFormat::LzxCabinet,
 ];
 
@@ -6899,6 +6932,7 @@ impl Generator {
             | RootFormat::SevenZip
             | RootFormat::MszipCabinet
             | RootFormat::LzxCabinet
+            | RootFormat::QuantumCabinet
             | RootFormat::Base64Mail
             | RootFormat::QuotedPrintableMail
             | RootFormat::StoredOle2Streams
@@ -6959,6 +6993,7 @@ fn generated_of(format: RootFormat, members: Vec<Generated>) -> Generated {
         RootFormat::SevenZip => Generated::SevenZip(members),
         RootFormat::MszipCabinet => Generated::Cabinet(CabinetCompression::Mszip, members),
         RootFormat::LzxCabinet => Generated::Cabinet(CabinetCompression::Lzx, members),
+        RootFormat::QuantumCabinet => Generated::Cabinet(CabinetCompression::Quantum, members),
         RootFormat::Base64Mail => Generated::Mail(parts(TransferEncoding::Base64, members)),
         RootFormat::QuotedPrintableMail => {
             Generated::Mail(parts(TransferEncoding::QuotedPrintable, members))
