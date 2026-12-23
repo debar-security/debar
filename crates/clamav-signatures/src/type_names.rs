@@ -512,6 +512,7 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: ObjectKind::Html,
         }),
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
     });

@@ -4,6 +4,7 @@ mod entities;
 mod growing;
 mod kept_text;
 mod name_table;
+mod narrowed_page;
 mod output;
 mod page_chunks;
 mod page_normaliser;
@@ -32,6 +33,8 @@ use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
+use crate::html::narrowed_page::NarrowedPage;
+pub use crate::html::narrowed_page::narrowed_unit;
 use crate::html::output::Ready;
 use crate::html::page_chunks::{
     OnceTheShareIsSpent, PageInChunks, Reread, ScriptsMade, ScriptsOfThePage,
@@ -46,15 +49,30 @@ use crate::module::{
 };
 use crate::object::Object;
 
-pub struct HtmlPages;
+pub struct HtmlPages {
+    kinds: [ObjectKind; 1],
+    written_in: UnitsOfThePage,
+}
 
-pub static HTML_PAGES: HtmlPages = HtmlPages;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnitsOfThePage {
+    Bytes,
+    LittleEndianPairs,
+}
 
-const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
+pub static HTML_PAGES: HtmlPages = HtmlPages {
+    kinds: [ObjectKind::Html],
+    written_in: UnitsOfThePage::Bytes,
+};
+
+pub static WIDE_HTML_PAGES: HtmlPages = HtmlPages {
+    kinds: [ObjectKind::HtmlUtf16],
+    written_in: UnitsOfThePage::LittleEndianPairs,
+};
 
 impl FormatModule for HtmlPages {
     fn kinds(&self) -> &[ObjectKind] {
-        &PAGE_KINDS
+        &self.kinds
     }
 
     fn stage(&self) -> Stage {
@@ -66,6 +84,10 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let object = match self.written_in {
+            UnitsOfThePage::Bytes => object,
+            UnitsOfThePage::LittleEndianPairs => NarrowedPage::of(object),
+        };
         if context
             .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
             .is_err()
@@ -835,6 +857,36 @@ mod tests {
 
         assert_eq!(style, None);
         assert!(without_comments.ends_with(b"</style>"));
+    }
+
+    #[test]
+    fn a_quote_in_an_arguments_value_is_read_as_the_supported_format_reads_it() {
+        for (argument, link) in [
+            ("href=\"one'two\"", "one\"two"),
+            ("href='one\"two'", "one\"two"),
+            ("href=\"one<b>\"\"two'", "one<b>\"\"two"),
+            ("href=\"one two\"three'", "one two\"three"),
+            ("href=one\"two", "one\"two"),
+        ] {
+            let page = format!("<html><a {argument}>end</a>");
+            let page = Object::held(page.into_bytes(), WorkMeter::unlimited());
+            let [_, without_tags, _] = every_view_in_one_pass(&page);
+            assert_eq!(
+                String::from_utf8_lossy(&without_tags).trim(),
+                format!("{link} end"),
+                "{argument}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_after_a_high_byte_that_starts_a_value_opens_the_quoted_value() {
+        let page = Object::held(
+            b"<html><a href=\xe9\"one two\">end".to_vec(),
+            WorkMeter::unlimited(),
+        );
+        let [without_comments, _, _] = every_view_in_one_pass(&page);
+        assert_eq!(without_comments, b"<html><a href=\"\xe9one two\">end");
     }
 
     #[test]

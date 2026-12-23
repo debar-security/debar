@@ -32,6 +32,14 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - A group's first byte is written, then its second byte twice, so `é` (`c3 a9`) is written `c3 c3` and `中` (`e4 b8 ad`) is written `e4 b8 b8`.
 - The page without comments keeps those bytes as they are.
 
+## A Web Page In UTF-16 Or UTF-32 Is Matched Through The Same Views
+
+- A page in UTF-16 or UTF-32, little-endian or big-endian, that starts with a byte-order mark is matched through its views, and a signature written for the page in single bytes detects it.
+- So is one without a mark in little-endian UTF-16, in big-endian UTF-16 when it starts with `<?`, and in UTF-32 when it starts with `<`.
+- A character above `U+007F` reaches the views as those of its bytes that are not zero, but in little-endian UTF-16 as one byte, its high byte times 16 plus its low byte, kept to 8 bits.
+- The own bytes of a page in little-endian UTF-16 are then matched by signatures for any kind of file; those of a page in the other encodings are not.
+- It holds for a page in an archive, and a page with nothing to detect is `clean`.
+
 ## A Hash Of A Page's View Detects The Page
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.

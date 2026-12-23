@@ -157,6 +157,7 @@ fn image() -> Vec<u8> {
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
             becomes: ObjectKind::HtmlUtf16,
+            in_a_marked_encoding_becomes: ObjectKind::Html,
         }),
         most_found_at_offsets: 10,
     });
@@ -248,6 +249,74 @@ fn little_endian_wide_html_is_recognised_after_narrowing() {
         kind_of(&utf16_little_endian("<html><body>hi</body></html>")),
         ObjectKind::HtmlUtf16
     );
+}
+
+fn utf32(text: &str, bytes_of: fn(u32) -> [u8; 4]) -> Vec<u8> {
+    text.chars()
+        .flat_map(|character| bytes_of(u32::from(character)))
+        .collect()
+}
+
+fn utf16_big_endian(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+#[test]
+fn wide_html_whose_first_bytes_show_its_encoding_is_recognised_in_it() {
+    for page in [
+        "\u{feff}<html>",
+        "\u{feff}words <html>",
+        "\u{feff}\u{1f600}<html>",
+    ] {
+        for wide in [
+            utf16_big_endian(page),
+            utf32(page, u32::to_be_bytes),
+            utf32(page, u32::to_le_bytes),
+        ] {
+            assert_eq!(kind_of(&wide), ObjectKind::Html, "{page:?} {wide:x?}");
+        }
+    }
+    assert_eq!(
+        kind_of(&utf16_big_endian("<?xml?><html>")),
+        ObjectKind::Html
+    );
+    for bytes_of in [u32::to_be_bytes, u32::to_le_bytes] {
+        assert_eq!(kind_of(&utf32("<html>", bytes_of)), ObjectKind::Html);
+    }
+}
+
+#[test]
+fn wide_text_after_bytes_that_are_no_character_is_not_read_for_html() {
+    let lone_surrogate = [0xd8, 0x00, 0x00, b'a'];
+    for (before, found) in [
+        (false, ObjectKind::Html),
+        (true, ObjectKind::TextUtf16BigEndian),
+    ] {
+        let mut wide = utf16_big_endian("\u{feff}a");
+        if before {
+            wide.extend(lone_surrogate);
+        }
+        wide.extend(utf16_big_endian("<html>"));
+        if !before {
+            wide.extend(lone_surrogate);
+        }
+        assert_eq!(kind_of(&wide), found);
+    }
+}
+
+#[test]
+fn wide_text_that_shows_no_encoding_is_not_read_for_html() {
+    let swapped = |code: u32| {
+        let [first, second, third, fourth] = code.to_be_bytes();
+        [second, first, fourth, third]
+    };
+    for wide in [
+        utf16_big_endian("<html>"),
+        utf32("\u{feff}<html>", swapped),
+        utf32(" <html>", u32::to_be_bytes),
+    ] {
+        assert_ne!(kind_of(&wide), ObjectKind::Html);
+    }
 }
 
 #[test]

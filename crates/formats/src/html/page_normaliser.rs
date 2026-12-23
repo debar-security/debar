@@ -648,12 +648,6 @@ impl PageNormaliser {
         self.tag.quoting_ended = false;
         self.tag.skipping_whitespace_in_value = false;
         self.state = State::Value;
-        if is_quote(byte) {
-            self.tag.quote = Some(byte);
-            self.without_comments.write(b'"');
-            self.tag.push_value_byte(b'"');
-            return Step::Consumed;
-        }
         self.tag.quote = None;
         Step::Again
     }
@@ -665,7 +659,13 @@ impl PageNormaliser {
             }
             self.tag.skipping_whitespace_in_value = false;
         }
-        if self.tag.quote == Some(byte) {
+        if is_quote(byte) && self.tag.value.is_empty() {
+            self.tag.quote = Some(byte);
+            self.without_comments.write(b'"');
+            self.tag.push_value_byte(b'"');
+            return Step::Consumed;
+        }
+        if self.tag.quote == Some(byte) && !self.tag.quoting_ended {
             self.without_comments.write(b'"');
             self.tag.push_value_byte(b'"');
             self.store_an_argument_with_its_value();
@@ -674,7 +674,7 @@ impl PageNormaliser {
         }
         if is_quote(byte) {
             self.without_comments.write(b'"');
-            self.tag.push_value_byte(byte);
+            self.tag.push_value_byte(b'"');
             return Step::Consumed;
         }
         if is_whitespace(byte) || byte == b'>' {
