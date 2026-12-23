@@ -1191,5 +1191,5 @@ fn a_udf_volumes_marks_behind_sectors_of_nothing_are_named() {
             DESCRIPTORS + 2 * blocks_of_a_large_sector - 1,
             &mark(b"NSR02"),
         );
-    assert_eq!(disc.scanned().left(), ["NotBuilt"]);
+    assert_eq!(disc.scanned().left(), [NAMED]);
 }

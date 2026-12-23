@@ -5,6 +5,8 @@ pub const DIRECTORY: u8 = 4;
 pub const STREAM_DIRECTORY: u8 = 13;
 pub const VIRTUAL_TABLE: u8 = 248;
 
+const STRATEGY_AT: usize = 20;
+const STRATEGY_OF_ENTRIES_WRITTEN_AGAIN: u16 = 4096;
 const KIND_AT: usize = 27;
 const FLAGS_AT: usize = 34;
 const CONTENT_LENGTH_AT: usize = 56;
@@ -54,6 +56,7 @@ pub enum Form {
 pub struct FileEntry {
     pub kind: u8,
     pub form: Form,
+    pub is_followed_by_a_later_one: bool,
     pub content_length: u64,
     pub attributes: AllocationDescriptor,
     pub streams: Option<AllocationDescriptor>,
@@ -150,6 +153,8 @@ impl FileEntry {
         Some(Self {
             kind: stored.get(KIND_AT).copied().unwrap_or(0),
             form: Form::of(fields.u16_at(FLAGS_AT)),
+            is_followed_by_a_later_one: fields.u16_at(STRATEGY_AT)
+                == STRATEGY_OF_ENTRIES_WRITTEN_AGAIN,
             content_length: high << 32 | low,
             attributes: AllocationDescriptor::long_at(stored, attributes_at),
             streams: streams_at.map(|at| AllocationDescriptor::long_at(stored, at)),

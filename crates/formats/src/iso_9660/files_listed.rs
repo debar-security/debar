@@ -41,11 +41,14 @@ impl PlaceOfAFile {
     fn of(runs: &(impl RunsInOrder + ?Sized)) -> Option<Self> {
         let mut found: Option<Self> = None;
         let mut length = 0u64;
+        let mut stored_up_to = 0u64;
         let mut breaks: Option<Sha256> = None;
         runs.each_run(&mut |run| {
             if let Run::Stored(run) = run {
                 let starts_at = run.starts_at();
-                let goes_on = found.map_or(length == 0, |place| place.ends_at == starts_at);
+                let follows_nothing_unstored = length == stored_up_to;
+                let goes_on = follows_nothing_unstored
+                    && found.is_none_or(|place| place.ends_at == starts_at);
                 if !goes_on {
                     let digest = breaks.get_or_insert_with(Sha256::new);
                     digest.update(length.to_le_bytes());
@@ -64,6 +67,7 @@ impl PlaceOfAFile {
                     ends_at: run.end(),
                     breaks: NO_BREAKS,
                 });
+                stored_up_to = length.saturating_add(run.length);
             }
             length = length.saturating_add(run.length());
         });

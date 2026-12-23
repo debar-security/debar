@@ -375,9 +375,13 @@ impl UdfListing {
             return Ok(());
         };
         let tag = Tag::of(&stored);
+        let mut wanted = wanted;
         if let Some(entry) = FileEntry::of(tag.identifier, &stored) {
             self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
+            if entry.is_followed_by_a_later_one {
+                wanted = wanted.with_the_block_after_it(block_bytes);
+            }
         } else if tag.is(INDIRECT_ENTRY) {
             self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.add(
@@ -454,6 +458,17 @@ impl UdfListing {
 }
 
 impl EntryToRead {
+    fn with_the_block_after_it(self, block_bytes: u64) -> Self {
+        let two_blocks = u32::try_from(block_bytes.saturating_mul(2)).unwrap_or(u32::MAX);
+        Self {
+            at: AllocationDescriptor {
+                length: self.at.length.max(two_blocks),
+                ..self.at
+            },
+            ..self
+        }
+    }
+
     fn past_those_read(self, already_read: &StretchesRead, block_bytes: u64) -> Option<Self> {
         let key = self.at.place.key();
         let Some(end) = already_read.end_of_the_one_holding(key) else {

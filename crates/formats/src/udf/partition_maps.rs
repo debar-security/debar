@@ -9,12 +9,13 @@ use crate::object::Object;
 use crate::udf::descriptor_tags::{TAG_BYTES, Tag, units_to_check};
 use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
 use crate::udf::extents::{Extents, ReadHere};
-use crate::udf::file_entries::{FileEntry, Place, VIRTUAL_TABLE};
+use crate::udf::file_entries::{FileEntry, Form, Place, VIRTUAL_TABLE};
 use crate::udf::partitions::{
     Mapping, Partition, Partitions, SparedPacket, SparedPackets, VirtualTable,
 };
 use crate::udf::volume_descriptors::{Sequence, VolumeDescribed};
 
+const STATED_LENGTH_AT: usize = 1;
 const BY_NUMBER: u8 = 1;
 const BY_NUMBER_BYTES: usize = 6;
 const NUMBER_AT: usize = 4;
@@ -100,21 +101,27 @@ impl MapsRead<'_, '_> {
         told_apart.update(self.described.file_sets.place.key().to_le_bytes());
         told_apart.update(&*maps);
         let mut left: &[u8] = maps;
-        while let Some(kind) = left.first() {
-            let length = match *kind {
-                BY_NUMBER => BY_NUMBER_BYTES,
-                BY_NAME => BY_NAME_BYTES,
-                _ => {
+        while !left.is_empty() {
+            let map = match next_map_in(left) {
+                NextMap::Map {
+                    map,
+                    rest,
+                    is_as_long_as_it_says,
+                } => {
+                    self.left.something_was_damaged |= !is_as_long_as_it_says;
+                    left = rest;
+                    map
+                }
+                NextMap::OfAnUnknownKind => {
                     self.left.something_is_not_built = true;
                     break;
                 }
+                NextMap::CutShort => {
+                    self.left.something_was_damaged = true;
+                    break;
+                }
             };
-            let Some((map, rest)) = left.split_at_checked(length) else {
-                self.left.something_was_damaged = true;
-                break;
-            };
-            left = rest;
-            let Some(partition) = self.partition_of(map, wanted, &mut table)? else {
+            let Some(partition) = self.partition_of(map, maps, wanted, &mut table)? else {
                 return Ok(None);
             };
             told_apart.update(partition.starts_at.to_le_bytes());
@@ -136,6 +143,7 @@ impl MapsRead<'_, '_> {
     fn partition_of(
         &mut self,
         map: &[u8],
+        every_map: &[u8],
         wanted: TableWanted,
         table: &mut Option<TablePlace>,
     ) -> Result<Option<Partition>, InputError> {
@@ -185,8 +193,18 @@ impl MapsRead<'_, '_> {
                 }
             }
         } else if name.starts_with(METADATA) {
-            self.metadata_file(map, starts_at)?
-                .map_or(Mapping::Unreadable, Mapping::InAMetadataFile)
+            let beneath = match sparable_map_of(every_map, number) {
+                Some(sparable) => Mapping::WithSparedPackets(self.spared_packets(sparable)?),
+                None => Mapping::InOrder,
+            };
+            self.metadata_file(
+                map,
+                Partition {
+                    starts_at,
+                    mapping: beneath,
+                },
+            )?
+            .map_or(Mapping::Unreadable, Mapping::InAMetadataFile)
         } else {
             self.left.something_is_not_built = true;
             Mapping::Unreadable
@@ -265,6 +283,10 @@ impl MapsRead<'_, '_> {
             if first_block >= NOT_SPARED {
                 continue;
             }
+            if u64::from(first_block).checked_rem(spared.packet_blocks) != Some(0) {
+                self.left.something_was_damaged = true;
+                continue;
+            }
             if !spared.in_order.pushed(SparedPacket {
                 first_block: u64::from(first_block),
                 lies_at: u64::from(fields.u32_at(4)).saturating_mul(self.sequence.sector_bytes),
@@ -277,30 +299,39 @@ impl MapsRead<'_, '_> {
         Ok(())
     }
 
-    fn metadata_file(&mut self, map: &[u8], starts_at: u64) -> Result<Option<Extents>, InputError> {
+    fn metadata_file(
+        &mut self,
+        map: &[u8],
+        beneath: Partition,
+    ) -> Result<Option<Extents>, InputError> {
+        let mut only = Partitions::within(self.memory, self.described.block_bytes);
+        self.left.for_want_of_room |= !only.pushed(beneath);
+        let mut of_a_form_no_system_reads = None;
         for at in METADATA_FILES_AT {
             let block = Fields::of(map).u32_at(at);
-            if let Some((_, file)) = self.file_at(block, starts_at)? {
-                return Ok(Some(file));
+            if let Some((entry, file)) = self.file_at(block, &only)? {
+                if entry.form == Form::Short {
+                    return Ok(Some(file));
+                }
+                of_a_form_no_system_reads.get_or_insert(file);
             }
             self.left.something_was_damaged = true;
         }
-        Ok(None)
+        Ok(of_a_form_no_system_reads)
     }
 
     fn file_at(
         &mut self,
         block: u32,
-        partition_starts_at: u64,
+        only: &Partitions,
     ) -> Result<Option<(FileEntry, Extents)>, InputError> {
         let block_bytes = self.described.block_bytes;
         let mut stored = vec![0u8; usize::try_from(block_bytes).unwrap_or(0)];
-        let address =
-            partition_starts_at.saturating_add(u64::from(block).saturating_mul(block_bytes));
-        if !self
-            .volume
-            .read_at_the_address(address, &mut stored, self.object)?
-        {
+        let place = Place {
+            block,
+            partition: 0,
+        };
+        if only.read_a_block(place, &mut stored, self.volume, self.object)? != ReadHere::Whole {
             return Ok(None);
         }
         self.object
@@ -310,23 +341,14 @@ impl MapsRead<'_, '_> {
         let Some(entry) = FileEntry::of(tag.identifier, &stored).filter(|_| tag.is_sound()) else {
             return Ok(None);
         };
-        let mut only = Partitions::within(self.memory, block_bytes);
-        let whole = only.pushed(Partition {
-            starts_at: partition_starts_at,
-            mapping: Mapping::InOrder,
-        });
-        self.left.for_want_of_room |= !whole;
         let contents = contents_of_an_entry(
             &ContentOf {
                 entry: &entry,
                 stored: &stored,
-                lies_in: Place {
-                    block,
-                    partition: 0,
-                },
+                lies_in: place,
                 every_partition_is: Some(0),
             },
-            &only,
+            only,
             self.volume,
             self.object,
             self.memory,
@@ -356,8 +378,13 @@ impl MapsRead<'_, '_> {
                 })
             }
         };
+        let mut only = Partitions::within(self.memory, block_bytes);
+        self.left.for_want_of_room |= !only.pushed(Partition {
+            starts_at,
+            mapping: Mapping::InOrder,
+        });
         for block in candidates.into_iter().flatten() {
-            let Some((entry, table)) = self.file_at(block, starts_at)? else {
+            let Some((entry, table)) = self.file_at(block, &only)? else {
                 continue;
             };
             if let Some(found) = self.table_in(&entry, table)? {
@@ -406,4 +433,46 @@ impl MapsRead<'_, '_> {
             },
         }))
     }
+}
+
+enum NextMap<'m> {
+    Map {
+        map: &'m [u8],
+        rest: &'m [u8],
+        is_as_long_as_it_says: bool,
+    },
+    OfAnUnknownKind,
+    CutShort,
+}
+
+fn next_map_in(maps: &[u8]) -> NextMap<'_> {
+    let length = match maps.first() {
+        Some(&BY_NUMBER) => BY_NUMBER_BYTES,
+        Some(&BY_NAME) => BY_NAME_BYTES,
+        Some(_) => return NextMap::OfAnUnknownKind,
+        None => return NextMap::CutShort,
+    };
+    let stated = maps
+        .get(STATED_LENGTH_AT)
+        .map_or(length, |stated| usize::from(*stated));
+    maps.get(..length)
+        .map_or(NextMap::CutShort, |map| NextMap::Map {
+            map,
+            rest: maps.get(stated.max(length)..).unwrap_or_default(),
+            is_as_long_as_it_says: stated == length,
+        })
+}
+
+fn sparable_map_of(maps: &[u8], number: u16) -> Option<&[u8]> {
+    let mut left = maps;
+    while let NextMap::Map { map, rest, .. } = next_map_in(left) {
+        if map.first() == Some(&BY_NAME)
+            && map.get(NAME).is_some_and(|name| name.starts_with(SPARABLE))
+            && Fields::of(map).u16_at(NUMBER_IN_A_NAMED_MAP_AT) == number
+        {
+            return Some(map);
+        }
+        left = rest;
+    }
+    None
 }

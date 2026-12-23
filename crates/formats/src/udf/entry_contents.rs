@@ -189,6 +189,13 @@ impl Gathered<'_, '_> {
                 .entry
                 .content_length
                 .saturating_sub(self.contents.length());
+            self.left.something_was_damaged |= wanted > 0
+                && descriptor.recorded != Recorded::MoreDescriptors
+                && self
+                    .contents
+                    .length()
+                    .checked_rem(self.partitions.block_bytes())
+                    != Some(0);
             match descriptor.recorded {
                 Recorded::MoreDescriptors => return Ok(AfterAList::GoesOnAt(descriptor)),
                 Recorded::AsStored if wanted > 0 => {

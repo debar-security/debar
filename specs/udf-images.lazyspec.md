@@ -18,6 +18,7 @@ What a scan finds inside a UDF disk image, and how each file is tested, as a use
 
 - A file is scanned however its bytes are stored: in several extents, in extents listed by another block, with stretches never recorded, or inside its own entry.
 - A file in a directory of any depth, a hidden one, one named as deleted whose entry is still there, and a named stream of a file are scanned.
+- Two files over the same blocks whose stretches never recorded lie elsewhere are two files.
 - The files of a volume of sparing tables, of a virtual allocation table or of a metadata file, and of sectors of 512 to 4,096 bytes, are scanned.
 - The scan is wholly scanned when nothing else was left out.
 
@@ -26,6 +27,7 @@ What a scan finds inside a UDF disk image, and how each file is tested, as a use
 - A file the end of the image cuts short is scanned as far as it goes, and so is every whole file before it.
 - `damaged-structure` is named, and the scan is not wholly scanned.
 - An image that ends before its volume is described names it too.
+- A field no system reads as it stands is named too: a map of another length than its kind has, a spared packet that begins inside another, a metadata file in another form than the standard's, an extent that ends inside a block with another after it.
 
 ## A File An ISO 9660 Volume And A UDF One In One Image Both List Is Scanned Once
 

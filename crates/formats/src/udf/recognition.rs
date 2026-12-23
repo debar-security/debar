@@ -8,7 +8,9 @@ const DISTANCES_BETWEEN_STRUCTURES: [u64; 5] = [2048, 4096, 8192, 16_384, 32_768
 const STRUCTURES_AFTER_THE_FIRST: u64 = 8;
 const MARK_BYTES: usize = 7;
 const SHORTEST_STRUCTURE: u64 = 7;
-const MARK: [u8; MARK_BYTES] = *b"\0BEA01\x01";
+const MARK: &[u8] = b"\0BEA01";
+const UNITS_FOR_A_STRUCTURE: u64 = 16;
+const BYTES_THAT_MAY_HOLD_STRUCTURES: u64 = 8 * 1024 * 1024;
 const STANDARD_IDENTIFIER: std::ops::Range<usize> = 1..6;
 const NAMES_OF_THE_STANDARD: [&[u8]; 2] = [b"NSR02", b"NSR03"];
 const NAMES_BESIDE_IT: [&[u8]; 5] = [b"BEA01", b"TEA01", b"BOOT2", b"CD001", b"CDW02"];
@@ -41,7 +43,16 @@ impl MarksOfTheStandard {
 
     fn in_structures_apart(distance: u64, object: &Object<'_>) -> Result<Self, InputError> {
         let mut only_structures_so_far = true;
-        for nth in 1..=STRUCTURES_AFTER_THE_FIRST {
+        for nth in 1..=BYTES_THAT_MAY_HOLD_STRUCTURES
+            .checked_div(distance)
+            .unwrap_or(0)
+        {
+            if nth > STRUCTURES_AFTER_THE_FIRST && !only_structures_so_far {
+                return Ok(Self::Lack);
+            }
+            object
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_STRUCTURE)?;
             let at = FIRST_MARK_AT.saturating_add(nth.saturating_mul(distance));
             let mut structure = [0u8; MARK_BYTES];
             if object.length().saturating_sub(at) < SHORTEST_STRUCTURE {
@@ -80,5 +91,5 @@ pub fn is_marked_as_a_udf_image(object: &Object<'_>) -> Result<bool, InputError>
         return Ok(false);
     }
     object.read_at(FIRST_MARK_AT, &mut mark)?;
-    Ok(mark == MARK)
+    Ok(mark.starts_with(MARK))
 }

@@ -16,6 +16,8 @@ pub const LARGEST_BLOCK_BYTES: u64 = 32_768;
 const SMALLEST_BLOCK_BYTES: u64 = 512;
 const SECTOR_SIZES: [u64; 7] = [2048, 512, 4096, 1024, 8192, 16_384, 32_768];
 const ANCHOR_SECTOR: u64 = 256;
+const ANCHOR_SECTOR_OF_AN_OPEN_DISC: u64 = 512;
+const SECTORS_AN_END_MAY_BE_SHORT_OF_THE_LAST_ANCHOR: [u64; 5] = [0, 1, 2, 150, 152];
 const DESCRIPTOR_BYTES: usize = 512;
 const MAIN_SEQUENCE_AT: usize = 16;
 const RESERVE_SEQUENCE_AT: usize = 24;
@@ -105,16 +107,16 @@ impl SequencesFound {
                 .checked_div(sector_bytes)
                 .unwrap_or(0)
                 .saturating_sub(1);
-            let in_the_session = of_the_session
-                .checked_div(sector_bytes)
-                .unwrap_or(0)
-                .saturating_add(ANCHOR_SECTOR);
-            for sector in [
-                ANCHOR_SECTOR,
-                in_the_session,
-                last,
-                last.saturating_sub(ANCHOR_SECTOR),
-            ] {
+            let in_the_session = of_the_session.checked_div(sector_bytes).unwrap_or(0);
+            let from_the_start = [ANCHOR_SECTOR, ANCHOR_SECTOR_OF_AN_OPEN_DISC]
+                .into_iter()
+                .flat_map(|sector| [sector, in_the_session.saturating_add(sector)]);
+            let from_the_end = SECTORS_AN_END_MAY_BE_SHORT_OF_THE_LAST_ANCHOR
+                .into_iter()
+                .filter_map(|short| last.checked_sub(short))
+                .flat_map(|sector| [Some(sector), sector.checked_sub(ANCHOR_SECTOR)])
+                .flatten();
+            for sector in from_the_start.chain(from_the_end) {
                 let mut anchor = [0u8; DESCRIPTOR_BYTES];
                 let address = sector.saturating_mul(sector_bytes);
                 if !volume.read_at_the_address(address, &mut anchor, object)? {

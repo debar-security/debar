@@ -313,14 +313,21 @@ fn a_file_an_iso_9660_volume_and_a_udf_one_both_list_is_handed_on_once() {
 
 fn damage_to_one_byte_loses_no_file_silently(partition: PartitionKind, change: fn(u8) -> u8) {
     let names = ["first", "second", "third", "fourth", "fifth"];
-    let planted = names.map(|name| text(name, 60));
+    let length_of = |name| {
+        if name == "third" {
+            SMALL_SECTOR_BYTES + 30
+        } else {
+            60
+        }
+    };
+    let planted = names.map(|name| text(name, length_of(name)));
     let nodes = [
         file("first", 60),
         UdfNode::directory("inner", vec![file("second", 60)]),
         UdfNode::File(UdfFile {
             form: Form::Long,
             extents: vec![
-                Extent::Recorded(30),
+                Extent::Recorded(SMALL_SECTOR_BYTES),
                 Extent::GoesOnInAnotherBlock,
                 Extent::Recorded(30),
             ],
@@ -359,18 +366,18 @@ fn damage_to_one_byte_loses_no_file_silently(partition: PartitionKind, change: f
             .iter()
             .any(|byte| *byte != 0)
     };
-    let lies_in_a_file = |at: usize| {
-        planted
-            .iter()
-            .chain([&text("one", 60)])
-            .flat_map(|file| [&file[..30], &file[30..]])
-            .any(|half| {
-                let from = at.saturating_sub(29);
-                disc[from..disc.len().min(at + 30)]
-                    .windows(half.len())
-                    .any(|bytes| bytes == half)
-            })
-    };
+    let one = text("one", 60);
+    let stored_pieces: Vec<_> = planted
+        .iter()
+        .chain([&one])
+        .flat_map(|file| file.chunks(SMALL_SECTOR_BYTES))
+        .flat_map(|piece| {
+            (0..=disc.len() - piece.len())
+                .filter(|at| disc[*at..].starts_with(piece))
+                .map(|at| at..at + piece.len())
+        })
+        .collect();
+    let lies_in_a_file = |at: usize| stored_pieces.iter().any(|piece| piece.contains(&at));
     let mark = 32_768..32_775;
     let mut damaged = disc.clone();
     for at in 32_768..disc.len() {
