@@ -1,15 +1,15 @@
 use debar_image::{MagicTable, ObjectKind, TypeMagic};
-use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::held_bytes::BoundedMemory;
 use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
-use crate::mail::lines::Reading;
+use crate::mail::lines::{Reading, charge_work_on};
 use crate::mail::output::TextSegment;
 use crate::mail::text_lines::{TextLine, TextLines, TextPosition};
 use crate::object::Object;
 
+const WORK_OF_LOOKING_AT_A_RULE_IN_BYTES: usize = 2;
 const SHORTEST_BOUNCE_START: usize = 6;
 const LONGEST_BOUNCE_START: usize = 71;
 const MAILBOX_SEPARATOR: &[u8] = b"From ";
@@ -91,9 +91,11 @@ fn charge_a_look_at_every_rule(
     object: &Object<'_>,
     magic: TypeMagic<'_>,
 ) -> Result<(), InputError> {
-    object.work().charge_bytes_within_the_budget(
-        ByteWork::ConvertedAgain,
-        u64::try_from(magic.rule_count()).unwrap_or(u64::MAX),
+    charge_work_on(
+        object,
+        magic
+            .rule_count()
+            .saturating_mul(WORK_OF_LOOKING_AT_A_RULE_IN_BYTES),
     )
 }
 
@@ -625,5 +627,17 @@ Hello\nTo: someone\nContent-Type: application/x\n\nbody =\nsplit g10\n"
                 b"To: someone\nContent-Type: application/x\n\nbody \nsplit g10\n"
             )]
         );
+    }
+
+    #[test]
+    fn a_line_typed_as_mail_away_from_its_first_byte_is_found_too() {
+        let object = Object::held(Vec::new(), debar_matching::WorkMeter::unlimited());
+        let mut builder = ImageBuilder::new();
+        builder.add_type_magic(MagicTable::Files, 2, b"To: ", ObjectKind::Mail);
+        let compiled = builder.finish().unwrap();
+        let image = Image::open(&compiled).unwrap();
+        let typing = LineTyping::new(image.type_magic().unwrap().unwrap());
+        assert!(typing.types_as_mail(&object, b"> To: someone").unwrap());
+        assert!(!typing.types_as_mail(&object, b"To: someone").unwrap());
     }
 }

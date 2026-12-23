@@ -9,8 +9,7 @@ use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
-    MailboxSeparators, Markers, Message, charge_a_header, is_folded_into, read_a_header,
-    read_inner_message,
+    MailboxSeparators, Markers, Message, is_folded_into, read_a_header, read_inner_message,
 };
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
@@ -469,10 +468,10 @@ impl<'r, 'o> Walker<'r, 'o> {
         text_given: bool,
         level: u32,
     ) -> Result<Option<Status>, InputError> {
-        let Some(boundary) = main.message.headers.parameter(b"boundary") else {
+        let Some(boundary) = main.message.headers.boundary() else {
             return Ok(None);
         };
-        let boundary = without_line_ends(&boundary).to_vec();
+        let boundary = without_line_ends(boundary).to_vec();
         if main.message.headers.subtype.is_empty() {
             main.headers().subtype = b"alternative".to_vec();
         }
@@ -765,7 +764,6 @@ impl<'r, 'o> Walker<'r, 'o> {
             return Ok(());
         };
         if text.first().is_some_and(|first| is_c_space(*first)) {
-            charge_a_header(self.object, text.len())?;
             part.add_parameter(text);
             if part.media_type == MediaType::Unstated {
                 part.media_type = MediaType::Application;
@@ -994,12 +992,10 @@ struct Exports {
 
 fn export_encodings(headers: &mut PartHeaders, yenc: &mut Option<YencStart>) -> Exports {
     if headers.encodings.is_empty() {
-        if headers.parameter(b"filename").is_none() {
-            if headers.parameter(b"name").is_none() {
-                headers.add_parameter(b"name=attachment");
-            } else {
-                headers.add_transfer_encoding(b"7-bit");
-            }
+        if headers.filename().is_none() {
+            headers.add_parameter(b"name=attachment");
+        } else if !headers.has_filename() {
+            headers.add_transfer_encoding(b"7-bit");
         }
         if headers.encodings.is_empty() {
             return Exports {
@@ -1098,5 +1094,92 @@ fn active_text(
     match inherited {
         Some(list) => list.push(segment),
         None => own.get_or_insert_with(Vec::new).push(segment),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+    use crate::mail::message::{Opened, open_message_file};
+    use crate::mail::output::produce;
+
+    const LINE_LENGTH: usize = 64;
+    const LINES_BEFORE_THE_LAST_OF_A_STRETCH: usize = 15;
+
+    fn line(text: &str) -> String {
+        format!("{text:x<width$}\n", width = LINE_LENGTH - 1)
+    }
+
+    fn lines_before_the_last_of_a_stretch() -> String {
+        line("words").repeat(LINES_BEFORE_THE_LAST_OF_A_STRETCH)
+    }
+
+    fn contents_of(message: &str) -> Vec<Vec<u8>> {
+        let object = Object::held(
+            message.as_bytes().to_vec(),
+            debar_matching::WorkMeter::unlimited(),
+        );
+        let Opened::Message(message) = open_message_file(&object).unwrap() else {
+            panic!("not a message");
+        };
+        let mut walker = Walker::new(&object, None, None, 64, &BoundedMemory::bounded_by(None));
+        walker
+            .note_the_lines_of(&mut StoredLines::new(
+                &object,
+                message.body.unwrap(),
+                Reading::First,
+            ))
+            .unwrap();
+        let plan = walker.walk(message, None).unwrap();
+        plan.at_once
+            .chain(plan.folder.filter_map(|planned| match planned {
+                Planned::Output(output) => Some(output),
+                Planned::UuencodedBlocks(_) => None,
+            }))
+            .map(|output| {
+                let mut production = ProducedInMemory::default();
+                produce(&object, &output, &mut production, u64::MAX).unwrap();
+                production.bytes
+            })
+            .collect()
+    }
+
+    #[test]
+    fn yenc_data_that_starts_a_stretch_of_plain_lines_is_decoded() {
+        let message = format!(
+            "From: a\nContent-Type: application/x; name=a\n\n{}{}KKK\n{}",
+            lines_before_the_last_of_a_stretch(),
+            line("=ybegin line=128 "),
+            line("words").repeat(64)
+        );
+        assert!(
+            contents_of(&message)
+                .iter()
+                .any(|content| content.starts_with(b"!!!"))
+        );
+    }
+
+    #[test]
+    fn an_encoding_named_far_into_the_lines_before_any_delimiter_starts_a_part() {
+        let message = format!(
+            "From: a\nContent-Type: multipart/mixed; boundary=q\n\n{}\
+             Content-Transfer-Encoding: base64\n\nUEFZTE9BRA==\n",
+            line("words").repeat(64)
+        );
+        assert!(contents_of(&message).contains(&b"PAYLOAD".to_vec()));
+    }
+
+    #[test]
+    fn a_delimiter_that_ends_a_stretch_starts_the_part_after_it() {
+        let boundary = "Q".repeat(LINE_LENGTH - 3);
+        let message = format!(
+            "From: a\nContent-Type: multipart/mixed; boundary={boundary}\n\n{}--{boundary}\n\
+             Content-Type: application/x\n\nPAYLOAD\n",
+            lines_before_the_last_of_a_stretch(),
+        );
+        assert!(contents_of(&message).contains(&b"PAYLOAD\n".to_vec()));
     }
 }

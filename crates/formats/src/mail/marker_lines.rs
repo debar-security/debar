@@ -1,7 +1,7 @@
-use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
+use crate::mail::lines::charge_work_on;
 use crate::mail::similarity::{LONGEST_COMPARED, similarity};
 use crate::object::Object;
 
@@ -32,9 +32,19 @@ pub fn is_a_binhex_notice(object: &Object<'_>, text: &[u8]) -> Result<bool, Inpu
         .len()
         .min(LONGEST_COMPARED)
         .saturating_mul(WORK_OF_COMPARING_A_BYTE_WITH_THE_NOTICE_IN_BYTES);
-    object.work().charge_bytes_within_the_budget(
-        ByteWork::ConvertedAgain,
-        u64::try_from(work).unwrap_or(u64::MAX),
-    )?;
+    charge_work_on(object, work)?;
     Ok(similarity(text, BINHEX_NOTICE) > BINHEX_SIMILARITY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encoding_header_a_binhex_notice_and_the_start_of_yenc_data_may_each_be_a_marker() {
+        assert!(may_be_a_marker(b"content-transfer-encoding: base64"));
+        assert!(may_be_a_marker(BINHEX_NOTICE));
+        assert!(may_be_a_marker(b"=ybegin line=128 size=3 name=a"));
+        assert!(!may_be_a_marker(b"plain words"));
+    }
 }

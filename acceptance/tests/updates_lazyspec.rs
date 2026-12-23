@@ -1596,13 +1596,42 @@ fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
     assert_no_compile_is_left(deployment);
 }
 
+const NO_SUCH_PROCESS: i32 = 3;
+
+fn is_a_process(entry: &Path) -> bool {
+    entry
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.parse::<u32>().is_ok())
+}
+
+fn command_line(process: &Path) -> Vec<u8> {
+    match fs::read(process.join("cmdline")) {
+        Ok(command) => command,
+        Err(error) => {
+            assert!(
+                error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(NO_SUCH_PROCESS),
+                "cannot tell whether {} is a compile: {error}",
+                process.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
 fn assert_no_compile_is_left(deployment: &Deployment) {
     let root = deployment.root.as_os_str().as_encoded_bytes();
     let left_running = || {
         fs::read_dir("/proc")
             .unwrap()
-            .filter_map(|process| fs::read(process.ok()?.path().join("cmdline")).ok())
-            .any(|command| command.windows(root.len()).any(|bytes| bytes == root))
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| is_a_process(entry))
+            .any(|process| {
+                command_line(&process)
+                    .windows(root.len())
+                    .any(|bytes| bytes == root)
+            })
     };
     let killed = Instant::now();
     while left_running() {

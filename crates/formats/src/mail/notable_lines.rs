@@ -134,9 +134,9 @@ impl NotableLines {
             .get(looked_at.saturating_add(1)..)
             .unwrap_or_default()
             .iter()
+            .take_while(|stretch| stretch.from.position < to)
             .find(|stretch| stretch.may_hold(notable))
-            .map(|stretch| stretch.from)
-            .filter(|next| next.position < to);
+            .map(|stretch| stretch.from);
         Some(next.unwrap_or(Mark {
             position: to,
             storing: Storing::reading_headers(),
@@ -239,5 +239,38 @@ mod tests {
             .next_after_lines_without(Notable::Delimiters, at(0), u64::MAX, &mut 0)
             .map(|mark| mark.position);
         assert!(next.is_some_and(|next| next > 0 && next <= last));
+    }
+
+    #[test]
+    fn two_stretches_joined_hold_what_either_of_them_held() {
+        const DELIMITER_AT: usize = 5;
+        const MARKER_AT: usize = 9;
+        let mut notable = NotableLines::none_read_yet();
+        let mut position = 0;
+        for number in 0..=STRETCHES_HELD {
+            notable.reached(at(position));
+            notable.holds_a_line(b"a");
+            if number == DELIMITER_AT {
+                notable.holds_a_line(b"--q");
+            }
+            if number == MARKER_AT {
+                notable.holds_a_line(MARKER);
+            }
+            position = u64::saturating_add(position, STRETCH);
+        }
+        let next = |wanted| notable.next_after_lines_without(wanted, at(0), u64::MAX, &mut 0);
+        assert_eq!(next(Notable::Delimiters), Some(at(4 * STRETCH)));
+        assert_eq!(next(Notable::Markers), Some(at(8 * STRETCH)));
+        assert_eq!(next(Notable::DelimitersAndMarkers), Some(at(4 * STRETCH)));
+    }
+
+    #[test]
+    fn the_stretch_whose_lines_end_at_the_line_fold_limit_is_never_passed_over() {
+        let mut notable = a_line_in_each_stretch([b"a".as_slice(), b"b"]);
+        notable.ends_at_the_line_fold_limit();
+        assert_eq!(
+            notable.next_after_lines_without(Notable::Markers, at(0), u64::MAX, &mut 0),
+            Some(at(STRETCH))
+        );
     }
 }

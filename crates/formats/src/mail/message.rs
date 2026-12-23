@@ -1,11 +1,12 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::limits::Limit;
 use crate::mail::boundaries::is_boundary_start;
 use crate::mail::header_text::{field, without_comments_or_as_is, without_trailing_unprintables};
 use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
-use crate::mail::lines::{LineReader, Reading, up_to_the_first_nul, without_line_ends};
+use crate::mail::lines::{
+    LineReader, Reading, charge_work_on, up_to_the_first_nul, without_line_ends,
+};
 use crate::mail::stored::{
     LineSource, Mark, Span, StoredLine, StoredLines, Storing, is_c_blank, is_c_space,
     is_uuencode_begin, next_uudecoded_line,
@@ -14,10 +15,9 @@ use crate::object::Object;
 
 pub const MOST_HEADER_BYTES: usize = 256 * 1024;
 pub const MOST_HEADERS: usize = 1024;
-const WORK_OF_READING_A_HEADER_IN_BYTES: usize = 640;
-const WORK_OF_COMPARING_WITH_AN_ENCODING_NAME_IN_BYTES: usize = 256;
-const TIMES_A_HEADER_IS_READ: usize = 24;
-const BYTES_OF_AN_UNFINISHED_HEADER_LOOKED_AT_FOR_ONE: usize = 8;
+const WORK_OF_READING_A_HEADER_IN_BYTES: usize = 256;
+const TIMES_A_HEADER_IS_READ: usize = 6;
+const BYTES_OF_AN_UNFINISHED_HEADER_LOOKED_AT_FOR_ONE: usize = 32;
 const MBOX_SEPARATOR: &[u8] = b"From ";
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
 const HEADERS_THAT_MAKE_A_MESSAGE: [&[u8]; 3] = [b"From", b"Received", b"De"];
@@ -55,17 +55,12 @@ pub fn read_a_header(
 ) -> Result<HeaderLine, InputError> {
     charge_a_header(object, header.len())?;
     let read = headers.read_header_line(header);
-    charge(
-        object,
-        headers
-            .take_encoding_names_compared()
-            .saturating_mul(WORK_OF_COMPARING_WITH_AN_ENCODING_NAME_IN_BYTES),
-    )?;
+    charge_work_on(object, headers.take_work_of_comparing_names_in_bytes())?;
     Ok(read)
 }
 
-pub fn charge_a_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
-    charge(
+fn charge_a_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
+    charge_work_on(
         object,
         length
             .saturating_mul(TIMES_A_HEADER_IS_READ)
@@ -74,16 +69,9 @@ pub fn charge_a_header(object: &Object<'_>, length: usize) -> Result<(), InputEr
 }
 
 fn charge_an_unfinished_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
-    charge(
+    charge_work_on(
         object,
         length.div_euclid(BYTES_OF_AN_UNFINISHED_HEADER_LOOKED_AT_FOR_ONE),
-    )
-}
-
-fn charge(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {
-    object.work().charge_bytes_within_the_budget(
-        ByteWork::ConvertedAgain,
-        u64::try_from(bytes).unwrap_or(u64::MAX),
     )
 }
 
@@ -366,7 +354,7 @@ impl TopHeaders {
             }
         }
         if self.boundary.is_none() {
-            self.boundary = self.headers.parameter(b"boundary");
+            self.boundary = self.headers.boundary().map(<[u8]>::to_vec);
         }
         if self.boundary.is_some() {
             self.after_a_blank_continuation = true;
