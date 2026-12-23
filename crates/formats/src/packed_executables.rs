@@ -5,11 +5,15 @@ pub mod tag_bit_stream;
 pub mod unpacked_child;
 pub mod working_image;
 
-use debar_image::{FoundBy, ObjectKind};
+use std::rc::Rc;
+
+use debar_image::{FoundBy, ObjectKind, ProgramKind};
 
 use crate::accounts::AccountsForItself;
-use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
-use crate::executable_layout::{PackingLayout, narrow_packing_layout, wide_packing_layout};
+use crate::context::{ModuleContext, PartOutcome, Unpacker, UnpackersSwitchedOn};
+use crate::executable_layout::{
+    PackingLayout, hook_point_facts, narrow_packing_layout, wide_packing_layout,
+};
 use crate::facts::Unsupported;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
@@ -20,6 +24,7 @@ use crate::packed_executables::later_packers::{
     LaterOutcome, a_later_packer_recognised, later_packers, reaches_the_later_packers,
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
+use crate::signature_program::ExecutableFacts;
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{
     UpxAttempt, upx_attempt, upx_packed_image_left_unopened, wide_upx_attempt,
@@ -53,15 +58,55 @@ impl FormatModule for PackedExecutables {
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(UnpackedChild {
-            object: Some(object),
+            object,
+            executable: None,
+            step: Step::BeforeUnpacking,
             left: Vec::new(),
         }))
     }
 }
 
 struct UnpackedChild<'o> {
-    object: Option<Object<'o>>,
+    object: Object<'o>,
+    executable: Option<Rc<ExecutableFacts>>,
+    step: Step,
     left: Vec<ModuleOutput<'o>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    BeforeUnpacking,
+    Unpacking,
+    Unpacked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WalkEnds {
+    AtTheHookPointAfterUnpacking,
+    Before,
+}
+
+struct Unpacked<'o> {
+    outputs: Vec<ModuleOutput<'o>>,
+    walk_ends: WalkEnds,
+}
+
+impl<'o> Unpacked<'o> {
+    const fn ending_the_walk(outputs: Vec<ModuleOutput<'o>>) -> Self {
+        Self {
+            outputs,
+            walk_ends: WalkEnds::Before,
+        }
+    }
+}
+
+impl<'o> UnpackedChild<'o> {
+    fn hook_point(&self, kind: ProgramKind) -> Option<ModuleOutput<'o>> {
+        Some(ModuleOutput::HookPoint {
+            kind,
+            executable: Rc::clone(self.executable.as_ref()?),
+        })
+    }
 }
 
 impl<'o> PartSource<'o> for UnpackedChild<'o> {
@@ -69,8 +114,26 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        if let Some(object) = self.object.take() {
-            self.left = outputs_in_the_reference_order(&object, context)?;
+        if self.step == Step::BeforeUnpacking {
+            self.step = Step::Unpacking;
+            if context.gives_its_hook_points() {
+                self.executable = hook_point_facts(&self.object)?.map(Rc::new);
+                if let Some(reached) = self.hook_point(ProgramKind::EveryExecutable) {
+                    return Ok(Some(reached));
+                }
+            }
+        }
+        if self.step == Step::Unpacking {
+            self.step = Step::Unpacked;
+            if context.last_part() == Some(PartOutcome::StoppedByAProgram) {
+                return Ok(None);
+            }
+            let unpacked = outputs_in_the_reference_order(&self.object, context)?;
+            self.left = unpacked.outputs;
+            if unpacked.walk_ends == WalkEnds::AtTheHookPointAfterUnpacking {
+                self.left
+                    .extend(self.hook_point(ProgramKind::ExecutableUnpacker));
+            }
             self.left.reverse();
         }
         Ok(self.left.pop())
@@ -80,19 +143,19 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
 fn outputs_in_the_reference_order<'o>(
     object: &Object<'o>,
     context: &mut ModuleContext,
-) -> Result<Vec<ModuleOutput<'o>>, ModuleError> {
+) -> Result<Unpacked<'o>, ModuleError> {
     let switched_on = context.unpackers_switched_on();
-    if !switched_on.any_is_on() && !context.records_wanted() {
-        return Ok(Vec::new());
+    if !switched_on.any_is_on() && !context.records_wanted() && !context.gives_its_hook_points() {
+        return Ok(Unpacked::ending_the_walk(Vec::new()));
     }
     let Some(layout) = narrow_packing_layout(object)? else {
-        return wide_outputs(object, switched_on, context);
+        return wide_outputs(object, switched_on, context).map(Unpacked::ending_the_walk);
     };
     let mut outputs = Vec::new();
     let mew = mew_attempt(object, &layout, switched_on, context)?;
     match mew {
-        MewAttempt::Unpacked(child) => return Ok(vec![child]),
-        MewAttempt::ScanEnds => return Ok(outputs),
+        MewAttempt::Unpacked(child) => return Ok(Unpacked::ending_the_walk(vec![child])),
+        MewAttempt::ScanEnds => return Ok(Unpacked::ending_the_walk(outputs)),
         MewAttempt::SwitchedOff if context.records_wanted() => {
             outputs.push(ModuleOutput::SwitchedOff(Unsupported::MewPackedImage));
         }
@@ -102,9 +165,10 @@ fn outputs_in_the_reference_order<'o>(
     let upack = upack_attempt(object, &layout, switched_on, context)?;
     match upack {
         UpackAttempt::Unpacked(unpacked) => {
-            return Ok(vec![upack_child(object, &unpacked, context)?]);
+            let child = upack_child(object, &unpacked, context)?;
+            return Ok(Unpacked::ending_the_walk(vec![child]));
         }
-        UpackAttempt::ScanEnds => return Ok(outputs),
+        UpackAttempt::ScanEnds => return Ok(Unpacked::ending_the_walk(outputs)),
         UpackAttempt::SwitchedOff if context.records_wanted() => {
             outputs.push(ModuleOutput::SwitchedOff(Unsupported::UpackPackedImage));
         }
@@ -114,9 +178,9 @@ fn outputs_in_the_reference_order<'o>(
     match fsg {
         FsgAttempt::Unpacked(child) => {
             outputs.insert(0, child);
-            return Ok(outputs);
+            return Ok(Unpacked::ending_the_walk(outputs));
         }
-        FsgAttempt::ScanEnds => return Ok(outputs),
+        FsgAttempt::ScanEnds => return Ok(Unpacked::ending_the_walk(outputs)),
         FsgAttempt::SwitchedOff if context.records_wanted() => {
             outputs.push(ModuleOutput::SwitchedOff(Unsupported::FsgPackedImage));
         }
@@ -129,7 +193,7 @@ fn outputs_in_the_reference_order<'o>(
     let (later, found_by_debar_alone) = match upx {
         UpxAttempt::Unpacked(child, FoundBy::TheReference) => {
             outputs.insert(0, child);
-            return Ok(outputs);
+            return Ok(Unpacked::ending_the_walk(outputs));
         }
         UpxAttempt::Unpacked(child, FoundBy::DebarAlone) => (Later::Tried, Some(child)),
         UpxAttempt::LimitEndsTheScan => (Later::ScanEnds, None),
@@ -140,10 +204,15 @@ fn outputs_in_the_reference_order<'o>(
         Later::Tried if !reaches_the_later_packers(object, &layout) => Later::Stopped,
         Later::Tried | Later::ScanEnds | Later::Stopped => later,
     };
+    let mut walk_ends = WalkEnds::Before;
     let (found_by_the_reference, later_not_unpacked) = match later {
         Later::Tried => match later_packers(object, &layout, switched_on, context, &mut outputs)? {
             LaterOutcome::Unpacked(child) => (Some(child), false),
-            LaterOutcome::Left { not_unpacked } => (None, not_unpacked),
+            LaterOutcome::ScanEnds { not_unpacked } => (None, not_unpacked),
+            LaterOutcome::Left { not_unpacked } => {
+                walk_ends = WalkEnds::AtTheHookPointAfterUnpacking;
+                (None, not_unpacked)
+            }
         },
         Later::ScanEnds => (None, false),
         Later::Stopped => (None, a_later_packer_recognised(object, &layout)?),
@@ -156,7 +225,10 @@ fn outputs_in_the_reference_order<'o>(
         context.reached_silently(Limit::DamagedStructure);
     }
     images.append(&mut outputs);
-    Ok(images)
+    Ok(Unpacked {
+        outputs: images,
+        walk_ends,
+    })
 }
 
 enum Later {

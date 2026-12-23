@@ -1071,6 +1071,12 @@ impl WorkMeter {
         work()
     }
 
+    pub fn charging_itself_while<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _restored = ChargingRestored::after_charging_itself(&self.tally);
+        self.check_past();
+        work()
+    }
+
     pub fn unstopped_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_stopping = self.tally.stopping.replace(false);
         self.check_past();
@@ -1174,6 +1180,17 @@ impl<'t> ChargingRestored<'t> {
             tally,
             was_charging,
             was_instead,
+        }
+    }
+
+    fn after_charging_itself(tally: &'t Tally) -> Self {
+        let was_charging = tally.charging.replace(true);
+        let was_checked_past = tally.checked_past.get();
+        tally.redirected.set(false);
+        Self {
+            tally,
+            was_charging,
+            was_instead: Some((tally.charged_instead.replace(None), was_checked_past)),
         }
     }
 }
@@ -1365,6 +1382,27 @@ mod tests {
         captured.charge(1);
         assert_eq!(captured.spent(), 1);
         assert_eq!(reader.spent(), 1);
+    }
+
+    #[test]
+    fn a_meter_charging_another_charges_itself_while_asked_to() {
+        let captured = WorkMeter::allowing(3);
+        let reader = WorkMeter::allowing(1);
+        captured.charging_instead_while(&reader, || {
+            captured.charge(1);
+            assert!(captured.charge_within_the_budget(1).is_err());
+            captured.charging_itself_while(|| {
+                assert!(captured.charge_within_the_budget(2).is_ok());
+                assert!(!captured.ran_out());
+                captured.charging_instead_while(&reader, || assert!(captured.ran_out()));
+                assert!(!captured.ran_out());
+                captured.charge(2);
+                assert!(captured.ran_out());
+            });
+            assert!(captured.charge_within_the_budget(1).is_err());
+        });
+        assert_eq!(captured.spent(), 4);
+        assert!(captured.ran_out());
     }
 
     #[test]

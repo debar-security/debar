@@ -381,13 +381,14 @@ mod tests {
     use super::{account_report, programs_report};
     use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
-        Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
-        ProgramRules, SectionKind, SectionRecord, SignatureProgram, SignatureProgramId,
-        X86InstructionRecord,
+        HookRules, Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering,
+        ProgramKind, ProgramRules, SectionKind, SectionRecord, SignatureProgram,
+        SignatureProgramId, X86InstructionRecord,
     };
 
     fn rules() -> ProgramRules {
         ProgramRules {
+            hooks: HookRules::default(),
             pointers: PointerNumbering {
                 globals: 7,
                 first_buffer: 8,

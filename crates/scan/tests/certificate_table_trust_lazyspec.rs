@@ -15,11 +15,12 @@ use debar_formats::{
     StoreFault, TrustJudged, TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
 };
 use debar_image::{
-    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
-    IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
-    ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    SectionRecord, SignatureProgram, SignatureProgramId, Subsignature, X86InstructionRecord,
+    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, HookRules, IconGroup,
+    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
+    NameClasses, ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, SectionRecord, SignatureProgram, SignatureProgramId, Subsignature,
+    X86InstructionRecord,
 };
 use debar_matching::{EmbeddedCertificate, MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
@@ -588,6 +589,7 @@ const SUBDIRECTORY_BIT: u32 = 0x8000_0000;
 
 fn program_rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

@@ -36,6 +36,7 @@ const IN_THE_REFERENCE_ORDER: [LaterPacker; 6] = [
 pub enum LaterOutcome<'o> {
     Unpacked(ModuleOutput<'o>),
     Left { not_unpacked: bool },
+    ScanEnds { not_unpacked: bool },
 }
 
 enum Tried<'o> {
@@ -78,11 +79,13 @@ pub fn later_packers<'o>(
         match tried(packer, object, layout, switched_on, context)? {
             Tried::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
             Tried::ScanEnds => {
-                return Ok(LaterOutcome::Left {
+                return Ok(LaterOutcome::ScanEnds {
                     not_unpacked: false,
                 });
             }
-            Tried::DamagedEndsTheScan => return Ok(LaterOutcome::Left { not_unpacked: true }),
+            Tried::DamagedEndsTheScan => {
+                return Ok(LaterOutcome::ScanEnds { not_unpacked: true });
+            }
             Tried::SwitchedOff(unopened) => {
                 if context.records_wanted() {
                     outputs.push(ModuleOutput::SwitchedOff(unopened));

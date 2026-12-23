@@ -298,7 +298,8 @@ fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option
             | PartOutcome::TrustedWithItsObject
             | PartOutcome::Refused(_)
             | PartOutcome::Queued
-            | PartOutcome::FailedOnItsOwn,
+            | PartOutcome::FailedOnItsOwn
+            | PartOutcome::StoppedByAProgram,
         )
         | None => Some(EndedByAView::WithNothingToName),
     }
