@@ -2,12 +2,34 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
 
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
+#[path = "../../../acceptance/tests/builders/rar15_compression.rs"]
+#[allow(dead_code)]
+mod rar15_compression;
+#[path = "../../../acceptance/tests/builders/rar20_compression.rs"]
+#[allow(dead_code)]
+mod rar20_compression;
+#[path = "../../../acceptance/tests/builders/rar3_compression.rs"]
+mod rar3_compression;
+#[path = "../../../acceptance/tests/builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
+#[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
+mod rar5_compression;
+#[path = "../../../acceptance/tests/builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
+#[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
+#[allow(dead_code)]
+mod rar_of_each_version;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
@@ -17,11 +39,13 @@ mod seven_zip_archive;
 
 use debar_formats::{
     AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, SEVEN_ZIP_ARCHIVES, Stage,
+    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
+use rar_of_each_version::PackedBy;
+use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
 
@@ -158,5 +182,43 @@ fn a_file_of_a_7z_archive_a_module_forgets_is_named_whichever_it_is() {
                 lengths.len() + 1,
             );
         }
+    }
+}
+
+#[test]
+fn a_file_or_comment_of_a_rar_archive_a_module_forgets_is_named_whichever_it_is() {
+    let comment = text(9, 400);
+    let files = [70, 6_000, 512, 9_001];
+    let files: Vec<Vec<u8>> = (0u32..)
+        .zip(files)
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let borrowed: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    for packed_by in PackedBy::ALL {
+        let archive = packed_by.archive(&borrowed).with_comment(&comment);
+        each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+
+    for solid in [false, true] {
+        let mut writer = rar15_compression::Writer::new();
+        let entries: Vec<Entry14> = files
+            .iter()
+            .map(|contents| {
+                if !solid {
+                    writer = rar15_compression::Writer::new();
+                }
+                Entry14::stored("file", contents)
+                    .packed_as(writer.entry(&rar15_compression::literals(contents)))
+            })
+            .collect();
+        let archive = Archive14::new(&entries)
+            .behind(b"")
+            .with_comment(Comment14::Stored(comment.clone()));
+        let archive = if solid {
+            archive.marked_as_solid()
+        } else {
+            archive
+        };
+        each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
     }
 }

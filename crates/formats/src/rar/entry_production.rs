@@ -9,6 +9,7 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::rar::comment_text::ContentExtent;
 use crate::rar::extraction_proof::proof_is_wanted;
 use crate::rar::rar5_filters::Emit;
 
@@ -17,6 +18,8 @@ pub struct Decoded {
     pub limits: Vec<Limit>,
     pub digest: Option<Digest>,
     pub larger_than_its_room: Option<u64>,
+    pub produced: u64,
+    pub read: Reading,
 }
 
 pub struct DecodedComment {
@@ -24,6 +27,51 @@ pub struct DecodedComment {
     pub crc: Option<u32>,
     pub limits: Vec<Limit>,
     pub dropped_by_the_reference: bool,
+    pub extent: ContentExtent,
+    pub read: Reading,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub packed_bytes: u64,
+    pub more_than_declared: bool,
+}
+
+impl Decoded {
+    pub const fn left_out_under(limits: Vec<Limit>) -> Self {
+        Self {
+            bytes: None,
+            limits,
+            digest: None,
+            larger_than_its_room: None,
+            produced: 0,
+            read: Reading {
+                packed_bytes: 0,
+                more_than_declared: false,
+            },
+        }
+    }
+}
+
+impl DecodedComment {
+    pub const fn left_out_under(limits: Vec<Limit>) -> Self {
+        Self {
+            text: None,
+            crc: None,
+            limits,
+            dropped_by_the_reference: false,
+            extent: ContentExtent::new(),
+            read: Reading {
+                packed_bytes: 0,
+                more_than_declared: false,
+            },
+        }
+    }
+}
+
+pub struct DecodingDone {
+    pub named: Option<Limit>,
+    pub read: Reading,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +86,9 @@ pub fn produced(
     most_kept: Option<u64>,
     found_by: FoundBy,
     context: &mut ModuleContext,
-    decode: impl FnOnce(&mut Emit<'_>) -> Result<Option<Limit>, ModuleError>,
+    decode: impl FnOnce(&mut Emit<'_>) -> Result<DecodingDone, ModuleError>,
 ) -> Result<Decoded, ModuleError> {
-    let digested = proof_is_wanted(found_by, context);
+    let digested = proof_is_wanted(found_by, context) || context.records_wanted();
     let room = most_kept.unwrap_or(u64::MAX);
     let mut production = match found_by {
         FoundBy::TheReference => context.produce()?,
@@ -79,7 +127,8 @@ pub fn produced(
             FoundBy::DebarAlone => context.reached_beyond_the_reference(limit),
         }
     }
-    if let Some(limit) = named? {
+    let DecodingDone { named, read } = named?;
+    if let Some(limit) = named {
         limits.push(limit);
     }
     let larger_than_its_room = (produced > room).then_some(produced);
@@ -95,6 +144,8 @@ pub fn produced(
         limits,
         digest,
         larger_than_its_room,
+        produced,
+        read,
     })
 }
 

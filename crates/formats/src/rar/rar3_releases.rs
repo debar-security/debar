@@ -38,6 +38,7 @@ pub struct EntryOutput<'s> {
     declared: DeclaredSize,
     written: u64,
     bytes_left_out: bool,
+    more_than_declared: bool,
     last_write: Option<Vec<u8>>,
     last_write_empty: bool,
     sink: &'s mut Emit<'s>,
@@ -234,6 +235,7 @@ impl<'s> EntryOutput<'s> {
             declared,
             written: 0,
             bytes_left_out: false,
+            more_than_declared: false,
             last_write: None,
             last_write_empty: false,
             sink,
@@ -256,6 +258,10 @@ impl<'s> EntryOutput<'s> {
             DeclaredSize::Stated(size) => self.written < size,
             DeclaredSize::Unknown | DeclaredSize::ReadAsNegative => false,
         }
+    }
+
+    pub const fn held_more_than_declared(&self) -> bool {
+        self.more_than_declared
     }
 
     pub const fn bytes_left_out(&self) -> bool {
@@ -285,6 +291,7 @@ impl<'s> EntryOutput<'s> {
 
     fn plain_run(&mut self, window: &RarWindow, from: u64, length: u64) -> Result<(), ModuleError> {
         if !self.declared.plain_bytes_counted_after(self.written) {
+            self.more_than_declared |= length > 0;
             return Ok(());
         }
         let kept = length.min(
@@ -292,6 +299,7 @@ impl<'s> EntryOutput<'s> {
                 .plain_bytes_written()
                 .saturating_sub(self.written),
         );
+        self.more_than_declared |= kept < length;
         self.written = self.written.saturating_add(length);
         self.last_write_empty = kept == 0;
         if kept == 0 {

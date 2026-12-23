@@ -41,6 +41,45 @@ pub fn comment_text(
     Ok(text.ended())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentExtent {
+    read: u64,
+    last_byte_not_zero_ends_at: u64,
+}
+
+impl ContentExtent {
+    pub const fn new() -> Self {
+        Self {
+            read: 0,
+            last_byte_not_zero_ends_at: 0,
+        }
+    }
+
+    pub fn of(comment: &dyn ObjectBytes) -> Result<Self, InputError> {
+        let mut extent = Self::new();
+        each_piece(comment, &mut |piece, _| {
+            extent.take(piece);
+            Piece::Carry(&[])
+        })?;
+        Ok(extent)
+    }
+
+    pub fn take(&mut self, bytes: &[u8]) {
+        if let Some(last) = bytes.iter().rposition(|byte| *byte != 0) {
+            let ends_at = u64::try_from(last).unwrap_or(u64::MAX).saturating_add(1);
+            self.last_byte_not_zero_ends_at = self.read.saturating_add(ends_at);
+        }
+        self.read = self
+            .read
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+    }
+
+    pub fn is_all_in(self, zero_ended_text: &[u8]) -> bool {
+        let text = zero_ended_text.len().saturating_sub(1);
+        u64::try_from(text).ok() == Some(self.last_byte_not_zero_ends_at)
+    }
+}
+
 #[derive(Default)]
 struct ConversionFound {
     mark_before_the_first_zero: Option<bool>,

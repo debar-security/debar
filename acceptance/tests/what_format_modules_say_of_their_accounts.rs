@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 1] = [(
-    "ole2/streams.rs",
-    "a dir stream that is no compressed container",
-)];
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
+    (
+        "ole2/streams.rs",
+        "a dir stream that is no compressed container",
+    ),
+    ("rar/entries.rs", "a directory or a link"),
+    ("rar/entries.rs", "a file of no bytes"),
+];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 18] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
     ("cpio.rs", "cpio"),
@@ -24,7 +28,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
     ("pdf.rs", "PDF"),
     ("plain_text.rs", "plain text"),
     ("plain_text.rs", "script"),
-    ("rar.rs", "RAR"),
     ("rtf.rs", "RTF"),
     ("tar.rs", "tar"),
     (

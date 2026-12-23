@@ -4,16 +4,18 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::rar::comment_text::{comment_text, conversion_of};
-use crate::rar::entry_production::{Decoded, larger_than_the_room};
+use crate::rar::blocks::block_at;
+use crate::rar::comment_text::{ContentExtent, comment_text, conversion_of};
+use crate::rar::entry_production::{Decoded, Reading, larger_than_the_room};
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind, FileHeader,
@@ -24,17 +26,22 @@ use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::{bytes_present, crc32_of_present, crc32_of_present_charged_as_digested};
 use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
-use crate::rar::{rar4_headers, rar5_headers, rar14_headers};
+use crate::rar::rar14_headers;
 
 pub struct Entries<'o> {
     object: Object<'o>,
     state: State,
     pending: VecDeque<ModuleOutput<'o>>,
-    tested: Option<FileHeader>,
+    tested: Option<Tested>,
     awaiting_a_part: bool,
     by_the_reference: Decoders,
     beyond_the_reference: Decoders,
     last_decoded_by: Option<FoundBy>,
+}
+
+struct Tested {
+    file: FileHeader,
+    owed: ContentOwed,
 }
 
 struct Decoders {
@@ -107,8 +114,8 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 self.awaiting_a_part = output.hands_a_part_on();
                 return Ok(Some(output));
             }
-            if let Some(file) = self.tested.take() {
-                let read = self.after_the_test(&file, context);
+            if let Some(tested) = self.tested.take() {
+                let read = self.after_the_test(tested, context);
                 self.ended_if_the_walk_beyond_the_reference_fails(read, context)?;
                 continue;
             }
@@ -143,7 +150,7 @@ impl<'o> Entries<'o> {
             Search::Opened(opened) => (opened, FoundBy::TheReference),
             Search::PastTheReferenceSearch(marker) => {
                 self.read_beyond_the_reference(context);
-                let opened = archive_opening(&self.object, marker);
+                let opened = archive_opening(&self.object, marker).map_err(ModuleError::Input);
                 match contained_beyond_the_reference(FoundBy::DebarAlone, opened, context)? {
                     Some(opened) => (opened, FoundBy::DebarAlone),
                     None => return Ok(()),
@@ -174,12 +181,7 @@ impl<'o> Entries<'o> {
     }
 
     fn next_block(&mut self, walk: Walk, context: &mut ModuleContext) -> Result<(), ModuleError> {
-        let read = match walk.format {
-            Format::Rar14 => rar14_headers::block_at(&self.object, walk.at, walk.main.is_none())?,
-            Format::Rar4 => rar4_headers::block_at(&self.object, walk.at)?,
-            Format::Rar5 => rar5_headers::block_at(&self.object, walk.at)?,
-        };
-        let block = match read {
+        let block = match block_at(walk.format, &self.object, walk.at, walk.main.is_none())? {
             Read::Block(block) => block,
             Read::EndOfFile => {
                 if walk.main.is_none() {
@@ -231,7 +233,7 @@ impl<'o> Entries<'o> {
                 self.settle_the_comment(context)?;
                 self.finish();
             }
-            BlockKind::Other => {}
+            BlockKind::HeaderCopies | BlockKind::RecoveryData(_) | BlockKind::Other => {}
             BlockKind::Comment(_) | BlockKind::File(_) | BlockKind::ServiceData(_)
                 if walk.main.is_none() =>
             {
@@ -254,7 +256,7 @@ impl<'o> Entries<'o> {
             }
             BlockKind::File(file) => {
                 self.settle_the_comment(context)?;
-                self.file_header(file);
+                self.file_header(file, context.content_owed());
             }
         }
         Ok(())
@@ -305,7 +307,7 @@ impl<'o> Entries<'o> {
         }
     }
 
-    fn file_header(&mut self, file: FileHeader) {
+    fn file_header(&mut self, file: FileHeader, owed: ContentOwed) {
         let Some(walk) = self.walk_mut() else {
             return;
         };
@@ -320,7 +322,7 @@ impl<'o> Entries<'o> {
                 position,
             }));
         }
-        self.tested = Some(file);
+        self.tested = Some(Tested { file, owed });
     }
 
     fn comment(
@@ -339,56 +341,14 @@ impl<'o> Entries<'o> {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        let (text, found_by) = match comment.data.content {
+        let owed = context.content_owed();
+        let read = match comment.data.content {
             Content::Stored => {
-                let Some(found_by) =
-                    self.stored_comment_found_by(comment, broken_while_opening, context)?
-                else {
-                    return Ok(());
-                };
-                let Some(stored) = self.stored_comment(comment, found_by, context) else {
-                    return Ok(());
-                };
-                let text = conversion_of(format, &stored)
-                    .and_then(|conversion| comment_text(conversion, &stored));
-                let Some(text) = contained_beyond_the_reference(
-                    found_by,
-                    text.map_err(ModuleError::Input),
-                    context,
-                )?
-                else {
-                    return Ok(());
-                };
-                (text, found_by)
+                self.stored_comment_read(format, comment, broken_while_opening, context)?
             }
             Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
             | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => {
-                let Some(found_by) = self.compressed_comment_found_by(
-                    comment,
-                    compressed_by,
-                    broken_while_opening,
-                    context,
-                ) else {
-                    return Ok(());
-                };
-                let decoded = self.decoded_comment_text(comment, compressed_by, found_by, context);
-                match contained_beyond_the_reference(found_by, decoded, context)? {
-                    Some(CommentDecoded::Whole(text)) => (text, found_by),
-                    Some(CommentDecoded::FailingItsCheck(text)) => {
-                        self.not_scanned(NotScanned::Damaged, context);
-                        if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
-                            return Ok(());
-                        }
-                        (text, FoundBy::DebarAlone)
-                    }
-                    Some(CommentDecoded::NotDecoded(limits)) => {
-                        for limit in limits {
-                            context.reached_silently_where_found(found_by, limit);
-                        }
-                        return Ok(());
-                    }
-                    None => return Ok(()),
-                }
+                self.compressed_comment_read(comment, compressed_by, broken_while_opening, context)?
             }
             Content::Compressed(Decoder::NothingDecoded)
             | Content::Refused(Decoder::NothingDecoded) => {
@@ -396,20 +356,117 @@ impl<'o> Entries<'o> {
                     self.not_scanned(NotScanned::Damaged, context);
                 }
                 self.not_scanned(NotScanned::UndecodedCompression, context);
-                return Ok(());
+                None
             }
+        };
+        let Some(CommentRead {
+            text,
+            found_by,
+            extent,
+            reading,
+        }) = read
+        else {
+            return Ok(());
         };
         let Some(kept) = kept_in_the_store(&text, found_by, context)? else {
             return Ok(());
         };
-        self.pending.push_back(ModuleOutput::Part(Part {
-            bytes: PartBytes::Kept(kept),
-            role: PartRole::Child {
-                kind: None,
-                found_by,
+        let read = ObjectWindow {
+            offset: comment.data.at,
+            length: reading.packed_bytes,
+        };
+        let ended = if extent.is_all_in(&text) {
+            end_of(reading)
+        } else {
+            DecodingEnd::BeforeIt
+        };
+        let part = child_found_by(
+            found_by,
+            PartBytes::Decoded {
+                kept,
+                from: read_from(read, context),
+                ended,
             },
-        }));
+        );
+        self.pending.push_back(owed.handed_on_as(part));
         Ok(())
+    }
+
+    fn stored_comment_read(
+        &mut self,
+        format: Format,
+        comment: &CommentData,
+        broken_while_opening: bool,
+        context: &mut ModuleContext,
+    ) -> Result<Option<CommentRead>, ModuleError> {
+        let Some(found_by) =
+            self.stored_comment_found_by(comment, broken_while_opening, context)?
+        else {
+            return Ok(None);
+        };
+        let Some(stored) = self.stored_comment(comment, found_by, context) else {
+            return Ok(None);
+        };
+        let text = conversion_of(format, &stored)
+            .and_then(|conversion| comment_text(conversion, &stored))
+            .and_then(|text| Ok((text, extent_of_a_stored_comment(&stored, context)?)));
+        let Some((text, extent)) =
+            contained_beyond_the_reference(found_by, text.map_err(ModuleError::Input), context)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(CommentRead {
+            text,
+            found_by,
+            extent,
+            reading: Reading {
+                packed_bytes: stored.length(),
+                more_than_declared: false,
+            },
+        }))
+    }
+
+    fn compressed_comment_read(
+        &mut self,
+        comment: &CommentData,
+        compressed_by: Decoder,
+        broken_while_opening: bool,
+        context: &mut ModuleContext,
+    ) -> Result<Option<CommentRead>, ModuleError> {
+        let Some(found_by) =
+            self.compressed_comment_found_by(comment, compressed_by, broken_while_opening, context)
+        else {
+            return Ok(None);
+        };
+        let decoded = self.decoded_comment_text(comment, compressed_by, found_by, context);
+        let read = match contained_beyond_the_reference(found_by, decoded, context)? {
+            Some(CommentDecoded::Whole(text, extent, reading)) => CommentRead {
+                text,
+                found_by,
+                extent,
+                reading,
+            },
+            Some(CommentDecoded::FailingItsCheck(text, extent, reading)) => {
+                self.not_scanned(NotScanned::Damaged, context);
+                if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                    return Ok(None);
+                }
+                CommentRead {
+                    text,
+                    found_by: FoundBy::DebarAlone,
+                    extent,
+                    reading,
+                }
+            }
+            Some(CommentDecoded::NotDecoded(limits)) => {
+                for limit in limits {
+                    context.reached_silently_where_found(found_by, limit);
+                }
+                return Ok(None);
+            }
+            None => return Ok(None),
+        };
+        Ok(Some(read))
     }
 
     fn compressed_comment_found_by(
@@ -542,9 +599,13 @@ impl<'o> Entries<'o> {
                 for limit in decoded.limits {
                     context.reached_silently_where_found(found_by, limit);
                 }
-                Ok(CommentDecoded::Whole(text))
+                Ok(CommentDecoded::Whole(text, decoded.extent, decoded.read))
             }
-            Some(text) => Ok(CommentDecoded::FailingItsCheck(text)),
+            Some(text) => Ok(CommentDecoded::FailingItsCheck(
+                text,
+                decoded.extent,
+                decoded.read,
+            )),
             None => Ok(CommentDecoded::NotDecoded(vec![Limit::DamagedStructure])),
         }
     }
@@ -561,14 +622,14 @@ impl<'o> Entries<'o> {
 
     fn after_the_test(
         &mut self,
-        file: &FileHeader,
+        Tested { file, owed }: Tested,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let outcome = self.outcome_of(file, context)?;
-        if names_a_missing_volume_beside(file, &outcome) {
+        let outcome = self.outcome_of(&file, context)?;
+        if names_a_missing_volume_beside(&file, &outcome) {
             self.not_scanned(NotScanned::MissingVolume, context);
         }
-        self.hand_on(outcome, context);
+        self.hand_on(outcome, owed, context);
         Ok(())
     }
 
@@ -583,10 +644,7 @@ impl<'o> Entries<'o> {
         if context.admit(0).is_err() {
             return Ok(EntryOutcome::WalkEnded);
         }
-        let in_a_volume = match &self.state {
-            State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
-            State::Unopened | State::Finished => false,
-        };
+        let in_a_volume = self.in_a_volume();
         let walk_ends_or = |outcome: EntryOutcome| {
             if in_a_volume && file.split_after {
                 EntryOutcome::SkippedWhereTheRequiredWalkEnds(outcome.not_scanned_because())
@@ -595,7 +653,7 @@ impl<'o> Entries<'o> {
             }
         };
         if file.entry == EntryKind::Directory {
-            return Ok(walk_ends_or(EntryOutcome::NothingToScan));
+            return Ok(walk_ends_or(EntryOutcome::HoldsNoFile));
         }
         if context
             .admit_a_declared_size(file.data.declared_size)
@@ -614,7 +672,7 @@ impl<'o> Entries<'o> {
             )));
         }
         if file.entry == EntryKind::Link {
-            return Ok(EntryOutcome::NothingToScan);
+            return Ok(EntryOutcome::HoldsNoFile);
         }
         if file.split_before || file.split_after {
             return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
@@ -629,7 +687,7 @@ impl<'o> Entries<'o> {
     ) -> Result<EntryOutcome, ModuleError> {
         match file.entry {
             EntryKind::File => {}
-            EntryKind::Directory | EntryKind::Link => return Ok(EntryOutcome::NothingToScan),
+            EntryKind::Directory | EntryKind::Link => return Ok(EntryOutcome::HoldsNoFile),
         }
         if file.encrypted() {
             return Ok(EntryOutcome::NotScanned(NotScanned::Encrypted));
@@ -638,6 +696,13 @@ impl<'o> Entries<'o> {
             return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
         self.content_outcome(file, context.largest_file(), context)
+    }
+
+    fn in_a_volume(&self) -> bool {
+        match &self.state {
+            State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
+            State::Unopened | State::Finished => false,
+        }
     }
 
     fn main_header_solid(&self) -> bool {
@@ -659,7 +724,16 @@ impl<'o> Entries<'o> {
             Content::Stored if proof_is_wanted(self.found_by(), context) => {
                 self.stored_and_proved(file)?
             }
-            Content::Stored => self.stored(file),
+            Content::Stored => {
+                if !file.data.holds_all_it_declares() {
+                    named_where_a_scan_says_what_it_left_out(
+                        self.found_by(),
+                        Limit::DamagedStructure,
+                        context,
+                    );
+                }
+                self.stored(file)
+            }
             Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
             | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => {
                 self.decoded_file(file, compressed_by, most_kept, context)?
@@ -723,7 +797,7 @@ impl<'o> Entries<'o> {
                 }
             });
         }
-        outcome_of_decoded(file, decoded, found_by, context)
+        outcome_of_decoded(file, decoded, found_by, self.in_a_volume(), context)
     }
 
     fn decoded_beyond_the_reference(
@@ -770,8 +844,14 @@ impl<'o> Entries<'o> {
             return Ok(EntryOutcome::NothingToScan);
         }
         Ok(
-            match outcome_of_decoded(file, decoded, FoundBy::DebarAlone, context)? {
-                scannable @ EntryOutcome::Decoded(..) => {
+            match outcome_of_decoded(
+                file,
+                decoded,
+                FoundBy::DebarAlone,
+                self.in_a_volume(),
+                context,
+            )? {
+                scannable @ EntryOutcome::Decoded(_) => {
                     EntryOutcome::Unproved(NotScanned::Unproved, Box::new(scannable))
                 }
                 outcome => {
@@ -845,7 +925,9 @@ impl<'o> Entries<'o> {
         let outcome = self.stored(file);
         let present = match &outcome {
             EntryOutcome::Scanned(bytes) | EntryOutcome::CutShort(bytes) => *bytes,
-            EntryOutcome::Decoded(..)
+            EntryOutcome::Decoded(_)
+            | EntryOutcome::HoldsNoFile
+            | EntryOutcome::DecodedToNothing(_)
             | EntryOutcome::NothingToScan
             | EntryOutcome::NotScanned(_)
             | EntryOutcome::Unproved(..)
@@ -876,28 +958,43 @@ impl<'o> Entries<'o> {
         }
     }
 
-    fn hand_on(&mut self, outcome: EntryOutcome, context: &mut ModuleContext) {
+    fn hand_on(&mut self, outcome: EntryOutcome, owed: ContentOwed, context: &mut ModuleContext) {
         match outcome {
-            EntryOutcome::Scanned(bytes) => self.part(bytes),
+            EntryOutcome::Scanned(bytes) => self.stored_part(bytes, owed),
             EntryOutcome::CutShort(bytes) => {
                 self.not_scanned(NotScanned::Damaged, context);
-                self.part(bytes);
+                self.stored_part(bytes, owed);
             }
-            EntryOutcome::Decoded(bytes, found_by) => {
-                self.pending.push_back(ModuleOutput::Part(Part {
-                    bytes: PartBytes::Kept(bytes),
-                    role: PartRole::Child {
-                        kind: None,
-                        found_by,
+            EntryOutcome::Decoded(file) => {
+                let from = read_from(file.read, context);
+                self.pending.push_back(owed.handed_on_as(child_found_by(
+                    file.found_by,
+                    PartBytes::Decoded {
+                        kept: file.bytes,
+                        from,
+                        ended: file.ended,
                     },
-                }));
+                )));
+            }
+            EntryOutcome::HoldsNoFile => {
+                owed.was_never_of_this_format("a directory or a link");
+            }
+            EntryOutcome::DecodedToNothing(read) => {
+                let mut lies = WhereItLies::noted_in(context.accounts());
+                lies.read_on_from(read);
+                context
+                    .decoded_run(0)
+                    .was_decoded_from(lies, DecodingEnd::WhereTheFormatEndsIt);
+                holds_no_bytes(owed);
             }
             EntryOutcome::NothingToScan => {}
-            EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
+            EntryOutcome::NotScanned(reason) => {
+                self.not_scanned(reason, context);
+            }
             EntryOutcome::Unproved(reason, outcome) => {
                 self.not_scanned(reason, context);
                 if context.unproved_extra_content() == UnprovedExtraContent::Scanned {
-                    self.hand_on(*outcome, context);
+                    self.hand_on(*outcome, owed, context);
                 }
             }
             EntryOutcome::SkippedWhereTheRequiredWalkEnds(reason) => {
@@ -996,20 +1093,17 @@ impl<'o> Entries<'o> {
         }
     }
 
-    fn part(&mut self, bytes: Stored) {
-        if bytes.length == 0 {
+    fn stored_part(&mut self, stored: Stored, owed: ContentOwed) {
+        if stored.length == 0 {
+            holds_no_bytes(owed);
             return;
         }
-        self.pending.push_back(ModuleOutput::Part(Part {
-            bytes: PartBytes::Window {
-                offset: bytes.offset,
-                length: bytes.length,
-            },
-            role: PartRole::Child {
-                kind: None,
-                found_by: self.found_by(),
-            },
-        }));
+        let bytes = PartBytes::Window {
+            offset: stored.offset,
+            length: stored.length,
+        };
+        self.pending
+            .push_back(owed.handed_on_as(child_found_by(self.found_by(), bytes)));
     }
 }
 
@@ -1019,11 +1113,20 @@ struct Stored {
     length: u64,
 }
 
+struct DecodedFile {
+    bytes: Rc<dyn ObjectBytes>,
+    found_by: FoundBy,
+    read: ObjectWindow,
+    ended: DecodingEnd,
+}
+
 #[must_use]
 enum EntryOutcome {
     Scanned(Stored),
-    Decoded(Rc<dyn ObjectBytes>, FoundBy),
+    Decoded(DecodedFile),
     CutShort(Stored),
+    HoldsNoFile,
+    DecodedToNothing(ObjectWindow),
     NothingToScan,
     NotScanned(NotScanned),
     Unproved(NotScanned, Box<EntryOutcome>),
@@ -1054,20 +1157,57 @@ fn outcome_of_decoded(
     file: &FileHeader,
     decoded: Decoded,
     found_by: FoundBy,
+    in_a_volume: bool,
     context: &mut ModuleContext,
 ) -> Result<EntryOutcome, ModuleError> {
     let whole = !decoded
         .limits
         .iter()
         .any(|limit| matches!(limit, Limit::DamagedStructure | Limit::UndecodedCompression));
+    let nothing_named = decoded.limits.is_empty();
     for limit in decoded.limits {
         context.reached_silently_where_found(found_by, limit);
     }
-    let Some(bytes) = decoded.bytes else {
-        return Ok(EntryOutcome::NothingToScan);
+    let read = ObjectWindow {
+        offset: file.data.at,
+        length: decoded.read.packed_bytes,
     };
-    let outcome = EntryOutcome::Decoded(bytes, found_by);
-    Ok(match decoded.digest {
+    let holds_what_it_declares = file
+        .data
+        .declared_size
+        .is_none_or(|declared| declared <= decoded.produced)
+        && decoded
+            .digest
+            .zip(file.listed_crc)
+            .is_none_or(|(digest, listed)| digest.crc == listed);
+    if nothing_named && !holds_what_it_declares {
+        let limit = if in_a_volume {
+            Limit::MissingVolume
+        } else {
+            Limit::DamagedStructure
+        };
+        named_where_a_scan_says_what_it_left_out(found_by, limit, context);
+    }
+    let Some(bytes) = decoded.bytes else {
+        let ended_empty = file.data.is_empty()
+            || (nothing_named
+                && holds_what_it_declares
+                && decoded.produced == 0
+                && !decoded.read.more_than_declared);
+        return Ok(if ended_empty {
+            EntryOutcome::DecodedToNothing(read)
+        } else {
+            EntryOutcome::NothingToScan
+        });
+    };
+    let proof_wanted = proof_is_wanted(found_by, context);
+    let outcome = EntryOutcome::Decoded(DecodedFile {
+        bytes,
+        found_by,
+        read,
+        ended: end_of(decoded.read),
+    });
+    Ok(match decoded.digest.filter(|_| proof_wanted) {
         Some(digest) if whole => {
             proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
         }
@@ -1076,15 +1216,68 @@ fn outcome_of_decoded(
     })
 }
 
+fn holds_no_bytes(owed: ContentOwed) {
+    owed.was_never_of_this_format("a file of no bytes");
+}
+
+fn extent_of_a_stored_comment(
+    stored: &Object<'_>,
+    context: &ModuleContext,
+) -> Result<ContentExtent, InputError> {
+    let Some(accounts) = context.accounts() else {
+        return Ok(ContentExtent::new());
+    };
+    match ContentExtent::of(&accounts.read_apart(stored)) {
+        Err(InputError::WorkSpent) => Ok(ContentExtent::new()),
+        extent => extent,
+    }
+}
+
+const fn end_of(reading: Reading) -> DecodingEnd {
+    if reading.more_than_declared {
+        DecodingEnd::BeforeIt
+    } else {
+        DecodingEnd::WhereTheFormatEndsIt
+    }
+}
+
+fn named_where_a_scan_says_what_it_left_out(
+    found_by: FoundBy,
+    limit: Limit,
+    context: &mut ModuleContext,
+) {
+    if context.records_wanted() {
+        context.reached_silently_where_found(found_by, limit);
+    }
+}
+
+fn read_from(read: ObjectWindow, context: &ModuleContext) -> ReadFrom {
+    let mut lies = WhereItLies::noted_in(context.accounts());
+    lies.read_on_from(read);
+    ReadFrom::TheObject(Box::new(lies))
+}
+
+const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
+    Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    }
+}
+
 fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {
     match outcome {
-        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(..) => {
+        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(_) => {
             EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
         }
         EntryOutcome::Unproved(_, scannable) => {
             EntryOutcome::Unproved(NotScanned::Damaged, scannable)
         }
-        EntryOutcome::NothingToScan
+        EntryOutcome::HoldsNoFile
+        | EntryOutcome::DecodedToNothing(_)
+        | EntryOutcome::NothingToScan
         | EntryOutcome::NotScanned(_)
         | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
         | EntryOutcome::WalkEnded => outcome,
@@ -1120,9 +1313,11 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
         EntryOutcome::NotScanned(reason) => *reason != NotScanned::MissingVolume,
         EntryOutcome::WalkEnded => false,
         EntryOutcome::Scanned(_)
-        | EntryOutcome::Decoded(..)
+        | EntryOutcome::Decoded(_)
         | EntryOutcome::CutShort(_)
         | EntryOutcome::Unproved(..)
+        | EntryOutcome::HoldsNoFile
+        | EntryOutcome::DecodedToNothing(_)
         | EntryOutcome::NothingToScan
         | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) => true,
     };
@@ -1135,8 +1330,10 @@ impl EntryOutcome {
             Self::NotScanned(reason) | Self::Unproved(reason, _) => Some(*reason),
             Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
             Self::Scanned(_)
-            | Self::Decoded(..)
+            | Self::Decoded(_)
             | Self::CutShort(_)
+            | Self::HoldsNoFile
+            | Self::DecodedToNothing(_)
             | Self::NothingToScan
             | Self::WalkEnded => None,
         }
@@ -1192,9 +1389,16 @@ fn kept_in_the_store(
     }
 }
 
+struct CommentRead {
+    text: Vec<u8>,
+    found_by: FoundBy,
+    extent: ContentExtent,
+    reading: Reading,
+}
+
 enum CommentDecoded {
-    Whole(Vec<u8>),
-    FailingItsCheck(Vec<u8>),
+    Whole(Vec<u8>, ContentExtent, Reading),
+    FailingItsCheck(Vec<u8>, ContentExtent, Reading),
     NotDecoded(Vec<Limit>),
 }
 

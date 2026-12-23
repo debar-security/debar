@@ -369,6 +369,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/rar/rar3_files.rs",
+        name: "LONGEST_TAIL_AN_ENCODER_LEAVES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/seven_zip/opening.rs",
         name: "LARGEST_ALLOCATION",
         basis: Basis::Observed {

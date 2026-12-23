@@ -149,21 +149,21 @@ impl Rar3Decoder {
 
     pub fn entry(
         &mut self,
+        bits: &mut PackedBits<'_>,
         packed: &Object<'_>,
         solid: bool,
         output: &mut EntryOutput<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<EntryEnd, ModuleError> {
         self.start(solid);
-        let mut bits = PackedBits::new(packed.clone());
         if !self.tables_in_force {
-            match self.table_header_read(&mut bits, packed, ppmd)? {
+            match self.table_header_read(bits, packed, ppmd)? {
                 TablesRead::Read => {}
                 TablesRead::Failed => return Ok(EntryEnd::FirstTablesFailed),
                 TablesRead::ModelNotHeld(limit) => return Ok(EntryEnd::ModelNotHeld(limit)),
             }
         }
-        let Some(end) = self.decoded(&mut bits, packed, output, ppmd)? else {
+        let Some(end) = self.decoded(bits, packed, output, ppmd)? else {
             return Ok(EntryEnd::Ended);
         };
         self.lz
@@ -181,6 +181,7 @@ impl Rar3Decoder {
 
     pub fn rar15_entry(
         &mut self,
+        bits: &mut PackedBits<'_>,
         packed: &Object<'_>,
         solid: bool,
         output: &mut EntryOutput<'_>,
@@ -193,10 +194,9 @@ impl Rar3Decoder {
             Some(rar15) if solid => rar15,
             Some(_) | None => Box::new(Rar15State::new(packed)?),
         };
-        let mut bits = PackedBits::new(packed.clone());
         let until = output.decoded_until();
         let decoded = (|| {
-            rar15.entry_started(&mut bits, until, packed)?;
+            rar15.entry_started(bits, until, packed)?;
             let mut decoded = 0u64;
             while decoded < until {
                 self.lz.position &= self.lz.window.mask();
@@ -205,7 +205,7 @@ impl Rar3Decoder {
                 }
                 self.released_when_due(output)?;
                 packed.charge_decoded(1)?;
-                decoded = decoded.saturating_add(rar15.step(&mut self.lz, &mut bits, packed)?);
+                decoded = decoded.saturating_add(rar15.step(&mut self.lz, bits, packed)?);
             }
             Ok::<_, ModuleError>(EntryEnd::Ended)
         })();
@@ -219,14 +219,14 @@ impl Rar3Decoder {
 
     pub fn rar20_entry(
         &mut self,
+        bits: &mut PackedBits<'_>,
         packed: &Object<'_>,
         solid: bool,
         output: &mut EntryOutput<'_>,
     ) -> Result<EntryEnd, ModuleError> {
         self.start(solid);
-        let mut bits = PackedBits::new(packed.clone());
         if self.rar20.needs_tables(solid)
-            && self.rar20.tables_read(&mut bits, packed)? == Rar20Step::TablesFailed
+            && self.rar20.tables_read(bits, packed)? == Rar20Step::TablesFailed
         {
             return Ok(EntryEnd::FirstTablesFailed);
         }
@@ -242,15 +242,12 @@ impl Rar3Decoder {
             }
             self.released_when_due(output)?;
             packed.charge_decoded(1)?;
-            if self
-                .rar20
-                .step(&mut self.lz, &mut bits, packed, &mut decoded)?
-                == Rar20Step::TablesFailed
+            if self.rar20.step(&mut self.lz, bits, packed, &mut decoded)? == Rar20Step::TablesFailed
             {
                 break EntryEnd::Damaged;
             }
         };
-        let end = match self.rar20.last_tables_read(&mut bits, packed)? {
+        let end = match self.rar20.last_tables_read(bits, packed)? {
             Rar20Step::TablesFailed => EntryEnd::Damaged,
             Rar20Step::Going => end,
         };

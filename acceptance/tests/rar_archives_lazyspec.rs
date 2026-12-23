@@ -23,6 +23,8 @@ mod rar3_ppmd_encoding;
 mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
 mod rar_archive;
+#[path = "builders/rar_of_each_version.rs"]
+mod rar_of_each_version;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -36,8 +38,9 @@ use acceptance::{
 };
 use md5::Md5;
 use rar_archive::{
-    Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive, vint,
+    Archive, Checksum, Entry, EntryKind, Format, Host, block_of_an_unknown_kind, rar_archive, vint,
 };
+use rar_of_each_version::PackedBy;
 use rar5_compression::{
     Block, FilterKind, Token, compressed, compressed_blocks,
     compressed_blocks_failing_the_header_check_of, literals, tokens_for, with_one_valid_bit_fewer,
@@ -6122,5 +6125,215 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         assert_eq!(files_scanned(&found, file), 0, "{REQUIREMENT} {what}");
         let unproved = objects(directory, image, &carrier, &["--unproved-extra-content"]);
         assert_eq!(files_scanned(&unproved, file), 1, "{REQUIREMENT} {what}");
+    }
+}
+
+const BYTES_IN_USE: &str = "bytes-in-use not-accounted-for";
+const NOT_HANDED_ON: &str = "content-found-and-not-handed-on not-accounted-for";
+
+fn everything_named(native: &Value) -> Vec<String> {
+    native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            finding["limit"].as_str().map_or_else(
+                || {
+                    format!(
+                        "{} {}",
+                        finding["what"].as_str().unwrap(),
+                        finding["cause"].as_str().unwrap()
+                    )
+                },
+                str::to_owned,
+            )
+        })
+        .collect()
+}
+
+fn with_the_data_of(entry: &Entry, kind: EntryKind) -> Entry {
+    Entry {
+        kind,
+        host: Host::Unix,
+        ..entry.clone()
+    }
+}
+
+struct ArchivesOfOneMethod {
+    intact: Vec<(String, Vec<u8>)>,
+    holding_more: Vec<(String, Vec<u8>, &'static str)>,
+}
+
+fn archives_of(packed_by: PackedBy, files: &[&[u8]]) -> ArchivesOfOneMethod {
+    let whole = packed_by.archive(files);
+    let changed = |change: &dyn Fn(&mut Archive)| {
+        let mut archive = whole.clone();
+        change(&mut archive);
+        archive.bytes()
+    };
+    let end = whole.bytes().len();
+    let mut after_the_end = whole.bytes();
+    after_the_end.extend_from_slice(&whole.bytes()[whole.entry_offsets()[1]..end]);
+    let mut empty = Entry::file("empty.txt", b"");
+    if !packed_by.is_stored() {
+        empty = empty.packed_as(Vec::new()).solid();
+    }
+    let intact = vec![
+        ("whole".to_owned(), whole.bytes()),
+        (
+            "a volume of whole files".to_owned(),
+            whole.clone().marked_as_a_volume().bytes(),
+        ),
+        ("a file after its end block".to_owned(), after_the_end),
+        (
+            "an empty file".to_owned(),
+            changed(&|archive| archive.entries.push(empty.clone())),
+        ),
+        (
+            "a comment".to_owned(),
+            whole.clone().with_comment(b"a comment of its own").bytes(),
+        ),
+    ];
+    let short = files[1][..files[1].len() / 2].to_vec();
+    let packed = |entry: &Entry| entry.packed.clone().unwrap_or_else(|| entry.data.clone());
+    let understated = changed(&|archive| {
+        let entry = &mut archive.entries[1];
+        entry.packed = Some(packed(entry));
+        entry.data.clone_from(&short);
+    });
+    let mut named = vec![
+        (
+            "a directory's data".to_owned(),
+            changed(&|archive| {
+                archive.entries[1] = with_the_data_of(&archive.entries[1], EntryKind::Directory);
+            }),
+            BYTES_IN_USE,
+        ),
+        (
+            "a link's data".to_owned(),
+            changed(&|archive| {
+                archive.entries[1] = with_the_data_of(&archive.entries[1], EntryKind::SymbolicLink);
+            }),
+            BYTES_IN_USE,
+        ),
+        (
+            "a quick-open record of something else".to_owned(),
+            changed(&|archive| archive.entries.push(Entry::service("QO", files[1]))),
+            BYTES_IN_USE,
+        ),
+        (
+            "a recovery record of something else".to_owned(),
+            changed(&|archive| archive.entries.push(Entry::service("RR", files[1]))),
+            BYTES_IN_USE,
+        ),
+        (
+            "a comment past its text".to_owned(),
+            whole
+                .clone()
+                .with_comment(b"a comment\0and words after it")
+                .bytes(),
+            NOT_HANDED_ON,
+        ),
+        (
+            "a file declaring more than it holds".to_owned(),
+            changed(&|archive| {
+                archive.entries[1].declared_size =
+                    Some(u64::try_from(files[1].len()).unwrap() + 100);
+            }),
+            "damaged-structure",
+        ),
+    ];
+    match packed_by {
+        PackedBy::Rar5Stored
+        | PackedBy::Rar4Stored
+        | PackedBy::Rar15
+        | PackedBy::Rar15Solid
+        | PackedBy::Rar20
+        | PackedBy::Rar20Solid => {
+            named.push(("a size understated".to_owned(), understated, BYTES_IN_USE));
+        }
+        PackedBy::Rar5
+        | PackedBy::Rar5Solid
+        | PackedBy::Rar29
+        | PackedBy::Rar29Solid
+        | PackedBy::Rar29Ppmd => {
+            named.push(("a size understated".to_owned(), understated, NOT_HANDED_ON));
+        }
+    }
+    ArchivesOfOneMethod {
+        intact,
+        holding_more: named,
+    }
+}
+
+fn a_solid_file_whose_stream_begins_elsewhere(contents: &[u8]) -> Archive {
+    let matched = compressed_blocks(&[Block::of(vec![Token::Match {
+        length: contents.len(),
+        distance: u64::try_from(contents.len()).unwrap(),
+    }])]);
+    Archive::new(
+        Format::Rar5,
+        &[Entry::file("second.txt", contents)
+            .packed_as(matched)
+            .solid()],
+    )
+}
+
+#[test]
+fn a_rar_archive_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str =
+        "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It";
+    let first = text_holding(b"words", "the first file", 20);
+    let second = text_holding(b"words", "the second file", 9);
+    let (directory, compiled) = databases("rar-data-no-file-was-read-from", "");
+    let (mut intact, mut named) = (Vec::new(), Vec::new());
+    for packed_by in PackedBy::ALL {
+        let archives = archives_of(packed_by, &[&first, &second]);
+        intact.extend(
+            archives
+                .intact
+                .into_iter()
+                .map(|(what, archive)| (format!("{packed_by:?} {what}"), archive)),
+        );
+        named.extend(
+            archives
+                .holding_more
+                .into_iter()
+                .map(|(what, archive, name)| (format!("{packed_by:?} {what}"), archive, name)),
+        );
+    }
+    let path = b"../elsewhere/a file.txt";
+    intact.push((
+        "a link".to_owned(),
+        rar_archive(Format::Rar4, &[Entry::file("link", path).symbolic_link()]),
+    ));
+    let begins_elsewhere = a_solid_file_whose_stream_begins_elsewhere(&first);
+    named.push((
+        "a solid file without the one before it".to_owned(),
+        begins_elsewhere.bytes(),
+        "damaged-structure",
+    ));
+    named.push((
+        "a volume without the file before it".to_owned(),
+        begins_elsewhere.marked_as_a_volume().bytes(),
+        "missing-volume",
+    ));
+
+    for (what, archive) in intact {
+        let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+        assert_eq!(native["verdict"], json!("clean"), "{REQUIREMENT}: {what}");
+        assert!(
+            everything_named(&native).is_empty(),
+            "{REQUIREMENT}: {what} {native}"
+        );
+    }
+    for (what, archive, name) in named {
+        let native = debar_scan(&directory, &compiled.image, &archive, &[]);
+        assert_eq!(
+            native["verdict"],
+            json!("incomplete"),
+            "{REQUIREMENT}: {what}"
+        );
+        assert_eq!(everything_named(&native), [name], "{REQUIREMENT}: {what}");
     }
 }

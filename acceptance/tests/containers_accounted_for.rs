@@ -2,8 +2,31 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
+
+#[path = "builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
+#[path = "builders/rar15_compression.rs"]
+#[allow(dead_code)]
+mod rar15_compression;
+#[path = "builders/rar20_compression.rs"]
+#[allow(dead_code)]
+mod rar20_compression;
+#[path = "builders/rar3_compression.rs"]
+mod rar3_compression;
+#[path = "builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
+#[path = "builders/rar5_compression.rs"]
+mod rar5_compression;
+#[path = "builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
+#[path = "builders/rar_of_each_version.rs"]
+#[allow(dead_code)]
+mod rar_of_each_version;
 
 use std::io::Write;
 use std::ops::Range;
@@ -14,6 +37,10 @@ use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
+use rar_archive::Format;
+use rar_of_each_version::PackedBy;
+use rar14_archive::{Archive14, Entry14};
+
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
 const MARKERS: [&[u8]; 5] = [
@@ -26,6 +53,7 @@ const MARKERS: [&[u8]; 5] = [
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
 ";
 const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
@@ -33,7 +61,7 @@ const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
 struct Planted {
-    name: &'static str,
+    name: String,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
     resealed: fn(&mut [u8]),
@@ -81,7 +109,7 @@ fn planted_ole2_document() -> Planted {
         .position(|window| window == first)
         .unwrap();
     Planted {
-        name: "ole2",
+        name: "ole2".to_owned(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
         resealed: |_| {},
@@ -106,7 +134,7 @@ fn planted_7z_archive() -> Planted {
     ))
     .unwrap();
     Planted {
-        name: "7z",
+        name: "7z".to_owned(),
         structure: vec![
             SEVEN_ZIP_MAGIC_BYTES..SEVEN_ZIP_START_HEADER_BYTES,
             written.header,
@@ -130,6 +158,151 @@ fn a_7z_archives_header_resealed(file: &mut [u8]) {
     }
     let check = crc32(&file[12..32]).to_le_bytes();
     file[8..12].copy_from_slice(&check);
+}
+
+const RAR4_MARKER_BYTES: usize = 7;
+const RAR5_MARKER_BYTES: usize = 8;
+const RAR_SIGNATURE_BYTES: usize = 4;
+
+fn texts_starting_with_each_marker() -> Vec<Vec<u8>> {
+    MARKERS
+        .iter()
+        .zip([200, 900, 70, 300, 400])
+        .map(|(marker, length)| text_starting_with(marker, length))
+        .collect()
+}
+
+fn planted_rar_archive(packed_by: PackedBy) -> Planted {
+    let texts = texts_starting_with_each_marker();
+    let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+    let archive = packed_by.archive(&texts);
+    let file = archive.bytes();
+    let (first_block, resealed): (usize, fn(&mut [u8])) = match packed_by.format() {
+        Format::Rar4 => (RAR4_MARKER_BYTES, rar4_headers_resealed),
+        Format::Rar5 => (RAR5_MARKER_BYTES, rar5_headers_resealed),
+    };
+    let block_of = match packed_by.format() {
+        Format::Rar4 => rar4_block,
+        Format::Rar5 => rar5_block,
+    };
+    let mut structure = std::iter::once(RAR_SIGNATURE_BYTES..first_block).collect::<Vec<_>>();
+    let mut at = first_block;
+    while let Some((header, next)) = block_of(&file, at) {
+        structure.push(header);
+        at = next;
+    }
+    assert_eq!(at, file.len());
+    Planted {
+        name: format!("{packed_by:?}"),
+        file,
+        structure,
+        resealed,
+    }
+}
+
+fn planted_rar14_archive() -> Planted {
+    const PREFIX: &[u8] = b"Rar!\0\0\0";
+    const MAIN_HEADER: usize = 7;
+    const FILE_HEADER: usize = 21;
+    const NAME: &str = "one";
+    let mut structure =
+        std::iter::once(PREFIX.len()..PREFIX.len() + MAIN_HEADER).collect::<Vec<_>>();
+    let mut at = PREFIX.len() + MAIN_HEADER;
+    let mut entries = Vec::new();
+    for (number, contents) in texts_starting_with_each_marker().iter().enumerate() {
+        let packed = if number % 2 == 0 {
+            contents.clone()
+        } else {
+            rar15_compression::Writer::new().entry(&rar15_compression::literals(contents))
+        };
+        let header = at..at + FILE_HEADER + NAME.len();
+        at = header.end + packed.len();
+        structure.push(header);
+        let entry = Entry14::stored(NAME, contents);
+        entries.push(if number % 2 == 0 {
+            entry
+        } else {
+            entry.packed_as(packed)
+        });
+    }
+    let file = Archive14::new(&entries).behind(PREFIX).bytes();
+    assert_eq!(at, file.len());
+    Planted {
+        name: "rar14".to_owned(),
+        file,
+        structure,
+        resealed: |_| {},
+    }
+}
+
+fn rar4_block(file: &[u8], at: usize) -> Option<(Range<usize>, usize)> {
+    const DATA_FOLLOWS: u16 = 0x8000;
+    let base = file.get(at..at + 7)?;
+    let size = usize::from(u16::from_le_bytes([base[5], base[6]]));
+    if size < base.len() {
+        return None;
+    }
+    let data = if u16::from_le_bytes([base[3], base[4]]) & DATA_FOLLOWS == 0 {
+        0
+    } else {
+        let field = file.get(at + 7..at + 11)?;
+        usize::try_from(u32::from_le_bytes(field.try_into().unwrap())).unwrap()
+    };
+    let header = at..at + size;
+    file.get(header.clone())?;
+    let next = header.end + data;
+    Some((header, next))
+}
+
+fn vint(file: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0usize;
+    for shift in (0..56).step_by(7) {
+        let byte = *file.get(*at)?;
+        *at += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn rar5_block(file: &[u8], start: usize) -> Option<(Range<usize>, usize)> {
+    const HAS_EXTRA: usize = 1;
+    const HAS_DATA: usize = 2;
+    let mut at = start + 4;
+    let size = vint(file, &mut at)?;
+    let end = at + size;
+    let _kind = vint(file, &mut at)?;
+    let flags = vint(file, &mut at)?;
+    if flags & HAS_EXTRA != 0 {
+        vint(file, &mut at)?;
+    }
+    let data = if flags & HAS_DATA == 0 {
+        0
+    } else {
+        vint(file, &mut at)?
+    };
+    file.get(start..end)?;
+    Some((start..end, end + data))
+}
+
+fn rar4_headers_resealed(file: &mut [u8]) {
+    let mut at = RAR4_MARKER_BYTES;
+    while let Some((header, next)) = rar4_block(file, at) {
+        let check = crc32(&file[header.start + 2..header.end]).to_le_bytes();
+        file[header.start..header.start + 2].copy_from_slice(&check[..2]);
+        at = next;
+    }
+}
+
+fn rar5_headers_resealed(file: &mut [u8]) {
+    let mut at = RAR5_MARKER_BYTES;
+    while let Some((header, next)) = rar5_block(file, at) {
+        let check = crc32(&file[header.start + 4..header.end]).to_le_bytes();
+        file[header.start..header.start + 4].copy_from_slice(&check);
+        at = next;
+    }
 }
 
 fn scanner(directory: &Path) -> (Image, Scanner) {
@@ -213,9 +386,15 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    for planted in [planted_ole2_document(), planted_7z_archive()] {
+    let mut every = vec![
+        planted_ole2_document(),
+        planted_7z_archive(),
+        planted_rar14_archive(),
+    ];
+    every.extend(PackedBy::ALL.map(planted_rar_archive));
+    for planted in every {
         let silent = silent_losses(&scanner, &planted);
-        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        write_file(&directory.join(&planted.name), &planted.file).unwrap();
         assert_eq!(silent, [], "{}", planted.name);
     }
 }

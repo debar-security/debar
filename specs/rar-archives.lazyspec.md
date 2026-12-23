@@ -211,3 +211,15 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.
 - An object that is not a RAR archive and holds `RSFX` at offset 28, as a RAR 1.4 self-extractor does, has a RAR 1.4 archive one level below it, from the first `RE~^` after that mark to the object's end.
 - Such a RAR 1.4 archive is extra content no comparison has proved: a scan does not scan it and names `not-built`, and `debar comparison-report --unproved-extra-content` scans it.
+
+## A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It
+
+- An archive with nothing detected is `incomplete`, never `clean`, when the data of one of its blocks was read into no file or comment handed on for scanning and nothing else names it.
+- Data on a directory, on a block that is no file, past what a file decodes, or past the size a stored file declares names `bytes-in-use` with the cause `not-accounted-for`, and so does a comment inside a file's own header.
+- A link's data names it too, unless it is stored and reads as a path: at most 4,095 bytes, no name in it longer than 255, and no control character.
+- A quick-open record names it unless every header it copies is held by the archive, byte for byte, where the copy says it lies; a recovery record names it unless it is laid out as one.
+- A file that decodes to more than the size it declares, and a comment not taken whole into its text, name `content-found-and-not-handed-on` with the same cause.
+- A file whose decoded bytes are fewer than it declares, or do not have the CRC-32 its header lists, names `missing-volume` in an archive marked as a volume and `damaged-structure` in any other, and is scanned as decoded.
+- An empty file, and what follows the archive's end block, name nothing.
+- An intact archive whose files are all scanned names nothing, whatever its version and method, and so does a volume all of whose files lie in it whole.
+- Nothing here is named in the comparison report.

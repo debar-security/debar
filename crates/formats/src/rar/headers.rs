@@ -1,5 +1,7 @@
 use debar_image::FoundBy;
 
+use crate::module::ObjectWindow;
+
 pub const UNKNOWN_SIZE_PASSED: u64 = 0x7fff_ffff_7fff_ffff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub enum Refusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
+    pub data_at: u64,
     pub next_at: u64,
     pub cut_short: bool,
     pub fields: FieldsHeld,
@@ -56,6 +59,8 @@ impl Block {
             BlockKind::Main(_)
             | BlockKind::HeadersEncrypted
             | BlockKind::End
+            | BlockKind::HeaderCopies
+            | BlockKind::RecoveryData(_)
             | BlockKind::Other
             | BlockKind::ServiceData(_) => false,
         };
@@ -78,8 +83,29 @@ pub enum BlockKind {
     File(FileHeader),
     Comment(CommentData),
     ServiceData(ServiceData),
+    HeaderCopies,
+    RecoveryData(RecoveryData),
     Other,
     End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryData {
+    CountedInItsHeader { length: u64 },
+    InMarkedPieces,
+}
+
+const PROTECTED_SECTOR_BYTES: u64 = 512;
+const SECTOR_CHECK_BYTES: u64 = 2;
+
+impl RecoveryData {
+    pub fn of_sectors(recovery_sectors: u32, protected_sectors: u32) -> Self {
+        Self::CountedInItsHeader {
+            length: u64::from(recovery_sectors)
+                .saturating_mul(PROTECTED_SECTOR_BYTES)
+                .saturating_add(u64::from(protected_sectors).saturating_mul(SECTOR_CHECK_BYTES)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,12 +116,13 @@ pub enum ServiceData {
 
 const STREAM_NAME: &[u8] = b"STM";
 const QUICK_OPEN_NAME: &[u8] = b"QO";
-const RECOVERY_RECORD_NAME: &[u8] = b"RR";
+pub const RECOVERY_RECORD_NAME: &[u8] = b"RR";
 
 pub fn service_block_named(name: &[u8], data_length: u64) -> BlockKind {
     match name {
         _ if data_length == 0 => BlockKind::Other,
-        QUICK_OPEN_NAME | RECOVERY_RECORD_NAME => BlockKind::Other,
+        QUICK_OPEN_NAME => BlockKind::HeaderCopies,
+        RECOVERY_RECORD_NAME => BlockKind::RecoveryData(RecoveryData::InMarkedPieces),
         STREAM_NAME => BlockKind::ServiceData(ServiceData::AlternateDataStream),
         _ => BlockKind::ServiceData(ServiceData::Other),
     }
@@ -124,6 +151,7 @@ pub struct FileHeader {
     pub split_before: bool,
     pub split_after: bool,
     pub listed_crc: Option<u32>,
+    pub comment_in_its_header: Option<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,6 +195,15 @@ impl EntryData {
 
     pub fn length_stored(&self) -> u64 {
         not_negative(self.packed_size).min(not_negative(self.size_passed()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.packed_size == 0 && self.declared_size == Some(0)
+    }
+
+    pub fn holds_all_it_declares(&self) -> bool {
+        self.declared_size
+            .is_none_or(|declared| declared <= self.packed_size)
     }
 
     pub fn has_a_size_taken_as_nothing(&self) -> bool {

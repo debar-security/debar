@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::module::ModuleError;
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
@@ -34,6 +34,7 @@ const METHOD_AT: usize = 20;
 const SPLIT_BEFORE: u8 = 0x01;
 const SPLIT_AFTER: u8 = 0x02;
 const ENCRYPTED: u8 = 0x04;
+const FILE_COMMENT: u8 = 0x08;
 const DIRECTORY_ATTRIBUTE: u8 = 0x10;
 const VERSION_13: u8 = 2;
 const STORED: u8 = 0;
@@ -76,14 +77,14 @@ impl Fields {
     }
 }
 
-fn fields_at(object: &Object<'_>, at: u64, length: u16) -> Result<Fields, ModuleError> {
+fn fields_at(object: &Object<'_>, at: u64, length: u16) -> Result<Fields, InputError> {
     Ok(Fields {
         read: bytes_present(object, at, u64::from(length))?,
         missing: false,
     })
 }
 
-pub fn block_at(object: &Object<'_>, at: u64, main_header: bool) -> Result<Read, ModuleError> {
+pub fn block_at(object: &Object<'_>, at: u64, main_header: bool) -> Result<Read, InputError> {
     if at >= object.length() {
         return Ok(Read::EndOfFile);
     }
@@ -94,7 +95,7 @@ pub fn block_at(object: &Object<'_>, at: u64, main_header: bool) -> Result<Read,
     }
 }
 
-fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
+fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     let mut fields = fields_at(object, at, MAIN_HEADER)?;
     let size = fields.u16_at(MAIN_SIZE_AT);
     let flags = fields.byte(MAIN_FLAGS_AT);
@@ -123,6 +124,7 @@ fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     };
     Ok(Read::Block(Block {
         kind: BlockKind::Main(main),
+        data_at: next_at,
         next_at,
         cut_short: fields.missing,
         fields: FieldsHeld::of(fields.missing || refused, false),
@@ -130,11 +132,7 @@ fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     }))
 }
 
-fn comment(
-    object: &Object<'_>,
-    at: u64,
-    flags: u8,
-) -> Result<Option<OldStyleComment>, ModuleError> {
+fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<OldStyleComment>, InputError> {
     if flags & HAS_COMMENT == 0 {
         return Ok(None);
     }
@@ -186,7 +184,7 @@ fn comment(
     )
 }
 
-fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
+fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     let mut fields = fields_at(object, at, FILE_HEADER)?;
     if fields.read.len() < FIELDS_THAT_HOLD_THE_HEADER_SIZE {
         return Ok(Read::Refused(Refusal::EndedEarly));
@@ -208,6 +206,9 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         u64::from(name_length),
     )?;
     let data_at = at.saturating_add(u64::from(header_size));
+    let name_end = at
+        .saturating_add(u64::from(FILE_HEADER))
+        .saturating_add(u64::from(name_length));
     let content = match (method, version) {
         (STORED, _) => Content::Stored,
         (_, VERSION_13) => Content::Compressed(Decoder::Rar4(RAR15_COMPRESSION)),
@@ -234,9 +235,14 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
         listed_crc: None,
+        comment_in_its_header: (flags & FILE_COMMENT != 0).then(|| ObjectWindow {
+            offset: name_end,
+            length: data_at.saturating_sub(name_end),
+        }),
     };
     Ok(Read::Block(Block {
         kind: BlockKind::File(file),
+        data_at,
         next_at: data_at.saturating_add(packed_size),
         cut_short: fields.missing,
         fields: FieldsHeld::of(fields.missing, false),

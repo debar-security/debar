@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::module::ModuleError;
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
@@ -153,8 +153,9 @@ impl<'h> HeaderReader<'h> {
 const CRC_LENGTH: u64 = 4;
 const SIZE_FIELD_BYTES_READ: u64 = FIRST_READ_LENGTH - CRC_LENGTH;
 const END_HEADER_NUMBERS: u64 = 3;
+const COPY_START_BYTES_READ: u64 = CRC_LENGTH + 4 * 10;
 
-pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, InputError> {
     let length = object.length();
     let bytes_in_a_number = u64::from(BITS_IN_A_NUMBER.div_ceil(VINT_PAYLOAD_BITS));
     let header_bytes = END_HEADER_NUMBERS.saturating_mul(bytes_in_a_number);
@@ -198,7 +199,7 @@ fn declares(size_field: &[u8], header_size: u64) -> bool {
     reader.number() == header_size && !reader.fields_missing && reader.left() == 0
 }
 
-pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
+pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, InputError> {
     let left = object.length().saturating_sub(at);
     if left == 0 {
         return Ok(Read::EndOfFile);
@@ -219,6 +220,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         parsed(&block, extent).map_or(Read::Refused(Refusal::Broken), |parsed| {
             Read::Block(Block {
                 kind: parsed.kind,
+                data_at: at.saturating_add(extent.size),
                 next_at: parsed.next_at,
                 cut_short: false,
                 fields: FieldsHeld::of(parsed.fields_missing, parsed.unread_fields_run_out),
@@ -226,6 +228,41 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
             })
         }),
     )
+}
+
+pub struct CopyOfAHeader {
+    pub back_from_the_copies: u64,
+    pub header: ObjectWindow,
+    pub next_at: u64,
+}
+
+pub fn copy_of_a_header_at(
+    object: &Object<'_>,
+    at: u64,
+) -> Result<Option<CopyOfAHeader>, InputError> {
+    let start = bytes_present(object, at, COPY_START_BYTES_READ)?;
+    let mut fields = HeaderReader::of(start.get(CRC_BYTES..).unwrap_or_default());
+    let size = fields.number();
+    let counted_from = offset_after(at, fields.at);
+    let _flags = fields.number();
+    let back_from_the_copies = fields.number();
+    let length = fields.number();
+    let header = ObjectWindow {
+        offset: offset_after(at, fields.at),
+        length,
+    };
+    let next_at = counted_from.saturating_add(size);
+    let whole = !fields.fields_missing && header.offset.checked_add(length) == Some(next_at);
+    Ok(whole.then_some(CopyOfAHeader {
+        back_from_the_copies,
+        header,
+        next_at,
+    }))
+}
+
+fn offset_after(at: u64, fields_read: usize) -> u64 {
+    at.saturating_add(CRC_LENGTH)
+        .saturating_add(u64::try_from(fields_read).unwrap_or(u64::MAX))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,6 +486,7 @@ fn file_fields<'h>(
             split_before: flags & SPLIT_BEFORE != 0,
             split_after: flags & SPLIT_AFTER != 0,
             listed_crc: crc,
+            comment_in_its_header: None,
         },
         stored_name,
         crc,

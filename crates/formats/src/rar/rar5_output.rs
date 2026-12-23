@@ -61,6 +61,7 @@ pub struct EntryOutput<'s> {
     written: u64,
     declared: DeclaredSize,
     filtered_bytes_lost: bool,
+    more_than_declared: bool,
     sink: &'s mut Emit<'s>,
 }
 
@@ -326,12 +327,17 @@ impl<'s> EntryOutput<'s> {
             written: 0,
             declared,
             filtered_bytes_lost: false,
+            more_than_declared: false,
             sink,
         }
     }
 
     pub const fn past_the_declared_size(&self) -> bool {
         self.written > self.declared.plain_bytes_written()
+    }
+
+    pub const fn held_more_than_declared(&self) -> bool {
+        self.more_than_declared
     }
 
     pub const fn filtered_bytes_lost(&self) -> bool {
@@ -375,6 +381,7 @@ impl<'s> EntryOutput<'s> {
         length: u64,
     ) -> Result<(), ModuleError> {
         if !self.declared.plain_bytes_counted_after(self.written) {
+            self.more_than_declared |= length > 0;
             return Ok(());
         }
         let kept = length.min(
@@ -382,6 +389,7 @@ impl<'s> EntryOutput<'s> {
                 .plain_bytes_written()
                 .saturating_sub(self.written),
         );
+        self.more_than_declared |= kept < length;
         if kept > 0 {
             window.emit(start, kept, &mut *self.sink)?;
         }

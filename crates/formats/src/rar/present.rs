@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ModuleError;
 use crate::object::Object;
 
-pub fn bytes_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<Vec<u8>, ModuleError> {
+pub fn bytes_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<Vec<u8>, InputError> {
     let present = object.length().saturating_sub(at).min(wanted);
     let mut bytes = vec![0u8; usize::try_from(present).unwrap_or(0)];
     if !bytes.is_empty() {

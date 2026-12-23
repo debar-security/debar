@@ -1,0 +1,421 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+#[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
+#[path = "../../../acceptance/tests/builders/rar15_compression.rs"]
+#[allow(dead_code)]
+mod rar15_compression;
+#[path = "../../../acceptance/tests/builders/rar20_compression.rs"]
+#[allow(dead_code)]
+mod rar20_compression;
+#[path = "../../../acceptance/tests/builders/rar3_compression.rs"]
+mod rar3_compression;
+#[path = "../../../acceptance/tests/builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
+#[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
+mod rar5_compression;
+#[path = "../../../acceptance/tests/builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
+#[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
+#[allow(dead_code)]
+mod rar_of_each_version;
+#[path = "modules/scans_by_one_module.rs"]
+#[allow(dead_code)]
+mod scans_by_one_module;
+
+use debar_formats::RAR_ARCHIVES;
+use debar_scan::ScanReport;
+use flate2::Crc;
+use rar_archive::{Archive, Entry, EntryKind, Format, Host, rar_archive, vint};
+use rar_of_each_version::PackedBy;
+use rar5_compression::{Block, Token, compressed, compressed_blocks};
+use rar14_archive::{Archive14, Entry14};
+use scans_by_one_module::scanned_by;
+
+const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
+const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
+const DAMAGED: &str = "DamagedStructure";
+const MISSING_VOLUME: &str = "MissingVolume";
+const RAR4_FILE_COMMENT: u8 = 0x08;
+
+fn text(name: u32, length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("line {line} of file {name}\n").into_bytes())
+        .take(length)
+        .collect()
+}
+
+fn named(report: &ScanReport) -> Vec<String> {
+    report
+        .not_scanned
+        .iter()
+        .map(|left| format!("{:?}", left.what))
+        .chain(
+            report
+                .limits
+                .iter()
+                .map(|event| format!("{:?}", event.limit)),
+        )
+        .collect()
+}
+
+fn named_in(archive: &[u8]) -> Vec<String> {
+    named(&scanned_by(&RAR_ARCHIVES, archive, None))
+}
+
+fn two_files(packed_by: PackedBy) -> Archive {
+    packed_by.archive(&[&text(0, 900), &text(1, 700)])
+}
+
+#[test]
+fn a_file_said_to_be_shorter_than_what_it_holds_is_named() {
+    for packed_by in PackedBy::ALL {
+        for at in [0, 1] {
+            let mut archive = two_files(packed_by);
+            assert_eq!(named_in(&archive.bytes()), Vec::<String>::new());
+            archive.entries[at].declared_size = Some(100);
+            let left_by_its_check = named_in(&archive.bytes());
+            if !packed_by.is_stored() {
+                assert_eq!(left_by_its_check, [DAMAGED], "{packed_by:?} {at}");
+            }
+            for kept in [100, 0] {
+                let entry = &mut archive.entries[at];
+                let packed = entry.packed.take().unwrap_or_else(|| entry.data.clone());
+                entry.packed = Some(packed);
+                entry.data.truncate(kept);
+                entry.declared_size = None;
+                let named = named_in(&archive.bytes());
+                let next_decodes_otherwise = packed_by == PackedBy::Rar15Solid && at == 0;
+                assert!(
+                    named == [BYTES_IN_USE]
+                        || named == [NOT_HANDED_ON]
+                        || (next_decodes_otherwise && named == [DAMAGED]),
+                    "{packed_by:?} {at} {kept}: {named:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn data_on_a_directory_or_a_block_no_file_is_read_from_is_named() {
+    for packed_by in PackedBy::ALL {
+        let mut directory = two_files(packed_by);
+        directory.entries[1].kind = EntryKind::Directory;
+        assert_eq!(
+            named_in(&directory.bytes()),
+            [BYTES_IN_USE],
+            "{packed_by:?}"
+        );
+    }
+    for format in Format::ALL {
+        for service in ["QO", "RR"] {
+            let archive = rar_archive(
+                format,
+                &[
+                    Entry::file("a", &text(0, 900)),
+                    Entry::service(service, &text(1, 700)),
+                ],
+            );
+            assert_eq!(named_in(&archive), [BYTES_IN_USE], "{format:?} {service}");
+        }
+    }
+    let directory = Archive14::new(&[
+        Entry14::stored("a", &text(0, 900)),
+        Entry14 {
+            contents: text(1, 700),
+            ..Entry14::directory("d")
+        },
+    ])
+    .behind(b"");
+    assert_eq!(named_in(&directory.bytes()), [BYTES_IN_USE]);
+}
+
+#[test]
+fn a_links_data_is_named_unless_it_is_a_stored_path() {
+    let path = b"../a folder/with a name.txt".to_vec();
+    let longest_name: Vec<u8> = (b'a'..=b'z').cycle().take(255).collect();
+    let longest_path = [longest_name.as_slice(), b"/"].concat().repeat(16)[..4095].to_vec();
+    for (target, named) in [
+        (path.clone(), false),
+        (longest_name.clone(), false),
+        (longest_path.clone(), false),
+        ([longest_name.as_slice(), b"n"].concat(), true),
+        ([longest_path.as_slice(), b"/"].concat(), true),
+        ([path.as_slice(), b"\nand another line"].concat(), true),
+        ([path.as_slice(), b"\0"].concat(), true),
+    ] {
+        let expected: &[&str] = if named { &[BYTES_IN_USE] } else { &[] };
+        let link = Entry::file("link", &target).symbolic_link();
+        let archive = rar_archive(Format::Rar4, &[Entry::file("a", &text(0, 900)), link]);
+        assert_eq!(named_in(&archive), expected, "{}", target.len());
+    }
+    for packed_by in PackedBy::ALL {
+        let mut link = packed_by.archive(&[&text(0, 900), &path]);
+        link.entries[1].kind = EntryKind::SymbolicLink;
+        link.entries[1].host = Host::Unix;
+        let expected: &[&str] = if packed_by == PackedBy::Rar4Stored {
+            &[]
+        } else {
+            &[BYTES_IN_USE]
+        };
+        assert_eq!(named_in(&link.bytes()), expected, "{packed_by:?}");
+    }
+}
+
+#[test]
+fn packed_bytes_after_what_a_file_decodes_are_named() {
+    for packed_by in PackedBy::ALL {
+        let mut archive = two_files(packed_by);
+        let entry = &mut archive.entries[1];
+        let mut packed = entry.packed.take().unwrap_or_else(|| entry.data.clone());
+        packed.extend(text(2, 300));
+        entry.packed = Some(packed);
+        entry.compressed = !packed_by.is_stored();
+        let expected = if packed_by.format() == Format::Rar5 && !packed_by.is_stored() {
+            DAMAGED
+        } else {
+            BYTES_IN_USE
+        };
+        assert_eq!(named_in(&archive.bytes()), [expected], "{packed_by:?}");
+    }
+}
+
+fn crc32(bytes: &[u8]) -> [u8; 4] {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum().to_le_bytes()
+}
+
+fn copy_of_a_header(back: usize, header: &[u8]) -> Vec<u8> {
+    let mut fields = vint(0);
+    fields.extend(vint(u64::try_from(back).unwrap()));
+    fields.extend(vint(u64::try_from(header.len()).unwrap()));
+    fields.extend(header);
+    let mut sized = vint(u64::try_from(fields.len()).unwrap());
+    sized.extend(fields);
+    [crc32(&sized).as_slice(), &sized].concat()
+}
+
+#[test]
+fn copies_of_headers_are_the_archives_own_only_when_the_archive_holds_the_same_bytes() {
+    let files = [
+        Entry::file("a", &text(0, 900)),
+        Entry::file("b", &text(1, 70_000)),
+    ];
+    let plain = Archive::new(Format::Rar5, &files).without_an_end();
+    let bytes = plain.bytes();
+    let copies_at = bytes.len();
+    let headers: Vec<(usize, Vec<u8>)> = plain
+        .entry_offsets()
+        .into_iter()
+        .map(|at| (copies_at - at, bytes[at..at + 20].to_vec()))
+        .collect();
+    let with_copies = |copies: &[u8]| {
+        let mut entries = files.to_vec();
+        entries.push(Entry::service("QO", copies));
+        named_in(&rar_archive(Format::Rar5, &entries))
+    };
+    let true_copies: Vec<u8> = headers
+        .iter()
+        .flat_map(|(back, header)| copy_of_a_header(*back, header))
+        .collect();
+    assert_eq!(with_copies(&true_copies), Vec::<String>::new());
+
+    let (back, header) = &headers[1];
+    let mut changed = header.clone();
+    changed[12] ^= 1;
+    for lie in [
+        copy_of_a_header(*back, &changed),
+        copy_of_a_header(back + 1, header),
+        copy_of_a_header(copies_at + 1, header),
+        copy_of_a_header(*back, header)[..15].to_vec(),
+    ] {
+        assert_eq!(
+            with_copies(&[true_copies.clone(), lie].concat()),
+            [BYTES_IN_USE]
+        );
+    }
+}
+
+#[test]
+fn a_recovery_record_is_the_archives_own_only_when_it_is_made_as_one() {
+    let piece = |length: usize, declared: usize| {
+        let mut piece = b"{RB}\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
+        piece.extend(u32::try_from(declared).unwrap().to_le_bytes());
+        piece.extend(text(3, length - piece.len()));
+        piece
+    };
+    let recovering = |data: &[u8]| {
+        named_in(&rar_archive(
+            Format::Rar5,
+            &[Entry::file("a", &text(0, 900)), Entry::service("RR", data)],
+        ))
+    };
+    let whole = [piece(700, 700), piece(700, 700)].concat();
+    assert_eq!(recovering(&whole), Vec::<String>::new());
+    for other in [
+        [whole.as_slice(), b"more"].concat(),
+        piece(700, 600),
+        piece(700, 800),
+        piece(700, 0),
+        text(3, 700),
+    ] {
+        assert_eq!(recovering(&other), [BYTES_IN_USE]);
+    }
+
+    const RECOVERY_SECTORS: usize = 2;
+    const PROTECTED_SECTORS: usize = 5;
+    let record_of = |length: usize| {
+        let mut entry = Entry::service("RR", &text(3, length));
+        entry.name.extend(b"Protect+");
+        entry
+            .name
+            .extend(u32::try_from(RECOVERY_SECTORS).unwrap().to_le_bytes());
+        entry
+            .name
+            .extend(u32::try_from(PROTECTED_SECTORS).unwrap().to_le_bytes());
+        let mut archive = rar_archive(Format::Rar4, &[Entry::file("a", &text(0, 900)), entry]);
+        let name_length_at = archive.windows(8).position(|w| w == b"Protect+").unwrap() - 2 - 6;
+        archive[name_length_at] = 2;
+        let block_at = name_length_at - 26;
+        let block_end = block_at + usize::from(archive[block_at + 5]);
+        let check = crc32(&archive[block_at + 2..block_end]);
+        archive[block_at..block_at + 2].copy_from_slice(&check[..2]);
+        named_in(&archive)
+    };
+    let length = RECOVERY_SECTORS * 512 + PROTECTED_SECTORS * 2;
+    assert_eq!(record_of(length), Vec::<String>::new());
+    assert_eq!(record_of(length + 1), [BYTES_IN_USE]);
+}
+
+fn with_a_comment_in_its_header(entry: &Entry, comment: &[u8], flagged: bool) -> Vec<u8> {
+    let mut entry = entry.clone();
+    let name_length = entry.name.len();
+    entry.name.extend(comment);
+    let archive = Archive::new(Format::Rar4, &[entry]);
+    let at = archive.entry_offsets()[0];
+    let mut bytes = archive.bytes();
+    let size = usize::from(u16::from_le_bytes([bytes[at + 5], bytes[at + 6]]));
+    bytes[at + 26..at + 28].copy_from_slice(&u16::try_from(name_length).unwrap().to_le_bytes());
+    if flagged {
+        bytes[at + 3] |= RAR4_FILE_COMMENT;
+    }
+    let check = crc32(&bytes[at + 2..at + size]);
+    bytes[at..at + 2].copy_from_slice(&check[..2]);
+    bytes
+}
+
+#[test]
+fn a_comment_in_a_files_own_header_is_named() {
+    let entry = Entry::file("a", &text(0, 900));
+    let commented = |flagged| {
+        named_in(&with_a_comment_in_its_header(
+            &entry,
+            &text(1, 300),
+            flagged,
+        ))
+    };
+    assert_eq!(commented(false), Vec::<String>::new());
+    assert_eq!(commented(true), [BYTES_IN_USE]);
+}
+
+#[test]
+fn a_solid_file_whose_stream_begins_elsewhere_is_named() {
+    let first = text(0, 900);
+    let second = first.clone();
+    let matched = compressed_blocks(&[Block::of(vec![Token::Match {
+        length: second.len(),
+        distance: u64::try_from(first.len()).unwrap(),
+    }])]);
+    let entries = [
+        Entry::file("a", &first).packed_as(compressed(&first)),
+        Entry::file("b", &second).packed_as(matched).solid(),
+    ];
+    let whole = Archive::new(Format::Rar5, &entries);
+    assert_eq!(named_in(&whole.bytes()), Vec::<String>::new());
+    let alone = Archive::new(Format::Rar5, &entries[1..]);
+    assert_eq!(named_in(&alone.bytes()), [DAMAGED]);
+    assert_eq!(
+        named_in(&alone.marked_as_a_volume().bytes()),
+        [MISSING_VOLUME]
+    );
+}
+
+#[test]
+fn a_volume_whose_files_all_lie_in_it_whole_names_nothing_and_one_split_file_is_named() {
+    for packed_by in PackedBy::ALL {
+        let volume = two_files(packed_by).marked_as_a_volume();
+        assert_eq!(named_in(&volume.bytes()), Vec::<String>::new());
+        let mut split = volume.clone();
+        split.entries[1] = split.entries[1].clone().continued_after();
+        assert_eq!(named_in(&split.bytes()), [MISSING_VOLUME], "{packed_by:?}");
+    }
+}
+
+#[test]
+fn an_empty_file_in_a_solid_archive_names_nothing() {
+    for packed_by in PackedBy::ALL {
+        let mut archive = two_files(packed_by);
+        let mut empty = Entry::file("empty", b"");
+        if !packed_by.is_stored() {
+            empty = empty.packed_as(Vec::new()).solid();
+        }
+        empty.rar4_version = archive.entries[0].rar4_version;
+        archive.entries.push(empty);
+        assert_eq!(
+            named_in(&archive.bytes()),
+            Vec::<String>::new(),
+            "{packed_by:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comment_whose_text_ends_before_it_does_is_named() {
+    let plain = text(1, 300);
+    let zeros_after = [plain.clone(), vec![0; 9]].concat();
+    let after_a_zero = [text(1, 300), vec![0], text(2, 300)].concat();
+    let outside_ascii = [text(1, 300), "é".as_bytes().to_vec(), text(2, 300)].concat();
+    let longest = text(1, 65_535);
+    let longer = text(1, 65_536);
+    for packed_by in [PackedBy::Rar29, PackedBy::Rar5] {
+        for (comment, cut_when_stored, cut_when_packed) in [
+            (&plain, false, false),
+            (&zeros_after, false, false),
+            (&longest, false, false),
+            (&longer, true, true),
+            (&after_a_zero, true, true),
+            (&outside_ascii, packed_by == PackedBy::Rar5, true),
+        ] {
+            let archive = two_files(packed_by);
+            let packed = match packed_by.format() {
+                Format::Rar4 => rar3_compression::compressed(comment),
+                Format::Rar5 => compressed(comment),
+            };
+            for (archive, cut) in [
+                (archive.clone().with_comment(comment), cut_when_stored),
+                (
+                    archive.with_packed_comment(comment, packed),
+                    cut_when_packed,
+                ),
+            ] {
+                let expected: &[&str] = if cut { &[NOT_HANDED_ON] } else { &[] };
+                assert_eq!(
+                    named_in(&archive.bytes()),
+                    expected,
+                    "{packed_by:?} {}",
+                    comment.len()
+                );
+            }
+        }
+    }
+}

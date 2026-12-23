@@ -108,6 +108,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own header and packed data hold.
 
+## A RAR archive holding data no file was read from is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a RAR archive in which a block's data, part of what a file decodes to, or part of a comment was read into nothing that is scanned; `damaged-structure`, or `missing-volume` in a volume, for one with a file that does not decode to the size and CRC-32 its header lists. The archive is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It".
+- **Never a false positive because**: no detection is added. An archive is named only on what its own headers and data hold.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

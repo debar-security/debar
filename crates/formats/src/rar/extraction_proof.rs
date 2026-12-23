@@ -52,6 +52,7 @@ mod tests {
             split_before: false,
             split_after: false,
             listed_crc: crc,
+            comment_in_its_header: None,
         }
     }
 

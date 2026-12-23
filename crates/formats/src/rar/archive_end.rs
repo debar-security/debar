@@ -1,4 +1,4 @@
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::{ExtentFound, ModuleError};
 use crate::object::Object;
@@ -21,7 +21,7 @@ pub fn archive_extent_found_beyond_the_reference(
     archive_extent_from_its_marker(object)
 }
 
-type BlockReader = fn(&Object<'_>, u64) -> Result<Read, ModuleError>;
+type BlockReader = fn(&Object<'_>, u64) -> Result<Read, InputError>;
 
 fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
     let (header_at, longest_end_block, blocks_at): (BlockReader, Option<u64>, u64) =
