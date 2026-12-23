@@ -1,6 +1,6 @@
 use debar_image::{BuildError, EngineAlert, ImageBuilder, Indicator};
 
-const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 7] = [
+const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 13] = [
     (
         EngineAlert::ScanSizeLimitExceeded,
         "Heuristics.Limits.Exceeded.MaxScanSize",
@@ -28,6 +28,30 @@ const ENGINE_ALERT_NAMES: [(EngineAlert, &str); 7] = [
     (
         EngineAlert::ObfuscatedNames,
         "Heuristics.PDF.ObfuscatedNameObject",
+    ),
+    (
+        EngineAlert::BlockedAddress,
+        "Heuristics.Phishing.URL.Blocked",
+    ),
+    (
+        EngineAlert::SuspectedPhishingAddress,
+        "Heuristics.Safebrowsing.Suspected-phishing_safebrowsing.clamav.net",
+    ),
+    (
+        EngineAlert::SuspectedMalwareAddress,
+        "Heuristics.Safebrowsing.Suspected-malware_safebrowsing.clamav.net",
+    ),
+    (
+        EngineAlert::LinkShownAsAMonitoredDomain,
+        "Heuristics.Phishing.Email.SpoofedDomain",
+    ),
+    (
+        EngineAlert::LinkShownAsSecure,
+        "Heuristics.Phishing.Email.SSL-Spoof",
+    ),
+    (
+        EngineAlert::LinkHoldingANullByte,
+        "Heuristics.Phishing.Email.Cloaked.Null",
     ),
 ];
 

@@ -151,6 +151,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. The reference scanner does not search these objects' bytes for executables either, so no signature observes such an executable as an object and no detection it makes is lost; searching them would add detections beyond the reference.
 - **Status**: Not planned. Decided 2026-12-17.
 
+## Links the check of a message's links passes over
+
+- **What**: The links in mail that Debar does not check against the lists of monitored and allowed addresses (`.pdb`, `.gdb` and `.wdb` files): those in an attachment, in a page or document outside mail, and in a text part larger than the scanner the lists were written for checks. Also three options of that scanner: `PhishingScanURLs`, which turns its check off, and `AlertPhishingSSLMismatch` and `AlertPhishingCloak`, which report two disguises whatever domain the link shows.
+- **What Debar does instead**: The message and its parts are matched against every other signature, and the result does not say that such links were not checked. The check is always on when the databases monitor an address, and makes the same reports as that scanner does with those options at their defaults (`specs/links-in-mail.lazyspec.md`).
+- **Why**: The lists are written and tested against what their scanner checks. A wider check would report ordinary mail, and no comparison has proved such reports (Constitution §1).
+- **Status**: Not planned. Decided 2026-12-23.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -333,13 +340,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at. Debar recognises no such packer, so nothing says so, and an otherwise complete scan with nothing detected reports nothing found. The reference scanner unpacks no 64-bit executable either, so its verdict is the same.
 - **Why**: Not built. Unpacking one adds detections beyond the reference, which a comparison must prove, and `upx -d` does not restore a program whose pack header is changed.
 - **Status**: Not yet. [#703](https://github.com/debar-security/debar/issues/703).
-
-## Links in mail checked for phishing
-
-- **What**: The check of the links in a mail message against the publisher's lists of monitored and allowed URLs (`.pdb`, `.gdb` and `.wdb` files), which the scanner the lists were written for makes by default.
-- **What Debar does instead**: The lists are compiled into the image and nothing reads them. The message, its parts and its text are matched against every other signature, but a detection only this check would make is missing, and the result does not say so: an otherwise complete scan with nothing detected reports nothing found. A list of monitored URLs of your own is refused when the databases are compiled ([`signature-databases.md`](signature-databases.md)).
-- **Why**: Not built yet. Roadmap piece 6.
-- **Status**: Not yet. [#781](https://github.com/debar-security/debar/issues/781).
 
 ## Signature programs
 

@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_formats::{Fact, Limit, StoreFault};
 use debar_image::{ImageError, ObjectKind};
-use debar_matching::{ContainerEntryError, PatternScanError, StopReason};
+use debar_matching::{ContainerEntryError, LinkCheckError, PatternScanError, StopReason};
 use debar_platform::input::InputError;
 
 use crate::not_scanned::ContentNotScanned;
@@ -233,6 +233,15 @@ impl From<PatternScanError> for ScanFailure {
         match error {
             PatternScanError::Input(error) => Self::Input(error),
             error => Self::Patterns(error),
+        }
+    }
+}
+
+impl From<LinkCheckError> for ScanFailure {
+    fn from(error: LinkCheckError) -> Self {
+        match error {
+            LinkCheckError::Image(error) => Self::Image(error),
+            LinkCheckError::Input(error) => Self::Input(error),
         }
     }
 }

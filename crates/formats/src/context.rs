@@ -59,6 +59,7 @@ pub struct ModuleContext<'s> {
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
+    links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
 }
 
@@ -216,6 +217,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinksInMail {
+    Checked,
+    NotChecked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Residence {
     Held,
     MadeAgain,
@@ -286,8 +293,20 @@ impl<'s> ModuleContext<'s> {
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
+            links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
+    }
+
+    #[must_use]
+    pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
+        self.links_in_mail = links_in_mail;
+        self
+    }
+
+    #[must_use]
+    pub const fn links_in_mail(&self) -> LinksInMail {
+        self.links_in_mail
     }
 
     #[must_use]

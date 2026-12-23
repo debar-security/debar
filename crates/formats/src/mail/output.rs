@@ -167,6 +167,21 @@ pub fn produce(
     })
 }
 
+pub fn produced_whole(
+    object: &Object<'_>,
+    output: Output,
+    most_bytes: usize,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let mut stream = OutputStream::new(object, output, Reading::Again);
+    let mut text = Vec::new();
+    while stream.next_piece(&mut text)? {
+        if text.len() > most_bytes {
+            return Ok(None);
+        }
+    }
+    Ok(Some(text))
+}
+
 struct OutputStream<'o> {
     object: Object<'o>,
     reading: Reading,
