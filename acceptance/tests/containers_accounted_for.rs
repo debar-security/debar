@@ -250,18 +250,31 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     silent
 }
 
-#[test]
-fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    let directory = scratch_directory("containers-accounted-for").unwrap();
+fn check_that_no_part_is_lost_silently(planted: &Planted) {
+    let directory =
+        scratch_directory(&format!("containers-accounted-for-{}", planted.name)).unwrap();
     let (_image, scanner) = scanner(&directory);
-    for planted in [
-        planted_ole2_document(),
-        planted_word_document(),
-        planted_hangul_document(),
-        planted_package(),
-    ] {
-        let silent = silent_losses(&scanner, &planted);
-        write_file(&directory.join(planted.name), &planted.file).unwrap();
-        assert_eq!(silent, [], "{}", planted.name);
-    }
+    let silent = silent_losses(&scanner, planted);
+    write_file(&directory.join(planted.name), &planted.file).unwrap();
+    assert_eq!(silent, [], "{}", planted.name);
+}
+
+#[test]
+fn an_ole2_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    check_that_no_part_is_lost_silently(&planted_ole2_document());
+}
+
+#[test]
+fn a_word_2003_xml_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    check_that_no_part_is_lost_silently(&planted_word_document());
+}
+
+#[test]
+fn an_hwpml_document_damaged_in_one_byte_never_loses_a_part_silently() {
+    check_that_no_part_is_lost_silently(&planted_hangul_document());
+}
+
+#[test]
+fn an_xdp_package_damaged_in_one_byte_never_loses_a_part_silently() {
+    check_that_no_part_is_lost_silently(&planted_package());
 }

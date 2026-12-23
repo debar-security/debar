@@ -24,6 +24,7 @@ use crate::object::Object;
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
+use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
 use crate::xml_documents::inflating::InflatingEnd;
 use crate::xml_documents::readings::{Coding, Source, Surveyed};
@@ -31,7 +32,7 @@ use crate::xml_documents::walk::{Found, Run, Walk};
 
 const START_OF_A_PDF_SOUGHT_WITHIN: u64 = 1028;
 const START_OF_A_PDF: &[u8; 5] = b"%PDF-";
-const FEWEST_DIGITS_OF_DAMAGED_CONTENT: u64 = 64;
+const FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64: u64 = 64;
 const DIGITS_FOR_ONE_THAT_IS_NONE: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,17 +148,10 @@ impl FormatModule for XmlDocuments {
     }
 }
 
-enum Step {
+enum Step<'o> {
     Walking,
-    NodesOf {
-        run: Run,
-        from: u64,
-        handed_on: usize,
-    },
-    TheWholeOf {
-        run: Run,
-        handed_on: HandedOn,
-    },
+    NodesOf { run: Run, text: TextOfAnElement<'o> },
+    TheWholeOf { run: Run, handed_on: HandedOn },
     Ended,
 }
 
@@ -165,13 +159,14 @@ enum Step {
 enum HandedOn {
     Nothing,
     AllOfIt,
+    ItsTextAsWritten,
     SomeOfIt,
 }
 
 struct EmbeddedContent<'o> {
     object: Object<'o>,
     walk: Walk<'o>,
-    step: Step,
+    step: Step<'o>,
     ready: VecDeque<ModuleOutput<'o>>,
     the_reference_stopped: bool,
 }
@@ -198,11 +193,7 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
             }
             match std::mem::replace(&mut self.step, Step::Walking) {
                 Step::Walking => self.walk_on(context)?,
-                Step::NodesOf {
-                    run,
-                    from,
-                    handed_on,
-                } => self.next_node(run, from, handed_on, context)?,
+                Step::NodesOf { run, text } => self.next_node(run, text, context)?,
                 Step::TheWholeOf { run, handed_on } => {
                     self.the_whole_run(&run, handed_on, context)?;
                 }
@@ -236,7 +227,7 @@ impl<'o> EmbeddedContent<'o> {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 if self.walk.chunks_were_left_out {
-                    context.reached_beyond_the_reference(Limit::ExtraSize);
+                    context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
                 }
                 self.step = Step::Ended;
             }
@@ -252,13 +243,15 @@ impl<'o> EmbeddedContent<'o> {
         &mut self,
         run: Run,
         context: &mut ModuleContext,
-    ) -> Result<Step, ModuleError> {
+    ) -> Result<Step<'o>, ModuleError> {
         if run.holds_markup && run.content != Content::PdfChunk {
-            return Ok(Step::NodesOf {
-                run,
-                from: run.window.offset,
-                handed_on: 0,
-            });
+            let text = TextOfAnElement::new(
+                self.object.clone(),
+                run.window,
+                Markup::EndsTheText,
+                self.walk.numbers,
+            );
+            return Ok(Step::NodesOf { run, text });
         }
         let node = Node {
             window: run.window,
@@ -275,20 +268,10 @@ impl<'o> EmbeddedContent<'o> {
     fn next_node(
         &mut self,
         run: Run,
-        from: u64,
-        handed_on: usize,
+        mut text: TextOfAnElement<'o>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let left = ObjectWindow {
-            offset: from,
-            length: run.window.end().saturating_sub(from),
-        };
-        let mut text = TextOfAnElement::new(
-            self.object.clone(),
-            left,
-            Markup::EndsTheText,
-            self.walk.numbers,
-        );
+        let from = text.position();
         text.each_piece::<InputError>(&mut |_| Ok(()))?;
         let node = Node {
             window: ObjectWindow {
@@ -302,11 +285,7 @@ impl<'o> EmbeddedContent<'o> {
             self.as_the_reference_reads(&run, &node, context)?;
         }
         self.step = if more {
-            Step::NodesOf {
-                run,
-                from: text.position(),
-                handed_on: handed_on.saturating_add(1),
-            }
+            Step::NodesOf { run, text }
         } else {
             Step::TheWholeOf {
                 run,
@@ -391,10 +370,16 @@ impl<'o> EmbeddedContent<'o> {
                 self.decoded_as_the_reference_does(&source, coding, length, run, context)?
             }
         };
-        Ok(if whole && reads_all(coding, &surveyed) {
-            HandedOn::AllOfIt
-        } else {
-            HandedOn::SomeOfIt
+        Ok(match coding {
+            Coding::TheTextItself if whole => HandedOn::ItsTextAsWritten,
+            Coding::Base64AsTheReferenceReadsIt(reading)
+                if whole && reads_all(reading, &surveyed) =>
+            {
+                HandedOn::AllOfIt
+            }
+            Coding::TheTextItself
+            | Coding::TheWholeBase64
+            | Coding::Base64AsTheReferenceReadsIt(_) => HandedOn::SomeOfIt,
         })
     }
 
@@ -611,32 +596,43 @@ fn whole_reading<'o>(
     if surveyed.blank {
         return Ok((None, None));
     }
-    let is_text =
-        run.content == Content::HangulScript && run.declared.encoding != DeclaredEncoding::Base64;
-    let coding = if is_text {
-        Coding::TheTextItself
-    } else {
-        Coding::TheWholeBase64
-    };
-    let length = if is_text {
-        surveyed.text_length
-    } else {
-        if run.content == Content::Picture && !is_mostly_base64(&surveyed) {
-            return Ok((None, None));
+    if run.declared.oddly {
+        beyond.reached_silently(Limit::DamagedStructure);
+    }
+    let is_said_to_be_base64 = match run.content {
+        Content::HangulBinary | Content::HangulScript => {
+            run.declared.encoding == DeclaredEncoding::Base64
         }
-        if !surveyed.whole.is_clean() || run.declared.oddly {
+        Content::Picture => surveyed.whole.is_clean(),
+        Content::OfficeBinary
+        | Content::PackagePart
+        | Content::Drawing
+        | Content::PdfChunk
+        | Content::DeclaredAsBase64 => true,
+    };
+    let (coding, length) = if is_said_to_be_base64 || is_mostly_base64(&surveyed) {
+        if !surveyed.whole.is_clean() {
             beyond.reached_silently(Limit::DamagedStructure);
         }
-        surveyed.whole.length
+        (Coding::TheWholeBase64, surveyed.whole.length)
+    } else if run.content == Content::Picture {
+        return Ok((None, None));
+    } else {
+        (Coding::TheTextItself, surveyed.text_length)
     };
-    if run.content == Content::HangulBinary || (is_text && run.declared.compressed) {
+    let was_handed_on = match handed_on {
+        HandedOn::Nothing | HandedOn::SomeOfIt => false,
+        HandedOn::AllOfIt => true,
+        HandedOn::ItsTextAsWritten => coding == Coding::TheTextItself,
+    };
+    if run.content == Content::HangulBinary || run.declared.compressed {
         let most_written = beyond.largest_file();
         let mut production = beyond.produce()?;
         let inflated = source.inflate_into(coding, most_written, production.as_mut())?;
         let length = production.length();
         let is_whole = inflated.ended == InflatingEnd::AsTheFormatEndsIt
             && inflated.after_the_end <= LARGEST_OBJECT_LEFT_UNSCANNED;
-        if length > 0 && (is_whole || run.declared.compressed) {
+        if length > 0 && (is_whole || (run.declared.compressed && !was_handed_on)) {
             name_the_end(inflated.ended, beyond);
             return Ok((
                 Some(decoded_part(
@@ -650,12 +646,12 @@ fn whole_reading<'o>(
             ));
         }
         released_unfinished(production);
-        if handed_on == HandedOn::AllOfIt {
-            return Ok((None, None));
-        }
-        if run.declared.compressed {
+        if run.declared.compressed && !was_handed_on {
             beyond.reached_silently(Limit::DamagedStructure);
         }
+    }
+    if was_handed_on {
+        return Ok((None, None));
     }
     if length == 0 {
         return Err(refused(Limit::DamagedStructure));
@@ -697,22 +693,16 @@ fn name_the_end(ended: InflatingEnd, context: &mut ModuleContext) {
     }
 }
 
-fn is_mostly_base64(surveyed: &Surveyed) -> bool {
+const fn is_mostly_base64(surveyed: &Surveyed) -> bool {
     let whole = &surveyed.whole;
-    whole.is_clean()
-        || (whole.digits >= FEWEST_DIGITS_OF_DAMAGED_CONTENT
-            && whole.not_digits.saturating_mul(DIGITS_FOR_ONE_THAT_IS_NONE) <= whole.digits)
+    whole.digits >= FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64
+        && whole.not_digits.saturating_mul(DIGITS_FOR_ONE_THAT_IS_NONE) <= whole.digits
 }
 
-fn reads_all(coding: Coding, surveyed: &Surveyed) -> bool {
-    match coding {
-        Coding::TheTextItself | Coding::TheWholeBase64 => true,
-        Coding::Base64AsTheReferenceReadsIt(reading) => {
-            surveyed.whole.is_clean()
-                && reading.starts_at <= surveyed.whole.first_digit_at
-                && reading.length == surveyed.whole.length
-        }
-    }
+const fn reads_all(reading: ReadingOfTheReference, surveyed: &Surveyed) -> bool {
+    surveyed.whole.is_clean()
+        && reading.starts_at <= surveyed.whole.first_digit_at
+        && reading.length == surveyed.whole.length
 }
 
 fn starts_with_a_pdf(

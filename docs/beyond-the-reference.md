@@ -116,6 +116,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own".
 - **Never a false positive because**: a storage is inflated from the document by the same rules wherever it lies, and is the same object as in a document whose storages the reference scanner reads. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Everything encoded in a document that is XML is scanned
+
+- **Debar reports**: in native mode, the detections in what the reference scanner leaves out of a Word or Excel 2003 XML document, an HWP document saved as XML and an XDP package: content below the elements it passes over or below 20 others, in a CDATA section, on one line, after damage or with a prefix nothing declares; the other elements and attributes that hold base64; the chunks of an XDP package after one that holds no PDF, and the chunks of one PDF joined; and an ActiveMime file unpacked. A document that is damaged or cut short and holds content, or base64 that is, names `damaged-structure`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: only what the document's own bytes match and the contents it decodes itself, and nothing about damage.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/xml-documents.lazyspec.md`, "What Else An XML Document Holds Encoded Is Scanned In Native Mode As Extra Content" and "An XML Document That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named".
+- **Never a false positive because**: the bytes scanned are files as they were put into the document, decoded as the document says they are encoded. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## An OLE2 document whose content was not all accounted for is named as not wholly scanned
 
 - **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for an OLE2 document in which bytes its own allocation tables say are in use were scanned in no part, or content was found and lost, such as a VBA module whose codepage Debar does not read. The document is then `incomplete` where nothing is detected.

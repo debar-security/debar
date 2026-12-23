@@ -13,8 +13,10 @@ use crate::xml_documents::base64_text::{
 use crate::xml_documents::inflating::{Inflating, InflatingEnd};
 
 const WRITTEN_AT_ONCE: usize = 4 * 1024;
-const BYTES_SURVEYED_FOR_A_UNIT: u64 = 3;
-const BYTES_DECODED_FOR_A_UNIT: u64 = 3;
+const BYTES_SURVEYED_FOR_A_UNIT: u64 = 2;
+const BYTES_DECODED_FOR_A_UNIT: u64 = 2;
+const UNITS_FOR_A_PIECE: u64 = 4;
+const UNITS_FOR_A_READING: u64 = 16;
 
 pub struct Source<'a, 'o> {
     pub object: &'a Object<'o>,
@@ -61,6 +63,9 @@ impl Source<'_, '_> {
         each: &mut dyn FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         for window in self.windows {
+            self.object
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_READING)?;
             TextOfAnElement::new(self.object.clone(), *window, self.markup, self.numbers)
                 .each_piece(each)?;
         }
@@ -169,10 +174,11 @@ pub struct InflatedRun {
     pub after_the_end: u64,
 }
 
-pub fn charge(work: &WorkMeter, bytes: usize, bytes_for_a_unit: u64) -> Result<(), InputError> {
+fn charge(work: &WorkMeter, bytes: usize, bytes_for_a_unit: u64) -> Result<(), InputError> {
     work.charge_within_the_budget(
         u64::try_from(bytes)
             .unwrap_or(u64::MAX)
-            .div_ceil(bytes_for_a_unit),
+            .div_ceil(bytes_for_a_unit)
+            .saturating_add(UNITS_FOR_A_PIECE),
     )
 }

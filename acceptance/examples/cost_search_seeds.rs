@@ -461,6 +461,18 @@ fn rtf() {
     );
 }
 
+fn xml_documents() {
+    use acceptance::xml_document::Language;
+    for (name, language) in [
+        ("word_2003.xml", Language::Word),
+        ("hangul.hml", Language::Hangul),
+        ("package.xdp", Language::Package),
+    ] {
+        let files = [b"%PDF-1.4 a small file\n".as_slice(), TEXT, CSV];
+        out("xml_documents", name, &language.document_holding(&files));
+    }
+}
+
 fn pdf_encrypted() {
     use encrypted_pdf::{Handler, Part, encrypted_pdf};
     let parts = [
@@ -645,6 +657,7 @@ fn main() {
     archives();
     ole2();
     rtf();
+    xml_documents();
     pdf_encrypted();
     pictures();
     packers();

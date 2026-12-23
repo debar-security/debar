@@ -181,7 +181,7 @@ fn the_files_a_word_or_excel_2003_xml_document_holds_are_scanned_as_objects_of_t
         }
         assert_eq!(detections(&found[2]), [MEMBER], "{REQUIREMENT}");
         let seen = scanned(&directory, &compiled.image, &document);
-        assert_eq!(seen.verdict, "infected", "{REQUIREMENT}");
+        assert_eq!(seen.verdict, "detected", "{REQUIREMENT}");
         assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
     }
     check(
@@ -271,12 +271,12 @@ fn the_binary_data_and_scripts_of_an_hwpml_document_are_scanned_as_objects_of_th
                     hangul("Encoding=\"Base64\"", &base64_lines(FIRST)),
                     hangul(
                         "Encoding=\"Base64\" Compress=\"true\"",
-                        &base64_lines(b"\x07\x07\x07")
+                        &base64_lines(&[0x07; 20])
                     ),
                     hangul("Encoding=\"Base64\"", &base64_lines(SECOND)),
                 ),
                 &[FIRST],
-                &[b"\x07\x07\x07", SECOND],
+                &[&[0x07; 20], SECOND],
             ),
         ],
     );

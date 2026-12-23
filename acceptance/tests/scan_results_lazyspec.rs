@@ -1552,21 +1552,10 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 6] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
-    (
-        "CL_TYPE_XML_WORD",
-        "word-2003-xml-document",
-        FoundInside::Text,
-    ),
-    (
-        "CL_TYPE_XML_XL",
-        "excel-2003-xml-document",
-        FoundInside::Text,
-    ),
-    ("CL_TYPE_XML_HWP", "hwp-xml-document", FoundInside::Text),
     (
         "CL_TYPE_NULSFT",
         "nsis-installer",

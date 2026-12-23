@@ -18,7 +18,7 @@ use crate::xml::pushes::{
 const DEEPEST_ELEMENTS: usize = 256;
 const LONGEST_PIECE_OF_TEXT: u64 = 10_000_000;
 const LONGEST_REFERENCE: u64 = 64;
-const UNITS_FOR_A_CONSTRUCT: u64 = 6;
+const UNITS_FOR_A_CONSTRUCT: u64 = 8;
 const COMMENT_OPENS: &[u8] = b"<!--";
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 const CHARACTER_DATA_ENDS: &[u8] = b"]]>";

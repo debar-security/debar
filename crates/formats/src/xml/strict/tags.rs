@@ -10,7 +10,7 @@ use crate::xml::strict::{
 const MOST_ATTRIBUTES_OF_A_TAG: usize = 4_096;
 const MOST_PREFIXES_IN_SCOPE: usize = 1_024;
 const PREFIXES_COMPARED_FOR_A_UNIT: usize = 8;
-const UNITS_FOR_AN_ATTRIBUTE: u64 = 4;
+const UNITS_FOR_AN_ATTRIBUTE: u64 = 10;
 const PREFIX_OF_DECLARATIONS: NameHash = NameHash::of(b"xmlns");
 const PREFIX_KNOWN_EVERYWHERE: NameHash = NameHash::of(b"xml");
 

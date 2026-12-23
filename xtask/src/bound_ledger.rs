@@ -1096,6 +1096,104 @@ pub const LEDGER: &[RecordedBound] = &[
             note: "knowledge/format-modules-rtf.md",
         },
     },
+    RecordedBound {
+        path: "crates/formats/src/xml/characters.rs",
+        name: "MOST_BYTES_IN_A_CHARACTER",
+        basis: Basis::Format {
+            fact: "UTF-8 writes a character in at most 4 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/names.rs",
+        name: "LONGEST_LOCAL_NAME_COMPARED",
+        basis: Basis::Format {
+            fact: "transferEncoding, the longest name of an element or attribute that holds content or says how it is encoded, is 16 bytes, and compatibleDocument, the longest an HWPML reader passes over, 18",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/names.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/strict.rs",
+        name: "DEEPEST_ELEMENTS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/strict.rs",
+        name: "LONGEST_PIECE_OF_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/strict.rs",
+        name: "LONGEST_REFERENCE",
+        basis: Basis::Security {
+            risk: "a reference spelled with endless zeros would be read again at every text it stands in",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/strict/tags.rs",
+        name: "MOST_ATTRIBUTES_OF_A_TAG",
+        basis: Basis::Security {
+            risk: "a tag of millions of attributes would hold and sort a list of their names as large as the file",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/strict/tags.rs",
+        name: "MOST_PREFIXES_IN_SCOPE",
+        basis: Basis::Security {
+            risk: "each element would be compared with every prefix a hostile file declares",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/text.rs",
+        name: "LONGEST_REFERENCE",
+        basis: Basis::Security {
+            risk: "a reference spelled with endless zeros would be read again at every text it stands in",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml/text.rs",
+        name: "MOST_BYTES_IN_A_CHARACTER",
+        basis: Basis::Format {
+            fact: "UTF-8 writes a character in at most 4 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml_documents.rs",
+        name: "START_OF_A_PDF_SOUGHT_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml_documents/active_mime.rs",
+        name: "START_SOUGHT_WITHIN",
+        basis: Basis::Security {
+            risk: "a search for the compressed data through a whole file that only starts as ActiveMime would try every byte of it",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml_documents/base64_text.rs",
+        name: "MOST_PADDING",
+        basis: Basis::Format {
+            fact: "base64 pads its last group of 4 characters with at most 2 signs",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xml_documents/walk.rs",
+        name: "MOST_ELEMENTS_ABOVE_ONE_THE_REFERENCE_READS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-documents.md",
+        },
+    },
 ];
 
 pub struct UnsettledBound {

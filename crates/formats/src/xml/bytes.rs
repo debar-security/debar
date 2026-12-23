@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::object::Object;
 
 const HELD_AT_ONCE: usize = 16 * 1024;
-const BYTES_PARSED_FOR_A_UNIT: u64 = 6;
+const BYTES_PARSED_FOR_A_UNIT: u64 = 4;
 
 pub struct XmlBytes<'o> {
     object: Object<'o>,

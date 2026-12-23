@@ -7,8 +7,8 @@ use crate::xml::names::{LONGEST_NAME, Name, pass_a_name, starts_a_name};
 use crate::xml::strict::{Attribute, Event, ShortValue, Tag};
 use crate::xml::text::{Asides, pass_an_aside};
 
-const UNITS_FOR_A_CONSTRUCT: u64 = 6;
-const UNITS_FOR_AN_ATTRIBUTE: u64 = 4;
+const UNITS_FOR_A_CONSTRUCT: u64 = 8;
+const UNITS_FOR_AN_ATTRIBUTE: u64 = 8;
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 
 pub struct TolerantReader<'o> {
