@@ -558,7 +558,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         .followed_by(Holding::Other(0x8000_0009), 1, text_of("unknown", 1))
         .terminated();
     let mut volume = text_of("volume", 9);
-    volume[1024..1028].copy_from_slice(b"H+\0\x04");
+    volume[32..40].copy_from_slice(b"NXSB\0\x10\0\0");
     let volume = one_run("volume", Holding::Lzfse, &volume);
     let mut overlapping = ordinary.clone();
     overlapping.runs.insert(1, overlapping.runs[0].clone());
@@ -579,7 +579,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         ),
         (DiskImage::of(vec![overlapping]), "damaged-structure"),
         (DiskImage::of(vec![longer]), "damaged-structure"),
-        (DiskImage::of(vec![volume]), "hfs-plus-partition"),
+        (DiskImage::of(vec![volume]), "apfs-volume"),
         (segment, "missing-volume"),
         (unlisted, "bytes-in-use"),
     ] {
