@@ -4,8 +4,8 @@
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{Image, ImageBuilder, ObjectKind};
 use debar_matching::{
-    ContainerEntry, GroupSelection, ObjectContext, PatternRequest, PatternSettings,
-    UnwantedCategories, container_entry_detections, scan_object,
+    ContainerEntry, ContainerSignatureTests, GroupSelection, ObjectContext, PatternRequest,
+    PatternSettings, UnwantedCategories, WorkMeter, scan_object,
 };
 use debar_platform::input::ObjectBytes;
 use std::sync::OnceLock;
@@ -50,8 +50,14 @@ fn opened_image() -> Image<'static> {
 
 #[expect(clippy::expect_used)]
 fn matched_entry(image: &Image<'_>, entry: &ContainerEntry<'_>, potentially_unwanted: bool) {
-    container_entry_detections(image, entry, potentially_unwanted)
-        .expect("container entries match");
+    let mut tests = ContainerSignatureTests::default();
+    let work = WorkMeter::unlimited();
+    for _ in 0..2 {
+        tests
+            .of_entry(image, entry, potentially_unwanted, &work)
+            .ended
+            .expect("container entries match");
+    }
 }
 
 fn fuzzed(data: &[u8]) {
