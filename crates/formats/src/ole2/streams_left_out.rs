@@ -13,6 +13,8 @@ use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
+use crate::ole2::hangul_documents::HangulHeader;
+use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
 use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
@@ -24,8 +26,9 @@ use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, CompressedAs, carries_the_compressed_stream_mark,
-    child, file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
+    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, Compressed, CompressedAs, NotWhole,
+    carries_the_compressed_stream_mark, child, file_of_the_package, inflated_stream,
+    listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
@@ -52,6 +55,7 @@ pub struct ReadByTheReference {
     pub findings: Findings,
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
+    pub raw_streams: Option<RawStreamsInflated>,
     pub a_project_leaves_a_stream_out: bool,
 }
 
@@ -61,7 +65,28 @@ impl ReadByTheReference {
             findings,
             streams,
             storages: None,
+            raw_streams: None,
             a_project_leaves_a_stream_out: false,
+        }
+    }
+}
+
+pub struct RawStreamsInflated {
+    whole_up_to: BTreeMap<StreamChain, u64>,
+    held: GrowingRoom,
+}
+
+impl RawStreamsInflated {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            whole_up_to: BTreeMap::new(),
+            held: memory.growing_room(),
+        }
+    }
+
+    pub fn note(&mut self, chain: StreamChain, up_to: u64) {
+        if self.held.grown_by(HANDED_OVER_HELD_BYTES) {
+            self.whole_up_to.insert(chain, up_to);
         }
     }
 }
@@ -120,6 +145,8 @@ pub struct StreamsLeftOut<'o> {
     directory: DirectoryInOrder,
     findings: Findings,
     storages: Option<Box<StoragesLeftOut<'o>>>,
+    hangul_streams: HangulStreamsLeftOut,
+    hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
     holds_a_project_directory: bool,
     projects_wanted: ProjectsWanted,
@@ -242,6 +269,8 @@ impl<'o> StreamsLeftOut<'o> {
             charge,
             findings: Findings::default(),
             storages: None,
+            hangul_streams: HangulStreamsLeftOut::none_yet(memory),
+            hangul_document: None,
             projects: None,
             holds_a_project_directory: false,
             projects_wanted,
@@ -302,6 +331,9 @@ impl<'o> StreamsLeftOut<'o> {
             self.storages = self.storages_left_out(presentation, context)?;
             return Ok(LeftOutStep::On);
         }
+        if self.next_hangul_stream(context, pending)? {
+            return Ok(LeftOutStep::On);
+        }
         let projects = match self.projects.take() {
             Some(projects) => projects,
             None => self.projects_left_out(context.regenerated_reading())?,
@@ -320,6 +352,38 @@ impl<'o> StreamsLeftOut<'o> {
         )?;
         self.lost_something |= beside_them.lack_a_stream();
         Ok(LeftOutStep::On)
+    }
+
+    fn next_hangul_stream(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        if self.hangul_document.is_none() {
+            let findings = self.by_the_reference.findings.and(self.findings);
+            if findings.hangul.is_none() && !self.hangul_streams.show_a_document() {
+                return Ok(false);
+            }
+            self.findings.encrypted |= findings.hangul.is_some_and(HangulHeader::says_encrypted);
+            self.units_read = UnitsRead::none_yet(
+                &self.charge,
+                bytes_that_may_be_read_again(&self.sectors, context.regenerated_reading()),
+            );
+            self.hangul_document = Some(HangulDocument {
+                header: findings.hangul,
+                document_information: findings.document_information,
+            });
+        }
+        let Some(document) = &self.hangul_document else {
+            return Ok(false);
+        };
+        self.hangul_streams.next(
+            document,
+            &self.sectors,
+            &mut self.units_read,
+            context,
+            pending,
+        )
     }
 
     fn storages_left_out(
@@ -405,6 +469,7 @@ impl<'o> StreamsLeftOut<'o> {
         let name = raw.whole_name();
         if let Some(name) = &name {
             self.findings.note_an_entrys_name(name);
+            self.hangul_streams.note_an_entrys_name(name);
         }
         match entry.entry_type {
             EntryType::Stream => self.stream(&entry, name.as_deref(), context, pending)?,
@@ -430,16 +495,22 @@ impl<'o> StreamsLeftOut<'o> {
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
         if let Some(name) = name {
             self.findings.note_a_streams_name(name);
+            self.findings.note_a_document_information(name, entry.chain);
         }
         if name == Some(CURRENT_USER_STREAM) {
             self.note_the_current_edit(entry.chain)?;
         }
         let reached = !self.reached.first_visit(entry.index.0);
         let named_alike = entry.name.as_deref() == name;
+        let inflated_as_raw = self.the_reference_inflates_as_raw(entry);
+        let the_reference_inflated_it =
+            inflated_as_raw && reached && self.read_otherwise_by_the_reference.is_none();
+        self.hangul_streams
+            .note(&self.sectors, entry.chain, name, the_reference_inflated_it)?;
         let is_a_presentation = name == Some(PRESENTATION_STREAM);
         if let Some(handed_over) = self.handed_over.get(&entry.chain).copied() {
             let read_alike = reached && self.lies_alike(handed_over);
-            let left = self.still_left(entry.chain, name, handed_over, read_alike, named_alike);
+            let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
             if left.is_nothing() && (handed_over.given.storages || !is_a_presentation) {
                 self.note_who_read(entry, read_alike && named_alike);
                 return Ok(());
@@ -455,9 +526,9 @@ impl<'o> StreamsLeftOut<'o> {
                 BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK,
             )?
         {
-            let is_compressed = self.is_compressed(&beginning)?;
+            let is_compressed = carries_the_compressed_stream_mark(&beginning)?;
             if self
-                .left_to_hand_over(reached, named_alike, is_compressed)
+                .left_to_hand_over(entry, reached, named_alike, is_compressed)
                 .is_nothing()
             {
                 self.note_who_read(entry, true);
@@ -483,7 +554,7 @@ impl<'o> StreamsLeftOut<'o> {
         self.lost_something |= !read.is_read_whole || (is_new && read.shares_what_another_holds);
         let stream = read.stream;
         let mut handed_over = HandedOver {
-            is_compressed: self.is_compressed(&stream)?,
+            is_compressed: carries_the_compressed_stream_mark(&stream)?,
             lies_where_the_other_reading_puts_it: read.lies_where_the_other_reading_puts_it,
             ..self
                 .handed_over
@@ -500,27 +571,28 @@ impl<'o> StreamsLeftOut<'o> {
             };
             handed_over.given.storages = self.sectors.kept(&mut self.presentations, presentation);
         }
-        let left = self.still_left(entry.chain, name, handed_over, read_alike, named_alike);
+        let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
         self.note_what_is_handed_over(entry.chain, name, handed_over, left);
-        self.handed_over(stream, name, left, context, pending)
+        self.handed_over(entry.chain, stream, name, left, context, pending)
     }
 
     fn still_left(
         &self,
-        chain: StreamChain,
+        entry: &DirectoryEntry,
         name: Option<&str>,
         handed_over: HandedOver,
         read_alike: bool,
         named_alike: bool,
     ) -> LeftToHandOver {
-        let left = self.left_to_hand_over(read_alike, named_alike, handed_over.is_compressed);
+        let left =
+            self.left_to_hand_over(entry, read_alike, named_alike, handed_over.is_compressed);
         LeftToHandOver {
             as_stored: left.as_stored && !handed_over.given.as_stored,
             inflated: left.inflated && !handed_over.given.inflated,
             decoded: left.decoded
                 && name.is_some_and(|name| {
                     (name == PACKAGE_STREAM || Findings::are_read_from_a_stream_named(name))
-                        && !self.decoded.contains(&(chain, name.to_owned()))
+                        && !self.decoded.contains(&(entry.chain, name.to_owned()))
                 }),
         }
     }
@@ -576,34 +648,43 @@ impl<'o> StreamsLeftOut<'o> {
             || handed_over.lies_where_the_other_reading_puts_it
     }
 
-    fn is_compressed(&self, stream: &ChainedStream<'_>) -> Result<bool, InputError> {
-        let is_hangul =
-            self.by_the_reference.findings.hangul.is_some() || self.findings.hangul.is_some();
-        Ok(!is_hangul && carries_the_compressed_stream_mark(stream)?)
+    fn the_reference_inflates_as_raw(&self, entry: &DirectoryEntry) -> bool {
+        self.by_the_reference.streams == StreamsHandedOver::AsRead
+            && self
+                .by_the_reference
+                .findings
+                .hangul
+                .is_some_and(|header| header.the_reference_inflates(entry.name.as_deref()))
     }
 
     fn left_to_hand_over(
         &self,
+        entry: &DirectoryEntry,
         read_alike: bool,
         named_alike: bool,
         is_compressed: bool,
     ) -> LeftToHandOver {
+        let read_as_raw = self.the_reference_inflates_as_raw(entry);
+        let to_the_reference = is_compressed && self.by_the_reference.findings.hangul.is_none();
         let (as_stored, inflated) = match self.by_the_reference.streams {
             StreamsHandedOver::AsStored if read_alike => (true, false),
-            StreamsHandedOver::AsRead if read_alike => (!is_compressed, is_compressed),
+            StreamsHandedOver::AsRead if read_alike => {
+                (!read_as_raw && !to_the_reference, to_the_reference)
+            }
             StreamsHandedOver::AsStored
             | StreamsHandedOver::AsRead
             | StreamsHandedOver::NotAtAll => (false, false),
         };
         LeftToHandOver {
             as_stored: !as_stored,
-            inflated: is_compressed && !inflated,
+            inflated: is_compressed && !read_as_raw && !inflated,
             decoded: !(read_alike && named_alike),
         }
     }
 
     fn handed_over(
         &mut self,
+        chain: StreamChain,
         stream: ChainedStream<'o>,
         name: Option<&str>,
         left: LeftToHandOver,
@@ -632,7 +713,19 @@ impl<'o> StreamsLeftOut<'o> {
             .filter(|name| *name == PACKAGE_STREAM)
             .and_then(|_| stream.read_apart());
         if left.as_stored {
-            pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
+            let raw_streams = self
+                .by_the_reference
+                .raw_streams
+                .as_ref()
+                .filter(|_| self.read_otherwise_by_the_reference.is_none());
+            match raw_streams.and_then(|inflated| inflated.whole_up_to.get(&chain)) {
+                Some(up_to) => {
+                    if let Some(tail) = stream.tail_from(*up_to, context.accounts())? {
+                        pending.push_back(child(PartBytes::Regenerable(Box::new(tail))));
+                    }
+                }
+                None => pending.push_back(child(PartBytes::Regenerable(Box::new(stream)))),
+            }
         }
         if let Some(workbook) = workbook {
             listing_and_pictures_of(&workbook, context, pending)?;
@@ -641,12 +734,14 @@ impl<'o> StreamsLeftOut<'o> {
             file_of_the_package(package, context, pending)?;
         }
         match compressed {
-            Some(compressed) => inflated_stream(
-                compressed,
-                CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::HandedOut),
-                context,
-                pending,
-            ),
+            Some(stream) => {
+                let mut not_whole = |_: &mut ModuleContext| Ok(NotWhole::Damaged);
+                let compressed = Compressed::from_its_start(
+                    CompressedAs::ZlibBehindItsSize(HeldAtTheDamage::HandedOut),
+                    &mut not_whole,
+                );
+                inflated_stream(Box::new(stream), compressed, context, pending).map(drop)
+            }
             None => Ok(()),
         }
     }

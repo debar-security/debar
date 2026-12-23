@@ -9,6 +9,7 @@ use crate::held_bytes::ChargedRoom;
 use crate::module::ObjectWindow;
 use crate::object::{Object, ReadApart, ReadingCharged, Regenerable};
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
+use crate::ole2::stream_tail::StreamTail;
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::pulled::Reading;
 
@@ -119,6 +120,24 @@ impl<'o> ChainedStream<'o> {
             lies: RefCell::new(None),
             _held: held,
         }))
+    }
+
+    pub fn tail_from(
+        self,
+        from: u64,
+        accounts: Option<&Accounts>,
+    ) -> Result<Option<StreamTail<'o>>, InputError> {
+        if from >= self.length {
+            return Ok(None);
+        }
+        let mut lies = PlaceNoted::in_the(accounts);
+        let mut cursor = Cursor::reading(&self.sectors, self.chain, self.length);
+        while let Some(unit) = cursor.next_unit(&self.sectors)? {
+            if let Some(unit) = unit.beyond(from) {
+                lies.reads(&unit);
+            }
+        }
+        Ok(Some(StreamTail::of(self, from, lies.0)))
     }
 
     pub fn into_an_object(self) -> Option<Object<'o>> {
@@ -439,6 +458,19 @@ struct Unit {
 impl Unit {
     const fn lies_whole_in_the_document(&self) -> bool {
         self.span.present >= self.taken
+    }
+
+    fn beyond(self, from: u64) -> Option<Self> {
+        let passed_over = from.saturating_sub(self.stream_offset);
+        (passed_over < self.taken).then(|| Self {
+            span: Span {
+                offset: self.span.offset.saturating_add(passed_over),
+                present: self.span.present.saturating_sub(passed_over),
+                length: self.span.length.saturating_sub(passed_over),
+            },
+            taken: self.taken.saturating_sub(passed_over),
+            stream_offset: self.stream_offset.saturating_add(passed_over),
+        })
     }
 
     fn in_the_document(&self) -> (ObjectWindow, ObjectWindow) {

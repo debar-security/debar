@@ -5,9 +5,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::little_endian::Fields;
 use crate::ole2::directory::{DirectoryEntry, EntryType};
 use crate::ole2::folders::PACKAGE_STREAM;
-use crate::ole2::hangul_documents::{HANGUL_HEADER_BYTES_READ, HANGUL_HEADER_STREAM, HangulHeader};
+use crate::ole2::hangul_documents::{
+    DOCUMENT_INFORMATION_STREAM, HANGUL_HEADER_BYTES_READ, HANGUL_HEADER_STREAM, HangulHeader,
+};
 use crate::ole2::sectors::Sectors;
-use crate::ole2::stream_bytes::ChainedStream;
+use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{CompressedAs, carries_the_compressed_stream_mark};
 use crate::ole2::zlib_stream::HeldAtTheDamage;
 
@@ -41,6 +43,7 @@ pub struct Findings {
     pub project: ProjectSigns,
     pub workbook: WorkbookSigns,
     pub hangul: Option<HangulHeader>,
+    pub document_information: Option<StreamChain>,
     pub encrypted: bool,
 }
 
@@ -97,6 +100,7 @@ impl Findings {
             return Ok(());
         };
         self.note_a_streams_name(name);
+        self.note_a_document_information(name, entry.chain);
         if self.hangul.is_none() && name == HANGUL_HEADER_STREAM && entry.chain.declared_size > 0 {
             let beginning = ChainedStream::whatever_it_declares(
                 sectors,
@@ -118,6 +122,12 @@ impl Findings {
             self.note_workbook_records(&stream, is_listed)?;
         }
         Ok(())
+    }
+
+    pub fn note_a_document_information(&mut self, name: &str, chain: StreamChain) {
+        if self.document_information.is_none() && name == DOCUMENT_INFORMATION_STREAM {
+            self.document_information = Some(chain);
+        }
     }
 
     pub fn note_a_streams_name(&mut self, name: &str) {
@@ -171,6 +181,7 @@ impl Findings {
                     || other.workbook.has_drawing_group,
             },
             hangul: self.hangul.or(other.hangul),
+            document_information: self.document_information.or(other.document_information),
             encrypted: self.encrypted || other.encrypted,
         }
     }
