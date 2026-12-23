@@ -313,12 +313,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. A detection in that text would be one that scanner does not make, so it needs a comparison's proof first (Constitution §1).
 - **Status**: Not yet. No issue.
 
-## VBA module source in some codepages
+## VBA projects in a code page Debar does not decode
 
-- **What**: The source of a VBA module written in a codepage Debar does not read, such as 932, 936 or 1251, or holding a byte its codepage does not define.
-- **What Debar does instead**: The module's stream is matched as an object of its own, with the source still compressed, and the project's text is matched with a line saying the source did not decode in its place. With nothing detected, the file is reported not wholly scanned, naming `content-found-and-not-handed-on` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet.
-- **Status**: Not yet ([#824](https://github.com/debar-security/debar/issues/824)).
+- **What**: The project text of a VBA project whose code page is none Debar decodes: a number that names no code page or a Macintosh code page other than Roman. A project that names code page 0 is among them only when it holds a byte above 127.
+- **What Debar does instead**: The project is written out and matched with its bytes as they are stored, so its ASCII is matched and the rest is not decoded. With nothing detected, the file is reported not wholly scanned, naming `vba-project-code-page` (`specs/ole2-documents.lazyspec.md`, "A VBA Project's Text Is Converted From The Code Page It Names").
+- **Why**: Signatures are written against decoded text, and the scanner whose signatures Debar supports decodes none of these either.
+- **Status**: Not yet. No issue.
 
 ## ZIP members compressed by a method Debar does not read
 

@@ -695,6 +695,14 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub(crate) fn length_past_which_every_length_is_refused_alike(&self) -> u64 {
+        let room = self.room();
+        room.scan_bytes_left
+            .or(room.largest_file)
+            .unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
         self.room().largest_admitted()
     }

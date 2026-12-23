@@ -73,6 +73,7 @@ pub enum Unsupported {
     WebPageViewsAfterATrustedView,
     Zip64MemberSizes,
     VbaProjectWithoutUnicodeModuleNames,
+    VbaProjectCodePage,
     InnoSetupInstaller,
     InstallShieldInstaller,
 }

@@ -1893,6 +1893,16 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "not-built",
         ),
         left(
+            "ole2-vba-project-in-a-code-page-debar-does-not-decode",
+            ole2_document_holding_a_project(&compressed(&dir_stream_in_codepage(
+                "VBAProject",
+                u16::MAX,
+                &[],
+            ))),
+            "vba-project-code-page",
+            "not-built",
+        ),
+        left(
             "encrypted-zip-member-whose-header-gives-no-compressed-size",
             sized_by_the_directory_alone,
             "encrypted-archive-member",

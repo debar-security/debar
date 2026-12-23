@@ -115,6 +115,10 @@ const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
+const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
+const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
+const INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED: u64 = 30;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -258,6 +262,13 @@ pub enum SetupWork {
         bytes: u64,
         tags: u64,
     },
+    TextConverted {
+        ascii: usize,
+        others: usize,
+    },
+    SourceNormalised {
+        bytes: usize,
+    },
     LinkRulesRead {
         rules: u64,
     },
@@ -395,26 +406,29 @@ impl SetupWork {
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
             Self::DeflateLookupTables { lengths } => {
-                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
+                each(lengths, INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
             }
-            Self::DeflateSymbols { symbols } => {
-                as_count(symbols).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL)
-            }
+            Self::DeflateSymbols { symbols } => each(symbols, INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL),
             Self::DeflateHeaderRead { bits } => {
-                as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ)
+                each(bits, INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ)
             }
             Self::CanonicalCodeTable { lengths } => {
-                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH)
+                each(lengths, INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH)
             }
-            Self::CodeLookupTable { lengths, entries } => as_count(lengths)
-                .saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH)
-                .saturating_add(
-                    as_count(entries).saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY),
-                ),
-            Self::PrefixCache { prefixes } => {
-                as_count(prefixes).saturating_mul(INSTRUCTIONS_FOR_A_CACHED_PREFIX)
+            Self::CodeLookupTable { lengths, entries } => {
+                each(lengths, INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH)
+                    .saturating_add(each(entries, INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY))
             }
+            Self::PrefixCache { prefixes } => each(prefixes, INSTRUCTIONS_FOR_A_CACHED_PREFIX),
             Self::Rar15Step => INSTRUCTIONS_FOR_A_RAR15_STEP,
+            Self::TextConverted { ascii, others } => {
+                each(ascii, INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED)
+                    .saturating_add(INSTRUCTIONS_FOR_A_TEXT_CONVERTED)
+                    .saturating_add(each(others, INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED))
+            }
+            Self::SourceNormalised { bytes } => {
+                each(bytes, INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED)
+            }
             Self::Bzip2Block => INSTRUCTIONS_FOR_A_BZIP2_BLOCK,
             Self::CompressedMember => INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER,
             Self::ContentOutput => INSTRUCTIONS_FOR_A_CONTENT_OUTPUT,
@@ -424,11 +438,8 @@ impl SetupWork {
             Self::ExpressionCompiled {
                 text,
                 compiled_bytes,
-            } => as_count(text)
-                .saturating_mul(INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
-                .saturating_add(
-                    as_count(compiled_bytes).saturating_mul(INSTRUCTIONS_FOR_A_COMPILED_BYTE),
-                ),
+            } => each(text, INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
+                .saturating_add(each(compiled_bytes, INSTRUCTIONS_FOR_A_COMPILED_BYTE)),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,
@@ -657,6 +668,10 @@ const fn parts_for_instructions(instructions: u64) -> u64 {
     instructions
         .saturating_mul(PARTS_OF_A_UNIT)
         .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
+}
+
+fn each(count: usize, instructions: u64) -> u64 {
+    as_count(count).saturating_mul(instructions)
 }
 
 fn as_count(count: usize) -> u64 {

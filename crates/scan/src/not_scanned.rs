@@ -306,6 +306,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
+        Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
+            Some(not_built("vba-project-code-page"))
+        }
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))
         }

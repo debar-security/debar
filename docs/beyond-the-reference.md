@@ -109,6 +109,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode", "A Stream Or Directory Entry That Cannot Be Followed Takes No Other Stream With It And Is Named", "What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches" and "A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says".
 - **Never a false positive because**: each stream holds the bytes the file's own directory and sector tables give it, read as the format's specification states. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## A VBA project's text is matched with its ASCII as written
+
+- **Debar reports**: in native mode, the detections in a VBA project's text with every ASCII byte kept as it is written, beside the text converted from the project's code page, where that conversion fails or gives an ASCII byte as another character. The backslash of a Japanese project is one.
+- **The reference scanner reports**: only what the converted text matches, or, where the conversion fails, the text around a line saying so.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the text is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/ole2-documents.lazyspec.md`, "A VBA Project's Text Is Converted From The Code Page It Names".
+- **Never a false positive because**: the text is the project's own source, decompressed and normalised as the reference scanner does, and its ASCII is what the document's macros are written in. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## Compressed streams of every OLE2 document are scanned as stored and inflated
 
 - **Debar reports**: in native mode, the detections in what a compressed stream inflates to, also in a document whose streams the reference scanner scans only as stored, and the detections in its stored bytes, those after its compressed data included, also where the reference scanner scans only what it inflates to.
