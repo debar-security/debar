@@ -153,15 +153,19 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         if let Some(placement) = place.behind_other_descriptors(evidence)? {
             return place.named_where_its_root_is_none(placement);
         }
-        let where_the_object_starts = place.where_the_object_starts(evidence)?;
-        if place.holds_a_root_that_is_its_own_parent(&where_the_object_starts)? {
-            return Ok(where_the_object_starts);
+        let from_a_start = [
+            place.where_the_object_starts(evidence)?,
+            place.where_a_partition_starts(evidence)?,
+        ];
+        for placement in &from_a_start {
+            if let Placement::At(placed) = placement
+                && !placed.another_reading_may_be_meant
+                && place.a_root_is_its_own_parent_in(&placed.volume)?
+            {
+                return place.beside_the_other_places(placed.clone());
+            }
         }
-        let where_a_partition_starts = place.where_a_partition_starts(evidence)?;
-        if place.holds_a_root_that_is_its_own_parent(&where_a_partition_starts)? {
-            return Ok(where_a_partition_starts);
-        }
-        for placement in [where_the_object_starts, where_a_partition_starts] {
+        for placement in from_a_start {
             if matches!(placement, Placement::At(_)) {
                 return place.named_where_its_root_is_none(placement);
             }
@@ -427,6 +431,9 @@ impl Place<'_, '_> {
             let first_at = self.first_descriptor_after(before);
             self.add_another_place(&mut placed, first_at, RootEvidence::StatesItsPlace)?;
         }
+        for first_at in self.descriptors_behind_the_first_ones()? {
+            self.add_another_place(&mut placed, Some(first_at), RootEvidence::StatesItsPlace)?;
+        }
         Ok(Placement::At(placed))
     }
 
@@ -487,49 +494,45 @@ impl Place<'_, '_> {
 }
 
 impl Place<'_, '_> {
-    fn holds_a_root_that_is_its_own_parent(
-        &self,
-        placement: &Placement,
-    ) -> Result<bool, InputError> {
-        let Placement::At(placed) = placement else {
-            return Ok(false);
-        };
-        Ok(!placed.another_reading_may_be_meant
-            && self.a_root_is_its_own_parent_in(&placed.volume)?)
+    fn where_a_partition_starts(&self, evidence: RootEvidence) -> Result<Placement, InputError> {
+        for first_at in self.descriptors_behind_the_first_ones()? {
+            if let Some(found) =
+                self.volume_with_its_first_descriptor_at(Some(first_at), evidence)?
+            {
+                return self.beside_the_first_descriptors_of(&found);
+            }
+        }
+        Ok(Placement::NoPlaceHoldsItsRoot)
     }
 
-    fn where_a_partition_starts(&self, evidence: RootEvidence) -> Result<Placement, InputError> {
+    fn descriptors_behind_the_first_ones(&self) -> Result<Vec<u64>, InputError> {
         let whole = Volume {
             starts_at: 0,
             sector_bytes: self.sector_bytes,
             block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
             object_length: self.object.length(),
         };
-        if self.mark_at.checked_rem(self.sector_bytes) != Some(0) {
-            return Ok(Placement::NoPlaceHoldsItsRoot);
-        }
-        let mut is_behind_the_first_ones = false;
+        let mut behind = Vec::new();
+        let mut the_first_ones_ended = false;
         for sector in SYSTEM_AREA_SECTORS..=LAST_SECTOR_A_PARTITION_MAY_BE_DESCRIBED_IN {
-            let first_at = whole.sector_at(sector);
+            let at = whole.sector_at(sector);
+            let is_before_the_mark =
+                at < self.mark_at && self.mark_at.checked_rem(self.sector_bytes) == Some(0);
             let Some(descriptor) =
-                Descriptor::read(self.object, &whole, sector)?.filter(|_| first_at < self.mark_at)
+                Descriptor::read(self.object, &whole, sector)?.filter(|descriptor| {
+                    is_before_the_mark
+                        && (sector > SYSTEM_AREA_SECTORS || descriptor.is_of_the_standard())
+                })
             else {
                 break;
             };
-            if is_behind_the_first_ones
-                && descriptor.is_of_the_standard()
-                && let Some(found) =
-                    self.volume_with_its_first_descriptor_at(Some(first_at), evidence)?
-            {
-                return self.beside_the_first_descriptors_of(&found);
+            if the_first_ones_ended && descriptor.is_of_the_standard() {
+                behind.push(at);
             }
-            is_behind_the_first_ones |=
+            the_first_ones_ended |=
                 descriptor.is_of_the_standard() && descriptor.kind() == TERMINATOR;
-            if sector == SYSTEM_AREA_SECTORS && !descriptor.is_of_the_standard() {
-                break;
-            }
         }
-        Ok(Placement::NoPlaceHoldsItsRoot)
+        Ok(behind)
     }
 }
 

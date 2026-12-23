@@ -291,6 +291,7 @@ fn a_volume_of_a_partition_behind_the_terminator_is_read_for_its_own_mark() {
 fn a_later_session_of_a_partition_is_read_from_where_the_partition_starts() {
     let (partition_at, session_at) = (4, 48);
     let (root, root_of_the_partition) = (70, 76);
+    let (third, fourth, older_root) = (80, 82, 84);
     let counted_there = |sector: usize| sector - partition_at;
     let of_the_whole = |sector| [descriptor(PRIMARY, b"", sector), terminator()];
     let grown = |others: &[Vec<u8>]| {
@@ -333,6 +334,30 @@ fn a_later_session_of_a_partition_is_read_from_where_the_partition_starts() {
     let beside_a_directory_there = grown(&[second_there, directory("INNER", another_directory, 1)])
         .with(another_directory, &listing(another_directory, &[]));
     is_wholly_scanned(&beside_a_directory_there, &["first", "second"]);
+
+    let another_root = beside_a_directory_there
+        .with(
+            another_directory,
+            &listing_of_a_root(another_directory, &[file("THIRD.TXT;1", third, 60)]),
+        )
+        .with(third, &text("third"))
+        .with(
+            root_of_the_partition,
+            &listing_of_a_root(
+                another_directory,
+                &[file("FOURTH.TXT;1", counted_there(fourth), 60)],
+            ),
+        )
+        .with(fourth, &text("fourth"))
+        .with(
+            older_root,
+            &listing_of_a_root(counted_there(older_root), &[]),
+        )
+        .described_at(
+            DESCRIPTORS + partition_at,
+            &of_the_whole(counted_there(older_root)),
+        );
+    is_wholly_scanned(&another_root, &["first", "second", "third", "fourth"]);
 }
 
 #[test]
