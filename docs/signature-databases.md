@@ -36,7 +36,7 @@ A scanner without these would call a file clean that they would detect. So a com
 
 Every scan result then says so in `signatures_left_out`, whatever its verdict: how many files and lines were left out, and the first three files. The full list is in the account written when the image was compiled, under the same name: the file `debar-compiler --account` names, or `compiled/account.json` in the published generation's folder, under `generations` in `update.directory`.
 
-A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, and every scan result counts it. None is today.
+A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
 
 ## Lines that load but never detect
 
@@ -54,7 +54,7 @@ A folder that is empty, or in which nothing detects, is refused, naming the fold
 
 Nothing detects in a folder of comments, false positives, ignore lists, allowed URLs, file types or switches, of signatures for an unknown target or outside the functionality level, of hashes that a false positive of the same hash cancels, or of signature programs proven to report nothing. A folder whose every signature waits for a setting that is off by default, `matching.potentially-unwanted` or `matching.unsigned-programs`, compiles, and `debar-compiler` names the setting.
 
-Debar does not recognise a logical signature whose conditions can never hold together, so a folder of nothing else compiles, and nothing says that it detects nothing.
+Debar does not recognise a logical signature whose conditions can never hold together, or one that waits for a byte comparison that can never match, so a folder of nothing else compiles, and nothing says that it detects nothing.
 
 ## An image an older Debar compiled
 

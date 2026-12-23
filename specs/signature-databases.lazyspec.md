@@ -45,7 +45,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A folder that is empty, or holds only files that are no database, fails the compile.
 - So does a folder whose databases load nothing that detects: comments, signatures outside the functionality level, for an unknown target or dropped by an ignore list, and lists of false positives, ignored names, file types or engine switches.
 - So does a folder holding only hashes that a false positive of the same hash cancels, or only signature programs proven to report nothing.
-- A folder whose every signature needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
+- A folder whose every signature that can detect needs a setting that is off by default, such as `matching.potentially-unwanted`, compiles, and the compiler names the setting.
 - The refusal names the folder and what was found in it.
 - No image is written.
 
@@ -83,7 +83,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - A field that holds a whole number may start with zeros, and an empty one is 0.
 - Such a field takes digits alone: a sign, a space or any other character in it fails the compile, naming the file and line.
-- A number too large for 32 bits keeps its lowest 32 bits, and one too large for 63 bits reads as 4,294,967,295.
+- A number too large for 32 bits keeps its lowest 32 bits. One that takes digits alone reads as 4,294,967,295 when it is too large for 63 bits, and one that may carry a sign when it is too large for 64.
 - A signature's offset, a size or a position of 4,294,967,295 stands for any; a file magic's offset of 4,294,967,295 is that offset.
 - The numbers of a byte range, a count in a logical expression, a section and a size range may also carry a sign or spaces before them.
 - A number in a logical expression ends at the first character that is no digit, spaces included, and what follows it up to the next operator is not read.

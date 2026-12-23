@@ -61,8 +61,8 @@ pub use expression_tree::{
 pub use hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
 pub use icon_signatures::{ICON_METRIC_POINTS, IconGroups, IconMetrics, IconPoint, IconSignature};
 pub use image::{
-    DECLARED_LENGTH_PREFIX_BYTES, Image, ImageError, SectionExtent, SelectionShape,
-    declared_image_length,
+    DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
+    SelectionShape, declared_image_length,
 };
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};

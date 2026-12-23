@@ -29,13 +29,6 @@ impl LineOutcome {
     ];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetectedBy {
-    ASignature,
-    APotentiallyUnwantedSignature,
-    ASignatureProgram,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileAccount {
     pub file: String,
@@ -43,7 +36,6 @@ pub struct FileAccount {
     pub kind: &'static str,
     pub lines: Vec<LineOutcome>,
     pub signed: bool,
-    pub detects: Option<DetectedBy>,
 }
 
 impl FileAccount {

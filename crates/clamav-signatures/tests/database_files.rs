@@ -418,22 +418,33 @@ fn container_signed_with(
     index_signature: &str,
     header_signature: &str,
 ) -> Vec<u8> {
-    let fields = |md5: &str| {
-        format!(
-            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
-        )
-    };
-    let mut info = format!("{}\n", fields("X"));
+    let mut listed = String::new();
     for (name, contents) in members {
-        info.push_str(&format!(
+        listed.push_str(&format!(
             "{name}:{}:{}\n",
             contents.len(),
             sha256_hex(contents)
         ));
     }
     if index_signature.is_empty() {
-        info.push_str("DSIG:unverified\n");
+        listed.push_str("DSIG:unverified\n");
     }
+    container_listing(&listed, stem, members, compress, header_signature)
+}
+
+fn container_listing(
+    listed: &str,
+    stem: &str,
+    members: &[(&str, Vec<u8>)],
+    compress: bool,
+    header_signature: &str,
+) -> Vec<u8> {
+    let fields = |md5: &str| {
+        format!(
+            "ClamAV-VDB:01 Jan 2026 00-00 +0000:42:2:90:{md5}:{header_signature}:builder:1700000000"
+        )
+    };
+    let info = format!("{}\n{listed}", fields("X"));
     let mut tar = tar_member("COPYING", b"licence text\nsecond line\n");
     tar.extend(tar_member(&format!("{stem}.info"), info.as_bytes()));
     for (name, contents) in members {
@@ -529,6 +540,28 @@ fn a_container_whose_payload_or_member_was_changed_is_refused() {
     changed_member[..512].copy_from_slice(header.replace(&old_md5, &payload_md5).as_bytes());
     assert!(matches!(
         compile_files(&[("daily.cud", &changed_member)]),
+        Err(DatabaseError::Container {
+            reason: ContainerError::MemberDisagreesWithIndex { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_member_s_size_in_the_index_is_its_lowest_32_bits_as_every_whole_number_is() {
+    let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
+    let length = u64::try_from(line.len()).unwrap();
+    let listing = |size: u64| {
+        let listed = format!("daily.hdb:{size}:{}\n", sha256_hex(&line));
+        let members = [("daily.hdb", line.clone())];
+        let cud = container_listing(&listed, "daily", &members, false, "sig");
+        compile_files(&[("daily.cud", &cud)])
+    };
+
+    assert!(listing(length).is_ok());
+    assert!(listing(length + (1 << 32)).is_ok());
+    assert!(matches!(
+        listing(length + 1),
         Err(DatabaseError::Container {
             reason: ContainerError::MemberDisagreesWithIndex { .. },
             ..
