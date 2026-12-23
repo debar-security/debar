@@ -33,6 +33,7 @@ mod settled_bytes;
 mod starts_before_text;
 mod starts_tried;
 mod steps_met;
+mod text_finder;
 mod text_present;
 mod types_found;
 

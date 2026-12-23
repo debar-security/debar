@@ -6,38 +6,39 @@ use crate::expression_search::{
 };
 use crate::expression_threads::bytes_a_match_may_start_with;
 use crate::searched_work::SearchedWork;
+use crate::text_finder::TextFinder;
 use crate::wanted_bytes::WantedBytes;
 use crate::waste_allowance::WasteAllowance;
-use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
+use crate::work_meter::ExpressionWork;
 
-const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
 const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
 
 pub(crate) struct StartsTried<'a> {
     object: &'a [u8],
+    first_texts: Option<TextFinder<'a>>,
     may_start: Option<WantedBytes>,
-    allowance: WasteAllowance,
 }
 
 impl<'a> StartsTried<'a> {
-    pub(crate) fn of(expression: &LazyExpression, object: &'a [u8], parts_at_first: u64) -> Self {
+    pub(crate) fn of(
+        expression: &LazyExpression,
+        (object, first_texts): (&'a [u8], &'a [Vec<u8>]),
+    ) -> Self {
         Self {
             object,
+            first_texts: TextFinder::of(first_texts),
             may_start: bytes_a_match_may_start_with(expression.forward().get_nfa()),
-            allowance: WasteAllowance::of(
-                parts_at_first,
-                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
-            ),
         }
     }
 
-    pub(crate) const fn allow_what_going_without_cost(&mut self, parts: u64) {
-        self.allowance.allow_what_going_without_cost(parts);
+    pub(crate) const fn are_told_by_their_text(&self) -> bool {
+        self.first_texts.is_some()
     }
 
     pub(crate) fn first_match_from(
-        &mut self,
+        &self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
+        allowance: &mut WasteAllowance,
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
@@ -45,9 +46,9 @@ impl<'a> StartsTried<'a> {
             return Ok(FirstMatch::NoneBefore(from));
         };
         let mut from = from;
-        self.allowance.goes_on_after(searched.charged_parts());
-        self.allowance.reach(from);
-        while !self.allowance.is_spent() {
+        allowance.goes_on_after(searched.charged_parts());
+        allowance.reach(from);
+        while !allowance.is_spent() {
             let Some(start) = self.next_start(may_start, from, searched)? else {
                 return Ok(FirstMatch::Known(None));
             };
@@ -63,8 +64,8 @@ impl<'a> StartsTried<'a> {
                 MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
                 MatchEnd::Nowhere => from = start.saturating_add(1),
             }
-            self.allowance.reach(start);
-            self.allowance.wasted_up_to(searched.charged_parts());
+            allowance.reach(start);
+            allowance.wasted_up_to(searched.charged_parts());
         }
         Ok(FirstMatch::NoneBefore(from))
     }
@@ -75,6 +76,9 @@ impl<'a> StartsTried<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<usize>, ExpressionSearchFailure> {
+        if let Some(first_texts) = &self.first_texts {
+            return Ok(first_texts.next(self.object, from, searched)?);
+        }
         let mut from = from;
         while let Some(ahead) = self.object.get(from..).filter(|ahead| !ahead.is_empty()) {
             let step = ahead.get(..BYTES_BETWEEN_CHARGES).unwrap_or(ahead);
@@ -97,29 +101,46 @@ impl<'a> StartsTried<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
-    use debar_image::{compile_text, compile_text_lazily};
+    use debar_image::{compile_text, compile_text_lazily, texts_of};
     use regex_automata::Input;
 
     use super::StartsTried;
     use crate::expression_search::{FirstMatch, LazyExpressionCache};
     use crate::searched_work::SearchedWork;
+    use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
 
     #[test]
     fn the_first_start_that_leads_to_a_match_is_the_match_and_none_before_the_rest_does() {
-        for text in ["a.*c|b", "a[ab]{0,3}?c", r"\bab?\b", "(?m)^b+$", "[ab]c|ca"] {
+        for text in [
+            "a.*c|b",
+            "a[ab]{0,3}?c",
+            r"\bab?\b",
+            "(?m)^b+$",
+            "[ab]c|ca",
+            r"\bab.*c",
+            "(b|a)?c",
+            "(ab|c)a?",
+        ] {
             let whole = compile_text(text).unwrap();
             let lazy = compile_text_lazily(text).unwrap();
+            let first = texts_of(text).unwrap().first;
             for number in 0..729usize {
                 let object: Vec<u8> = (0..6)
                     .map(|place| b"abc \nA"[number / 3usize.pow(place) % 3 + number % 4])
                     .collect();
                 for parts_allowed in [1, 40_000, u64::MAX] {
-                    let mut starts = StartsTried::of(&lazy, &object, parts_allowed);
+                    let starts = StartsTried::of(&lazy, (&object, &first));
+                    let mut allowance = WasteAllowance::of(parts_allowed, 0);
                     let mut cache = LazyExpressionCache::of(&lazy);
                     let work = WorkMeter::unlimited();
                     let ended = starts
-                        .first_match_from((&lazy, &mut cache), 0, &SearchedWork::charging(&work))
+                        .first_match_from(
+                            (&lazy, &mut cache),
+                            &mut allowance,
+                            0,
+                            &SearchedWork::charging(&work),
+                        )
                         .unwrap();
                     let expected = whole
                         .search(&Input::new(&object))

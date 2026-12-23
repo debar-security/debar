@@ -2,10 +2,10 @@ use std::cell::OnceCell;
 
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
-    ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, InnerText, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed,
-    RecordedForm, ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily,
-    text_inside,
+    ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTexts, ExpressionTrigger,
+    Image, ImageError, InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures,
+    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, automaton_in_place,
+    compile_text_lazily, texts_of,
 };
 use debar_platform::input::InputError;
 use regex_automata::Anchored;
@@ -836,14 +836,14 @@ fn compiled_text_starts<'m>(
     })
     .map_err(ExpressionFailure::Input)?;
     let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
-    let inner = if anchored == Anchored::No && held.is_some() {
-        inner_text_compiled(record, work)?
+    let texts = if anchored == Anchored::No && held.is_some() {
+        Some(texts_compiled(record, work)?)
     } else {
         None
     };
     let mut search = CompiledTextSearch::of(&expression, anchored);
-    if let Some(held) = held {
-        search = search.in_a_held_object(held, inner.as_ref(), subject.searched_from);
+    if let (Some(held), Some(texts)) = (held, &texts) {
+        search = search.in_a_held_object(held, texts, subject.searched_from);
     }
     matched_starts(record, subject, length, work, |from, work| {
         let searched = SearchedWork::charging(work);
@@ -853,19 +853,19 @@ fn compiled_text_starts<'m>(
     })
 }
 
-fn inner_text_compiled(
+fn texts_compiled(
     record: &ExpressionRecord<'_>,
     work: &WorkMeter,
-) -> Result<Option<InnerText>, ExpressionFailure> {
-    let inner = text_inside(record.text().map_err(|_| AutomatonMalformed)?)?;
-    if let Some(inner) = &inner {
-        let states = inner.before.get_nfa().states().len();
+) -> Result<ExpressionTexts, ExpressionFailure> {
+    let texts = texts_of(record.text().map_err(|_| AutomatonMalformed)?)?;
+    if let Some(inside) = &texts.inside {
+        let states = inside.before.get_nfa().states().len();
         work.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
             states: u32::try_from(states).unwrap_or(u32::MAX),
         })
         .map_err(ExpressionFailure::Input)?;
     }
-    Ok(inner)
+    Ok(texts)
 }
 
 fn paged_starts<'m>(

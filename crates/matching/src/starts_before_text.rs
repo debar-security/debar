@@ -1,4 +1,4 @@
-use debar_image::{ByteSet, InnerText, LazyExpression};
+use debar_image::{InnerText, LazyExpression};
 
 use crate::expression_search::{
     ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, MatchEnd,
@@ -6,12 +6,9 @@ use crate::expression_search::{
 };
 use crate::measured_cache::MeasuredCache;
 use crate::searched_work::SearchedWork;
-use crate::wanted_bytes::WantedBytes;
+use crate::text_finder::TextFinder;
 use crate::waste_allowance::WasteAllowance;
-use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
-
-const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
-const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
+use crate::work_meter::ExpressionWork;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EarliestStart {
@@ -28,60 +25,58 @@ struct TextMet {
 
 pub(crate) struct StartsBeforeText<'a> {
     inner: &'a InnerText,
-    first_letters: WantedBytes,
+    texts: TextFinder<'a>,
     object: &'a [u8],
     next_text_from: usize,
+    text_ahead: Option<usize>,
     met: Vec<TextMet>,
     cache: MeasuredCache,
-    allowance: WasteAllowance,
     gave_up: bool,
 }
 
 impl<'a> StartsBeforeText<'a> {
-    pub(crate) fn of(
-        inner: &'a InnerText,
-        object: &'a [u8],
-        searched_from: usize,
-        parts_at_first: u64,
-    ) -> Self {
-        Self {
+    pub(crate) fn of(inner: &'a InnerText, object: &'a [u8], searched_from: usize) -> Option<Self> {
+        Some(Self {
             inner,
-            first_letters: first_letters_of(&inner.one_of),
+            texts: TextFinder::of(&inner.one_of)?,
             object,
             next_text_from: searched_from,
+            text_ahead: None,
             met: Vec::new(),
             cache: MeasuredCache::of(&inner.before),
-            allowance: WasteAllowance::of(
-                parts_at_first,
-                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
-            ),
             gave_up: false,
-        }
+        })
     }
 
     pub(crate) const fn reaches_a_bounded_way_back(&self) -> bool {
         self.inner.longest_before.is_some()
     }
 
-    pub(crate) const fn allow_what_going_without_cost(&mut self, parts: u64) {
-        self.allowance.allow_what_going_without_cost(parts);
+    pub(crate) fn is_a_text_met_from(
+        &mut self,
+        from: usize,
+        searched: &SearchedWork<'_>,
+    ) -> Result<bool, ExpressionSearchFailure> {
+        Ok(self.met.last().is_some_and(|text| text.at >= from)
+            || self.next_text(from, searched)?.is_some())
     }
 
     pub(crate) fn first_match_from(
         &mut self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
+        allowance: &mut WasteAllowance,
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        self.allowance.goes_on_after(searched.charged_parts());
-        self.allowance.reach(from);
+        allowance.goes_on_after(searched.charged_parts());
+        allowance.reach(from);
         self.cache.search_begun();
-        self.gave_up = self.allowance.is_spent() || self.cache.gave_up();
+        self.gave_up = allowance.is_spent() || self.cache.gave_up();
         if self.gave_up {
             return Ok(FirstMatch::NoneBefore(from));
         }
         loop {
-            let start = match self.earliest_from(from, searched)? {
+            let start = match self.earliest_from(from, allowance, searched)? {
                 EarliestStart::Nowhere => return Ok(FirstMatch::Known(None)),
                 EarliestStart::NotKnown => return Ok(FirstMatch::NoneBefore(from)),
                 EarliestStart::At(start) => start,
@@ -98,19 +93,20 @@ impl<'a> StartsBeforeText<'a> {
                 MatchEnd::DearerThanThreads => return Ok(FirstMatch::ByThreadsFrom(start)),
                 MatchEnd::Nowhere => self.no_match_starts_at(start, searched)?,
             }
-            self.wasted_up_to_now(searched);
+            self.wasted_up_to_now(allowance, searched);
         }
     }
 
     fn earliest_from(
         &mut self,
         from: usize,
+        allowance: &mut WasteAllowance,
         searched: &SearchedWork<'_>,
     ) -> Result<EarliestStart, ExpressionSearchFailure> {
         let mut number = self.met.partition_point(|text| text.at < from);
         let first = number;
         let mut earliest = None;
-        while let Some(text) = self.text_numbered(number, from, searched)? {
+        while let Some(text) = self.text_numbered(number, from, allowance, searched)? {
             if self.starts_no_earlier_than(text, earliest) {
                 break;
             }
@@ -121,7 +117,7 @@ impl<'a> StartsBeforeText<'a> {
             number = number.saturating_add(1);
         }
         texts_gone_over(number.saturating_sub(first), searched)?;
-        self.wasted_up_to_now(searched);
+        self.wasted_up_to_now(allowance, searched);
         Ok(match earliest {
             _ if self.gave_up => EarliestStart::NotKnown,
             Some(start) => EarliestStart::At(start),
@@ -144,9 +140,9 @@ impl<'a> StartsBeforeText<'a> {
         texts_gone_over(texts.len(), searched)
     }
 
-    fn wasted_up_to_now(&mut self, searched: &SearchedWork<'_>) {
-        self.allowance.wasted_up_to(searched.charged_parts());
-        self.gave_up |= self.allowance.is_spent() || self.cache.gave_up();
+    fn wasted_up_to_now(&mut self, allowance: &mut WasteAllowance, searched: &SearchedWork<'_>) {
+        allowance.wasted_up_to(searched.charged_parts());
+        self.gave_up |= allowance.is_spent() || self.cache.gave_up();
     }
 
     fn starts_no_earlier_than(&self, text: TextMet, earliest: Option<usize>) -> bool {
@@ -161,21 +157,20 @@ impl<'a> StartsBeforeText<'a> {
         &mut self,
         number: usize,
         from: usize,
+        allowance: &mut WasteAllowance,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<TextMet>, ExpressionSearchFailure> {
         while self.met.len() <= number {
-            let Some(at) = self.next_text(searched)? else {
+            let Some(at) = self.next_text(from, searched)? else {
                 return Ok(None);
             };
-            self.allowance.reach(at);
-            let furthest_back = match self.furthest_back(from, at, searched)? {
+            allowance.reach(at);
+            let furthest_back = match self.furthest_back((from, at), allowance, searched)? {
                 EarliestStart::At(start) => Some(start),
                 EarliestStart::Nowhere => None,
-                EarliestStart::NotKnown => {
-                    self.next_text_from = at;
-                    return Ok(None);
-                }
+                EarliestStart::NotKnown => return Ok(None),
             };
+            self.text_ahead = None;
             self.met.push(TextMet { at, furthest_back });
         }
         let Some(text) = self.met.get(number).copied() else {
@@ -184,7 +179,7 @@ impl<'a> StartsBeforeText<'a> {
         if text.furthest_back.is_none_or(|start| start >= from) {
             return Ok(Some(text));
         }
-        let furthest_back = match self.furthest_back(from, text.at, searched)? {
+        let furthest_back = match self.furthest_back((from, text.at), allowance, searched)? {
             EarliestStart::At(start) => Some(start),
             EarliestStart::Nowhere => None,
             EarliestStart::NotKnown => return Ok(None),
@@ -201,8 +196,8 @@ impl<'a> StartsBeforeText<'a> {
 
     fn furthest_back(
         &mut self,
-        from: usize,
-        at: usize,
+        (from, at): (usize, usize),
+        allowance: &mut WasteAllowance,
         searched: &SearchedWork<'_>,
     ) -> Result<EarliestStart, ExpressionSearchFailure> {
         let start = start_furthest_back_from(
@@ -212,7 +207,7 @@ impl<'a> StartsBeforeText<'a> {
             (from, at),
             searched,
         );
-        self.wasted_up_to_now(searched);
+        self.wasted_up_to_now(allowance, searched);
         if self.gave_up {
             return Ok(EarliestStart::NotKnown);
         }
@@ -221,40 +216,19 @@ impl<'a> StartsBeforeText<'a> {
 
     fn next_text(
         &mut self,
+        from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<usize>, ExpressionSearchFailure> {
-        loop {
-            let Some(ahead) = self
-                .object
-                .get(self.next_text_from..)
-                .filter(|ahead| !ahead.is_empty())
-            else {
-                return Ok(None);
-            };
-            let step = ahead.get(..BYTES_BETWEEN_CHARGES).unwrap_or(ahead);
-            let opening = self.first_letters.first_in(step);
-            searched.expression_worked(ExpressionWork::TextLookedFor {
-                units_passing_over: opening
-                    .unwrap_or(step.len())
-                    .div_ceil(self.first_letters.bytes_passed_over_for_a_unit()),
-                places_tried: usize::from(opening.is_some()),
-            })?;
-            let at = self
-                .next_text_from
-                .saturating_add(opening.unwrap_or(step.len()));
-            let Some(passed) = opening else {
-                self.next_text_from = at;
-                continue;
-            };
-            self.next_text_from = at.saturating_add(1);
-            let here = ahead.get(passed..).unwrap_or_default();
-            if self.inner.one_of.iter().any(|text| {
-                here.get(..text.len())
-                    .is_some_and(|held| held.eq_ignore_ascii_case(text))
-            }) {
-                return Ok(Some(at));
-            }
+        if self.text_ahead.is_none_or(|at| at < from) {
+            self.next_text_from = self.next_text_from.max(from);
+            self.text_ahead = self
+                .texts
+                .next(self.object, self.next_text_from, searched)?;
+            self.next_text_from = self
+                .text_ahead
+                .map_or(self.object.len(), |at| at.saturating_add(1));
         }
+        Ok(self.text_ahead)
     }
 }
 
@@ -269,24 +243,16 @@ fn texts_gone_over(
     Ok(())
 }
 
-fn first_letters_of(texts: &[Vec<u8>]) -> WantedBytes {
-    WantedBytes::in_the_set(&ByteSet::of(
-        texts
-            .iter()
-            .filter_map(|text| text.first())
-            .flat_map(|first| [first.to_ascii_lowercase(), first.to_ascii_uppercase()]),
-    ))
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
-    use debar_image::{compile_text, compile_text_lazily, text_inside};
+    use debar_image::{compile_text, compile_text_lazily, texts_of};
     use regex_automata::Input;
 
     use super::StartsBeforeText;
     use crate::expression_search::{FirstMatch, LazyExpressionCache};
     use crate::searched_work::SearchedWork;
+    use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
 
     const EXPRESSIONS: [&str; 10] = [
@@ -320,7 +286,7 @@ mod tests {
         for text in EXPRESSIONS {
             let whole = compile_text(text).unwrap();
             let lazy = compile_text_lazily(text).unwrap();
-            let Some(inner) = text_inside(text).unwrap() else {
+            let Some(inner) = texts_of(text).unwrap().inside else {
                 continue;
             };
             around_text += 1;
@@ -328,15 +294,27 @@ mod tests {
                 let letters = LETTERS.get(round % LETTERS.len()).unwrap();
                 let object = drawn(letters, round % 40, &mut seed);
                 let mut cache = LazyExpressionCache::of(&lazy);
-                let mut starts = StartsBeforeText::of(&inner, &object, 0, u64::MAX);
-                let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0, 90_000);
+                let mut starts = StartsBeforeText::of(&inner, &object, 0).unwrap();
+                let mut unlimited = WasteAllowance::of(u64::MAX, 0);
+                let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0).unwrap();
+                let mut soon_spent = WasteAllowance::of(90_000, 0);
                 let work = WorkMeter::unlimited();
                 for from in 0..=object.len() {
                     let found = starts
-                        .first_match_from((&lazy, &mut cache), from, &SearchedWork::charging(&work))
+                        .first_match_from(
+                            (&lazy, &mut cache),
+                            &mut unlimited,
+                            from,
+                            &SearchedWork::charging(&work),
+                        )
                         .unwrap();
                     let found_or_not_known = soon_gives_up
-                        .first_match_from((&lazy, &mut cache), from, &SearchedWork::charging(&work))
+                        .first_match_from(
+                            (&lazy, &mut cache),
+                            &mut soon_spent,
+                            from,
+                            &SearchedWork::charging(&work),
+                        )
                         .unwrap();
                     let expected = whole
                         .search(&Input::new(&object).range(from..))

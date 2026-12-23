@@ -15,10 +15,33 @@ pub struct InnerText {
     pub longest_before: Option<usize>,
 }
 
-pub fn text_inside(expression: &str) -> Result<Option<InnerText>, AutomatonMalformed> {
+pub struct ExpressionTexts {
+    pub first: Vec<Vec<u8>>,
+    pub inside: Option<InnerText>,
+}
+
+pub fn texts_of(expression: &str) -> Result<ExpressionTexts, AutomatonMalformed> {
     let syntax = syntax::Config::new().unicode(false).utf8(false);
     let expression = parse_with(expression, &syntax).map_err(|_| AutomatonMalformed)?;
     let parts = parts_of(expression);
+    Ok(ExpressionTexts {
+        first: first_texts(&parts),
+        inside: text_inside(parts)?,
+    })
+}
+
+fn first_texts(parts: &[Hir]) -> Vec<Vec<u8>> {
+    let looks = parts
+        .iter()
+        .take_while(|part| matches!(part.kind(), HirKind::Look(_)))
+        .count();
+    parts
+        .get(looks..)
+        .and_then(texts_starting)
+        .unwrap_or_default()
+}
+
+fn text_inside(parts: Vec<Hir>) -> Result<Option<InnerText>, AutomatonMalformed> {
     let Some((at, one_of)) = longest_text(&parts) else {
         return Ok(None);
     };
@@ -98,16 +121,29 @@ fn text_starting(parts: &[Hir]) -> Vec<u8> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::text_inside;
+    use super::texts_of;
 
     fn inside(expression: &str) -> Option<Vec<String>> {
-        text_inside(expression).unwrap().map(|inner| {
-            inner
-                .one_of
-                .into_iter()
-                .map(|text| String::from_utf8(text).unwrap())
-                .collect()
-        })
+        let texts = texts_of(expression).unwrap();
+        texts.inside.map(|inner| as_strings(inner.one_of))
+    }
+
+    fn as_strings(texts: Vec<Vec<u8>>) -> Vec<String> {
+        texts
+            .into_iter()
+            .map(|text| String::from_utf8(text).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_texts_one_of_which_every_match_starts_with_are_first() {
+        let first = |expression| as_strings(texts_of(expression).unwrap().first);
+        assert_eq!(first(r"\bword[a-z]"), ["word"]);
+        assert_eq!(first("(?i)((Eval|(script)x).*)y"), ["eval", "scriptx"]);
+        assert_eq!(first("(ab)+c"), ["ab"]);
+        for nothing in ["[a-z]word", "(word)?x", "(word|.x)y", "word|.x", ""] {
+            assert_eq!(first(nothing), Vec::<String>::new(), "{nothing}");
+        }
     }
 
     #[test]

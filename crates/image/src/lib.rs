@@ -46,6 +46,7 @@ pub use backtracking_program::{
     LookInstruction, MOST_CAPTURE_GROUPS, RepeatedByte, compile_backtracking,
 };
 pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
+pub use byte_rarity::rarity_of_any_byte;
 pub use certificate_rules::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateRules, CertificateTrust,
 };
@@ -69,7 +70,7 @@ pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
     SelectionShape, declared_image_length,
 };
-pub use inner_text::{InnerText, text_inside};
+pub use inner_text::{ExpressionTexts, InnerText, texts_of};
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{

@@ -275,9 +275,9 @@ impl MeasuredCache {
         if !grown.cleared && (from.is_tagged() || class == END_OF_INPUT) {
             self.after_a_tagged_state.meet(from, class, state);
         }
-        let made_of = left.saturating_add(self.states_held_in(state));
+        let held_by_both_ends = left.saturating_add(self.states_held_in(state));
         let made = StateMade {
-            of_states: made_of,
+            of_states: held_by_both_ends,
             ranges_compared: left.saturating_mul(self.ranges_of_a_state),
         };
         self.since_cleared.make(made);

@@ -1,4 +1,4 @@
-use debar_image::{InnerText, LazyExpression};
+use debar_image::{ExpressionTexts, LazyExpression};
 use regex_automata::Anchored;
 
 use crate::expression_search::{
@@ -8,7 +8,10 @@ use crate::expression_search::{
 use crate::searched_work::SearchedWork;
 use crate::starts_before_text::StartsBeforeText;
 use crate::starts_tried::StartsTried;
-use crate::work_meter::ExpressionWork;
+use crate::waste_allowance::WasteAllowance;
+use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP};
+
+const STEPS_WASTED_FOR_A_BYTE_REACHED: u64 = 2;
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
@@ -16,6 +19,7 @@ pub(crate) struct CompiledTextSearch<'a> {
     anchored: Anchored,
     around_text: Option<StartsBeforeText<'a>>,
     at_each_start: Option<StartsTried<'a>>,
+    allowance: WasteAllowance,
 }
 
 impl<'a> CompiledTextSearch<'a> {
@@ -26,13 +30,17 @@ impl<'a> CompiledTextSearch<'a> {
             anchored,
             around_text: None,
             at_each_start: None,
+            allowance: WasteAllowance::of(
+                0,
+                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
+            ),
         }
     }
 
     pub(crate) fn in_a_held_object(
         self,
         object: &'a [u8],
-        inner: Option<&'a InnerText>,
+        texts: &'a ExpressionTexts,
         from: usize,
     ) -> Self {
         if self.anchored != Anchored::No || ends_only_at_the_end(self.expression) {
@@ -44,9 +52,15 @@ impl<'a> CompiledTextSearch<'a> {
         }
         .parts();
         Self {
-            around_text: inner
-                .map(|inner| StartsBeforeText::of(inner, object, from, parts_compiling_it)),
-            at_each_start: Some(StartsTried::of(self.expression, object, parts_compiling_it)),
+            around_text: texts
+                .inside
+                .as_ref()
+                .and_then(|inside| StartsBeforeText::of(inside, object, from)),
+            at_each_start: Some(StartsTried::of(self.expression, (object, &texts.first))),
+            allowance: WasteAllowance::of(
+                parts_compiling_it,
+                STEPS_WASTED_FOR_A_BYTE_REACHED * PARTS_OF_A_LAZY_STEP,
+            ),
             ..self
         }
     }
@@ -90,10 +104,19 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
+        if let Some(around_text) = &mut self.around_text
+            && !around_text.is_a_text_met_from(from, searched)?
+        {
+            return Ok(FirstMatch::Known(None));
+        }
         let text_is_first = self
-            .around_text
+            .at_each_start
             .as_ref()
-            .is_some_and(StartsBeforeText::reaches_a_bounded_way_back);
+            .is_none_or(|starts| !starts.are_told_by_their_text())
+            && self
+                .around_text
+                .as_ref()
+                .is_some_and(StartsBeforeText::reaches_a_bounded_way_back);
         let shortcuts = if text_is_first {
             [Self::around_the_text, Self::at_each_start]
         } else {
@@ -130,12 +153,7 @@ impl<'a> CompiledTextSearch<'a> {
 
     fn went_without_shortcuts_since(&mut self, charged_before: u64, searched: &SearchedWork<'_>) {
         let parts = searched.charged_parts().saturating_sub(charged_before);
-        if let Some(around_text) = &mut self.around_text {
-            around_text.allow_what_going_without_cost(parts);
-        }
-        if let Some(at_each_start) = &mut self.at_each_start {
-            at_each_start.allow_what_going_without_cost(parts);
-        }
+        self.allowance.went_without_for(parts);
     }
 
     fn around_the_text(
@@ -144,9 +162,12 @@ impl<'a> CompiledTextSearch<'a> {
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
         match &mut self.around_text {
-            Some(starts) => {
-                starts.first_match_from((self.expression, &mut self.cache), from, searched)
-            }
+            Some(starts) => starts.first_match_from(
+                (self.expression, &mut self.cache),
+                &mut self.allowance,
+                from,
+                searched,
+            ),
             None => Ok(FirstMatch::NoneBefore(from)),
         }
     }
@@ -156,10 +177,13 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        match &mut self.at_each_start {
-            Some(starts) => {
-                starts.first_match_from((self.expression, &mut self.cache), from, searched)
-            }
+        match &self.at_each_start {
+            Some(starts) => starts.first_match_from(
+                (self.expression, &mut self.cache),
+                &mut self.allowance,
+                from,
+                searched,
+            ),
             None => Ok(FirstMatch::NoneBefore(from)),
         }
     }
