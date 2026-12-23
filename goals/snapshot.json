@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-23T03:51:52Z",
+ "generatedAt": "2026-12-23T08:57:16Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -89,8 +89,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
-       "harness": "pending"
+       "review": "pass",
+       "harness": "pass"
       }
      }
     },
@@ -236,10 +236,10 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 6,
+    "open": 7,
     "closed14d": 1,
     "active": 1,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -317,7 +317,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 843,
+     "title": "Scan PDF streams the reference reads from the wrong place",
+     "url": "https://github.com/debar-security/debar/pull/843",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-archives",
@@ -611,7 +624,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -721,12 +734,12 @@
     "Large real-file corpus comparison"
    ],
    "label": "goal: Same detections proven by the harness",
-   "state": "waiting",
+   "state": "active",
    "counts": {
-    "open": 15,
+    "open": 18,
     "closed14d": 1,
-    "active": 0,
-    "waiting": 1
+    "active": 1,
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -856,9 +869,20 @@
      "url": "https://github.com/debar-security/debar/issues/791",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 853,
+      "title": "Follow every switch of a .cfg database file, and name what each leaves out",
+      "url": "https://github.com/debar-security/debar/pull/853",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 810,
@@ -875,7 +899,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -885,6 +909,50 @@
      "number": 830,
      "title": "A signature program can be told too small a count when one alternative reaches far ahead",
      "url": "https://github.com/debar-security/debar/issues/830",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 848,
+     "title": "A web page in big-endian UTF-16 or UTF-32 is not read, and is reported clean",
+     "url": "https://github.com/debar-security/debar/issues/848",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/848-wide-pages-read",
+      "stale": false
+     },
+     "pr": null
+    },
+    {
+     "number": 852,
+     "title": "A signature whose large regular expression holds a repeated repeat misses files it matches",
+     "url": "https://github.com/debar-security/debar/issues/852",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 844,
+      "title": "Test an archive's entries against container signatures once opened, and charge it",
+      "url": "https://github.com/debar-security/debar/pull/844",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
+    },
+    {
+     "number": 855,
+     "title": "A file type mark whose parts lie any distance apart lists only its first start",
+     "url": "https://github.com/debar-security/debar/issues/855",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -920,10 +988,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 26,
+    "open": 31,
     "closed14d": 10,
-    "active": 4,
-    "waiting": 8
+    "active": 6,
+    "waiting": 11
    },
    "measurement": null,
    "issues": [
@@ -1020,7 +1088,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1064,7 +1132,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -1085,7 +1153,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pending",
        "harness": "stale"
       }
@@ -1107,7 +1175,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "pending",
+       "review": "pass",
        "harness": "stale"
       }
      }
@@ -1118,12 +1186,20 @@
      "url": "https://github.com/debar-security/debar/issues/796",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/796-mail-recognised-by-its-header",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 845,
+      "title": "Scan the parts of a mail message whatever its header begins with",
+      "url": "https://github.com/debar-security/debar/pull/845",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 799,
@@ -1131,8 +1207,11 @@
      "url": "https://github.com/debar-security/debar/issues/799",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/799-kinds-checked-on-real-files",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1174,12 +1253,20 @@
      "url": "https://github.com/debar-security/debar/issues/819",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "signature-programs-disassemble",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 833,
+      "title": "Run the two signature programs that wait for x86 disassembly",
+      "url": "https://github.com/debar-security/debar/pull/833",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass-merges",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 820,
@@ -1207,8 +1294,11 @@
      "url": "https://github.com/debar-security/debar/issues/822",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "executable-hook-programs",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1222,6 +1312,52 @@
       "branch": "vba-code-pages",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 851,
+     "title": "A 7z archive can lose content without the result saying so",
+     "url": "https://github.com/debar-security/debar/issues/851",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/7z-accounts-for-all-of-itself",
+      "stale": false
+     },
+     "pr": null
+    },
+    {
+     "number": 857,
+     "title": "A VBA module's source can be scanned only in part and the file reported clean",
+     "url": "https://github.com/debar-security/debar/issues/857",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 858,
+     "title": "A VBA module whose source cannot be read is not always named",
+     "url": "https://github.com/debar-security/debar/issues/858",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "vba-code-pages",
+      "stale": false
+     },
+     "pr": null
+    },
+    {
+     "number": 859,
+     "title": "Compressed pictures in an Excel workbook are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/859",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
      "pr": null
     },
     {
@@ -1345,19 +1481,31 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "fail",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 850,
+     "title": "Convert a VBA project's text from any code page it names",
+     "url": "https://github.com/debar-security/debar/pull/850",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
     },
     {
-     "number": 833,
-     "title": "Run the two signature programs that wait for x86 disassembly",
-     "url": "https://github.com/debar-security/debar/pull/833",
+     "number": 854,
+     "title": "Run the signature programs attached to Windows executables",
+     "url": "https://github.com/debar-security/debar/pull/854",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
-      "ci": "pass",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
@@ -1379,10 +1527,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 44,
+    "open": 48,
     "closed14d": 3,
-    "active": 14,
-    "waiting": 4
+    "active": 15,
+    "waiting": 7
    },
    "measurement": null,
    "issues": [
@@ -1598,7 +1746,7 @@
     },
     {
      "number": 683,
-     "title": "A new decoder cannot under-charge the scan time limit: work is charged at a few central points, with one proven safety factor",
+     "title": "No work on scanned content goes uncharged against the scan time limit, and none costs more than twice its charge",
      "url": "https://github.com/debar-security/debar/issues/683",
      "state": "open",
      "closedAt": null,
@@ -1622,7 +1770,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1643,7 +1791,7 @@
       "title": "Prove the scan time limit's safety factor for every format, and confine charge calls to listed files",
       "url": "https://github.com/debar-security/debar/pull/689",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -1715,7 +1863,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1736,8 +1884,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
-       "review": "pending",
+       "ci": "pass",
+       "review": "pass-merges",
        "harness": "stale"
       }
      }
@@ -1796,8 +1944,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pending",
+       "ci": "fail",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -1808,12 +1956,20 @@
      "url": "https://github.com/debar-security/debar/issues/835",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/835-entry-names-tested-once",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 844,
+      "title": "Test an archive's entries against container signatures once opened, and charge it",
+      "url": "https://github.com/debar-security/debar/pull/844",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 836,
@@ -1821,8 +1977,11 @@
      "url": "https://github.com/debar-security/debar/issues/836",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/836-expressions-ruled-out-together",
+      "stale": false
+     },
      "pr": null
     },
     {
@@ -1831,9 +1990,20 @@
      "url": "https://github.com/debar-security/debar/issues/837",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 849,
+      "title": "Search backtracking expressions at a fraction of their cost, and charge what is left",
+      "url": "https://github.com/debar-security/debar/pull/849",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 838,
@@ -1849,6 +2019,39 @@
      "number": 839,
      "title": "Reading a JPEG's segments costs over twice what it is charged",
      "url": "https://github.com/debar-security/debar/issues/839",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": {
+      "branch": "fix/839-jpeg-segments-charged",
+      "stale": false
+     },
+     "pr": null
+    },
+    {
+     "number": 846,
+     "title": "Reading one tag of a web page can hold many times the page's size in memory",
+     "url": "https://github.com/debar-security/debar/issues/846",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 847,
+     "title": "Parts of the cost search can stop working without a test failing",
+     "url": "https://github.com/debar-security/debar/issues/847",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 856,
+     "title": "Memory held while a large regular expression is compiled and searched is in no stated peak",
+     "url": "https://github.com/debar-security/debar/issues/856",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1944,7 +2147,19 @@
      "gates": {
       "ci": "pass",
       "review": "pending",
-      "harness": "pass"
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 860,
+     "title": "Rule signatures' regular expressions out together, and charge their search for what it costs",
+     "url": "https://github.com/debar-security/debar/pull/860",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
      }
     }
    ]
@@ -2443,7 +2658,7 @@
       "title": "Prove the serverless deployment's cold start, peak memory, bomb isolation and warm sandbox, and run its recipe in CI",
       "url": "https://github.com/debar-security/debar/pull/716",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "none",
@@ -2484,7 +2699,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3079,20 +3294,7 @@
   }
  ],
  "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 843,
-   "title": "Scan PDF streams the reference reads from the wrong place",
-   "url": "https://github.com/debar-security/debar/pull/843",
-   "draft": false,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "none"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed"
  ]
