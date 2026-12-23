@@ -85,15 +85,19 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - An ordinary page is charged at most twice the instructions its scan takes.
 - Four hundred packed functions, each called at the end of 2 MiB of ordinary code, at most double what the page is charged without them.
 
-## A Page Whose Scripts Take Longer Than The Scan Time Limit Stops There
+## Scripts That Take Longer Than The Scan Time Limit Hide Nothing Else
 
-- A page whose scripts need many times the work `limits.scan-time` allows stops at that limit; `scan-time` is named and, with nothing detected, the page is `incomplete`.
+- Where a page's scripts take long to unpack, the page without comments, the page without tags and its `data:` files are matched before the unpacking goes on.
+- Unpacking then takes what is left of `limits.scan-time`, but for what writing and matching the scripts as they stand needs.
+- Where that is not enough, the script unpacking stopped in and every script after it are written as they stand, the page's scripts are matched whole, `scan-time` is named and, with nothing detected, the page is `incomplete`.
+- This holds wherever the scripts stand in the page, whether they are few or many.
+- Where matching the scripts takes longer than was set aside for it, what was detected before is kept and `scan-time` is named.
 
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 
 - A `data:` URI starting a tag's argument value is written as a mail message: `From html-normalise`, `Content-type: ` and the URI's media type lowercased, `Content-transfer-encoding: base64` when that media type holds `;base64`, an empty line, then the URI's data.
 - In that data, a `%` and two hex digits are written as the byte they name, and character references are left out.
-- Each message is matched as an object of its own after the page's scripts, so its base64 data is decoded and matched as the message's part.
+- Each message is matched as an object of its own after the page's scripts, or before them where the scripts take long to unpack, so its base64 data is decoded and matched as the message's part.
 - Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
 
 ## An Image In A Web Page's Style Is Matched As An Object Of Its Own

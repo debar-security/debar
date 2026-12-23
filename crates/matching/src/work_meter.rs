@@ -72,6 +72,7 @@ const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
+const INSTRUCTIONS_FOR_A_PAGE_READ: u64 = 3_000;
 const INSTRUCTIONS_FOR_A_PAGE_BYTE_READ: u64 = 45;
 const INSTRUCTIONS_FOR_A_PAGE_BYTE_STEPPED: u64 = 170;
 const INSTRUCTIONS_FOR_A_TAG_ACTED_ON: u64 = 400;
@@ -81,6 +82,9 @@ const INSTRUCTIONS_FOR_A_DATA_URI_OPENED: u64 = 6_000;
 const INSTRUCTIONS_FOR_A_SCRIPT_STARTED: u64 = 8_000;
 const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED: u64 = 110;
 const INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED: u64 = 90;
+const INSTRUCTIONS_FOR_A_PACKED_WORD_BYTE_SEARCHED: u64 = 2;
+const INSTRUCTIONS_FOR_A_PACKED_WORD_PASSED: u64 = 12;
+const INSTRUCTIONS_FOR_A_PACKED_WORD_LOOKED_UP: u64 = 300;
 const INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED: u64 = 45;
 const INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 4;
@@ -222,6 +226,7 @@ pub enum SetupWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageStep {
+    PageRead,
     PageByteRead,
     PageByteStepped,
     TagActedOn,
@@ -231,6 +236,9 @@ pub enum PageStep {
     ScriptStarted,
     ScriptByteTokenised,
     ScriptByteDecoded,
+    PackedWordByteSearched,
+    PackedWordPassed,
+    PackedWordLookedUp,
     ScriptTokenVisited,
     ScriptBlockPassed,
     ScriptTextByteStored,
@@ -252,6 +260,7 @@ impl PageStep {
     #[must_use]
     pub fn instructions(self, count: usize) -> u64 {
         as_count(count).saturating_mul(match self {
+            Self::PageRead => INSTRUCTIONS_FOR_A_PAGE_READ,
             Self::PageByteRead => INSTRUCTIONS_FOR_A_PAGE_BYTE_READ,
             Self::PageByteStepped => INSTRUCTIONS_FOR_A_PAGE_BYTE_STEPPED,
             Self::TagActedOn => INSTRUCTIONS_FOR_A_TAG_ACTED_ON,
@@ -261,6 +270,9 @@ impl PageStep {
             Self::ScriptStarted => INSTRUCTIONS_FOR_A_SCRIPT_STARTED,
             Self::ScriptByteTokenised => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_TOKENISED,
             Self::ScriptByteDecoded => INSTRUCTIONS_FOR_A_SCRIPT_BYTE_DECODED,
+            Self::PackedWordByteSearched => INSTRUCTIONS_FOR_A_PACKED_WORD_BYTE_SEARCHED,
+            Self::PackedWordPassed => INSTRUCTIONS_FOR_A_PACKED_WORD_PASSED,
+            Self::PackedWordLookedUp => INSTRUCTIONS_FOR_A_PACKED_WORD_LOOKED_UP,
             Self::ScriptTokenVisited => INSTRUCTIONS_FOR_A_SCRIPT_TOKEN_VISITED,
             Self::ScriptBlockPassed => INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED,
             Self::ScriptTextByteStored => INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED,

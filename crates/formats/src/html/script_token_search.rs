@@ -157,6 +157,8 @@ impl TokenSearch for OpeningOfACall {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use debar_matching::WorkMeter;
 
     use super::*;
@@ -200,6 +202,101 @@ mod tests {
         let searched = tokens.get(from..).unwrap_or_default();
         let found = searched.iter().position(|&token| search.ends_at(token))?;
         Some(from.saturating_add(found))
+    }
+
+    fn list_of(tokens: &[Token]) -> TokenList {
+        let mut list = TokenList::new(ViewWork::charged_to(WorkMeter::unlimited()));
+        for &token in tokens {
+            list.push(token);
+        }
+        list
+    }
+
+    fn list_holding(marks: &[(usize, Token)]) -> TokenList {
+        let mut tokens = vec![Token::Integer(7); TOKENS];
+        for &(at, token) in marks {
+            tokens[at] = token;
+        }
+        list_of(&tokens)
+    }
+
+    #[test]
+    fn a_call_split_between_blocks_is_found_wherever_the_split_falls() {
+        const CALLED: NameId = NameId(3);
+        for name_at in 1_000..2_100 {
+            let list = list_holding(&[
+                (name_at, Token::Name(CALLED)),
+                (name_at + 1, Token::Punctuation(b'(')),
+            ]);
+            for from in [0, name_at - 1, name_at] {
+                assert_eq!(
+                    list.find(from, &mut OpeningOfACall::of(CALLED)),
+                    Some(name_at + 1),
+                    "a call at {name_at} from {from}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_starting_inside_a_block_looks_at_the_rest_of_it() {
+        const START: usize = 1_024;
+        let list = list_holding(&[
+            (START, Token::FunctionEnd),
+            (START + 100, Token::Function(ScopeId(0))),
+            (START + 200, Token::FunctionEnd),
+            (START + 300, Token::FunctionEnd),
+        ]);
+        assert_eq!(
+            list.find(START + 50, &mut EndOfTheFunction::entered()),
+            Some(START + 300)
+        );
+        let opened = list_holding(&[
+            (START, Token::Function(ScopeId(0))),
+            (START + 200, Token::FunctionEnd),
+        ]);
+        assert_eq!(
+            opened.find(START + 50, &mut EndOfTheFunction::entered()),
+            Some(START + 200)
+        );
+    }
+
+    #[test]
+    fn searching_on_from_where_the_last_search_started_passes_no_block_twice() {
+        let tokens = vec![Token::Punctuation(b','); 100 * TOKENS];
+        let work = WorkMeter::unlimited();
+        let mut list = TokenList::new(ViewWork::charged_to(work.clone()));
+        for &token in &tokens {
+            list.push(token);
+        }
+        let before = work.spent();
+        for from in 0..tokens.len() {
+            assert_eq!(list.find(from, &mut Separator::Comma), Some(from));
+        }
+        let spent = work.spent() - before;
+        assert!(
+            spent < 10 * u64::try_from(tokens.len()).unwrap(),
+            "{spent} units"
+        );
+    }
+
+    #[test]
+    fn a_token_before_the_open_ones_is_got_and_charged_for_each_block_on_the_way_back() {
+        const GETS: u64 = 1_000;
+        let work = WorkMeter::unlimited();
+        let mut list = TokenList::new(ViewWork::charged_to(work.clone()));
+        for _ in 0..TOKENS {
+            list.push(Token::Integer(7));
+        }
+        list.open_around(TOKENS - 1);
+        let units_to_get = |index: usize| {
+            let before = work.spent();
+            for _ in 0..GETS {
+                assert_eq!(list.get(index), Some(Token::Integer(7)));
+            }
+            work.spent() - before
+        };
+        assert!(units_to_get(0) > units_to_get(TOKENS - 1_500) + GETS);
     }
 
     #[test]
