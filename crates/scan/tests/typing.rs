@@ -262,20 +262,55 @@ fn a_kind_found_in_the_full_scan_retypes_only_the_kinds_it_names() {
     };
 
     assert_eq!(
-        kind_after_full_scan(&image, ObjectKind::Text, &[found(ObjectKind::Html)]).unwrap(),
+        kind_after_full_scan(&image, ObjectKind::Text, None, &[found(ObjectKind::Html)]).unwrap(),
         ObjectKind::Html
     );
     assert_eq!(
-        kind_after_full_scan(&image, ObjectKind::BinaryData, &[found(ObjectKind::Html)]).unwrap(),
+        kind_after_full_scan(
+            &image,
+            ObjectKind::BinaryData,
+            None,
+            &[found(ObjectKind::Html)]
+        )
+        .unwrap(),
         ObjectKind::BinaryData
     );
     assert_eq!(
         kind_after_full_scan(
             &image,
             ObjectKind::Text,
+            None,
             &[found(ObjectKind::Mail), found(ObjectKind::Html)]
         )
         .unwrap(),
         ObjectKind::Mail
+    );
+}
+
+#[test]
+fn text_taken_from_a_compiled_autoit_script_is_not_made_a_page_by_the_full_scan() {
+    let bytes = image();
+    let image = Image::open(&bytes).unwrap();
+    let after = |taken_from, found| {
+        let found = TypeFound {
+            kind: found,
+            offset: 2100,
+            recognised_at: 2100,
+            recording: Recording::NotRecorded,
+        };
+        kind_after_full_scan(&image, ObjectKind::Text, taken_from, &[found]).unwrap()
+    };
+
+    assert_eq!(
+        after(Some(ObjectKind::AutoIt), ObjectKind::Html),
+        ObjectKind::Text
+    );
+    assert_eq!(
+        after(Some(ObjectKind::AutoIt), ObjectKind::Mail),
+        ObjectKind::Mail
+    );
+    assert_eq!(
+        after(Some(ObjectKind::Zip), ObjectKind::Html),
+        ObjectKind::Html
     );
 }

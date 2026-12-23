@@ -25,6 +25,12 @@ What a scan finds inside a compiled AutoIt script (`EA05` and `EA06`), alone or 
 - Its members are scanned whether the script lies after the program's sections or within them.
 - The same script inside a ZIP archive is opened too.
 
+## Text Taken From A Compiled AutoIt Script Stays Text Whatever A Full Scan Finds In It
+
+- A web page's mark past the first 1,024 bytes of a member does not make it a page: it is matched as text, with the text's own view, and tested as text against container signatures.
+- A mark within those bytes makes the member a page, as anywhere else.
+- This holds only for what lies directly in the script. The same text in a ZIP archive, one inside the script included, is a page.
+
 ## Members The Reference Scanner Misses Are Scanned In Native Mode
 
 - These are the members after a packed one of fewer than four bytes, those from an EA06 member with no kind on, and those of an archive whose mark is not the file's first bytes but lies within its first 1,024.

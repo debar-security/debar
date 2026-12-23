@@ -26,13 +26,19 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:4d5a:MS-EXE:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
+1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 ";
 const BODIES: &str = "\
 Test.First:0:*:46495253544d41524b
 Test.Second:0:*:5345434f4e444d41524b
+Test.Page:3:*:6d61726b207570
+Test.Text:7:*:6d61726b3c623e7570
 Test.Whole:0:*:d181d0bbd0bed0b2d0be
 ";
+const TEXT_INSIDE_A_SCRIPT: &str =
+    "Test.TextInScript;Engine:51-255,Container:CL_TYPE_AUTOIT,Target:7;0;6d61726b3c623e7570\n";
 const DAMAGED: &str = "damaged-structure";
 
 struct Bench {
@@ -45,7 +51,11 @@ impl Bench {
         let directory = scratch_directory(test).unwrap();
         let databases = directory.join("databases");
         std::fs::create_dir(&databases).unwrap();
-        for (name, contents) in [("types.ftm", FILE_TYPES), ("local.ndb", BODIES)] {
+        for (name, contents) in [
+            ("types.ftm", FILE_TYPES),
+            ("local.ndb", BODIES),
+            ("local.ldb", TEXT_INSIDE_A_SCRIPT),
+        ] {
             write_file(&databases.join(name), contents.as_bytes()).unwrap();
         }
         let compiled = compile(&databases, &directory, "loose").unwrap();
@@ -284,6 +294,47 @@ fn a_compiled_autoit_script_a_windows_program_carries_is_opened() {
                     "{REQUIREMENT} {version:?} {before} {after}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn text_taken_from_a_compiled_autoit_script_stays_text_whatever_a_full_scan_finds_in_it() {
+    const REQUIREMENT: &str =
+        "Text Taken From A Compiled AutoIt Script Stays Text Whatever A Full Scan Finds In It";
+    const PAGE: &str = "<html><body><p>MARK<b>UP</b></p></body></html>";
+    let bench = Bench::new("autoit-pages");
+    let (late, early) = (text_holding(PAGE, 60), text_holding(PAGE, 2));
+    for version in Version::ALL {
+        let within = |member: &[u8]| {
+            autoit_archive(
+                version,
+                &[
+                    plain_script(version),
+                    Member::packed(version, "FILE", member),
+                ],
+            )
+            .bytes
+        };
+        for (case, file, expected) in [
+            (
+                "late",
+                within(&late),
+                ["Test.Text.UNOFFICIAL", "Test.TextInScript.UNOFFICIAL"].as_slice(),
+            ),
+            ("early", within(&early), &["Test.Page.UNOFFICIAL"]),
+            (
+                "in a zip in it",
+                within(&zipped(&late)),
+                &["Test.Page.UNOFFICIAL"],
+            ),
+            ("in a zip", zipped(&late), &["Test.Page.UNOFFICIAL"]),
+        ] {
+            let mut found: Vec<String> =
+                bench.compared(&file).iter().flat_map(detections).collect();
+            found.sort();
+            found.dedup();
+            assert_eq!(found, expected, "{REQUIREMENT} {version:?} {case}");
         }
     }
 }
