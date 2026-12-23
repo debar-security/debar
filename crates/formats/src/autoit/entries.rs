@@ -4,7 +4,7 @@ use debar_image::FoundBy;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::accounts::{ContentOwed, DecodingEnd, Named, ReadFrom, WhereItLies};
 use crate::autoit::archive_walk::{ArchiveWalk, Step, StretchBefore, passed_over_as_too_small};
 use crate::autoit::members::{Archive, Member, MemberKind, Storage, Version};
 use crate::autoit::onward::{Onward, a_member_starts_between, first_from, first_mark_from};
@@ -160,14 +160,14 @@ impl<'o> Entries<'o> {
         let owed = context.content_owed();
         let object = self.read_where_found(found_by, context);
         let decoded = decoded(archive, member, object, found_by, context);
-        let decoded = match contained_where_found(found_by, decoded, context)? {
-            Some(DecodedOrNot::Decoded(decoded)) => decoded,
-            Some(DecodedOrNot::LeftOut(limit)) => {
+        let decoded = match or_named_where_found(found_by, decoded, context)? {
+            Ok(DecodedOrNot::Decoded(decoded)) => decoded,
+            Ok(DecodedOrNot::LeftOut(limit)) => {
                 context.left_out_where_found(found_by, limit).settles(owed);
                 return Ok(Taken::LeftOut);
             }
-            None => {
-                owed.settled_by_the_scan();
+            Err(named) => {
+                named.settles(owed);
                 return Ok(Taken::LeftOut);
             }
         };
@@ -196,9 +196,12 @@ impl<'o> Entries<'o> {
             found_by,
             context,
         );
-        let Some((text, rendered)) = contained_where_found(found_by, made, context)? else {
-            owed.settled_by_the_scan();
-            return Ok(Taken::LeftOut);
+        let (text, rendered) = match or_named_where_found(found_by, made, context)? {
+            Ok(made) => made,
+            Err(named) => {
+                named.settles(owed);
+                return Ok(Taken::LeftOut);
+            }
         };
         if rendered.ended == ScriptEnd::PastTheRoom
             && let Err(limit) = admitted(text.length(), found_by, context)
@@ -236,9 +239,12 @@ impl<'o> Entries<'o> {
         let found_by = FoundBy::DebarAlone;
         let work = self.read_where_found(found_by, context).work();
         let made = rendered_script(&script.tokens, &work, Strings::Whole, found_by, context);
-        let Some((text, rendered)) = contained_where_found(found_by, made, context)? else {
-            owed.settled_by_the_scan();
-            return Ok(Taken::LeftOut);
+        let (text, rendered) = match or_named_where_found(found_by, made, context)? {
+            Ok(made) => made,
+            Err(named) => {
+                named.settles(owed);
+                return Ok(Taken::LeftOut);
+            }
         };
         if rendered.ended == ScriptEnd::PastTheRoom {
             context
@@ -469,23 +475,31 @@ fn handed_on<'o>(
     }))
 }
 
+fn or_named_where_found<T>(
+    found_by: FoundBy,
+    read: Result<T, ModuleError>,
+    context: &mut ModuleContext,
+) -> Result<Result<T, Named>, ModuleError> {
+    match (found_by, read) {
+        (_, Ok(read)) => Ok(Ok(read)),
+        (_, Err(ModuleError::Store(StoreError::Refused(limit)))) => {
+            Ok(Err(context.left_out_where_found(found_by, limit)))
+        }
+        (FoundBy::DebarAlone, Err(ModuleError::Input(InputError::WorkSpent)))
+            if !context.scan_stopped() =>
+        {
+            Ok(Err(
+                context.left_out_where_found(found_by, Limit::AddedScanTime)
+            ))
+        }
+        (_, Err(failure)) => Err(failure),
+    }
+}
+
 fn contained_where_found<T>(
     found_by: FoundBy,
     read: Result<T, ModuleError>,
     context: &mut ModuleContext,
 ) -> Result<Option<T>, ModuleError> {
-    match (found_by, read) {
-        (_, Ok(read)) => Ok(Some(read)),
-        (_, Err(ModuleError::Store(StoreError::Refused(limit)))) => {
-            context.reached_silently_where_found(found_by, limit);
-            Ok(None)
-        }
-        (FoundBy::DebarAlone, Err(ModuleError::Input(InputError::WorkSpent)))
-            if !context.scan_stopped() =>
-        {
-            context.reached_beyond_the_reference(Limit::AddedScanTime);
-            Ok(None)
-        }
-        (_, Err(failure)) => Err(failure),
-    }
+    Ok(or_named_where_found(found_by, read, context)?.ok())
 }
