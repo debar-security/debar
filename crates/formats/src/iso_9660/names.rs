@@ -40,11 +40,11 @@ fn narrowed(stored: &[u8]) -> Vec<u8> {
             0x80..0x800 => narrow.extend([lead(0xc0, unit >> 6), follow(unit)]),
             0xd800..0xdc00 if units.peek().is_some() => {
                 let high = unit.wrapping_sub(0xd800).wrapping_add(0x40);
-                let low = units.next().unwrap_or(0).wrapping_sub(0xdc00);
+                let low = units.next().unwrap_or(0).swap_bytes().wrapping_sub(0xdc00);
                 narrow.extend([
                     lead(0xf0, high >> 8),
                     follow(high >> 2),
-                    lead(0x80, ((high & 3) << 4) | (low >> 6)),
+                    lead(0x80, ((high & 3) << 4) | ((low >> 6) & 0x0f)),
                     follow(low),
                 ]);
             }
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(joliet(&wide("setup.exe;1")), b"setup.exe");
         assert_eq!(joliet(&wide("a\u{e9}.lnk")), "a\u{e9}.lnk".as_bytes());
         assert_eq!(joliet(&wide("\u{4e2d}\u{6587}")), [0xe4, 0xb8, 0xad, 0xe6]);
-        assert_eq!(joliet(&wide("\u{1f4be}a")), "\u{1f4be}a".as_bytes());
+        assert_eq!(joliet(&wide("\u{1f4be}a")), [0xf0, 0x9f, 0x9b, 0x9c, b'a']);
     }
 
     #[test]

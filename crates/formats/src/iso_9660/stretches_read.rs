@@ -24,8 +24,9 @@ impl StretchesRead {
         }
     }
 
-    pub fn hold(&self, at: u64) -> bool {
-        self.end_of_the_one_holding(at).is_some()
+    pub fn hold_all_of(&self, from: u64, end: u64) -> bool {
+        self.end_of_the_one_holding(from)
+            .is_some_and(|held_up_to| held_up_to >= end)
     }
 
     pub fn end_of_the_one_holding(&self, at: u64) -> Option<u64> {

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
-use crate::strided_bytes::{Run, RunsInOrder};
+use crate::strided_bytes::{BetweenThePieces, Run, RunsInOrder};
 
 const HELD_FOR_A_FILE_BYTES: u64 = 96;
 
@@ -32,9 +32,9 @@ pub enum Listed {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Around {
-    AFileStartsHere,
-    NoFileStartsHere { next_starts_at: Option<u64> },
+pub struct Around {
+    pub longest_starting_here: Option<u64>,
+    pub next_starts_at: Option<u64>,
 }
 
 impl PlaceOfAFile {
@@ -50,6 +50,13 @@ impl PlaceOfAFile {
                     let digest = breaks.get_or_insert_with(Sha256::new);
                     digest.update(length.to_le_bytes());
                     digest.update(starts_at.to_le_bytes());
+                }
+                if run.between_the_pieces == BetweenThePieces::OtherContent
+                    && run.as_one_window().is_none()
+                {
+                    let digest = breaks.get_or_insert_with(Sha256::new);
+                    digest.update(run.piece_bytes.to_le_bytes());
+                    digest.update(run.stride.to_le_bytes());
                 }
                 found = Some(Self {
                     starts_at: found.map_or(starts_at, |place| place.starts_at),
@@ -95,17 +102,24 @@ impl FilesListed {
     }
 
     pub fn around(&self, at: u64) -> Around {
-        let from_there = PlaceOfAFile {
-            starts_at: at,
+        let first_starting_at = |starts_at: u64| PlaceOfAFile {
+            starts_at,
             length: 0,
             ends_at: 0,
             breaks: NO_BREAKS,
         };
-        match self.places.range(from_there..).next() {
-            Some(place) if place.starts_at == at => Around::AFileStartsHere,
-            next => Around::NoFileStartsHere {
-                next_starts_at: next.map(|place| place.starts_at),
-            },
+        let after = first_starting_at(at.saturating_add(1));
+        Around {
+            longest_starting_here: self
+                .places
+                .range(first_starting_at(at)..after)
+                .next_back()
+                .map(|place| place.length),
+            next_starts_at: self
+                .places
+                .range(after..)
+                .next()
+                .map(|place| place.starts_at),
         }
     }
 }

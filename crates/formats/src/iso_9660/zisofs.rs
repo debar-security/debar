@@ -6,13 +6,18 @@ use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::little_endian::Fields;
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::strided_bytes::Strided;
 
 const MAGIC: [u8; 8] = [0x37, 0xe4, 0x53, 0x96, 0xc9, 0xdb, 0xd6, 0x07];
 const MAGIC_OF_THE_SECOND_VERSION: [u8; 8] = [0xef, 0x22, 0x55, 0xa1, 0xbc, 0x1b, 0x95, 0xa0];
 const HEADER_BYTES: usize = 16;
+const HEADER_LENGTH: u64 = 16;
 const UNPACKED_SIZE_AT: usize = 8;
 const POINTER_BYTES: u64 = 4;
-const BLOCK_SIZE_LOGS: std::ops::RangeInclusive<u8> = 15..=17;
+const BLOCK_SIZE_LOGS: std::ops::RangeInclusive<u8> = 9..=30;
+const FIRST_ALGORITHM: &[u8] = b"pz";
+const SECOND_ALGORITHM: &[u8] = b"PZ";
+const UNITS_TO_BEGIN_A_FILE: u64 = 4_000;
 const PACKED_READ_BYTES: usize = 8 * 1024;
 const UNPACKED_WRITE_BYTES: usize = 16 * 1024;
 const UNITS_FOR_A_BLOCK: u64 = 32;
@@ -21,6 +26,7 @@ const UNITS_FOR_A_BLOCK: u64 = 32;
 pub enum PackedAs {
     BlocksOfDeflate(Packed),
     TheSecondVersion,
+    BlocksOfASizeNoWriterUses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +52,18 @@ impl Unpacked {
     }
 }
 
+pub fn packed_as_it_states(
+    object: &Object<'_>,
+    run: Strided,
+) -> Result<Option<PackedAs>, InputError> {
+    if run.length < HEADER_LENGTH {
+        return Ok(None);
+    }
+    object
+        .window(run.starts_at(), HEADER_LENGTH)
+        .map_or(Ok(None), |header| packed_as(&header))
+}
+
 pub fn packed_as(file: &Object<'_>) -> Result<Option<PackedAs>, InputError> {
     let mut header = [0u8; HEADER_BYTES];
     if file.length() < header.as_slice().length() {
@@ -56,14 +74,39 @@ pub fn packed_as(file: &Object<'_>) -> Result<Option<PackedAs>, InputError> {
         return Ok(Some(PackedAs::TheSecondVersion));
     }
     let [.., header_words, block_size_log, _, _] = header;
-    if !header.starts_with(&MAGIC) || !BLOCK_SIZE_LOGS.contains(&block_size_log) {
-        return Ok(None);
+    Ok(header.starts_with(&MAGIC).then(|| {
+        PackedAs::in_blocks(
+            Fields::of(&header).u32_at(UNPACKED_SIZE_AT),
+            header_words,
+            block_size_log,
+        )
+    }))
+}
+
+impl PackedAs {
+    pub fn stated_by_a_name(field: &[u8]) -> Option<Self> {
+        if field.starts_with(SECOND_ALGORITHM) {
+            return Some(Self::TheSecondVersion);
+        }
+        let [_, _, header_words, block_size_log, ..] = *field else {
+            return None;
+        };
+        field
+            .starts_with(FIRST_ALGORITHM)
+            .then(|| Self::in_blocks(Fields::of(field).u32_at(4), header_words, block_size_log))
     }
-    Ok(Some(PackedAs::BlocksOfDeflate(Packed {
-        unpacked_bytes: u64::from(Fields::of(&header).u32_at(UNPACKED_SIZE_AT)),
-        pointers_at: u64::from(header_words).saturating_mul(POINTER_BYTES),
-        block_bytes: 1u64 << block_size_log,
-    })))
+
+    fn in_blocks(unpacked_bytes: u32, header_words: u8, block_size_log: u8) -> Self {
+        if BLOCK_SIZE_LOGS.contains(&block_size_log) {
+            Self::BlocksOfDeflate(Packed {
+                unpacked_bytes: u64::from(unpacked_bytes),
+                pointers_at: u64::from(header_words).saturating_mul(POINTER_BYTES),
+                block_bytes: 1u64 << block_size_log,
+            })
+        } else {
+            Self::BlocksOfASizeNoWriterUses
+        }
+    }
 }
 
 impl Packed {
@@ -74,6 +117,8 @@ impl Packed {
         largest_file: Option<u64>,
     ) -> Result<Unpacked, ModuleError> {
         let most = largest_file.unwrap_or(u64::MAX).min(self.unpacked_bytes);
+        file.work()
+            .charge_within_the_budget(UNITS_TO_BEGIN_A_FILE)?;
         let mut inflater = Inflater::new(InflatedFormat::Zlib, file.work());
         let mut pointer_at = self.pointers_at;
         while production.length() < most {

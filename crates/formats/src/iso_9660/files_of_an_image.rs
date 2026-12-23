@@ -1,4 +1,5 @@
 use debar_image::FoundBy;
+use debar_platform::input::InputError;
 
 use crate::accounts::ReadFrom;
 use crate::byte_store::{StoreError, released_unfinished};
@@ -11,7 +12,7 @@ use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
 };
 use crate::iso_9660::volume::Volume;
-use crate::iso_9660::volume_listing::{FileFound, LeftUnread, VolumeListing};
+use crate::iso_9660::volume_listing::{FileFound, LeftUnread, RunsOfAFile, VolumeListing};
 use crate::iso_9660::zisofs::{Packed, PackedAs, Unpacked, packed_as};
 use crate::iso_9660::{FoundAtTheMark, listing_in};
 use crate::limits::Limit;
@@ -28,7 +29,7 @@ pub struct FilesOfAnImage<'o> {
     files: FilesListed,
     file_after_its_record: Option<StoredExtent>,
     being_scanned: Option<Strided>,
-    packed: ChargedList<(Strided, PackedAs)>,
+    packed: ChargedList<(RunsOfAFile, PackedAs)>,
 }
 
 enum Walked<'o> {
@@ -67,9 +68,9 @@ impl<'o> PartSource<'o> for FilesOfAnImage<'o> {
         self.note_how_the_last_part_ended(context);
         loop {
             if matches!(self.phase, Phase::Listing(_) | Phase::Finished)
-                && let Some((run, packed_as)) = self.packed.pop()
+                && let Some((runs, packed_as)) = self.packed.pop()
             {
-                if let Some(output) = self.unpacked(run, packed_as, context)? {
+                if let Some(output) = self.unpacked(runs.as_slice(), packed_as, context)? {
                     return Ok(Some(output));
                 }
                 continue;
@@ -166,7 +167,7 @@ impl<'o> FilesOfAnImage<'o> {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
                     continue;
                 };
-                self.note_if_packed(run, context)?;
+                self.note_if_packed(RunsOfAFile::One(run), context)?;
                 self.being_scanned = Some(run);
                 return Ok(Walked::Output(context.content_owed().handed_on_as(part)));
             }
@@ -195,16 +196,18 @@ impl<'o> FilesOfAnImage<'o> {
         }
     }
 
-    fn file_at(&self, run: Strided, context: &mut ModuleContext) -> Option<Object<'o>> {
+    fn file_at(&self, runs: &[Strided], context: &mut ModuleContext) -> Option<Object<'o>> {
         let work = context.work();
-        if let Some(ObjectWindow { offset, length }) = run.as_one_window() {
+        if let [run] = runs
+            && let Some(ObjectWindow { offset, length }) = run.as_one_window()
+        {
             return self
                 .object
                 .window(offset, length)
                 .map(|file| file.read_again_and_metered_by(work));
         }
         let memory = context.regenerated_reading();
-        let scattered = ScatteredBytes::of(self.object.clone(), [run].as_slice(), memory, None)?;
+        let scattered = ScatteredBytes::of(self.object.clone(), runs, memory, None)?;
         let reading_charged = context.regenerated_reading_charged(0)?;
         Some(Object::regenerable(
             Box::new(scattered),
@@ -215,26 +218,35 @@ impl<'o> FilesOfAnImage<'o> {
 
     fn note_if_packed(
         &mut self,
-        run: Strided,
+        runs: RunsOfAFile,
         context: &mut ModuleContext,
-    ) -> Result<(), ModuleError> {
+    ) -> Result<(), InputError> {
         if !context.content_the_reference_passes_over_is_scanned() {
             return Ok(());
         }
-        let Some(file) = self.file_at(run, context) else {
+        let Some(file) = self.file_at(runs.as_slice(), context) else {
             return Ok(());
         };
-        if let Some(packed_as) = packed_as(&file)?
-            && !self.packed.pushed((run, packed_as))
-        {
-            context.reached_beyond_the_reference(Limit::ExtraSize);
+        if let Some(packed_as) = packed_as(&file)? {
+            self.unpack_later(runs, packed_as, context);
         }
         Ok(())
     }
 
+    fn unpack_later(
+        &mut self,
+        runs: RunsOfAFile,
+        packed_as: PackedAs,
+        context: &mut ModuleContext,
+    ) {
+        if !self.packed.pushed((runs, packed_as)) {
+            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+        }
+    }
+
     fn unpacked(
         &self,
-        run: Strided,
+        runs: &[Strided],
         packed_as: PackedAs,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
@@ -242,12 +254,12 @@ impl<'o> FilesOfAnImage<'o> {
             return Ok(None);
         };
         let kept = match packed_as {
-            PackedAs::TheSecondVersion => {
+            PackedAs::TheSecondVersion | PackedAs::BlocksOfASizeNoWriterUses => {
                 beyond.reached_silently(Limit::UndecodedCompression);
                 Ok(None)
             }
             PackedAs::BlocksOfDeflate(packed) => {
-                if let Some(file) = self.file_at(run, &mut beyond) {
+                if let Some(file) = self.file_at(runs, &mut beyond) {
                     kept_unpacked(packed, &file, &mut beyond)
                 } else {
                     beyond.reached_silently(Limit::RegeneratedReadingMemory);
@@ -336,23 +348,7 @@ impl<'o> FilesOfAnImage<'o> {
             return Ok(None);
         };
         let object = self.object.clone().read_again_and_metered_by(beyond.work());
-        let output = match listing.next_file(&object) {
-            Ok(Some(file)) => {
-                if let FileFound::InOneRun(run) = &file {
-                    self.note_if_packed(*run, &mut beyond)?;
-                }
-                let part = self.part_of(&file, FoundBy::DebarAlone, &beyond);
-                if part.is_none() {
-                    beyond.reached_silently(Limit::RegeneratedReadingMemory);
-                }
-                Ok(part)
-            }
-            Ok(None) => {
-                name_what_was_left_unread(listing.left_unread(), &mut beyond);
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        };
+        let output = self.next_part_listed(listing, &object, &mut beyond);
         context.name_what_was_left_out_of(beyond);
         match output {
             Ok(part) => Ok(part.map(|part| context.content_owed().handed_on_as(part))),
@@ -361,6 +357,40 @@ impl<'o> FilesOfAnImage<'o> {
                 Ok(None)
             }
         }
+    }
+}
+
+impl<'o> FilesOfAnImage<'o> {
+    fn next_part_listed(
+        &mut self,
+        listing: &mut VolumeListing,
+        object: &Object<'_>,
+        beyond: &mut ModuleContext,
+    ) -> Result<Option<Part<'o>>, InputError> {
+        while let Some(file) = listing.next_file(object)? {
+            match file {
+                FileFound::Listed(runs) => {
+                    let part = self.part_of(runs.as_slice(), FoundBy::DebarAlone, beyond);
+                    self.note_if_packed(runs, beyond)?;
+                    if part.is_some() {
+                        return Ok(part);
+                    }
+                    beyond.reached_silently(Limit::RegeneratedReadingMemory);
+                }
+                FileFound::OfAUdfVolume { .. } => {
+                    let part = self.part_of(&file, FoundBy::DebarAlone, beyond);
+                    if part.is_some() {
+                        return Ok(part);
+                    }
+                    beyond.reached_silently(Limit::RegeneratedReadingMemory);
+                }
+                FileFound::ListedAndStatedToBePacked { run, packed_as } => {
+                    self.unpack_later(RunsOfAFile::One(run), packed_as, beyond);
+                }
+            }
+        }
+        name_what_was_left_unread(listing.left_unread(), beyond);
+        Ok(None)
     }
 }
 

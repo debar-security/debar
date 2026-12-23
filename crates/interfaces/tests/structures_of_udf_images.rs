@@ -18,7 +18,7 @@ mod udf_image;
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
 use disk_image_scans::{Scanned, scanned_by};
-use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
+use iso_9660_image::{Contents, DIRECTORY, Fields, Node, iso_9660_image};
 use udf_image::{
     DELETED, Extent, FIRST_FILE_SECTOR, Form, PartitionKind, UdfFile, UdfNode, Volume,
     sealed_again, tagged, udf_image, udf_volume_put_on,
@@ -254,13 +254,18 @@ fn a_damaged_entry_in_the_second_block_of_another_names_extent_is_named() {
 
 #[test]
 fn an_entry_only_a_later_block_of_a_names_extent_holds_is_read() {
-    let mut disc = Disc::one_and_two();
-    disc.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
-    is_wholly_scanned(&disc, &["one"]);
+    let mut neither_wide = Disc::one_and_two();
+    neither_wide.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
+    is_wholly_scanned(&neither_wide, &["one"]);
 
-    disc.name_leads(ENTRY_OF_ONE, ENTRY_OF_ONE, 2 * SECTOR);
+    for blocks in [[1, 2], [2, 1]] {
+        let mut disc = Disc::one_and_two();
+        for (entry, blocks) in [ENTRY_OF_ONE, ENTRY_OF_TWO].into_iter().zip(blocks) {
+            disc.name_leads(entry, ENTRY_OF_ONE, blocks * SECTOR);
+        }
 
-    is_wholly_scanned(&disc, &["one", "two"]);
+        is_wholly_scanned(&disc, &["one", "two"]);
+    }
 }
 
 #[test]
@@ -679,6 +684,45 @@ fn a_udf_volume_is_read_whatever_became_of_the_iso_9660_one_beside_it() {
     let found = scanned(&a_sector_further);
     holds_once(&found, &["one", "two"]);
     assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_udf_volume_beside_an_earlier_session_that_lost_its_mark_is_read() {
+    let mut disc = iso_9660_and_udf();
+    disc.sector(16)[4] = b'X';
+    let session = disc.0.len() / SECTOR;
+    let (root, only_here) = (session + 20, session + 21);
+    let record = |name: &[u8], sector: usize, length: u32, flags| {
+        iso_9660_image::record(
+            name,
+            u32::try_from(sector).unwrap(),
+            length,
+            Fields {
+                flags,
+                ..Fields::default()
+            },
+        )
+    };
+    let itself = record(&[0], root, 2_048, DIRECTORY);
+    disc.0.resize((session + 22) * SECTOR, 0);
+    disc.put(session + 16, &iso_9660_image::descriptor(1, b"", &itself));
+    disc.put(session + 17, &iso_9660_image::descriptor(0xff, b"", b""));
+    let three = text("three");
+    let length = u32::try_from(three.len()).unwrap();
+    disc.put(
+        root,
+        &[
+            itself,
+            record(&[1], root, 2_048, DIRECTORY),
+            record(b"THREE.TXT;1", only_here, length, 0),
+        ]
+        .concat(),
+    );
+    disc.put(only_here, &three);
+
+    let found = scanned_by(&ISO_9660_IMAGES, &disc.0);
+
+    holds_once(&found, &["one", "two", "three"]);
 }
 
 #[test]
