@@ -219,7 +219,7 @@ impl Stepping for InPlaceStepping<'_, '_> {
 struct LazyStepping<'a> {
     automaton: &'a DFA,
     cache: &'a mut MeasuredCache,
-    charged_to: Option<&'a WorkMeter>,
+    charged_to: &'a WorkMeter,
     refused: Option<InputError>,
 }
 
@@ -232,15 +232,16 @@ impl<'a> LazyStepping<'a> {
         Self {
             automaton,
             cache,
-            charged_to: searched.charged_by_the_step(),
+            charged_to: searched.charged_to(),
             refused: None,
         }
     }
 
     fn once_charged(&mut self, reached: Option<StateReached>) -> Option<LazyStateID> {
         let reached = reached?;
-        if let (Some(work), Some(of_states)) = (self.charged_to, reached.made_of_states) {
-            self.refused = work
+        if let Some(of_states) = reached.made_of_states {
+            self.refused = self
+                .charged_to
                 .charge_expression_within_the_budget(ExpressionWork::StateMade { of_states })
                 .err();
         }
@@ -301,7 +302,7 @@ impl Stepping for LazyStepping<'_> {
     }
 }
 
-fn first_end_in_place(
+pub(crate) fn first_end_in_place(
     forward: &InPlaceAutomaton<'_>,
     subject: &mut impl SearchedBytes,
     from: usize,
@@ -318,7 +319,7 @@ fn first_end_in_place(
     )
 }
 
-fn starts_where_it_is_searched_from(
+pub(crate) fn starts_where_it_is_searched_from(
     forward: &InPlaceAutomaton<'_>,
     anchored: Anchored,
     from: usize,
@@ -327,7 +328,7 @@ fn starts_where_it_is_searched_from(
     end == from || anchored == Anchored::Yes || forward.is_always_start_anchored()
 }
 
-fn start_of_the_match_ending_at(
+pub(crate) fn start_of_the_match_ending_at(
     reverse: &InPlaceAutomaton<'_>,
     subject: &mut impl SearchedBytes,
     from: usize,
@@ -336,37 +337,6 @@ fn start_of_the_match_ending_at(
 ) -> Result<usize, ExpressionSearchFailure> {
     match_start(&mut InPlaceStepping(reverse), subject, from, end, searched)?
         .ok_or(ExpressionSearchFailure::Unsearchable)
-}
-
-pub(crate) fn search_in_place_from_its_end(
-    forward: &InPlaceAutomaton<'_>,
-    reverse: &InPlaceAutomaton<'_>,
-    subject: &mut impl SearchedBytes,
-    from: usize,
-    anchored: Anchored,
-    end: Option<usize>,
-    searched: &mut SearchedWork<'_>,
-) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    let Some(end) = end else {
-        return Ok(None);
-    };
-    if starts_where_it_is_searched_from(forward, anchored, from, end) {
-        return Ok(Some((from, end)));
-    }
-    let start = start_of_the_match_ending_at(reverse, subject, from, end, searched)?;
-    Ok(Some((start, end)))
-}
-
-pub(crate) fn search_in_place(
-    forward: &InPlaceAutomaton<'_>,
-    reverse: &InPlaceAutomaton<'_>,
-    subject: &mut impl SearchedBytes,
-    from: usize,
-    anchored: Anchored,
-    searched: &mut SearchedWork<'_>,
-) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    let end = first_end_in_place(forward, subject, from, anchored, searched)?;
-    search_in_place_from_its_end(forward, reverse, subject, from, anchored, end, searched)
 }
 
 pub(crate) fn search_lazily(
@@ -393,13 +363,15 @@ pub(crate) fn search_lazily(
 pub(crate) fn matches_in_place(
     forward: &InPlaceAutomaton<'_>,
     subject: &mut impl SearchedBytes,
+    from: usize,
+    anchored: Anchored,
     searched: &mut SearchedWork<'_>,
 ) -> Result<bool, ExpressionSearchFailure> {
     let end = match_end(
         &mut InPlaceStepping(forward),
         subject,
-        0,
-        Anchored::No,
+        from,
+        anchored,
         SearchedFor::AnyMatch,
         searched,
     )?;
@@ -885,8 +857,8 @@ fn byte_at(subject: &mut impl SearchedBytes, at: usize) -> Result<u8, Expression
 )]
 mod tests {
     use debar_image::{
-        BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
-        compile_backtracking, compile_text, compile_text_lazily,
+        BacktrackingProgram, ByteSet, ExpressionTree, Greed, InPlaceAutomaton, LookDirection,
+        TreeRepetition, compile_backtracking, compile_text, compile_text_lazily,
     };
     use regex_automata::dfa::regex::Regex;
     use regex_automata::dfa::{StartKind, dense};
@@ -895,9 +867,9 @@ mod tests {
     use regex_automata::{Anchored, Input, MatchKind};
 
     use super::{
-        FirstMatchEnd, HeldSubject, LazyExpressionCache, SharedSearch,
-        first_match_ends_sharing_one_read, search_in_place, search_in_place_from_its_end,
-        search_lazily,
+        ExpressionSearchFailure, FirstMatchEnd, HeldSubject, LazyExpressionCache, SearchedBytes,
+        SharedSearch, first_end_in_place, first_match_ends_sharing_one_read, search_lazily,
+        start_of_the_match_ending_at, starts_where_it_is_searched_from,
     };
     use crate::backtracking_search::{BacktrackingBounds, backtracking_search, search_subject};
     use crate::searched_work::SearchedWork;
@@ -940,6 +912,39 @@ mod tests {
                 .map(|_| ALPHABET[(self.next() % ALPHABET.len() as u64) as usize])
                 .collect()
         }
+    }
+
+    type Found = Result<Option<(usize, usize)>, ExpressionSearchFailure>;
+
+    fn search_in_place_from_its_end(
+        forward: &InPlaceAutomaton<'_>,
+        reverse: &InPlaceAutomaton<'_>,
+        subject: &mut impl SearchedBytes,
+        from: usize,
+        anchored: Anchored,
+        end: Option<usize>,
+        searched: &mut SearchedWork<'_>,
+    ) -> Found {
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        if starts_where_it_is_searched_from(forward, anchored, from, end) {
+            return Ok(Some((from, end)));
+        }
+        let start = start_of_the_match_ending_at(reverse, subject, from, end, searched)?;
+        Ok(Some((start, end)))
+    }
+
+    fn search_in_place(
+        forward: &InPlaceAutomaton<'_>,
+        reverse: &InPlaceAutomaton<'_>,
+        subject: &mut impl SearchedBytes,
+        from: usize,
+        anchored: Anchored,
+        searched: &mut SearchedWork<'_>,
+    ) -> Found {
+        let end = first_end_in_place(forward, subject, from, anchored, searched)?;
+        search_in_place_from_its_end(forward, reverse, subject, from, anchored, end, searched)
     }
 
     fn automata(pattern: &str) -> (dense::DFA<Vec<u32>>, dense::DFA<Vec<u32>>) {

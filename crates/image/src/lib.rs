@@ -27,6 +27,8 @@ mod pattern_group;
 mod pattern_program;
 mod plug_in_subsignatures;
 mod record_codec;
+mod required_run;
+mod required_text;
 mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
@@ -105,6 +107,10 @@ pub use plug_in_subsignatures::{
     PlugInsNotBuilt, RecordedForm,
 };
 pub use record_codec::RecordMalformed;
+pub use required_run::{RequiredRun, RunLookedFor};
+pub use required_text::{
+    Alternative, PIECES_OF_AN_ALTERNATIVE, REQUIRED_PIECE_BYTES, RequiredPiece,
+};
 pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{

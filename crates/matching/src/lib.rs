@@ -24,6 +24,7 @@ mod scan_stop;
 mod searched_work;
 mod second_pass_search;
 mod settled_bytes;
+mod text_present;
 mod types_found;
 
 mod verification;

@@ -7,6 +7,7 @@ use regex_syntax::hir::{Hir, HirKind, Repetition};
 use crate::expression_text::expression_text;
 
 pub const LARGEST_AUTOMATON_IN_IMAGE: usize = 256 * 1024;
+const REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON: [u32; 4] = [64, 16, 4, 1];
 const LARGEST_DETERMINIZATION: usize = 16 * 1024 * 1024;
 const LARGEST_COMPILED_EXPRESSION: usize = 16 * 1024 * 1024;
 pub const AUTOMATON_ALIGNMENT: usize = 8;
@@ -18,11 +19,12 @@ pub enum ExpressionNotCompiled {
 
 pub enum CompiledExpression {
     InImage { forward: Vec<u8>, reverse: Vec<u8> },
-    FromText,
+    FromText { wider: Option<Vec<u8>> },
 }
 
 pub struct BuiltExpression {
     pub text: String,
+    pub states: usize,
     pub compiled: CompiledExpression,
 }
 
@@ -76,12 +78,54 @@ pub fn build(hir: &Hir) -> Result<BuiltExpression, ExpressionNotCompiled> {
         {
             CompiledExpression::InImage { forward, reverse }
         }
-        _ => CompiledExpression::FromText,
+        _ => CompiledExpression::FromText {
+            wider: narrowest_wider_automaton(hir)?,
+        },
     };
     Ok(BuiltExpression {
         text: expression_text(hir),
+        states: forward_nfa
+            .states()
+            .len()
+            .saturating_add(reverse_nfa.states().len()),
         compiled,
     })
+}
+
+fn narrowest_wider_automaton(hir: &Hir) -> Result<Option<Vec<u8>>, ExpressionNotCompiled> {
+    for most_required in REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON {
+        let wider = with_repeats_unbounded(hir, most_required);
+        if let Some(automaton) = dense_automaton(&nfa_of(&wider, false)?, false) {
+            return Ok(Some(automaton));
+        }
+    }
+    Ok(None)
+}
+
+fn with_repeats_unbounded(hir: &Hir, most_required: u32) -> Hir {
+    let with_repeats_unbounded = |hir: &Hir| with_repeats_unbounded(hir, most_required);
+    match hir.kind() {
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => hir.clone(),
+        HirKind::Capture(capture) => with_repeats_unbounded(&capture.sub),
+        HirKind::Concat(parts) => Hir::concat(parts.iter().map(with_repeats_unbounded).collect()),
+        HirKind::Alternation(choices) => {
+            Hir::alternation(choices.iter().map(with_repeats_unbounded).collect())
+        }
+        HirKind::Repetition(repetition) => {
+            let is_counted = repetition.min > 1 || repetition.max.is_some_and(|most| most > 1);
+            let (min, max) = if is_counted {
+                (repetition.min.min(most_required), None)
+            } else {
+                (repetition.min, repetition.max)
+            };
+            Hir::repetition(Repetition {
+                min,
+                max,
+                greedy: repetition.greedy,
+                sub: Box::new(with_repeats_unbounded(&repetition.sub)),
+            })
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +216,7 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
     let nfa = nfa_of(hir, false)?;
     let automaton = match dense_automaton(&nfa, false) {
         Some(same) => BuiltNameAutomaton::MatchesTheSame(same),
-        None => dense_automaton(&nfa_of(&with_repeats_unbounded(hir), false)?, false).map_or(
+        None => narrowest_wider_automaton(hir)?.map_or(
             BuiltNameAutomaton::TooLarge,
             BuiltNameAutomaton::MatchesMore,
         ),
@@ -182,29 +226,4 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
         states: nfa.states().len(),
         automaton,
     })
-}
-
-fn with_repeats_unbounded(hir: &Hir) -> Hir {
-    match hir.kind() {
-        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => hir.clone(),
-        HirKind::Capture(capture) => with_repeats_unbounded(&capture.sub),
-        HirKind::Concat(parts) => Hir::concat(parts.iter().map(with_repeats_unbounded).collect()),
-        HirKind::Alternation(choices) => {
-            Hir::alternation(choices.iter().map(with_repeats_unbounded).collect())
-        }
-        HirKind::Repetition(repetition) => {
-            let is_counted = repetition.min > 1 || repetition.max.is_some_and(|most| most > 1);
-            let (min, max) = if is_counted {
-                (repetition.min.min(1), None)
-            } else {
-                (repetition.min, repetition.max)
-            };
-            Hir::repetition(Repetition {
-                min,
-                max,
-                greedy: repetition.greedy,
-                sub: Box::new(with_repeats_unbounded(&repetition.sub)),
-            })
-        }
-    }
 }

@@ -2642,3 +2642,160 @@ Test.InZips:CL_TYPE_ZIP:*:^readme[a-z]+\\.js$:*:*:*:*:*:*
         );
     }
 }
+
+mod expression_search_cost {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
+
+    use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
+
+    use super::work_units_to_scan;
+
+    const REQUIREMENT: &str = "Searching For A Signature's Regular Expression Never Costs More Than Twice What It Is Charged";
+    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+    const MOST_TIMES_THE_CHARGE: u64 = 2;
+    const NO_FILE_TYPES: &[u8] = b"0:0:7e7e7e7e7e7e7e7e:Never there:CL_TYPE_ANY:CL_TYPE_MAIL\n";
+    const EXPRESSIONS: usize = 100;
+    const FILE_BYTES: usize = 64 * 1024;
+
+    struct Shape {
+        described: &'static str,
+        expression: fn(usize) -> String,
+        options: &'static str,
+        repeated: &'static str,
+    }
+
+    const SHAPES: [Shape; 10] = [
+        Shape {
+            described: "a class of bytes met now and then",
+            expression: |number| format!("[0-9]{{3}}[a-f]{{4}}{number}"),
+            options: "",
+            repeated: "12a ",
+        },
+        Shape {
+            described: "text the file lacks",
+            expression: |number| format!("needle{number}[a-z]+x"),
+            options: "",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "text the file holds throughout",
+            expression: |number| format!("some[a-z]+{number}"),
+            options: "",
+            repeated: "some words ",
+        },
+        Shape {
+            described: "a first byte met at every other byte",
+            expression: |number| format!("o[a-z]{number}"),
+            options: "",
+            repeated: "o.",
+        },
+        Shape {
+            described: "a match at the end only",
+            expression: |number| format!("e[0-9]?n{{{number}}}d$"),
+            options: "",
+            repeated: "ends ",
+        },
+        Shape {
+            described: "every match",
+            expression: |number| format!("lo[ a-z]{{{}}}", number % 8 + 1),
+            options: "g",
+            repeated: "lo and ",
+        },
+        Shape {
+            described: "a large repeat never met",
+            expression: |number| format!("q{number}[ab]*a[ab]{{15}}Z"),
+            options: "",
+            repeated: "qab1ab",
+        },
+        Shape {
+            described: "a large repeat nearly met",
+            expression: |number| format!("[ab]*a[ab]{{15}}{number}Z"),
+            options: "",
+            repeated: "abb",
+        },
+        Shape {
+            described: "a large repeat at every match",
+            expression: |number| format!("[ab]*a[ab]{{15}}Z[^{number}]"),
+            options: "g",
+            repeated: "abbaababbbabaabbZ",
+        },
+        Shape {
+            described: "a run longer than any in the file",
+            expression: |number| format!("[a-z]{{{}}}", 500 + number),
+            options: "",
+            repeated: "abcdefghijklmnopqrstuvwxyz ",
+        },
+    ];
+
+    fn compiled(shape: &Shape, expressions: usize, into: &Path) -> PathBuf {
+        let databases = into.join("databases");
+        std::fs::create_dir_all(&databases).unwrap();
+        let mut signatures = String::new();
+        for number in 0..expressions {
+            writeln!(
+                signatures,
+                "Test.Expression{number};Target:0;0&1;4d41524b;0/{}/{}",
+                (shape.expression)(number),
+                shape.options
+            )
+            .unwrap();
+        }
+        write_file(&databases.join("local.ldb"), signatures.as_bytes()).unwrap();
+        write_file(&databases.join("types.ftm"), NO_FILE_TYPES).unwrap();
+        compile(&databases, into, "expression-search")
+            .unwrap()
+            .image
+    }
+
+    fn measured(image: &Path, shape: &Shape, bytes: usize, into: &Path) -> (u64, u64) {
+        let mut content = b"MARK ".to_vec();
+        content.extend(shape.repeated.bytes().cycle().take(bytes));
+        let input = into.join("content");
+        write_file(&input, &content).unwrap();
+        (
+            instructions_to_measure_scan(image, std::slice::from_ref(&input), into).unwrap(),
+            work_units_to_scan(image, &input),
+        )
+    }
+
+    #[test]
+    fn searching_for_a_signatures_regular_expression_never_costs_more_than_twice_what_it_is_charged()
+     {
+        let directory = scratch_directory("expression-search-cost").unwrap();
+        let mut past_the_charge = Vec::new();
+        for shape in &SHAPES {
+            let image = compiled(shape, EXPRESSIONS, &directory);
+            let once = measured(&image, shape, FILE_BYTES, &directory);
+            let twice_the_file = measured(&image, shape, 2 * FILE_BYTES, &directory);
+            let image = compiled(shape, 2 * EXPRESSIONS, &directory);
+            let twice_the_expressions = measured(&image, shape, FILE_BYTES, &directory);
+            for (doubled, twice) in [
+                ("file", twice_the_file),
+                ("expressions", twice_the_expressions),
+            ] {
+                let instructions = twice.0.saturating_sub(once.0);
+                let stood_for = twice
+                    .1
+                    .saturating_sub(once.1)
+                    .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR);
+                println!(
+                    "{}, twice the {doubled}: {instructions} instructions, charged {stood_for}",
+                    shape.described
+                );
+                if instructions > MOST_TIMES_THE_CHARGE * stood_for {
+                    past_the_charge.push(format!(
+                        "{}, twice the {doubled}: {instructions} for {stood_for}",
+                        shape.described
+                    ));
+                }
+            }
+        }
+        assert!(
+            past_the_charge.is_empty(),
+            "{REQUIREMENT}: {past_the_charge:?}"
+        );
+    }
+}

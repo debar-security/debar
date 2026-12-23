@@ -55,6 +55,10 @@ const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
+const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED: u64 = 10;
+const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_NOTED: u64 = 10;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
@@ -391,6 +395,9 @@ impl EntryWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpressionWork {
+    Considered { alternatives: usize },
+    RunLookedFor { examined: usize },
+    TextNoted { bytes: usize },
     AutomatonOpened,
     AutomatonCopied { bytes: usize },
     TextCompiled { states: u32 },
@@ -413,8 +420,21 @@ pub(crate) struct StepsWalked {
 }
 
 impl ExpressionWork {
+    pub(crate) fn units(self) -> u64 {
+        self.parts() / PARTS_OF_A_UNIT
+    }
+
     fn parts(self) -> u64 {
         parts_for_instructions(match self {
+            Self::Considered { alternatives } => as_count(alternatives)
+                .saturating_mul(INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR)
+                .saturating_add(INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED),
+            Self::RunLookedFor { examined } => {
+                as_count(examined).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED)
+            }
+            Self::TextNoted { bytes } => {
+                as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_NOTED)
+            }
             Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
             Self::AutomatonCopied { bytes } => {
                 as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON)
@@ -744,6 +764,13 @@ impl WorkMeter {
         self.charge_parts_within_the_budget(setup.parts())
     }
 
+    pub(crate) fn charge_expression_within_the_budget(
+        &self,
+        done: ExpressionWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(done.parts())
+    }
+
     pub(crate) fn charge_probing_within_the_budget(
         &self,
         probed: &ProbedWork,
@@ -763,13 +790,6 @@ impl WorkMeter {
         tested: EntryWork,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(tested.parts())
-    }
-
-    pub(crate) fn charge_expression_within_the_budget(
-        &self,
-        done: ExpressionWork,
-    ) -> Result<(), InputError> {
-        self.charge_parts_within_the_budget(done.parts())
     }
 
     #[inline]

@@ -166,6 +166,108 @@ fn with_expression(expression: Expression, regular: RegularExpressionSubsignatur
     }
 }
 
+struct Drawn(u64);
+
+impl Drawn {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+#[test]
+fn no_match_is_ruled_out_whatever_text_or_runs_the_object_holds() {
+    const EXPRESSIONS: [&str; 16] = [
+        "needle[0-9]*x",
+        "(?i-u:NeeDle)",
+        "(first|second)[a-z]?",
+        "(abcd|[0-9]{3})",
+        r"\bword\b",
+        "[ab]{40}",
+        "x[ab]{33,60}",
+        "(?-u:[ab]){34}[0-9]{1,30}",
+        "[ab]*a[ab]{15}Z",
+        "first.{0,60}\\.(exe|scr)",
+        "z?[ab]{40}x?",
+        "^MARK.*needle",
+        "second$",
+        "(needle){2}",
+        "[a-z]{32}",
+        "d[0-9]{3,}?e",
+    ];
+    const PIECES: [&str; 18] = [
+        "needle", "NEEDLE", "first", "second", "abcd", "word", ".exe", ".scr", "Z", "x", "z", " ",
+        "123", "d1234e", "ab", "nee", "\n", "firs",
+    ];
+    let mut drawn = Drawn(0x5eed);
+    let names: Vec<&'static str> = (0..EXPRESSIONS.len())
+        .map(|number| &*format!("Test.Number{number}").leak())
+        .collect();
+    let signatures: Vec<Signature> = EXPRESSIONS
+        .iter()
+        .zip(&names)
+        .map(|(expression, name)| Signature {
+            name,
+            ..with_expression(leaf(1), regular(expression))
+        })
+        .collect();
+    let image = image_of(&signatures, None);
+    let engines: Vec<_> = EXPRESSIONS
+        .iter()
+        .map(|expression| compile_text(&hir(expression).to_string()).unwrap())
+        .collect();
+    let mut matched = [0u32; EXPRESSIONS.len()];
+    for _ in 0..1500 {
+        let mut object = "MARK".to_owned();
+        for _ in 0..drawn.below(14) {
+            if drawn.below(4) == 0 {
+                for _ in 0..drawn.below(70) {
+                    object.push(if drawn.below(2) == 0 { 'a' } else { 'b' });
+                }
+            } else {
+                object.push_str(PIECES[drawn.below(PIECES.len())]);
+            }
+        }
+        let mut expected: Vec<String> = engines
+            .iter()
+            .zip(&names)
+            .zip(&mut matched)
+            .filter(|((engine, _), _)| engine.is_match(object.as_bytes()))
+            .map(|((_, name), matched)| {
+                *matched += 1;
+                (*name).to_owned()
+            })
+            .collect();
+        let mut found = detected_with(&image, object.as_bytes(), None, None);
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "{object:?}");
+    }
+    assert!(
+        matched.iter().all(|matched| *matched > 0),
+        "some expression never matched, so nothing was shown of it: {matched:?}"
+    );
+}
+
+#[test]
+fn the_text_an_object_holds_counts_in_the_matching_state_of_an_image_with_expressions() {
+    let needed = |image: &[u8]| largest_matching_state_bytes(&Image::open(image).unwrap()).unwrap();
+    let without = Signature {
+        name: "Test.Plain",
+        expression: leaf(0),
+        subsignatures: vec![content(b"MARK")],
+    };
+
+    let with = needed(&image_of(
+        &[with_expression(leaf(1), regular("needle"))],
+        None,
+    ));
+
+    assert!(with >= needed(&image_of(&[without], None)) + 512 * 1024);
+}
+
 #[test]
 fn a_regular_expression_matches_only_when_its_trigger_holds() {
     let signature = || with_expression(leaf(1), regular("x[0-9]+y"));
@@ -1700,7 +1802,7 @@ fn matched_whole_and_charged(
 }
 
 #[test]
-fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_or_paged() {
+fn an_expression_found_everywhere_is_charged_for_each_match_held_or_paged() {
     let matches: u32 = 3 * 1024 * 1024;
     let mut bytes = b"MARK".to_vec();
     for _ in 0..matches {
@@ -1722,11 +1824,13 @@ fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_
         assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
         let matches = u64::from(matches);
         assert!(
-            (matches..2 * matches).contains(&charged),
+            (10 * matches..20 * matches).contains(&charged),
             "{held_or_paged}: {charged} units charged for matching {matches} times"
         );
     }
 }
+
+const INSTRUCTIONS_FOR_A_BYTE_STEPPED: u64 = 12;
 
 #[test]
 fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_or_paged() {
@@ -1735,13 +1839,13 @@ fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_o
     bytes.resize(6 * 1024 * 1024 - 4, b'.');
     bytes.extend_from_slice(b"-END");
     let image = image_of(&[with_expression(leaf(1), regular("LONG-[.]*-END"))], None);
-    let span = (bytes.len() as u64 - 4) / 256;
+    let stepped_once = bytes.len() as u64 * INSTRUCTIONS_FOR_A_BYTE_STEPPED / 35;
     for (held_or_paged, whole_object_bytes) in [("held", None), ("paged", Some(0))] {
         let (found, charged) = matched_whole_and_charged(&image, bytes.clone(), whole_object_bytes);
         assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
         assert!(
-            (2 * span..3 * span).contains(&charged),
-            "{held_or_paged}: {charged} units charged for a match of {span} units of bytes, searched forward then back"
+            (2 * stepped_once..3 * stepped_once).contains(&charged),
+            "{held_or_paged}: {charged} units charged for a match whose bytes are {stepped_once} units, searched forward then back"
         );
     }
 }

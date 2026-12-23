@@ -6,6 +6,7 @@ use debar_image::{
     compile_text_for_one_search,
 };
 use debar_platform::input::InputError;
+use regex_automata::Anchored;
 use zerocopy::IntoBytes;
 
 use crate::expression_search::{
@@ -246,7 +247,9 @@ fn found_in(
     Ok(matches_in_place(
         automaton,
         &mut HeldSubject(name),
-        &mut SearchedWork::charging_each_step(work),
+        0,
+        Anchored::No,
+        &mut SearchedWork::charging(work),
     )?)
 }
 
@@ -264,6 +267,6 @@ fn compiled_text_matches(
     Ok(matches_lazily(
         &compile_text_for_one_search(text)?,
         &mut HeldSubject(name),
-        &mut SearchedWork::charging_each_step(work),
+        &mut SearchedWork::charging(work),
     )?)
 }
