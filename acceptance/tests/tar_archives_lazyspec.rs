@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use acceptance::native_scan::native_scan;
+use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
@@ -524,8 +524,8 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
             &[],
         ),
     ] {
-        let native = native_scan(&directory, &compiled.image, &archive);
-        assert_eq!(native.0, expected, "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        assert_eq!(native.found, expected, "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(
             reported.iter().all(|object| distinct(object).is_empty()),
@@ -543,7 +543,11 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
             ended.clone(),
         ]
         .concat();
-        let (found, named, verdict) = native_scan(&directory, &compiled.image, &unreadable);
+        let NativeScan {
+            found,
+            named,
+            verdict,
+        } = native_scan(&directory, &compiled.image, &unreadable).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {size}");
         assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}: {size}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {size}");
@@ -571,7 +575,11 @@ fn a_sparse_file_in_a_tar_is_named_as_not_built() {
             tar_archive(&[Entry::of_type("a", b'S', &file.data), file.clone()]),
         ),
     ] {
-        let (found, named, verdict) = native_scan(&directory, &compiled.image, &archive);
+        let NativeScan {
+            found,
+            named,
+            verdict,
+        } = native_scan(&directory, &compiled.image, &archive).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         assert_eq!(named, ["not-built"], "{REQUIREMENT}: {what}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {what}");

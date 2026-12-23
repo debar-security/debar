@@ -164,11 +164,14 @@ fn data_in_a_block_after_what_its_file_decodes_from_is_named() {
             packed + u16::try_from(more.len()).unwrap(),
         );
         longer_by(&mut bytes, &more);
-        let expected = match compression {
-            Compression::Stored => NOT_HANDED_ON,
-            _ => BYTES_IN_USE,
-        };
-        assert_eq!(named_in(&bytes), [expected], "{compression:?}");
+        if compression == Compression::Stored {
+            assert_eq!(named_in(&bytes), [DAMAGED]);
+            let packed = u16_at(&bytes, block + PACKED_LENGTH_IN_A_BLOCK);
+            put_u16(&mut bytes, block + DECODED_LENGTH_IN_A_BLOCK, packed);
+            assert_eq!(named_in(&bytes), [NOT_HANDED_ON]);
+        } else {
+            assert_eq!(named_in(&bytes), [BYTES_IN_USE], "{compression:?}");
+        }
         a_report_names_nothing_of(&bytes);
     }
 }

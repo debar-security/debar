@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use debar_image::FoundBy;
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::after_an_archives_end::what_follows_the_end;
@@ -10,7 +10,9 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, Progress, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::folders_accounted_for::{ProgressOfEachFolder, each_folder_accounted_for};
+use crate::cabinet::folders_accounted_for::{
+    ProgressOfEachFolder, each_folder_accounted_for, folders_as_the_cabinet_states_them,
+};
 use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
@@ -294,27 +296,37 @@ impl<'o> Walking<'o> {
     fn after_the_last_file(
         &mut self,
         cabinet: &Object<'o>,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         if std::mem::replace(&mut self.every_file_walked, true) {
             return Ok(Step::Ended);
         }
         self.active_folder_ended();
-        let (Some(accounts), Some(progress)) = (context.accounts(), self.progress.take()) else {
+        let (Some(accounts), Some(progress)) = (context.accounts().cloned(), self.progress.take())
+        else {
             return Ok(Step::Ended);
         };
         each_folder_accounted_for(&mut self.catalogue, &progress, cabinet, context)?;
-        let end = u64::from(self.catalogue.declared_length).max(self.catalogue.tables_end);
-        Ok(match what_follows_the_end(cabinet, end, 1, accounts)? {
-            Some(ObjectWindow { offset, length }) => Step::Output(ModuleOutput::Part(Part {
-                bytes: PartBytes::Window { offset, length },
-                role: PartRole::Child {
-                    kind: None,
-                    found_by: FoundBy::DebarAlone,
-                },
-            })),
-            None => Step::Ended,
-        })
+        let read_apart = accounts.read_apart(cabinet);
+        let stated = match folders_as_the_cabinet_states_them(&self.catalogue, &read_apart) {
+            Err(InputError::WorkSpent) => return Ok(Step::Ended),
+            stated => stated?,
+        };
+        if stated.contradict_themselves {
+            let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure);
+        }
+        Ok(
+            match what_follows_the_end(cabinet, stated.end_at, 1, &accounts)? {
+                Some(ObjectWindow { offset, length }) => Step::Output(ModuleOutput::Part(Part {
+                    bytes: PartBytes::Window { offset, length },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::DebarAlone,
+                    },
+                })),
+                None => Step::Ended,
+            },
+        )
     }
 
     fn active_folder_ended(&mut self) {

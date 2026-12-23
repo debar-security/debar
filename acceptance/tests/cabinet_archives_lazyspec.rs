@@ -1893,7 +1893,10 @@ fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
     const REQUIREMENT: &str = "A CAB Holding Data No File Was Read From Is Incomplete, Naming It";
     const NOT_HANDED_ON: &str = "content-found-and-not-handed-on";
     const BYTES_IN_USE: &str = "bytes-in-use";
+    const DAMAGED: &str = "damaged-structure";
     const CABINET_LENGTH_AT: usize = 8;
+    const FILES_AT: usize = 16;
+    const BLOCKS_OF_THE_LAST_FOLDER_AT: usize = 48;
     let (directory, compiled) = databases("cab-data-left-out", "");
     let file = |name: &str, length: usize| File::new(name, &text_of_length(name, length));
     let mut cases = Vec::new();
@@ -1910,7 +1913,51 @@ fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         in_no_folder.extend(text_of_length("in no folder", 300));
         let length = u32::try_from(in_no_folder.len()).unwrap().to_le_bytes();
         in_no_folder[CABINET_LENGTH_AT..CABINET_LENGTH_AT + 4].copy_from_slice(&length);
+        let mut files_elsewhere = whole.bytes.clone();
+        files_elsewhere[FILES_AT] += 8;
+        let mut ends_before_its_last_folder = listed(&[(0, 0), (0, 1)]);
+        let last_folder = u32::try_from(ends_before_its_last_folder.layout.blocks_at[1][0])
+            .unwrap()
+            .to_le_bytes();
+        ends_before_its_last_folder.bytes[CABINET_LENGTH_AT..CABINET_LENGTH_AT + 4]
+            .copy_from_slice(&last_folder);
+        let mut decodes_to_nothing = whole.bytes.clone();
+        decodes_to_nothing[BLOCKS_OF_THE_LAST_FOLDER_AT] += 1;
+        decodes_to_nothing.extend([0, 0, 0, 0, 9, 0, 0, 0]);
+        decodes_to_nothing.extend(b"some text");
+        let length = u32::try_from(decodes_to_nothing.len())
+            .unwrap()
+            .to_le_bytes();
+        decodes_to_nothing[CABINET_LENGTH_AT..CABINET_LENGTH_AT + 4].copy_from_slice(&length);
+        let mut declares_more = whole.bytes.clone();
+        declares_more[CABINET_LENGTH_AT + 2] += 1;
+        if compression == Compression::Stored {
+            cases.push((
+                compression,
+                "a block that decodes to nothing",
+                decodes_to_nothing,
+                Some(DAMAGED),
+            ));
+        }
         cases.extend([
+            (
+                compression,
+                "its files listed elsewhere than its header says",
+                files_elsewhere,
+                Some(DAMAGED),
+            ),
+            (
+                compression,
+                "a folder no file lies in past the length it declares",
+                ends_before_its_last_folder.bytes,
+                Some(DAMAGED),
+            ),
+            (
+                compression,
+                "less than its length declares",
+                declares_more,
+                Some(DAMAGED),
+            ),
             (compression, "every file listed", whole.bytes, None),
             (
                 compression,
@@ -1958,7 +2005,7 @@ fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
                 .with_packed_frames(vec![packed]),
         ])
         .unwrap(),
-        Some("damaged-structure"),
+        Some(DAMAGED),
     ));
     for (compression, what, archive, named) in cases {
         let native = native_scan(&directory, &compiled.image, &archive).unwrap();

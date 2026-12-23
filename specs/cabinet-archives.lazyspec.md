@@ -100,7 +100,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## What Follows A CAB Is Scanned As Extra Content
 
-- What follows the length a cabinet's header declares, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read.
+- A cabinet ends where the furthest of these does: the length its header declares, its tables, and the data blocks of each of its folders, whether or not a file lies in it. What follows that end, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read.
 - A cabinet that ends the object, or that zeros alone follow, has none.
 - The comparison report neither scans nor names it.
 
@@ -110,5 +110,6 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - A folder that holds more than its listed files cover, or that decodes to more than its data blocks declare, names `content-found-and-not-handed-on` with the cause `not-accounted-for`.
 - A folder no file lies in, compressed data left in a folder's blocks after what its files decoded from, and bytes in none of the cabinet's tables or folders name `bytes-in-use` with the same cause.
 - Bytes in an MSZIP folder before a block's mark name `damaged-structure`.
+- So does a cabinet that states one thing twice and not alike: where its table of files is, its own length and the end of its tables and folders, or the two lengths of a stored block, one that decodes to nothing among them. So does one shorter than its own length or its folders' blocks state.
 - A cabinet whose files cover its folders whole names nothing, whatever compresses them, and neither do its reserved fields.
 - Nothing here is named in the comparison report.

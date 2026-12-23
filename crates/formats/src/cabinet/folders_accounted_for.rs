@@ -1,15 +1,13 @@
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, DecodingEnd, WhereItLies};
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Folder};
-use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
+use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::Progress;
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
-
-const UNITS_FOR_A_BLOCK: u64 = 64;
 
 pub struct ProgressOfEachFolder(ChargedList<ProgressKept>);
 
@@ -99,12 +97,35 @@ fn folders_accounted_for(
 }
 
 const fn is_read(folder: &Folder) -> bool {
-    match folder.compression {
-        Compression::Stored | Compression::Mszip | Compression::Lzx(_) => {
-            !folder.continued_from_before
-        }
-        Compression::Quantum | Compression::Unreadable => false,
+    !folder.continued_from_before && !matches!(folder.compression, Compression::Unreadable)
+}
+
+pub struct FoldersAsTheCabinetStatesThem {
+    pub end_at: u64,
+    pub contradict_themselves: bool,
+}
+
+pub fn folders_as_the_cabinet_states_them(
+    catalogue: &Catalogue,
+    cabinet: &Object<'_>,
+) -> Result<FoldersAsTheCabinetStatesThem, InputError> {
+    let mut stated = FoldersAsTheCabinetStatesThem {
+        end_at: catalogue.tables_end,
+        contradict_themselves: !catalogue.files_are_where_the_header_says,
+    };
+    for folder in &catalogue.folders {
+        let stored = folder.compression == Compression::Stored;
+        let layout = folder.layout(catalogue.data_reserve);
+        let extent = DataBlocks::each_block_whatever_it_decodes_to(cabinet, layout, |block| {
+            stated.contradict_themselves |= stored && block.packed.length != block.decodes_to;
+        })?;
+        stated.contradict_themselves |= !extent.lies_whole_in_the_cabinet;
+        stated.end_at = stated.end_at.max(extent.ends_at);
     }
+    let declared = u64::from(catalogue.declared_length);
+    stated.contradict_themselves |= declared < stated.end_at || declared > cabinet.length();
+    stated.end_at = stated.end_at.max(declared);
+    Ok(stated)
 }
 
 fn folder_accounted_for(
@@ -115,29 +136,23 @@ fn folder_accounted_for(
     progress: Progress,
     context: &ModuleContext,
 ) -> Result<(), InputError> {
-    let Some(mut blocks) = DataBlocks::opened(cabinet, layout, 0) else {
-        return Ok(());
-    };
-    let work = cabinet.work();
     let mut lies = WhereItLies::noted_in(context.accounts());
     let mut read = progress.packed_bytes_read;
     let mut packed = 0u64;
-    blocks.each_piece(cabinet, |piece| {
-        work.charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
-        packed = packed.saturating_add(piece.length);
-        let length = piece.length.min(read);
+    let mut decoded = 0u64;
+    let mut closed = false;
+    DataBlocks::each_block_whatever_it_decodes_to(cabinet, layout, |block| {
+        let Piece { offset, length } = block.packed;
+        closed |= block.decodes_to == 0;
+        packed = packed.saturating_add(length);
+        if !closed && block.is_whole {
+            decoded = decoded.saturating_add(block.decodes_to);
+        }
+        let length = length.min(read);
         read = read.saturating_sub(length);
-        lies.read_on_from(ObjectWindow {
-            offset: piece.offset,
-            length,
-        });
-        Ok(())
+        lies.read_on_from(ObjectWindow { offset, length });
     })?;
-    let declared = if stored {
-        packed
-    } else {
-        blocks.declared_decoded_so_far()
-    };
+    let declared = if stored { packed } else { decoded };
     let run = context.decoded_run(declared);
     for file in files {
         run.was_scanned(ObjectWindow {
