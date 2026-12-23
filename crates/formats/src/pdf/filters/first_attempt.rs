@@ -74,6 +74,7 @@ pub struct FirstAttempt<I> {
     cut_short_by_damage: bool,
     given_only_white_space: bool,
     first_line_blank: bool,
+    second_attempt_from: Option<u64>,
 }
 
 const fn is_white_space(byte: u8) -> bool {
@@ -96,6 +97,7 @@ impl<I: Inflater> FirstAttempt<I> {
             cut_short_by_damage: false,
             given_only_white_space: true,
             first_line_blank: true,
+            second_attempt_from: None,
         }
     }
 
@@ -180,6 +182,7 @@ impl<I: Inflater> FirstAttempt<I> {
         match self.second_line {
             SecondLine::StartsAt(offset) => {
                 self.read_again_from = Some(offset);
+                self.second_attempt_from = Some(offset);
                 self.consumed = offset;
                 self.phase = Phase::Decoding(Attempt::Second);
             }
@@ -237,6 +240,10 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.cut_short_by_damage
     }
 
+    fn decoded_from(&self) -> u64 {
+        self.second_attempt_from.unwrap_or(0)
+    }
+
     fn needed_beyond_the_limit(&self) -> Option<u64> {
         self.capacity.needed_beyond_the_limit()
     }
@@ -254,6 +261,7 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
     fn begin_again_at(&mut self, offset: u64) {
         self.inflater.restart();
         self.consumed = offset;
+        self.second_attempt_from = Some(offset);
         self.second_line = SecondLine::StartsAt(offset);
         self.phase = Phase::Decoding(Attempt::Second);
     }
@@ -289,6 +297,8 @@ impl<I: Inflater> FirstAttempt<I> {
                         }
                         return Ok(at);
                     }
+                    let found_at = u64::try_from(at).unwrap_or(u64::MAX);
+                    self.second_attempt_from = Some(self.consumed.saturating_add(found_at));
                 }
                 Phase::Decoding(attempt) => {
                     if step_full(output) {

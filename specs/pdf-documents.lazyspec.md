@@ -52,3 +52,13 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - Such a PDF with nothing detected is `clean`.
 - A PDF is decrypted only when its last 2 KiB hold a `startxref` before its last `%%EOF`; otherwise its streams and strings are scanned as stored.
 - An encrypted PDF whose user password is not empty is scanned as stored and is `incomplete`, naming `encrypted-document`.
+
+## A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It
+
+- A stream, such as an attached file, whose data the reference scanner starts reading in the wrong place because of what its dictionary holds, or stops reading before the length its dictionary gives because of what its data holds, is read in native mode from where its data starts to where it ends, and scanned as an object one level below the document, decoded by its filters, as extra content (`specs/extra-content.lazyspec.md`).
+- One with no filter is scanned as exactly its own bytes, without the line end that closes it.
+- One in an encrypted PDF that opens with an empty password is deciphered first.
+- One the reference scanner decodes from the right place all the same is scanned once.
+- Data that is damaged where it is read from the right place names `damaged-structure`, and nothing is named for the wrong place.
+- What else such a stream holds is not read yet: the text of a page's content and the objects in an object stream. The scan names `not-built` for one.
+- `debar comparison-report` scans what the reference scanner does, unless it is given `--unproved-extra-content`.

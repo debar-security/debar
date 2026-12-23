@@ -40,6 +40,7 @@ pub struct StageReport {
     pub produced: u64,
     pub needed_beyond_the_limit: Option<u64>,
     pub cut_short_by_damage: bool,
+    pub decoded_from: u64,
 }
 
 impl StageReport {
@@ -48,6 +49,7 @@ impl StageReport {
         produced: 0,
         needed_beyond_the_limit: None,
         cut_short_by_damage: false,
+        decoded_from: 0,
     };
 }
 
@@ -67,6 +69,10 @@ pub trait Decoder {
 
     fn cut_short_by_damage(&self) -> bool {
         false
+    }
+
+    fn decoded_from(&self) -> u64 {
+        0
     }
 
     fn read_again_from(&mut self) -> Option<u64> {
@@ -324,6 +330,7 @@ impl FilterStage<'_> {
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
             cut_short_by_damage: self.decoder.cut_short_by_damage(),
+            decoded_from: self.decoder.decoded_from(),
         });
         self.pending.clear();
         while !self.upstream_finished {
@@ -674,14 +681,18 @@ mod tests {
         assert!(built.get() > 1, "no stage was rebuilt to read again");
         let reports: Vec<StageReport> =
             decoding.reports.iter().map(|report| report.get()).collect();
-        let produced_once: Vec<StageReport> = layers
-            .iter()
+        let second_line_of = |layer: usize| {
+            let read = layers.get(layer + 1);
+            read.map_or(0, |read| read.len() - zlib(&layers[layer]).len())
+        };
+        let produced_once: Vec<StageReport> = (0..layers.len())
             .rev()
             .map(|layer| StageReport {
                 outcome: StageOutcome::Decoded,
-                produced: u64::try_from(layer.len()).unwrap(),
+                produced: u64::try_from(layers[layer].len()).unwrap(),
                 needed_beyond_the_limit: None,
                 cut_short_by_damage: false,
+                decoded_from: u64::try_from(second_line_of(layer)).unwrap(),
             })
             .collect();
         assert_eq!(reports, produced_once);

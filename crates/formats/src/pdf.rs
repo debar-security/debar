@@ -10,6 +10,7 @@ mod file_key;
 mod filter_chain;
 mod filters;
 mod javascript;
+mod misplaced_stream;
 mod names;
 mod object_dictionary;
 mod object_streams;

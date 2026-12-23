@@ -44,6 +44,7 @@ pub enum Mark {
     Page,
     Contents,
     Uri,
+    StreamKeywordInItsDictionary,
 }
 
 impl Mark {
@@ -71,6 +72,7 @@ impl Mark {
             Self::Page => 0x8_0000,
             Self::Contents => 0x10_0000,
             Self::Uri => 0x20_0000,
+            Self::StreamKeywordInItsDictionary => 0x40_0000,
         }
     }
 }
@@ -133,7 +135,8 @@ impl Filter {
             | Mark::LaunchAction
             | Mark::Page
             | Mark::Contents
-            | Mark::Uri => None,
+            | Mark::Uri
+            | Mark::StreamKeywordInItsDictionary => None,
         }
     }
 }

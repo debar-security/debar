@@ -25,6 +25,7 @@ pub struct ChainVerdict {
     pub object_stream: Option<Content>,
     pub needed_beyond_the_limit: Option<u64>,
     pub first_filter_damaged: Option<usize>,
+    pub decoded_from: u64,
 }
 
 pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
@@ -66,6 +67,7 @@ pub fn verdict(reports: &[StageReport]) -> ChainVerdict {
         scanned,
         object_stream,
         needed_beyond_the_limit,
+        decoded_from: reports.first().map_or(0, |report| report.decoded_from),
         first_filter_damaged: reports.iter().position(|report| report.cut_short_by_damage),
     }
 }
@@ -204,6 +206,60 @@ pub fn measure(
         kept,
         retry_points: decoding.retry_points(),
     })
+}
+
+pub struct DecodedBeyondTheReference {
+    pub verdict: ChainVerdict,
+    pub decoded: Option<Rc<dyn ObjectBytes>>,
+}
+
+pub fn decoded_beyond_the_reference(
+    stream: &StreamWindow<'_>,
+    filters: &[Filter],
+    context: &ModuleContext,
+) -> Result<DecodedBeyondTheReference, ModuleError> {
+    let mut decoding = pipeline(
+        stream.source(),
+        filters,
+        context.largest_file(),
+        Reading::First,
+        &stream.document.work(),
+        Resume {
+            retry_points: &stream.retry_points,
+            retry_memory: None,
+        },
+    );
+    let decoded_by_every_filter = kept_beyond_the_reference(decoding.output.as_mut(), context)?;
+    let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
+    let verdict = verdict(&reports);
+    let decoded = match verdict.scanned {
+        Content::Decoded { through, .. } if through == filters.len() => {
+            Some(decoded_by_every_filter)
+        }
+        Content::Decoded { through, .. } => {
+            drop(decoded_by_every_filter);
+            let mut again =
+                stream.decoding(filters.get(..through).unwrap_or_default(), Reading::Again);
+            Some(kept_beyond_the_reference(again.as_mut(), context)?)
+        }
+        Content::Raw if filters.is_empty() => Some(decoded_by_every_filter),
+        Content::Raw | Content::Nothing => None,
+    };
+    Ok(DecodedBeyondTheReference { verdict, decoded })
+}
+
+fn kept_beyond_the_reference(
+    source: &mut dyn Pull,
+    context: &ModuleContext,
+) -> Result<Rc<dyn ObjectBytes>, ModuleError> {
+    let mut production = context.produce_beyond_the_reference()?;
+    match pulled_into(source, production.as_mut(), &mut Keeping::APart, u64::MAX) {
+        Ok(_) => Ok(production.finished()),
+        Err(error) => {
+            released_unfinished(production);
+            Err(error)
+        }
+    }
 }
 
 pub fn pulled_into(

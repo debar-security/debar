@@ -704,3 +704,268 @@ fn an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_l
         }
     }
 }
+
+const APPLICATION_TYPE: &str = "/Subtype /application#2Foctet-stream";
+const FLATE: &str = "/Filter /FlateDecode";
+const ON_ITS_OWN_LINE: &str = "\nstream\r\n";
+const UNPROVED: &str = "--unproved-extra-content";
+const EVERY_MATCH: &str = "--matching.every-match=true";
+
+fn copies_reported(
+    directory: &Path,
+    image: &Path,
+    document: &[u8],
+    options: &[&str],
+    file: &[u8],
+) -> usize {
+    objects(directory, image, document, options)
+        .iter()
+        .filter(|object| object["sha256"] == sha256(file))
+        .count()
+}
+
+fn attachment(first_keys: &str, last_keys: &str, before_the_data: &str, data: &[u8]) -> Vec<u8> {
+    [
+        format!(
+            "<< {first_keys} /Length {} {last_keys}>>{before_the_data}",
+            data.len()
+        )
+        .as_bytes(),
+        data,
+        b"\r\nendstream",
+    ]
+    .concat()
+}
+
+#[test]
+fn a_pdf_stream_is_scanned_as_its_decoded_data_wherever_the_reference_starts_reading_it() {
+    const REQUIREMENT: &str =
+        "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It";
+    const DESCRIBED: &str = "/Desc (a stream of bytes)";
+    let (directory, compiled) = databases("pdf-attachments");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let input = directory.join("attached.pdf");
+    let native = |document: &[u8], settings: &[&str]| {
+        write_file(&input, document).unwrap();
+        native_scan(&compiled.image, settings, &input).unwrap()
+    };
+    let copies_in = |document: &[u8], options: &[&str]| {
+        copies_reported(&directory, &compiled.image, document, options, &file)
+    };
+    let flated = zlib(&file);
+    let hexed = hex(&flated);
+    for (attached, case) in [
+        (
+            attachment(
+                &format!("{APPLICATION_TYPE} {FLATE}"),
+                "",
+                ON_ITS_OWN_LINE,
+                &flated,
+            ),
+            "its type first",
+        ),
+        (
+            attachment(FLATE, APPLICATION_TYPE, ON_ITS_OWN_LINE, &flated),
+            "its type last",
+        ),
+        (
+            attachment(
+                &format!("{DESCRIBED} {FLATE}"),
+                "",
+                ON_ITS_OWN_LINE,
+                &flated,
+            ),
+            "described",
+        ),
+        (
+            attachment(
+                &format!("{APPLICATION_TYPE} /Filter [/ASCIIHexDecode /FlateDecode]"),
+                "",
+                ON_ITS_OWN_LINE,
+                &hexed,
+            ),
+            "decoded twice",
+        ),
+        (
+            attachment(APPLICATION_TYPE, "", ON_ITS_OWN_LINE, &file),
+            "not compressed",
+        ),
+    ] {
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        let scanned = native(&document, &[EVERY_MATCH]);
+        assert!(
+            scanned["detections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|detection| detection["name"] == "Test.Stream.UNOFFICIAL"),
+            "{REQUIREMENT}: {case}: {scanned}"
+        );
+        assert_eq!(
+            scanned["findings"],
+            serde_json::json!([]),
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(copies_in(&document, &[]), 0, "{REQUIREMENT}: {case}");
+        assert_eq!(
+            copies_in(&document, &[UNPROVED]),
+            1,
+            "{REQUIREMENT}: {case}"
+        );
+        let left_out = native(&document, &[EVERY_MATCH, "--limits.extra-files=0"]);
+        assert!(
+            left_out["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["limit"] == "extra-files"),
+            "{REQUIREMENT}: {case}: {left_out}"
+        );
+    }
+
+    an_attachment_read_from_the_right_place_is_scanned_once(REQUIREMENT);
+    only_a_damaged_attachment_is_named(REQUIREMENT);
+    what_a_stream_holds_beside_its_data_is_named(REQUIREMENT);
+    a_stream_is_read_to_the_length_its_dictionary_gives(REQUIREMENT);
+    an_attachment_in_an_encrypted_pdf_is_deciphered(REQUIREMENT);
+}
+
+fn only_a_damaged_attachment_is_named(requirement: &str) {
+    let (directory, compiled) = databases("pdf-attachments-damaged");
+    let input = directory.join("attached.pdf");
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    for (data, verdict) in [
+        (&quiet[..], "clean"),
+        (&quiet[..quiet.len() / 2], "incomplete"),
+    ] {
+        let attached = attachment(
+            &format!("{APPLICATION_TYPE} {FLATE}"),
+            "",
+            ON_ITS_OWN_LINE,
+            data,
+        );
+        write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &attached])).unwrap();
+        let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+        assert_eq!(scanned["verdict"], verdict, "{requirement}: {scanned}");
+    }
+}
+
+fn an_attachment_in_an_encrypted_pdf_is_deciphered(requirement: &str) {
+    let (directory, compiled) = databases("pdf-attachments-encrypted");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    let handler = Handler::AesOfRevision4;
+    for dictionary in [
+        format!("/Type /EmbeddedFile {APPLICATION_TYPE} {FLATE}"),
+        format!("/Type /EmbeddedFile {APPLICATION_TYPE}"),
+    ] {
+        let data = if dictionary.contains(FLATE) {
+            &flated
+        } else {
+            &file
+        };
+        let document = encrypted_pdf(
+            handler,
+            b"",
+            &[
+                Part::Plain(b"<< /Type /Catalog >>"),
+                Part::Stream {
+                    dictionary: &dictionary,
+                    data,
+                },
+            ],
+        );
+        assert_eq!(
+            copies_reported(&directory, &compiled.image, &document, &[UNPROVED], &file),
+            1,
+            "{requirement}: encrypted, {dictionary}"
+        );
+    }
+}
+
+fn an_attachment_read_from_the_right_place_is_scanned_once(requirement: &str) {
+    let (directory, compiled) = databases("pdf-attachments-read-right");
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    for (attached, case) in [
+        (
+            attachment(FLATE, "", ON_ITS_OWN_LINE, &flated),
+            "nothing in the way",
+        ),
+        (
+            attachment(
+                &format!("{APPLICATION_TYPE} {FLATE}"),
+                "",
+                "stream\r\n",
+                &flated,
+            ),
+            "its data on the next line",
+        ),
+    ] {
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        for options in [&[][..], &[UNPROVED]] {
+            assert_eq!(
+                copies_reported(&directory, &compiled.image, &document, options, &file),
+                1,
+                "{requirement}: {case}"
+            );
+        }
+    }
+    for before_the_data in [ON_ITS_OWN_LINE, "\nstream\r\n\n"] {
+        let attached = attachment("", "", before_the_data, &file);
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        let reported = |options: &[&str]| {
+            objects(&directory, &compiled.image, &document, options)
+                .iter()
+                .map(|object| object["sha256"].clone())
+                .collect::<Vec<Value>>()
+        };
+        assert_eq!(
+            reported(&[]),
+            reported(&[UNPROVED]),
+            "{requirement}: {before_the_data:?}"
+        );
+    }
+}
+
+fn what_a_stream_holds_beside_its_data_is_named(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-holding-more");
+    let input = directory.join("holding-more.pdf");
+    let objects = zlib(b"5 0 << /Quiet true >>");
+    let object_stream = attachment(
+        &format!("{APPLICATION_TYPE} /Type/ObjStm /N 1 /First 4 {FLATE}"),
+        "",
+        ON_ITS_OWN_LINE,
+        &objects,
+    );
+    write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &object_stream])).unwrap();
+    let scanned = native_scan(&compiled.image, &[], &input).unwrap();
+    assert_eq!(scanned["verdict"], "incomplete", "{requirement}: {scanned}");
+    assert_eq!(
+        scanned["findings"][0]["limit"], "not-built",
+        "{requirement}: {scanned}"
+    );
+}
+
+fn a_stream_is_read_to_the_length_its_dictionary_gives(requirement: &str) {
+    let (directory, compiled) = databases("pdf-streams-holding-an-end");
+    let file = [
+        pdf(&[&stream("", b"a document of its own")]),
+        text_holding(STREAM_BODY, "what follows an end"),
+    ]
+    .concat();
+    let mut stored = ZlibEncoder::new(Vec::new(), Compression::none());
+    stored.write_all(&file).unwrap();
+    let stored = stored.finish().unwrap();
+    for (keys, data) in [("", &file), (FLATE, &stored)] {
+        let attached = attachment(keys, "", ON_ITS_OWN_LINE, data);
+        let document = pdf(&[b"<< /Type /Catalog >>", &attached]);
+        for (options, copies) in [(&[][..], 0), (&[UNPROVED], 1)] {
+            assert_eq!(
+                copies_reported(&directory, &compiled.image, &document, options, &file),
+                copies,
+                "{requirement}: {keys:?} {options:?}"
+            );
+        }
+    }
+}

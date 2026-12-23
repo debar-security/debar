@@ -11,6 +11,7 @@ use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
+use crate::pdf::misplaced_stream::MisplacedStream;
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
@@ -40,6 +41,8 @@ pub struct OpenDocument<'o> {
     next: usize,
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
+    misplaced_stream: Option<MisplacedStream>,
+    read_again: Option<DocumentBytes<'o>>,
 }
 
 enum Waiting<'o> {
@@ -152,6 +155,8 @@ fn open<'o>(
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
+        misplaced_stream: None,
+        read_again: None,
     }))
 }
 
@@ -171,7 +176,7 @@ impl<'o> OpenDocument<'o> {
                 match page_text_bytes(page_text, context)? {
                     PageTextBytes::Kept(bytes) => {
                         self.waiting = Waiting::ForThePageText;
-                        return Ok(Next::Output(child(bytes)));
+                        return Ok(Next::Output(child(bytes, FoundBy::TheReference)));
                     }
                     PageTextBytes::Refused => return Ok(Next::Stopped),
                     PageTextBytes::NotWanted => {}
@@ -183,32 +188,46 @@ impl<'o> OpenDocument<'o> {
                 }
             }
         }
-        let still_encrypted = self.still_encrypted();
-        while self.next < self.table.len() {
+        loop {
+            if let Some(misplaced) = self.misplaced_stream.take()
+                && let Some(stream) = self
+                    .extraction()
+                    .read_from_the_right_place(misplaced, context)?
+            {
+                return Ok(Next::Output(child(stream, FoundBy::DebarAlone)));
+            }
+            if self.next >= self.table.len() {
+                return Ok(Next::Ended);
+            }
             let index = self.next;
             self.next = self.next.saturating_add(1);
-            let extracted = Extraction {
-                document: &self.document,
-                header: self.header,
-                table: &mut self.table,
-                streams: &mut self.streams,
-                signs: &mut self.signs,
-                decryption: self.decryption.as_ref(),
-                still_encrypted,
-            }
-            .extract(index, context);
+            let extracted = self.extraction().extract(index, context);
             self.name_refused_walk_state(context);
             self.document.take_failure()?;
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
                     self.waiting = Waiting::ForTheObject(page_text);
-                    return Ok(Next::Output(child(bytes)));
+                    return Ok(Next::Output(child(bytes, FoundBy::TheReference)));
                 }
                 Extracted::Refused => return Ok(Next::Stopped),
                 Extracted::Nothing => {}
             }
         }
-        Ok(Next::Ended)
+    }
+
+    fn extraction(&mut self) -> Extraction<'_, 'o> {
+        let still_encrypted = self.still_encrypted();
+        Extraction {
+            document: &self.document,
+            header: self.header,
+            table: &mut self.table,
+            streams: &mut self.streams,
+            signs: &mut self.signs,
+            decryption: self.decryption.as_ref(),
+            still_encrypted,
+            misplaced_stream: &mut self.misplaced_stream,
+            read_again: &mut self.read_again,
+        }
     }
 
     fn name_refused_walk_state(&mut self, context: &mut ModuleContext) {
@@ -253,12 +272,12 @@ fn refused(context: &ModuleContext) -> bool {
     matches!(context.last_part(), Some(PartOutcome::Refused(_)))
 }
 
-fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
+fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
         role: PartRole::Child {
             kind: None,
-            found_by: FoundBy::TheReference,
+            found_by,
         },
     })
 }

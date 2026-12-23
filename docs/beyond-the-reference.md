@@ -101,6 +101,15 @@ Each case is one `##` section with the same fields, in this order:
 - **Never a false positive because**: the bytes are the ones the reference scanner scans for the same member when its data ends where the damage starts.
 - **Admitted by**: the comparison harness's verified cause `zip-content-before-damage` (its pull request 107): zlib, called on the member's own data as the archive's directory places it, decodes it until it refuses it; what a member held is proved only when its SHA-256 equals that, and each detection Debar makes there passes only when the reference scanner makes it on that content under the archive's trust and context.
 
+## A PDF stream is scanned as its decoded data wherever the reference scanner starts reading it
+
+- **Debar reports**: in native mode, the detections in a stream, such as an attached file, decoded by its filters, also where the reference scanner starts reading its data in the wrong place or stops before its end. One the extra-content limits leave out is an `extra-not-scanned` finding naming the limit.
+- **The reference scanner reports**: for such a stream, only what the undecoded bytes match. It scans any other decoded, as Debar does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the stream is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/pdf-documents.lazyspec.md`, "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It".
+- **Never a false positive because**: the bytes are the ones a PDF reader decodes, and the ones the reference scanner scans for a stream it reads from the right place.
+- **Admitted by**: the comparison harness's verified cause `pdf-stream`: qpdf, a reader independent of both scanners, decodes the stream, and each detection in it passes only when its SHA-256 equals that extraction's and the reference scanner makes the detection on it under the document's trust and context.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

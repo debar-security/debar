@@ -12,6 +12,9 @@ use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
+use crate::pdf::misplaced_stream::{
+    MisplacedStream, is_scanned_beyond_the_reference, may_be_misplaced,
+};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
     DecodedAgain, FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
@@ -59,6 +62,8 @@ pub struct Extraction<'d, 'o> {
     pub signs: &'d mut DocumentSigns,
     pub decryption: Option<&'d Decryption>,
     pub still_encrypted: bool,
+    pub misplaced_stream: &'d mut Option<MisplacedStream>,
+    pub read_again: &'d mut Option<DocumentBytes<'o>>,
 }
 
 impl<'o> Extraction<'_, 'o> {
@@ -90,7 +95,14 @@ impl<'o> Extraction<'_, 'o> {
         context: &mut ModuleContext,
     ) -> Result<Extracted<'o>, ModuleError> {
         let dictionary_length = stream.start.saturating_sub(object.start);
-        let length = self.stream_length(index, object, stream, dictionary_length);
+        let declared = declared_length(
+            self.document,
+            self.table,
+            index,
+            object.start,
+            dictionary_length,
+        );
+        let length = self.stream_length(object, stream, declared);
         if length == 0 {
             return Ok(Extracted::Nothing);
         }
@@ -109,12 +121,18 @@ impl<'o> Extraction<'_, 'o> {
             context.charge_noting_any_refusal(needed);
         }
         let filters_applied = object.filters_without_repeated_keys().len();
-        if measured
+        let damaged = measured
             .verdict
             .first_filter_damaged
             .is_some_and(|damaged| damaged < filters_applied)
-            && !self.still_encrypted
-        {
+            && !self.still_encrypted;
+        if may_be_misplaced(object, stream, declared) && is_scanned_beyond_the_reference(context) {
+            *self.misplaced_stream = Some(MisplacedStream {
+                index,
+                read_from: read_from(&window, &measured.verdict),
+                damaged,
+            });
+        } else if damaged {
             context.reached_silently(Limit::DamagedStructure);
         }
         let layout = layout.filter(|_| {
@@ -271,31 +289,14 @@ impl<'o> Extraction<'_, 'o> {
         context: &ModuleContext,
     ) -> Result<(StreamWindow<'o>, Measured), ModuleError> {
         let filters = object.filters.as_slice();
-        let window = match self.stream_deciphering(object, dictionary_length) {
-            Deciphering::Copied => window,
-            Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
-            Deciphering::Refused => return Ok((window, refused_deciphering())),
-        };
+        let window =
+            match stream_deciphering(self.decryption, self.document, object, dictionary_length) {
+                Deciphering::Copied => window,
+                Deciphering::Deciphered(cipher) => window.deciphered_with(cipher),
+                Deciphering::Refused => return Ok((window, refused_deciphering())),
+            };
         let measured = measure(&window, filters, keeping, context)?;
         Ok((window, measured))
-    }
-
-    fn stream_deciphering(&self, object: &PdfObject, dictionary_length: u64) -> Deciphering {
-        let Some(decryption) = self.decryption else {
-            return Deciphering::Copied;
-        };
-        let names_a_cross_reference_stream = self
-            .document
-            .find(
-                CROSS_REFERENCE_STREAM_NAME,
-                object.start,
-                object.start.saturating_add(dictionary_length),
-            )
-            .is_some();
-        if object.marks.has(Mark::Crypt) || names_a_cross_reference_stream {
-            return Deciphering::Copied;
-        }
-        decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
     }
 
     fn script_strings(&self, object: &PdfObject) -> ScriptStrings {
@@ -305,20 +306,7 @@ impl<'o> Extraction<'_, 'o> {
             })
     }
 
-    fn stream_length(
-        &self,
-        index: usize,
-        object: &PdfObject,
-        stream: StreamBounds,
-        dictionary_length: u64,
-    ) -> u64 {
-        let declared = declared_length(
-            self.document,
-            self.table,
-            index,
-            object.start,
-            dictionary_length,
-        );
+    fn stream_length(&self, object: &PdfObject, stream: StreamBounds, declared: u64) -> u64 {
         let mut length = declared.min(stream.size);
         if !object.marks.has(Mark::Flate) && length == 0 {
             length = stream.size;
@@ -513,6 +501,35 @@ fn kept_from_a_reading_again(
     Ok(admitted(part, length, context))
 }
 
+pub fn stream_deciphering(
+    decryption: Option<&Decryption>,
+    document: &DocumentBytes<'_>,
+    object: &PdfObject,
+    dictionary_length: u64,
+) -> Deciphering {
+    let Some(decryption) = decryption else {
+        return Deciphering::Copied;
+    };
+    let names_a_cross_reference_stream = document
+        .find(
+            CROSS_REFERENCE_STREAM_NAME,
+            object.start,
+            object.start.saturating_add(dictionary_length),
+        )
+        .is_some();
+    if object.marks.has(Mark::Crypt) || names_a_cross_reference_stream {
+        return Deciphering::Copied;
+    }
+    decryption.of_a_stream(object.id, object.marks.has(Mark::EmbeddedFile))
+}
+
+const fn read_from(window: &StreamWindow<'_>, verdict: &ChainVerdict) -> u64 {
+    match verdict.scanned {
+        Content::Decoded { .. } => window.offset.saturating_add(verdict.decoded_from),
+        Content::Raw | Content::Nothing => window.offset,
+    }
+}
+
 fn pulled_into_the_store(
     source: &mut dyn Pull,
     context: &mut ModuleContext,
@@ -583,6 +600,7 @@ fn refused_deciphering() -> Measured {
             object_stream: None,
             needed_beyond_the_limit: None,
             first_filter_damaged: None,
+            decoded_from: 0,
         },
         kept: None,
         retry_points: Vec::new(),
