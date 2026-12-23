@@ -66,7 +66,7 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## An Operator's Own Signature That Debar Does Not Support Fails The Compile
 
-- A database of a kind Debar does not support, such as YARA rules or a list of monitored URLs, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
+- A database of a kind Debar does not support, such as YARA rules, fails the compile, and so does a signature in a supported database that uses something Debar does not support, such as a conditional group in a regular expression.
 - The refusal names each such file, what it holds and how many lines are concerned.
 - No image is written.
 - With `--skip-unsupported-signatures` the image is compiled without them, and the compiler names each such file and its account lists it in `signatures_left_out`.
@@ -136,10 +136,10 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
-- 68 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
+- 70 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names each of the other 12 with what it waits for: a hook point, a host call or an operation.
+- The account names each of the other 10 with what it waits for: a hook point, a host call or an operation.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert
 

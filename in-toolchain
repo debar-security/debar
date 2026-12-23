@@ -41,6 +41,7 @@ set -- \
     --volume debar-cargo-advisory-dbs:/usr/local/cargo/advisory-dbs \
     --env CARGO_TERM_COLOR \
     --env GH_TOKEN \
+    --env CI \
     --env DEBAR_PINNED_DATABASES \
     --env DEBAR_FUZZ_CORPUS \
     "$image" "$@"

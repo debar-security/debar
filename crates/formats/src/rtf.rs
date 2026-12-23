@@ -15,6 +15,7 @@ use crate::module::{
     Stage,
 };
 use crate::object::Object;
+use crate::ole1_package::whole_blocks_of;
 use crate::rtf::embedded_objects::{FinishedObject, NativeKind, ObjectClass, Progress};
 use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
 use crate::rtf::package::{PackagedFile, packaged_file};
@@ -26,7 +27,6 @@ pub struct RtfDocuments;
 pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
-const COPIED_IN_BLOCKS_OF: u64 = 8192;
 const RTF_SIGNATURE: &[u8; 4] = b"{\\rt";
 pub const DEFAULT_DEEPEST_RTF_OBJECT_DATA: u64 = 65_536;
 
@@ -421,10 +421,7 @@ fn signed(object: &Object<'_>) -> Result<bool, InputError> {
 }
 
 fn in_whole_blocks(bytes: u64, context: &mut ModuleContext) -> u64 {
-    let whole_blocks = bytes
-        .checked_div(COPIED_IN_BLOCKS_OF)
-        .unwrap_or(0)
-        .saturating_mul(COPIED_IN_BLOCKS_OF);
+    let whole_blocks = whole_blocks_of(bytes);
     if whole_blocks < bytes {
         context.reached_silently(Limit::DamagedStructure);
     }
