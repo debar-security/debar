@@ -7,7 +7,7 @@ use debar_platform::spill::PAGE_BYTES;
 use crate::scan_stop::{ScanStop, StopReason};
 use crate::verification::Examined;
 
-const PARTS_OF_A_UNIT: u64 = 1024;
+pub(crate) const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
@@ -27,7 +27,30 @@ const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
-const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
+const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 110;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH: u64 = 12;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY: u64 = 18;
+const INSTRUCTIONS_FOR_A_CACHED_PREFIX: u64 = 320;
+const INSTRUCTIONS_FOR_A_RAR15_STEP: u64 = 240;
+const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
+const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
+const INSTRUCTIONS_FOR_LZX_STARTED_AFRESH: u64 = 500;
+const INSTRUCTIONS_FOR_A_COPIED_BYTE: u64 = 2;
+const INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL: u64 = 90;
+const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP: u64 = 70;
+const INSTRUCTIONS_FOR_AN_LZX_SYMBOL: u64 = 80;
+const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX: u64 = 25;
+const INSTRUCTIONS_FOR_A_RAR_SYMBOL: u64 = 100;
+const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
+const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 20;
+const INSTRUCTIONS_FOR_A_BYTE_COPIED_TO_A_RAR_FILTER: u64 = 8;
+const INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED: u64 = 90;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_PICTURE_FILTERED: u64 = 65;
+const INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED: u64 = 60;
+const INSTRUCTIONS_FOR_A_BYTE_OF_CODE_FILTERED: u64 = 25;
+const INSTRUCTIONS_FOR_A_DELTA_BYTE_FILTERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 18_000;
 const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
@@ -41,6 +64,19 @@ const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
+const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 6_500;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
+const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP: u64 = 35;
+const INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP: u64 = 80;
+const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
+const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 1_000;
+const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
@@ -160,6 +196,86 @@ impl ByteWork {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Decoded {
+    pub symbols: u64,
+    pub bytes: u64,
+}
+
+impl Decoded {
+    const fn instructions(self, for_a_symbol: u64) -> u64 {
+        self.symbols
+            .saturating_mul(for_a_symbol)
+            .saturating_add(self.bytes.saturating_mul(INSTRUCTIONS_FOR_A_COPIED_BYTE))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RarFilter {
+    Audio,
+    Picture,
+    Itanium,
+    Code,
+    Delta,
+    Copied,
+}
+
+impl RarFilter {
+    const fn instructions_for_a_byte(self) -> u64 {
+        match self {
+            Self::Audio => INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED,
+            Self::Picture => INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_PICTURE_FILTERED,
+            Self::Itanium => INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED,
+            Self::Code => INSTRUCTIONS_FOR_A_BYTE_OF_CODE_FILTERED,
+            Self::Delta => INSTRUCTIONS_FOR_A_DELTA_BYTE_FILTERED,
+            Self::Copied => INSTRUCTIONS_FOR_A_BYTE_COPIED_TO_A_RAR_FILTER,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodingWork {
+    CabinetFile,
+    MszipFolderOpened,
+    LzxFolderOpened,
+    LzxStartedAfresh,
+    Mszip(Decoded),
+    Lzx(Decoded),
+    BytesTakenByMszip { bytes: u64 },
+    BytesTakenByLzx { bytes: u64 },
+    Rar(Decoded),
+    RarFilterRead { bytes: u64 },
+    RarFiltersWalked { filters: u64 },
+    RarFiltered { by: RarFilter, bytes: u64 },
+}
+
+impl DecodingWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::CabinetFile => INSTRUCTIONS_FOR_A_CABINET_FILE,
+            Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
+            Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
+            Self::LzxStartedAfresh => INSTRUCTIONS_FOR_LZX_STARTED_AFRESH,
+            Self::Mszip(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL),
+            Self::Lzx(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_LZX_SYMBOL),
+            Self::BytesTakenByMszip { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP)
+            }
+            Self::BytesTakenByLzx { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX)
+            }
+            Self::Rar(decoded) => decoded.instructions(INSTRUCTIONS_FOR_A_RAR_SYMBOL),
+            Self::RarFilterRead { bytes } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ)
+                .saturating_add(INSTRUCTIONS_FOR_A_RAR_FILTER_READ),
+            Self::RarFiltersWalked { filters } => {
+                filters.saturating_mul(INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED)
+            }
+            Self::RarFiltered { by, bytes } => bytes.saturating_mul(by.instructions_for_a_byte()),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupWork {
     InflatedBlock,
@@ -178,6 +294,14 @@ pub enum SetupWork {
     CanonicalCodeTable {
         lengths: usize,
     },
+    CodeLookupTable {
+        lengths: usize,
+        entries: usize,
+    },
+    PrefixCache {
+        prefixes: usize,
+    },
+    Rar15Step,
     Bzip2Block,
     CompressedMember,
     ContentOutput,
@@ -317,6 +441,17 @@ impl SetupWork {
             Self::CanonicalCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
             ),
+            Self::CodeLookupTable { lengths, entries } => parts_for_instructions(
+                as_count(lengths)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH)
+                    .saturating_add(
+                        as_count(entries).saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY),
+                    ),
+            ),
+            Self::PrefixCache { prefixes } => parts_for_instructions(
+                as_count(prefixes).saturating_mul(INSTRUCTIONS_FOR_A_CACHED_PREFIX),
+            ),
+            Self::Rar15Step => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR15_STEP),
             Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
             Self::ContentOutput => parts_for_instructions(INSTRUCTIONS_FOR_A_CONTENT_OUTPUT),
@@ -405,6 +540,77 @@ impl CandidateWork {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryWork {
+    SignaturesRead { signatures: usize },
+    SignaturesTested { signatures: usize },
+}
+
+impl EntryWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::SignaturesRead { signatures } => {
+                as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ)
+            }
+            Self::SignaturesTested { signatures } => {
+                as_count(signatures).saturating_mul(INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED)
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpressionWork {
+    AutomatonOpened,
+    AutomatonCopied { bytes: usize },
+    TextCompiled { states: u32 },
+    SearchStarted,
+    Walked(Walked),
+    StateMade { of_states: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Walked {
+    InPlace(StepsWalked),
+    Lazily(StepsWalked),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StepsWalked {
+    pub stepped: u64,
+    pub leaps: u64,
+    pub stops: u64,
+}
+
+impl ExpressionWork {
+    fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
+            Self::AutomatonCopied { bytes } => {
+                as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON)
+            }
+            Self::TextCompiled { states } => {
+                u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)
+            }
+            Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
+            Self::Walked(Walked::InPlace(StepsWalked {
+                stepped,
+                leaps,
+                stops,
+            })) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STEP)
+                .saturating_add(leaps.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP))
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_AN_AUTOMATON_STOP)),
+            Self::Walked(Walked::Lazily(StepsWalked { stepped, stops, .. })) => stepped
+                .saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STEP)
+                .saturating_add(stops.saturating_mul(INSTRUCTIONS_FOR_A_LAZY_AUTOMATON_STOP)),
+            Self::StateMade { of_states } => of_states
+                .saturating_mul(INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE)
+                .saturating_add(INSTRUCTIONS_FOR_A_STATE_MADE),
+        })
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProbedWork {
     pub long_anchor_lookups: u64,
@@ -479,12 +685,12 @@ pub(crate) struct ReservedWork<'w>(&'w Cell<u64>);
 impl ReservedWork<'_> {
     #[inline]
     #[must_use]
-    pub(crate) fn burn_a_unit(self) -> bool {
+    pub(crate) fn burn(self, parts: u64) -> bool {
         let reserved = self.0.get();
-        if reserved < PARTS_OF_A_UNIT {
+        if reserved < parts {
             return false;
         }
-        self.0.set(reserved.saturating_sub(PARTS_OF_A_UNIT));
+        self.0.set(reserved.saturating_sub(parts));
         true
     }
 }
@@ -700,6 +906,17 @@ impl WorkMeter {
         self.charge_parts_within_the_budget(units.saturating_mul(PARTS_OF_A_UNIT))
     }
 
+    pub fn charge_decoding(&self, decoding: DecodingWork) {
+        self.charge_parts(decoding.parts());
+    }
+
+    pub fn charge_decoding_within_the_budget(
+        &self,
+        decoding: DecodingWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(decoding.parts())
+    }
+
     pub fn charge_setup(&self, setup: SetupWork) {
         self.charge_parts(setup.parts());
     }
@@ -720,6 +937,20 @@ impl WorkMeter {
         candidates: CandidateWork,
     ) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(candidates.parts())
+    }
+
+    pub(crate) fn charge_entry_within_the_budget(
+        &self,
+        tested: EntryWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(tested.parts())
+    }
+
+    pub(crate) fn charge_expression_within_the_budget(
+        &self,
+        done: ExpressionWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(done.parts())
     }
 
     #[inline]
@@ -958,7 +1189,9 @@ impl Drop for ChargingRestored<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
+    use super::{
+        ByteWork, PARTS_OF_A_UNIT, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of,
+    };
     use debar_platform::input::InputError;
 
     use crate::scan_stop::{ScanStop, StopReason};
@@ -1068,8 +1301,9 @@ mod tests {
                 let bytes = (step * 7919) % 3000;
                 let (plain_charged, stoppable_charged) = if step % 5 == 0 {
                     (
-                        plain.reserve(step % 17) > 0 && plain.reserved().burn_a_unit(),
-                        stoppable.reserve(step % 17) > 0 && stoppable.reserved().burn_a_unit(),
+                        plain.reserve(step % 17) > 0 && plain.reserved().burn(PARTS_OF_A_UNIT),
+                        stoppable.reserve(step % 17) > 0
+                            && stoppable.reserved().burn(PARTS_OF_A_UNIT),
                     )
                 } else if step % 7 == 0 {
                     plain.release_reservation();

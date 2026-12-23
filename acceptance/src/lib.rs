@@ -30,6 +30,7 @@ mod repeated_strings;
 pub mod root_trusted_executable;
 pub mod rtf_document;
 pub mod scan_speed;
+pub mod scan_time_envelope;
 mod scan_time_stop;
 pub mod seven_zip_archive;
 pub mod signed_executable;

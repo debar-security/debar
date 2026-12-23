@@ -5,13 +5,13 @@ mod window;
 
 use std::num::NonZeroU64;
 
-use debar_matching::SetupWork;
+use debar_matching::{Decoded as DecodedWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_input::{CompressedBytes, DecoderInput, InputHalt};
 use crate::decoder_history::DecoderHistory;
 use crate::lzx::calls::{CALL_BYTE, calls_translated_back};
-use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
+use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode};
 use crate::object::Object;
 
 pub use crate::lzx::folder::{FileKept, LzxFolder, StartsAnLzxFolder};
@@ -19,12 +19,6 @@ pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
 
-const UNITS_FOR_A_BYTE_WRITTEN: u64 = 1;
-const UNITS_FOR_A_BYTE_READ_AS_IT_IS: u64 = 2;
-const UNITS_FOR_A_SYMBOL: u64 = 8;
-const SYMBOLS_PAID_FOR_AT_ONCE: usize = 32;
-const UNITS_FOR_A_TREE: u64 = 100;
-const SYMBOLS_PLACED_FOR_A_UNIT: u64 = 2;
 const LITERALS: usize = 256;
 const LENGTH_HEADERS: usize = 8;
 const LENGTH_SYMBOLS: usize = 249;
@@ -107,16 +101,10 @@ struct Codes {
     aligned: Option<LzxCode>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ARunCosts {
-    LittleBesideItsScan,
-    WhatItsDecodingCosts,
-}
-
 pub struct LzxFrames<'o, B> {
+    work: WorkMeter,
     input: DecoderInput<'o, B>,
     starts_afresh_every: Option<NonZeroU64>,
-    a_run_costs: ARunCosts,
     depends_on_where_it_started: bool,
     bit_buffer: u64,
     bits_left: u32,
@@ -131,6 +119,7 @@ pub struct LzxFrames<'o, B> {
     frame_start: usize,
     frames_decoded: u64,
     produced: u64,
+    decoded: DecodedWork,
     repeated: [usize; REPEATED_OFFSETS],
     main_lengths: Vec<u8>,
     length_lengths: Vec<u8>,
@@ -151,9 +140,11 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         let main_symbols =
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
         Self {
-            input: DecoderInput::new(object, compressed),
+            work: object.work(),
+            input: DecoderInput::new(object, compressed, |bytes| DecodingWork::BytesTakenByLzx {
+                bytes,
+            }),
             starts_afresh_every: None,
-            a_run_costs: ARunCosts::LittleBesideItsScan,
             depends_on_where_it_started: false,
             bit_buffer: 0,
             bits_left: 0,
@@ -168,6 +159,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             frame_start: 0,
             frames_decoded: 0,
             produced: 0,
+            decoded: DecodedWork::default(),
             repeated: [1; REPEATED_OFFSETS],
             main_lengths: vec![0; MAIN_TREE_SYMBOLS + LENGTHS_PAST_THE_TREE],
             length_lengths: vec![0; LENGTH_TREE_SYMBOLS + LENGTHS_PAST_THE_TREE],
@@ -179,28 +171,6 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         }
     }
 
-    pub const fn paid_for_whether_or_not_it_is_scanned(mut self) -> Self {
-        self.a_run_costs = ARunCosts::WhatItsDecodingCosts;
-        self
-    }
-
-    fn charge_a_run(&self, run: usize, kind: BlockKind) -> Result<(), InputError> {
-        let object = self.input.object();
-        object.charge_decoded(run)?;
-        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
-            let units_for_a_byte = match kind {
-                BlockKind::Uncompressed => UNITS_FOR_A_BYTE_READ_AS_IT_IS,
-                BlockKind::Verbatim | BlockKind::Aligned => UNITS_FOR_A_BYTE_WRITTEN,
-            };
-            object.work().charge_within_the_budget(
-                u64::try_from(run)
-                    .unwrap_or(u64::MAX)
-                    .saturating_mul(units_for_a_byte),
-            )?;
-        }
-        Ok(())
-    }
-
     pub const fn starting_afresh_every(mut self, frames: NonZeroU64) -> Self {
         self.starts_afresh_every = Some(frames);
         self
@@ -210,7 +180,11 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         if self.ending != Ending::Going {
             return Ok(None);
         }
-        match self.decoded_frame() {
+        self.decoded = DecodedWork::default();
+        let decoded = self.decoded_frame();
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::Lzx(self.decoded))?;
+        match decoded {
             Ok(0) => Ok(None),
             Ok(length) => Ok(Some(length)),
             Err(Halt::Input(error)) => Err(error),
@@ -268,9 +242,8 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             && let Some(every) = self.starts_afresh_every
             && self.frames_decoded.is_multiple_of(every.get())
         {
-            self.input
-                .object()
-                .charge_decoded(LZX_STARTING_WORK)
+            self.work
+                .charge_decoding_within_the_budget(DecodingWork::LzxStartedAfresh)
                 .map_err(Halt::Input)?;
             self.start_afresh();
         }
@@ -299,7 +272,6 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             };
             let run = block.remaining.min(wanted);
             let kind = block.kind;
-            self.charge_a_run(run, kind).map_err(Halt::Input)?;
             let produced = match kind {
                 BlockKind::Uncompressed => self.copied_bytes(run)?,
                 BlockKind::Verbatim | BlockKind::Aligned => self.coded_bytes(run, kind)?,
@@ -319,6 +291,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             self.ensure(WORD_BITS)?;
         }
         self.skip(self.bits_left & (WORD_BITS - 1));
+        self.count_bytes(frame_size);
         self.frame.clear();
         let held_start = self.held_at(self.frame_start);
         self.frame.extend_from_slice(
@@ -375,9 +348,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         let low = self.bits(BLOCK_SIZE_LOW_BITS)?;
         let declared =
             usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).map_err(|_| Halt::Malformed)?;
-        self.input
-            .object()
-            .work()
+        self.work
             .charge_setup_within_the_budget(SetupWork::LzxBlock)
             .map_err(Halt::Input)?;
         match kind {
@@ -399,9 +370,8 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
                 *length =
                     u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
             }
-            self.charge_a_tree(ALIGNED_SYMBOLS)?;
             Some(
-                LzxCode::complete(&lengths, ALIGNED_BITS_LOOKED_UP_AT_ONCE)
+                self.code(&lengths, ALIGNED_BITS_LOOKED_UP_AT_ONCE)?
                     .ok_or(Halt::Malformed)?,
             )
         } else {
@@ -419,24 +389,23 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         }
         self.main_lengths = main_lengths;
         read?;
-        self.charge_a_tree(MAIN_TREE_SYMBOLS)?;
-        let main = self
+        let main_tree = self
             .main_lengths
             .get(..MAIN_TREE_SYMBOLS)
-            .and_then(|used| LzxCode::complete(used, BITS_LOOKED_UP_AT_ONCE))
+            .ok_or(Halt::Malformed)?;
+        let main = self
+            .code(main_tree, BITS_LOOKED_UP_AT_ONCE)?
             .ok_or(Halt::Malformed)?;
         let mut length_lengths = std::mem::take(&mut self.length_lengths);
         let read = self.read_lengths(&mut length_lengths, 0, LENGTH_SYMBOLS);
-        let built = length_lengths.get(..LENGTH_TREE_SYMBOLS).map(|used| {
-            (
-                LzxCode::complete(used, BITS_LOOKED_UP_AT_ONCE),
-                used.iter().all(|length| *length == 0),
-            )
-        });
         self.length_lengths = length_lengths;
-        let (length, empty) = built.ok_or(Halt::Malformed)?;
         read?;
-        self.charge_a_tree(LENGTH_TREE_SYMBOLS)?;
+        let length_tree = self
+            .length_lengths
+            .get(..LENGTH_TREE_SYMBOLS)
+            .ok_or(Halt::Malformed)?;
+        let empty = length_tree.iter().all(|length| *length == 0);
+        let length = self.code(length_tree, BITS_LOOKED_UP_AT_ONCE)?;
         if length.is_none() && !empty {
             return Err(Halt::Malformed);
         }
@@ -448,13 +417,17 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         Ok(())
     }
 
+    fn code(&self, lengths: &[u8], bits_looked_up_at_once: u32) -> Step<Option<LzxCode>> {
+        LzxCode::complete(lengths, bits_looked_up_at_once, &self.work).map_err(Halt::Input)
+    }
+
     fn read_lengths(&mut self, lengths: &mut [u8], first: usize, last: usize) -> Step<()> {
         let mut pretree_lengths = [0u8; PRETREE_SYMBOLS];
         for length in &mut pretree_lengths {
             *length = u8::try_from(self.bits(PRETREE_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
         }
-        self.charge_a_tree(PRETREE_SYMBOLS)?;
-        let pretree = LzxCode::complete(&pretree_lengths, PRETREE_BITS_LOOKED_UP_AT_ONCE)
+        let pretree = self
+            .code(&pretree_lengths, PRETREE_BITS_LOOKED_UP_AT_ONCE)?
             .ok_or(Halt::Malformed)?;
         let mut at = first;
         while at < last {
@@ -522,14 +495,9 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
 
     fn coded_run(&mut self, run: usize, kind: BlockKind, codes: &Codes) -> Step<usize> {
         let mut produced = 0usize;
-        let mut symbols_paid_for = 0usize;
         while produced < run {
-            if symbols_paid_for == 0 {
-                self.charge_symbols(SYMBOLS_PAID_FOR_AT_ONCE)?;
-                symbols_paid_for = SYMBOLS_PAID_FOR_AT_ONCE;
-            }
-            symbols_paid_for = symbols_paid_for.saturating_sub(1);
             let symbol = usize::from(self.symbol(&codes.main)?);
+            self.decoded.symbols = self.decoded.symbols.saturating_add(1);
             if symbol < LITERALS {
                 self.put(u8::try_from(symbol).map_err(|_| Halt::Malformed)?)?;
                 produced = produced.saturating_add(1);
@@ -540,6 +508,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             if length == LONGEST_LENGTH_HEADER {
                 let code = codes.length.as_ref().ok_or(Halt::Malformed)?;
                 length = length.saturating_add(usize::from(self.symbol(code)?));
+                self.decoded.symbols = self.decoded.symbols.saturating_add(1);
             }
             length = length.saturating_add(SHORTEST_MATCH);
             let offset = self.offset(element / LENGTH_HEADERS, kind, codes)?;
@@ -571,6 +540,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
                     .saturating_sub(OFFSET_FORMAT_SHIFT);
                 let added = match (kind, codes.aligned.as_ref()) {
                     (BlockKind::Aligned, Some(aligned)) if extra >= ALIGNED_OFFSET_BITS => {
+                        self.decoded.symbols = self.decoded.symbols.saturating_add(1);
                         let verbatim = self.count(extra.saturating_sub(ALIGNED_OFFSET_BITS))?
                             << ALIGNED_OFFSET_BITS;
                         verbatim.saturating_add(usize::from(self.symbol(aligned)?))
@@ -593,33 +563,19 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
             self.depends_on_where_it_started = true;
         }
         let frame_start_total = usize::try_from(self.produced).unwrap_or(usize::MAX);
-        let from = if offset > self.window_position {
-            let behind_the_start = offset.saturating_sub(self.window_position);
+        if offset > self.window_position {
             if offset > frame_start_total {
                 self.depends_on_where_it_started = true;
                 return Err(Halt::Malformed);
             }
-            if behind_the_start > self.window_size {
+            if offset.saturating_sub(self.window_position) > self.window_size {
                 return Err(Halt::Malformed);
             }
-            self.window_size
-                .checked_sub(offset.saturating_sub(self.window_position))
-                .ok_or(Halt::Malformed)?
-        } else {
-            self.window_position.saturating_sub(offset)
-        };
-        let mut source = from;
-        for _ in 0..length {
-            let byte = self
-                .window
-                .byte(self.held_at(source))
-                .ok_or(Halt::Malformed)?;
-            self.put(byte)?;
-            source = source.saturating_add(1);
-            if source == self.window_size {
-                source = 0;
-            }
         }
+        self.window
+            .copy_from_behind(self.window_size, self.window_position, offset, length)
+            .ok_or(Halt::Malformed)?;
+        self.moved_on(length);
         Ok(())
     }
 
@@ -627,42 +583,24 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         position & self.window_size.saturating_sub(1)
     }
 
-    fn charge_symbols(&self, symbols: usize) -> Step<()> {
-        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
-            let symbols = u64::try_from(symbols).unwrap_or(u64::MAX);
-            self.input
-                .object()
-                .work()
-                .charge_within_the_budget(symbols.saturating_mul(UNITS_FOR_A_SYMBOL))
-                .map_err(Halt::Input)?;
-        }
-        Ok(())
-    }
-
-    fn charge_a_tree(&self, symbols: usize) -> Step<()> {
-        self.input
-            .object()
-            .charge_decoded(symbols.saturating_add(TABLE_ENTRIES))
-            .map_err(Halt::Input)?;
-        if self.a_run_costs == ARunCosts::WhatItsDecodingCosts {
-            let symbols = u64::try_from(symbols).unwrap_or(u64::MAX);
-            self.input
-                .object()
-                .work()
-                .charge_within_the_budget(
-                    UNITS_FOR_A_TREE.saturating_add(symbols / SYMBOLS_PLACED_FOR_A_UNIT),
-                )
-                .map_err(Halt::Input)?;
-        }
-        Ok(())
-    }
-
     fn put(&mut self, byte: u8) -> Step<()> {
         let held_at = self.held_at(self.window_position);
         let slot = self.window.byte_mut(held_at).ok_or(Halt::Malformed)?;
         *slot = byte;
-        self.window_position = self.window_position.saturating_add(1);
+        self.moved_on(1);
         Ok(())
+    }
+
+    fn moved_on(&mut self, count: usize) {
+        self.window_position = self.window_position.saturating_add(count);
+        self.count_bytes(count);
+    }
+
+    fn count_bytes(&mut self, count: usize) {
+        self.decoded.bytes = self
+            .decoded
+            .bytes
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
     }
 
     fn symbol(&mut self, code: &LzxCode) -> Step<u16> {
@@ -739,8 +677,6 @@ fn less_by(previous: u8, delta: u16) -> Step<u8> {
 }
 
 const MAIN_TREE_SLOTS: usize = (MAIN_TREE_SYMBOLS - LITERALS) / LENGTH_HEADERS;
-pub const LZX_STARTING_WORK: usize =
-    MAIN_TREE_SYMBOLS + LENGTH_TREE_SYMBOLS + 2 * LENGTHS_PAST_THE_TREE + MAIN_TREE_SLOTS;
 
 fn extra_bits(slot: usize) -> u32 {
     u32::try_from(slot.saturating_sub(2) / 2)

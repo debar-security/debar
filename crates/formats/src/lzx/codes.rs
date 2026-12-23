@@ -1,7 +1,10 @@
+use debar_matching::{SetupWork, WorkMeter};
+use debar_platform::input::InputError;
+
 pub const LONGEST_CODE_BITS: u32 = 16;
 const CODE_LENGTHS: usize = 17;
 const TABLE_BITS: u32 = 10;
-pub const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
+const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
 const NO_ENTRY: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +22,19 @@ pub struct LzxCode {
 }
 
 impl LzxCode {
-    pub fn complete(lengths: &[u8], bits_looked_up_at_once: u32) -> Option<Self> {
+    pub fn complete(
+        lengths: &[u8],
+        bits_looked_up_at_once: u32,
+        work: &WorkMeter,
+    ) -> Result<Option<Self>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::CodeLookupTable {
+            lengths: lengths.len(),
+            entries: TABLE_ENTRIES,
+        })?;
+        Ok(Self::built(lengths, bits_looked_up_at_once))
+    }
+
+    fn built(lengths: &[u8], bits_looked_up_at_once: u32) -> Option<Self> {
         let mut counts = [0u32; CODE_LENGTHS];
         for length in lengths {
             if let Some(slot) = counts.get_mut(usize::from(*length)) {
@@ -125,7 +140,7 @@ mod tests {
 
     #[test]
     fn codes_longer_than_one_lookup_are_nothing_once_the_shorter_ones_leave_no_room() {
-        let code = LzxCode::complete(&[1, 1, 7, 16], LOOKED_UP_AT_ONCE);
+        let code = LzxCode::built(&[1, 1, 7, 16], LOOKED_UP_AT_ONCE);
         let second = code.and_then(|code| code.symbol(0xffff));
         assert_eq!(second, Some(Symbol { value: 1, bits: 1 }));
     }
@@ -140,11 +155,11 @@ mod tests {
             &[],
         ] {
             assert!(
-                LzxCode::complete(lengths, LOOKED_UP_AT_ONCE).is_none(),
+                LzxCode::built(lengths, LOOKED_UP_AT_ONCE).is_none(),
                 "{lengths:?}"
             );
         }
         let with_long_codes = [&[1; 1][..], &[7; 64]].concat();
-        assert!(LzxCode::complete(&with_long_codes, LOOKED_UP_AT_ONCE).is_some());
+        assert!(LzxCode::built(&with_long_codes, LOOKED_UP_AT_ONCE).is_some());
     }
 }

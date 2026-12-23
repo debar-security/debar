@@ -3,10 +3,11 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 use crate::prefix_codes::{Decoded as Found, PrefixCode};
+use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
 
 pub const LONGEST_CODE_BITS: u32 = 15;
 const LENGTH_BITS_KEPT: u8 = 0x0f;
-const PEEKED: u32 = 16;
+const SYMBOLS_A_LONG_CODE_COSTS: u64 = 4;
 const CACHED_BITS: u32 = 9;
 const CACHED_PREFIXES: usize = 1 << CACHED_BITS;
 
@@ -26,8 +27,8 @@ pub struct RarCode {
 impl RarCode {
     pub fn of(lengths: &[u8], packed: &Object<'_>) -> Result<Self, InputError> {
         let work = packed.work();
-        work.charge_setup_within_the_budget(SetupWork::CanonicalCodeTable {
-            lengths: CACHED_PREFIXES,
+        work.charge_setup_within_the_budget(SetupWork::PrefixCache {
+            prefixes: CACHED_PREFIXES,
         })?;
         let kept: Vec<u8> = lengths
             .iter()
@@ -52,15 +53,26 @@ impl RarCode {
         Ok(decoder)
     }
 
+    pub fn read_from(&self, bits: &mut PackedBits<'_>) -> Result<u16, InputError> {
+        let decoded = self.decoded(bits.peek(PEEKED_BITS)?);
+        bits.skip(decoded.bits);
+        bits.note_symbols_decoded(if decoded.bits > CACHED_BITS {
+            SYMBOLS_A_LONG_CODE_COSTS
+        } else {
+            1
+        })?;
+        Ok(decoded.symbol)
+    }
+
     pub fn decoded(&self, next_sixteen_bits: u32) -> Decoded {
-        let prefix = next_sixteen_bits >> (PEEKED - CACHED_BITS);
+        let prefix = next_sixteen_bits >> (PEEKED_BITS - CACHED_BITS);
         if let Some(Some(decoded)) = usize::try_from(prefix)
             .ok()
             .and_then(|prefix| self.cached.get(prefix))
         {
             return *decoded;
         }
-        self.within(next_sixteen_bits, PEEKED)
+        self.within(next_sixteen_bits, PEEKED_BITS)
             .unwrap_or_else(|| self.uncovered(next_sixteen_bits))
     }
 
@@ -88,7 +100,7 @@ impl RarCode {
     }
 
     fn uncovered(&self, next_sixteen_bits: u32) -> Decoded {
-        let fifteen = u64::from(next_sixteen_bits >> (PEEKED - LONGEST_CODE_BITS));
+        let fifteen = u64::from(next_sixteen_bits >> (PEEKED_BITS - LONGEST_CODE_BITS));
         let used = self
             .code
             .space_used_in_codes_of(usize::try_from(LONGEST_CODE_BITS).unwrap_or(0));

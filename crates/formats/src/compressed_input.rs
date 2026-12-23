@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::InputError;
 
 use crate::object::Object;
@@ -38,10 +39,11 @@ pub struct DecoderInput<'o, B> {
     used: usize,
     ended: bool,
     data_taken_past_its_end: bool,
+    work_taking: fn(u64) -> DecodingWork,
 }
 
 impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
-    pub fn new(object: Object<'o>, bytes: B) -> Self {
+    pub fn new(object: Object<'o>, bytes: B, work_taking: fn(u64) -> DecodingWork) -> Self {
         Self {
             object,
             bytes,
@@ -50,11 +52,8 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             used: 0,
             ended: false,
             data_taken_past_its_end: false,
+            work_taking,
         }
-    }
-
-    pub const fn object(&self) -> &Object<'o> {
-        &self.object
     }
 
     pub fn read_up_to(&self) -> u64 {
@@ -110,6 +109,8 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             self.held.clear();
             return Err(InputHalt::Failed);
         }
+        let taken = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
+        self.object.charge_decoding((self.work_taking)(taken))?;
         if self.held.is_empty() {
             if self.ended {
                 return Err(InputHalt::Failed);

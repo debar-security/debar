@@ -64,6 +64,14 @@ impl RarWindow {
         }
     }
 
+    pub fn copy_from_behind(&mut self, position: u64, distance: u64, length: u64) {
+        let ring = self.history.len();
+        let within = |value: u64| usize::try_from(value & self.mask).unwrap_or(0);
+        let (to, distance) = (within(position), within(distance));
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        let _ = self.history.copy_from_behind(ring, to, distance, length);
+    }
+
     pub fn emit(&self, start: u64, length: u64, emit: &mut Emit<'_>) -> Result<(), ModuleError> {
         let mut at = start & self.mask;
         let mut left = length;
@@ -92,10 +100,60 @@ impl RarWindow {
     }
 
     pub fn grown_into(&self, mut larger: Self, position: u64) -> Self {
-        for back in 1..=self.size() {
-            let at = position.wrapping_sub(back);
-            larger.set(at, self.byte(at));
+        let start = usize::try_from(position & self.mask).unwrap_or(0);
+        let older = self.history.len().saturating_sub(start);
+        let older_at = usize::try_from(position.wrapping_sub(self.size()) & larger.mask);
+        for (from, length, to) in [(0, start, Ok(0)), (start, older, older_at)] {
+            let (Ok(to), Some((written, _))) = (
+                to,
+                self.history
+                    .written_and_never_written(from..from.saturating_add(length)),
+            ) else {
+                continue;
+            };
+            if let Some(kept) = larger
+                .history
+                .bytes_mut(to..to.saturating_add(written.len()))
+            {
+                kept.copy_from_slice(written);
+            }
         }
         larger
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RarWindow, SMALLEST_WINDOW};
+    use crate::decoder_history::DecoderHistory;
+
+    fn window_of(size: u64) -> RarWindow {
+        let size = usize::try_from(size).unwrap_or(0);
+        let Ok(history) = DecoderHistory::held_alone(size) else {
+            panic!("a history of its own holds any length");
+        };
+        RarWindow::of(history)
+    }
+
+    #[test]
+    fn a_grown_window_holds_every_byte_as_far_behind_the_position_as_before() {
+        for (position, written) in [
+            (0, 0),
+            (3, 3),
+            (0, SMALLEST_WINDOW),
+            (7, SMALLEST_WINDOW),
+            (SMALLEST_WINDOW - 1, SMALLEST_WINDOW),
+        ] {
+            let mut window = window_of(SMALLEST_WINDOW);
+            for at in 0..written {
+                window.set(at, u8::try_from(at % 251).unwrap_or(0));
+            }
+            let grown = window.grown_into(window_of(4 * SMALLEST_WINDOW), position);
+            assert_eq!(grown.size(), 4 * SMALLEST_WINDOW);
+            for back in 1..=SMALLEST_WINDOW {
+                let at = position.wrapping_sub(back);
+                assert_eq!(grown.byte(at), window.byte(at), "{back} behind {position}");
+            }
+        }
     }
 }

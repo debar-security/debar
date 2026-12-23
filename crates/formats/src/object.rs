@@ -1,6 +1,6 @@
 use std::rc::{Rc, Weak};
 
-use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
+use debar_matching::{ByteWork, ChargedObjectBytes, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
@@ -162,6 +162,10 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn work(&self) -> WorkMeter {
         self.work.clone()
+    }
+
+    pub fn charge_decoding(&self, work: DecodingWork) -> Result<(), InputError> {
+        self.work.charge_decoding_within_the_budget(work)
     }
 
     pub fn charge_decoded(&self, decoded: usize) -> Result<(), InputError> {

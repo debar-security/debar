@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::compressed_input::CompressedBytes;
@@ -8,7 +9,7 @@ use crate::decoded_folder::{DecodedFolder, FolderFrames, Frame, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
-use crate::lzx::{LZX_STARTING_WORK, LzxFrames};
+use crate::lzx::LzxFrames;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
@@ -198,7 +199,7 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
         else {
             return Ok(None);
         };
-        self.object.charge_decoded(LZX_STARTING_WORK)?;
+        self.object.charge_decoding(DecodingWork::LzxFolderOpened)?;
         let mut decoding = Box::new(DecodedFolder::new(frames));
         if !decoding.reached(self.kept.end())? {
             self.refused_by = Some(Limit::DamagedStructure);

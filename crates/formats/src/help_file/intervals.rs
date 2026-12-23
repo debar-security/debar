@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use debar_matching::DecodingWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::{DecoderHistory, HistoryCharged};
 use crate::folder_kept::joined;
-use crate::help_file::compressed::{SectionFrom, charge_a_decoder_started};
+use crate::help_file::compressed::SectionFrom;
 use crate::help_file::section::{FRAME, Section};
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
@@ -219,7 +220,7 @@ impl Intervals {
             Ok(whole_window) => whole_window,
             Err(limit) => return Ok(Err(limit)),
         };
-        charge_a_decoder_started(file)?;
+        file.charge_decoding(DecodingWork::LzxFolderOpened)?;
         let Some(mut frames) = start.frames(file, 0, whole_window) else {
             return Ok(Ok(nothing));
         };
