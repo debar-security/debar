@@ -5,6 +5,7 @@ use debar_image::{
     SectionRecord, Shift, Width,
 };
 
+use crate::disassembled_instructions::disassembled_instruction_record;
 use crate::name_classes::reported_name_classes;
 use crate::parsed_program::{
     ProgramFunction as ParsedFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
@@ -123,6 +124,7 @@ pub fn program_rules() -> ProgramRules {
             },
         ],
         section_record: section_record(),
+        instruction_record: disassembled_instruction_record(),
         largest_buffer: LARGEST_BUFFER,
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
@@ -204,7 +206,7 @@ enum CallMapping {
     AnswerWithDebugOutputOff(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 17] = [
+const HOST_CALLS: [(&str, CallMapping); 18] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -243,6 +245,7 @@ const HOST_CALLS: [(&str, CallMapping); 17] = [
         "get_pe_section",
         CallMapping::Host(HostCall::ExecutableSection),
     ),
+    ("disasm_x86", CallMapping::Host(HostCall::DecodeInstruction)),
 ];
 
 pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {

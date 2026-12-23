@@ -1,4 +1,4 @@
-use debar_formats::{EncryptedContent, Fact, MacroLanguage, Unsupported};
+use debar_formats::{EncryptedContent, Fact, FileSystemVolume, MacroLanguage, Unsupported};
 use debar_image::ObjectKind;
 
 use crate::report::LayerId;
@@ -182,6 +182,16 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
     }
 }
 
+pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscanned {
+    not_built(match volume {
+        FileSystemVolume::HfsPlus => "hfs-plus-partition",
+        FileSystemVolume::Apfs => "apfs-volume",
+        FileSystemVolume::ExFat => "exfat-volume",
+        FileSystemVolume::Ntfs => "ntfs-volume",
+        FileSystemVolume::Fat => "fat-volume",
+    })
+}
+
 impl KindLeftUnopened {
     pub(crate) const fn found_inside(&self) -> FoundInside {
         self.found_inside
@@ -280,6 +290,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }
         Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
             Some(not_built("vba-project-code-page"))
+        }
+        Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
+            Some(not_built("inno-setup-installer"))
+        }
+        Fact::Unsupported(Unsupported::InstallShieldInstaller) => {
+            Some(not_built("installshield-installer"))
         }
         Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)

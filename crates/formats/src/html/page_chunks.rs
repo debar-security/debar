@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::html::data_uri_files::DataUriFiles;
+use crate::html::links::LinkEvent;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::Script;
@@ -24,6 +25,7 @@ pub struct PageInChunks<'o> {
     open_script: Option<OpenScript>,
     scripts: Output,
     decoding_allowance: Option<u64>,
+    reads_scripts: bool,
     a_script_was_cut_by_the_decoding_allowance: bool,
     finished: bool,
 }
@@ -51,9 +53,26 @@ impl<'o> PageInChunks<'o> {
             open_script: None,
             scripts,
             decoding_allowance,
+            reads_scripts: true,
             a_script_was_cut_by_the_decoding_allowance: false,
             finished: false,
         }
+    }
+
+    pub fn for_its_links(page: Object<'o>) -> Self {
+        Self {
+            normaliser: PageNormaliser::new(Output::new(), Output::new()).noting_its_links(),
+            reads_scripts: false,
+            ..Self::new(page, Output::new(), Output::new(), Output::new(), None)
+        }
+    }
+
+    pub fn link_events(&mut self) -> Vec<LinkEvent> {
+        self.normaliser.link_events().collect()
+    }
+
+    pub fn text_of_the_chunk(&self) -> &[u8] {
+        &self.chunk
     }
 
     pub fn output(&mut self, view: View) -> &mut Output {
@@ -93,6 +112,7 @@ impl<'o> PageInChunks<'o> {
         }
         self.style_text.clear();
         if !self.read_a_chunk(reread)? {
+            self.chunk.clear();
             self.normaliser.finish();
             self.finish_the_open_script();
             self.finished = true;
@@ -172,6 +192,9 @@ impl<'o> PageInChunks<'o> {
         at: usize,
         script_text_from: &mut Option<usize>,
     ) {
+        if !self.reads_scripts {
+            return;
+        }
         if edges.opened && self.open_script.is_none() {
             self.open_script = Some(OpenScript {
                 script: Script::new(self.decoding_allowance),

@@ -9,7 +9,7 @@ use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
-use crate::mail::lines::{LineReader, Reading};
+use crate::mail::lines::{LineReader, Reading, charge_work_on};
 use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
@@ -114,6 +114,7 @@ fn bytes_held_by(segments: &[TextSegment]) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+const WORK_OF_PRODUCING_A_PART_IN_BYTES: usize = 4096;
 const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +146,7 @@ pub fn produce(
     production: &mut dyn Production,
     most_written: u64,
 ) -> Result<u64, ModuleError> {
+    charge_work_on(object, WORK_OF_PRODUCING_A_PART_IN_BYTES)?;
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
     let mut length = 0u64;
     let mut piece = Vec::new();
@@ -154,6 +156,21 @@ pub fn produce(
         piece.clear();
     }
     Ok(length)
+}
+
+pub fn produced_whole(
+    object: &Object<'_>,
+    output: Output,
+    most_bytes: usize,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let mut stream = OutputStream::new(object, output, Reading::Again);
+    let mut text = Vec::new();
+    while stream.next_piece(&mut text)? {
+        if text.len() > most_bytes {
+            return Ok(None);
+        }
+    }
+    Ok(Some(text))
 }
 
 struct OutputStream<'o> {

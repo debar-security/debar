@@ -74,4 +74,6 @@ pub enum Unsupported {
     Zip64MemberSizes,
     VbaProjectWithoutUnicodeModuleNames,
     VbaProjectCodePage,
+    InnoSetupInstaller,
+    InstallShieldInstaller,
 }
