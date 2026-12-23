@@ -651,6 +651,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
+        Limit::ProgramTime => SettingId::ProgramTime,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,

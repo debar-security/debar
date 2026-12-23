@@ -5,9 +5,10 @@ use debar_scan::{
     DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE, DEFAULT_LARGEST_PROGRAM_STATE,
     DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, DEFAULT_LARGEST_TEXT_NORMALISED,
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
-    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LONGEST_PROGRAM_TIME, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
+    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -157,6 +158,7 @@ pub enum SettingId {
     CertificateValidityTime,
     CertificateTrust,
     ProgramWork,
+    ProgramTime,
     ProgramState,
     ProgramBuffers,
     Programs,
@@ -298,11 +300,13 @@ const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps a
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
-const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 2 to 5 s of processor there, and `limits.scan-time`, counting two units for every unit of program work, bounds all of a scan's runs together: three runs at the default fit in its own; memory and disk: none";
+const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 4 to 10 s of processor there, and `limits.program-time` bounds all of a scan's runs together: two runs at the default fit in its own; the heaviest programs found in published packages, of 18 to 20 MiB, take 692 to 798 million units; memory and disk: none";
 
-const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.program-time` bound it; disk: none";
 
-const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
+const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.program-time` at its measured cost";
+
+const PROGRAM_TIME_SIZING: &str = "processor: the work allowed is the same on every machine, and a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.certificate-trust-time`, and of `limits.added-scan-time` as well when the scan has extra content; the default holds two runs that each reach the default `limits.program-work`, and the heaviest published package found, of 40 programs, takes 68% of it, where most files take none; memory and disk: none";
 
 const SCAN_PEAK_SIZING: &str = "memory: the scans running at once hold at most this amount together, beside what the process holds once ready; one scan's peak is the sum of a fixed state of 8MiB, `memory.matching-state`, `memory.produced-bytes`, the 384.5KiB the byte store works in, `memory.read-ahead` with 256 bytes for each of its 4KiB pages, 16 bytes for each 128KiB chunk one scan can keep, 32 bytes for each 4KiB page of `limits.program-buffers` and 64KiB beside them, `memory.whole-object-bytes` or 128KiB if larger, 320 bytes for each of `memory.waiting-candidates`, the second pass's index for `memory.second-pass-programs`, 352 bytes for each of the 65,536 hits one matching pass holds and of `memory.second-pass-programs`, about 19 MiB for a PDF stream's chain of 64 filters while it decodes, and, for the object and each level it nests to up to `limits.depth`, 96 bytes for each of `memory.type-finds`, `limits.files` and `limits.extra-files`, the walk state a format holds there while what it extracts is scanned, at most about 4.6 MiB, which a CAB catalogue of 64Ki folders and files reaches, and 4KiB, 32 bytes for each of `limits.regular-expression-stack`, `memory.decoder`, `memory.regenerated-reading`, `memory.signature-trust`, `memory.program-state`, `memory.picture` and `limits.extra-size`. Processor and disk: none";
 
@@ -310,7 +314,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 90] {
+pub fn settings_table() -> [Setting; 91] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -410,7 +414,7 @@ pub fn settings_table() -> [Setting; 90] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done, and each run of a signature program counts one unit for every 3 units of its program work. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `limits.extra-size`) never counts against it but against `limits.added-scan-time`, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. The runs of signature programs count against `limits.program-time` instead, and the content they hand back counts here as any other. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `limits.extra-size`) never counts against it but against `limits.added-scan-time`, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
@@ -428,7 +432,7 @@ pub fn settings_table() -> [Setting; 90] {
             does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-time`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
             bound: Bound::Ceiling {
                 bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-time` allows",
-                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -924,10 +928,25 @@ pub fn settings_table() -> [Setting; 90] {
                 unit: "units",
                 default: Amount::Bounded(DEFAULT_MOST_PROGRAM_WORK),
             },
-            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle, with two more for each read of the object and four for each write of content. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.scan-time`, which counts two units for every unit of program work; a run that reaches that bound first ends the scan, naming `scan-time`.",
+            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle, with two more for each read of the object and four for each write of content. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.program-time`, which counts two units for every unit of program work.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one signature program's run",
                 sizing: PROGRAM_WORK_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProgramTime,
+            scope: Scope::Limits,
+            setting: "program-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_LONGEST_PROGRAM_TIME.milliseconds()),
+            },
+            does: "The work all the signature programs of one scan may do together, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it, two units for every unit of program work. Once it is spent, the run under way stops, and it and every program that would still run are skipped, each named as not scanned with cause `limit`, and `program-time` is named among the limits reached, so a file with nothing detected was not wholly scanned; everything else in the file is still scanned. Programs never draw on `limits.scan-time`, so none of them can keep the rest of a file from being scanned, but by handing back content, which counts there as any other.",
+            bound: Bound::Ceiling {
+                bounds: "the processor work of all the signature programs one scan runs, beside the work `limits.scan-time` allows",
+                sizing: PROGRAM_TIME_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

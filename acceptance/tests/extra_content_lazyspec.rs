@@ -659,10 +659,10 @@ fn what_the_setting_does(described: &str, name: &str) -> String {
 }
 
 #[test]
-fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_and_limits_added_scan_time_together()
+fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_limits_program_time_and_limits_added_scan_time_together()
  {
-    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together";
-    const SUM: &str = "a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content";
+    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time, limits.program-time And limits.added-scan-time Together";
+    const SUM: &str = "a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content";
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", "--describe"])

@@ -137,6 +137,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.depth`** stops nesting deeper than it.
 - **`limits.files`** stops a scan once it has acted on that many objects.
 - **`limits.scan-time`** stops a scan that has spent its time.
+- **`limits.program-time`** ends the runs of signature programs for the rest of a scan, which goes on without them. Its work comes on top of `limits.scan-time`.
 - **`limits.solid-blocks-kept`** stops a solid folder that does not fit.
 - **`memory.picture`** leaves an oversized picture without a fingerprint.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.

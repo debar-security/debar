@@ -4,13 +4,13 @@ use debar_formats::{
     ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints, Limit, LinksInMail,
     ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
     PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, ProgramRun, Reached, ReadApart, ReadingCharged,
-    Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanTimeCharge, ScannedFor,
-    SignatureTrust, SolidBlocksKept, Stage, StoreError, TriggerFacts, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    released_unfinished, run_program_charged, starts_with_an_arj_main_header,
+    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable,
+    RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanTimeCharge, ScannedFor, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TriggerFacts, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    links_in, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -527,6 +527,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -2764,11 +2765,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         code: &'i ProgramCode<'m>,
         trigger: &ProgramTrigger,
     ) -> Result<Flow, ScanFailure> {
+        if self.programs_are_out_of_time() {
+            return self.left_out_for_the_program_time(program);
+        }
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
         let run = self.program_run(code, facts.facts(), executable.as_deref())?;
         self.program_run_ended(program, run).map(|ended| ended.flow)
+    }
+
+    fn programs_are_out_of_time(&self) -> bool {
+        let program_work = self.ledger.program_work();
+        program_work.ran_out() && program_work.stopped_for().is_none()
+    }
+
+    fn left_out_for_the_program_time(
+        &mut self,
+        program: &IndexedProgram<'_>,
+    ) -> Result<Flow, ScanFailure> {
+        self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
+        self.limit_reached(Limit::ProgramTime)
     }
 
     fn hook_points_given(&self) -> HookPoints {
@@ -2816,6 +2833,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let mut stopped_by = None;
         for (program, code) in programs {
+            if self.programs_are_out_of_time() {
+                if self.left_out_for_the_program_time(program)? == Flow::Abort {
+                    return Ok(HookPassed::ScanEnded);
+                }
+                continue;
+            }
             let run = self.program_run(code, NO_TRIGGER, Some(executable))?;
             let ended = self.program_run_ended(program, run)?;
             if ended.flow == Flow::Abort {
@@ -2839,12 +2862,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         executable: Option<&ExecutableFacts>,
     ) -> Result<EndOfARun, ScanFailure> {
         let rules = self.program_rules()?;
-        let allowance = run_allowance(
-            self.settings.limits.most_program_work,
-            self.ledger.work_left(),
-        );
+        let program_work = self.ledger.program_work();
+        let mut allowance =
+            run_allowance(self.settings.limits.most_program_work, program_work.left());
         let object = self.current().bytes.clone();
-        let meter = self.ledger.shared_work();
+        let scan_work = self.ledger.shared_work();
         let state_held_by_others = self.state_held_by_waiting_programs;
         let bounds = ProgramBounds {
             work: allowance.work,
@@ -2863,33 +2885,44 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let mut content = ContentOfARun {
             scan: self,
+            scan_work: scan_work.clone(),
             written: None,
             state_held_by_others,
             ended: None,
         };
-        let run = run_program_charged(
-            rules,
-            code,
-            &ReadByBlocks::over(&object, &blocks_read),
-            facts,
-            bounds,
-            ScanTimeCharge {
-                meter: &meter,
-                units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
-            },
-            ProgramHost {
-                executable,
-                buffers,
-                content: &mut content,
-            },
-        );
-        let run = run.map_err(|failure| match failure {
-            RunFailure::Input(error) => ScanFailure::Input(error),
-            RunFailure::Store(fault) => ScanFailure::Store(fault),
+        let run = scan_work.charging_instead_while(&program_work, || {
+            run_program_charged(
+                rules,
+                code,
+                &ReadByBlocks::over(&object, &blocks_read),
+                facts,
+                bounds,
+                ScanTimeCharge {
+                    meter: &program_work,
+                    units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
+                },
+                ProgramHost {
+                    executable,
+                    buffers,
+                    content: &mut content,
+                },
+            )
         });
-        let scan_ended = content.scanned_what_is_left(&run);
+        let end = match run {
+            Ok(run) => Ok(run.end),
+            Err(RunFailure::Input(InputError::WorkSpent))
+                if program_work.stopped_for().is_none() =>
+            {
+                allowance.ends_with = Limit::ProgramTime;
+                Ok(RunEnd::LimitReached(ProgramLimit::Work))
+            }
+            Err(RunFailure::Input(error)) => Err(ScanFailure::Input(error)),
+            Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
+        };
+        scan_work.stopped_as(&program_work);
+        let scan_ended = content.scanned_what_is_left(&end);
         Ok(EndOfARun {
-            end: run?.end,
+            end: end?,
             scan_ended: scan_ended?,
             allowance,
         })
@@ -2944,8 +2977,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Continue
             }
             RunEnd::LimitReached(ProgramLimit::Work) => {
-                if run.allowance.ends_with == Limit::ScanTime {
-                    self.ledger.work().refuse_further_work();
+                if run.allowance.ends_with == Limit::ProgramTime {
+                    self.ledger.program_work().refuse_further_work();
+                    self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
                 }
                 self.limit_reached(run.allowance.ends_with)?
             }
@@ -4537,6 +4571,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             work_spent: self
                 .ledger
                 .work_spent()
+                .saturating_add(self.ledger.program_work_spent())
                 .saturating_add(self.extra_work.spent()),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
             most_bytes_kept: self.kept.most_bytes_kept(),
@@ -4778,6 +4813,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4835,6 +4871,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4861,6 +4898,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4937,6 +4975,7 @@ struct ProgramEnded {
 
 struct ContentOfARun<'c, 'i, 'm, 's, 'r, 'o, 'b> {
     scan: &'c mut Scan<'i, 'm, 's, 'r, 'o, 'b>,
+    scan_work: WorkMeter,
     written: Option<Box<dyn Production>>,
     state_held_by_others: u64,
     ended: Option<Result<(), ScanFailure>>,
@@ -4972,14 +5011,8 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
     }
 
     fn handed_back(&mut self) -> Result<Option<HandedBack>, ScanFailure> {
-        let length = self.length_written();
-        if length == 0 {
+        if self.length_written() == 0 {
             return Ok(Some(HandedBack::NothingWritten));
-        }
-        match self.admitted(length)? {
-            Some(Admitted::Yes) => {}
-            Some(Admitted::PastALimit) => return Ok(Some(HandedBack::KeptForALimit)),
-            None => return Ok(None),
         }
         let Some(written) = self.written.take() else {
             return Ok(Some(HandedBack::NothingWritten));
@@ -5007,17 +5040,16 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
         Ok(match child {
             Child::Aborted => None,
             Child::Refused(Limit::DeepestLevel) => Some(HandedBack::TooDeep),
-            Child::Scanned
-            | Child::Trusted
-            | Child::Refused(_)
-            | Child::Queued
-            | Child::FailedOnItsOwn => Some(HandedBack::Scanned),
+            Child::Refused(_) => Some(HandedBack::KeptForALimit),
+            Child::Scanned | Child::Trusted | Child::Queued | Child::FailedOnItsOwn => {
+                Some(HandedBack::Scanned)
+            }
         })
     }
 
     fn scanned_what_is_left(
         mut self,
-        run: &Result<ProgramRun, ScanFailure>,
+        run: &Result<RunEnd, ScanFailure>,
     ) -> Result<bool, ScanFailure> {
         if self.ended.is_none() && run.is_ok() {
             let handed_back = self.handed_back();
@@ -5035,7 +5067,9 @@ impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
 
 impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
     fn admits(&mut self, more_bytes: u64) -> Result<Admitted, ScanEnded> {
-        let admitted = self.admitted(self.length_written().saturating_add(more_bytes));
+        let length = self.length_written().saturating_add(more_bytes);
+        let scan_work = self.scan_work.clone();
+        let admitted = scan_work.charging_itself_while(|| self.admitted(length));
         self.after(admitted)
     }
 
@@ -5050,7 +5084,8 @@ impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
     fn hand_back(&mut self, state_held: u64) -> Result<HandedBack, ScanEnded> {
         self.scan.state_held_by_waiting_programs =
             self.state_held_by_others.saturating_add(state_held);
-        let handed_back = self.handed_back();
+        let scan_work = self.scan_work.clone();
+        let handed_back = scan_work.charging_itself_while(|| self.handed_back());
         self.scan.state_held_by_waiting_programs = self.state_held_by_others;
         self.after(handed_back)
     }

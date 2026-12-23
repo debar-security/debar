@@ -33,10 +33,11 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## The Programs Of A Windows Executable's Two Hook Points Run There And See Its Headers
 
 - A 32-bit Windows executable whose headers parse has two hook points: one before it is unpacked, and one after every unpacker has been tried, which a scan reaches only when none unpacked it or ended its reading.
-- At each, the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object.
+- At each, the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
 - A run there sees the executable's headers as they are stored, its data directories, where its data after the last section starts and how long it is, its entry point and its sections, and a count and an offset of zero for each part of its trigger.
 - A strong name ends a scan that stops at the first detection, so no later program runs and nothing is unpacked.
 - A program at the first that asks for the reading of the executable to end, and reports no name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
+- A program at the second that asks for it leaves nothing out, and is not named.
 - When an unpacker unpacks the executable, the programs of the second do not run on it; they run on what was unpacked.
 - A 64-bit executable reaches neither, so a program attached to them neither runs nor is named for it.
 - A program a setting switched off does not run at either, and is named as one that did not run.
@@ -66,7 +67,16 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A run that would do more program work than `limits.program-work` stops there and reports nothing, and `program-work` is named among the limits reached; the scan carries on.
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
-- Its default is 600,000,000 units, a third of what the default `limits.scan-time` pays for, so a run that reaches it leaves time for the content after it.
+- Its default is 1,200,000,000 units.
+
+## limits.program-time Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File
+
+- The runs of a scan's programs count against `limits.program-time` together, and never against `limits.scan-time`.
+- Once it is spent, the run under way stops and reports nothing, and no later program runs; `program-time` is named among the limits reached.
+- Each program stopped or left out so is named in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `limit`, at a hook point as where a trigger matches.
+- The rest of the file is scanned: what any other signature detects in it is reported, and a file with no detection is `incomplete`, never `clean`.
+- A run stopped by `limits.program-work` leaves what is left of `limits.program-time` to the programs after it.
+- Its default is 160 s, which two runs that each reach the default `limits.program-work` do not spend.
 
 ## memory.program-state Bounds The Fixed State One Run Holds
 
@@ -103,11 +113,10 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An instruction is read as 32-bit code, whatever the object is.
 - At the object's end, for bytes that are no x86 instruction the signature format knows, and for an instruction the object's end cuts, the answer is failure.
 
-## Signature Program Runs Count Two Units Of The Scan Time Limit For Every Unit Of Program Work
+## Signature Program Runs Count Two Units Of limits.program-time For Every Unit Of Program Work
 
-- Each run counts its program work against `limits.scan-time`, two units for every unit of program work.
+- Each run counts its program work against `limits.program-time`, two units for every unit of program work, each a unit as `limits.scan-time` counts them.
 - A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
-- A run may do no more program work than half of what is left of the scan time limit, in units; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
 - A unit of the costliest kind of program work takes at most 140 processor instructions, twice the 35 that each of the two units it counts stands for, on each architecture measured.
 
 ## A Signature Program Reads Each Part Of Its Object From The File Once

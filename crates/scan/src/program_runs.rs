@@ -16,17 +16,17 @@ pub(crate) struct RunAllowance {
 
 pub(crate) fn run_allowance(
     most_program_work: Option<u64>,
-    scan_time_left: Option<u64>,
+    program_time_left: Option<u64>,
 ) -> RunAllowance {
-    let scan_time_left_for_it = scan_time_left.map(|left| {
+    let units_left = program_time_left.map(|left| {
         left.checked_div(SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK)
             .unwrap_or(0)
     });
     let own = most_program_work.unwrap_or(u64::MAX);
-    match scan_time_left_for_it {
+    match units_left {
         Some(left) if left <= own => RunAllowance {
             work: left,
-            ends_with: Limit::ScanTime,
+            ends_with: Limit::ProgramTime,
         },
         _ => RunAllowance {
             work: own,

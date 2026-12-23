@@ -31,9 +31,9 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 - What `debar settings --describe` says `limits.scan-time` does and what it says `limits.added-scan-time` does each say that a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.
 
-## limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together
+## limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time, limits.program-time And limits.added-scan-time Together
 
-- What `debar settings --describe` says of the sizing of `limits.certificate-trust-time` is that a scan's processor work is at most the sum of it and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content.
+- What `debar settings --describe` says of the sizing of `limits.certificate-trust-time` is that a scan's processor work is at most the sum of it, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content.
 
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 

@@ -8,6 +8,15 @@
 #[path = "../../../acceptance/tests/builders/fsg_packed.rs"]
 #[allow(dead_code)]
 mod fsg_packed;
+#[path = "../../../acceptance/tests/builders/lzma_symbols.rs"]
+#[allow(dead_code)]
+mod lzma_symbols;
+#[path = "../../../acceptance/tests/builders/mew_packed.rs"]
+#[allow(dead_code)]
+mod mew_packed;
+#[path = "../../../acceptance/tests/builders/nspack_packed.rs"]
+#[allow(dead_code)]
+mod nspack_packed;
 #[path = "../../formats/tests/modules/x86_instruction_form.rs"]
 mod x86_instruction_form;
 
@@ -33,6 +42,7 @@ use debar_scan::{
     ScanSettings, ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
 };
 use fsg_packed::Fsg20;
+use mew_packed::Mew;
 use serde_json::{Value, json};
 use x86_instruction_form::form;
 
@@ -807,6 +817,8 @@ const STATEFUL_MARK: &[u8] = b"STATEFUL-PROGRAM-MARK";
 const COUNTED_MARK: &[u8] = b"COUNTED-PROGRAM-MARK";
 const UNSIGNED_MARK: &[u8] = b"UNSIGNED-PROGRAM-MARK";
 const CONFINED_MARK: &[u8] = b"CONFINED-PROGRAM-MARK";
+const ORDINARY_MARK: &[u8] = b"ORDINARY-SIGNATURE-MARK";
+const ORDINARY_NAME: &str = "Test.Ordinary";
 const STRONG_NAME: &str = "Test.Program.Strong";
 const LATER_STRONG_NAME: &str = "Test.Program.Later";
 const UNWANTED_NAME: &str = "PUA.Test.Program";
@@ -1105,10 +1117,29 @@ fn running_image() -> Vec<u8> {
         LogicalOutcome::RunProgram(not_runnable),
         TRIGGER_MARK,
     );
+    add_ordinary_signature(&mut builder);
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.finish().unwrap()
 }
 
+fn add_ordinary_signature(builder: &mut ImageBuilder) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(ORDINARY_MARK),
+            outcome: PatternOutcome::Detection {
+                name: ORDINARY_NAME,
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+}
+
+const OBJECT_READ_AGAIN_AND_AGAIN: usize = 200_000;
+const CONTENT_LONGER_TO_SCAN_THAN_TO_WRITE: usize = 900_000;
 const PROGRAMS_SETTING_UP_LARGE_STATE: usize = 100;
 const LARGE_GLOBALS: u32 = 1_000_000;
 
@@ -1288,14 +1319,8 @@ fn limits_program_work_bounds_the_program_work_of_one_run() {
     let image = Image::open(&image).unwrap();
     assert_eq!(
         Limits::default().most_program_work,
-        Some(600_000_000),
+        Some(1_200_000_000),
         "{requirement}: its default"
-    );
-    let scan_time_of_a_whole_run =
-        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
-    assert!(
-        3 * scan_time_of_a_whole_run <= 120_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
-        "{requirement}: three runs that reach it stay within the default scan time limit"
     );
     let bounded = with_limits(&Limits {
         most_program_work: Some(1_000),
@@ -1323,6 +1348,180 @@ fn limits_program_work_bounds_the_program_work_of_one_run() {
         json!([STRONG_NAME]),
         "{requirement}: the scan carries on past a run that reaches it"
     );
+}
+
+fn left_out_for_a_limit(program: &str) -> Value {
+    json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": program,
+        "cause": "limit",
+    })
+}
+
+#[test]
+fn limits_program_time_bounds_all_the_signature_programs_of_a_scan_together_and_never_the_rest_of_the_file()
+ {
+    let requirement = "limits.program-time Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    assert_eq!(
+        Limits::default().longest_program_time,
+        Some(ScanTime::from_milliseconds(160_000)),
+        "{requirement}: its default"
+    );
+    let units_of_a_whole_run =
+        Limits::default().most_program_work.unwrap() * SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK;
+    assert!(
+        2 * units_of_a_whole_run <= 160_000 * UNITS_IN_A_MILLISECOND_OF_SCAN_TIME,
+        "{requirement}: two runs that reach limits.program-work stay within the default"
+    );
+
+    let a_millisecond = Limits {
+        longest_program_time: Some(ScanTime::from_milliseconds(1)),
+        ..Limits::default()
+    };
+    let file = file_holding(&[ENDLESS_MARK, SILENT_MARK, STRONG_MARK, ORDINARY_MARK]);
+    let spent = ScanSettings {
+        limits: a_millisecond,
+        ..every_match()
+    };
+    assert_eq!(
+        limits_of(&report_under(&image, &file, &spent)),
+        [Limit::ProgramTime],
+        "{requirement}"
+    );
+    let scanned = Scanned::under(&image, &file, &spent);
+    let line = scanned.native_line();
+    assert_eq!(
+        names_reported(&scanned),
+        json!([ORDINARY_NAME]),
+        "{requirement}: the rest of the file is scanned: {line}"
+    );
+    for program in ["endless.cbc", "silent.cbc", "strong.cbc"] {
+        assert!(
+            line["findings"]
+                .as_array()
+                .unwrap()
+                .contains(&left_out_for_a_limit(program)),
+            "{requirement}: {program} is named: {line}"
+        );
+    }
+    let nothing_else = Scanned::under(&image, &file_holding(&[ENDLESS_MARK]), &spent);
+    assert_eq!(
+        nothing_else.native_line()["verdict"],
+        "incomplete",
+        "{requirement}"
+    );
+
+    let one_run_stopped_by_its_own_limit = ScanSettings {
+        limits: Limits {
+            most_program_work: Some(10_000),
+            ..a_millisecond
+        },
+        ..every_match()
+    };
+    let report = report_under(&image, &file, &one_run_stopped_by_its_own_limit);
+    assert_eq!(limits_of(&report), [Limit::ProgramWork], "{requirement}");
+    assert_eq!(
+        report.reported.len(),
+        2,
+        "{requirement}: a run stopped by limits.program-work leaves room for the next"
+    );
+
+    let a_short_scan = ScanSettings {
+        limits: Limits {
+            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            most_program_work: Some(100_000),
+            ..Limits::default()
+        },
+        ..every_match()
+    };
+    assert_eq!(
+        limits_of(&report_under(&image, &file, &a_short_scan)),
+        [Limit::ProgramWork],
+        "{requirement}: runs take nothing of limits.scan-time"
+    );
+    programs_past_the_time_are_named_at_a_hook_point(requirement);
+    what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement);
+}
+
+fn what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement: &str) {
+    let image = searching_image();
+    let image = Image::open(&image).unwrap();
+    let mut file = file_holding(&[SEARCHING_MARK]);
+    file.resize(OBJECT_READ_AGAIN_AND_AGAIN, b' ');
+    let work_without_programs = report_under(&image, &file, &programs_off()).work_spent;
+    let enough_for_the_file_alone = with_limits(&Limits {
+        longest_scan: Some(ScanTime::from_milliseconds(
+            work_without_programs / UNITS_IN_A_MILLISECOND_OF_SCAN_TIME + 1,
+        )),
+        ..Limits::default()
+    });
+    assert_eq!(
+        limits_of(&report_under(&image, &file, &enough_for_the_file_alone)),
+        [],
+        "{requirement}: what programs read again and again takes nothing of limits.scan-time"
+    );
+
+    let mut content = vec![b' '; CONTENT_LONGER_TO_SCAN_THAN_TO_WRITE];
+    content.extend_from_slice(ORDINARY_MARK);
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    add_ordinary_signature(&mut builder);
+    let id = builder
+        .add_signature_program(hook_program(
+            "hands-back.cbc",
+            ProgramKind::Logical,
+            writing(&content, handing_back_and_naming_when_answered(6), &[]),
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(id),
+        HANDS_BACK_MARK,
+    );
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let short_programs = ScanSettings {
+        limits: Limits {
+            longest_program_time: Some(ScanTime::from_milliseconds(1)),
+            ..Limits::default()
+        },
+        ..every_match()
+    };
+    let report = report_under(&image, &file_holding(&[HANDS_BACK_MARK]), &short_programs);
+    assert_eq!(
+        limits_of(&report),
+        [],
+        "{requirement}: scanning what a program hands back takes nothing of it"
+    );
+    assert_eq!(report.reported.len(), 2, "{requirement}");
+}
+
+fn programs_past_the_time_are_named_at_a_hook_point(requirement: &str) {
+    let image = image_naming_at_each_hook_point(true);
+    let image = Image::open(&image).unwrap();
+    let no_time = ScanSettings {
+        limits: Limits {
+            longest_program_time: Some(ScanTime::from_milliseconds(0)),
+            ..Limits::default()
+        },
+        ..every_match()
+    };
+    let scanned = Scanned::under(&image, &hooked_executable(&[NAMING_MARK]), &no_time);
+    let line = scanned.native_line();
+    assert_eq!(names_reported(&scanned), json!([]), "{requirement}: {line}");
+    for program in [FIRST_HOOK_PROGRAM, LAST_HOOK_PROGRAM] {
+        assert!(
+            line["findings"]
+                .as_array()
+                .unwrap()
+                .contains(&left_out_for_a_limit(program)),
+            "{requirement}: {program} is named: {line}"
+        );
+    }
 }
 
 #[test]
@@ -1379,8 +1578,8 @@ fn memory_program_state_bounds_the_fixed_state_one_run_holds() {
 }
 
 #[test]
-fn signature_program_runs_count_two_units_of_the_scan_time_limit_for_every_unit_of_program_work() {
-    let requirement = "Signature Program Runs Count Two Units Of The Scan Time Limit For Every Unit Of Program Work";
+fn signature_program_runs_count_two_units_of_limits_program_time_for_every_unit_of_program_work() {
+    let requirement = "Signature Program Runs Count Two Units Of limits.program-time For Every Unit Of Program Work";
     let image = running_image();
     let image = Image::open(&image).unwrap();
     assert_eq!(SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, 2, "{requirement}");
@@ -1409,14 +1608,14 @@ fn signature_program_runs_count_two_units_of_the_scan_time_limit_for_every_unit_
     let marks: Vec<&[u8]> = setting_up_marks.iter().map(Vec::as_slice).collect();
     let file = file_holding(&marks);
     let tight = with_limits(&Limits {
-        longest_scan: Some(ScanTime::from_milliseconds(1)),
+        longest_program_time: Some(ScanTime::from_milliseconds(1)),
         ..Limits::default()
     });
     let report = report_under(&programs_setting_up, &file, &tight);
     assert_eq!(
         limits_of(&report),
-        [Limit::ScanTime],
-        "{requirement}: runs that only set up their state reach the scan time limit"
+        [Limit::ProgramTime],
+        "{requirement}: runs that only set up their state reach it"
     );
     let report = report_under(
         &programs_setting_up,
@@ -1427,29 +1626,6 @@ fn signature_program_runs_count_two_units_of_the_scan_time_limit_for_every_unit_
         },
     );
     assert!(limits_of(&report).is_empty(), "{requirement}");
-
-    let short = with_limits(&Limits {
-        longest_scan: Some(ScanTime::from_milliseconds(1)),
-        ..Limits::default()
-    });
-    let report = report_under(
-        &image,
-        &file_holding(&[ENDLESS_MARK, STRONG_MARK]),
-        &ScanSettings {
-            matching: Matching::EveryMatch,
-            ..short
-        },
-    );
-    assert_eq!(
-        limits_of(&report),
-        [Limit::ScanTime],
-        "{requirement}: a run stopped by what is left of the scan time limit names scan-time"
-    );
-    assert!(
-        report.reported.is_empty(),
-        "{requirement}: it ends the scan, so the later program does not run"
-    );
-    assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
 
     let best: Value = serde_json::from_str(MEASURED_PROGRAM_COST).unwrap();
     for (architecture, kinds) in best.as_object().unwrap() {
@@ -3049,6 +3225,7 @@ const LAST_HOOK_NAME: &str = "Test.Program.LastHook";
 const HOOKED_MARK: &[u8] = b"HOOKED-PROGRAM-MARK";
 const STOPPING_MARK: &[u8] = b"STOPPING-PROGRAM-MARK";
 const STOPPING_PROGRAM: &str = "stopping.cbc";
+const STOPPING_LAST_MARK: &[u8] = b"STOPPING-AT-THE-SECOND-POINT-MARK";
 const NAMING_MARK: &[u8] = b"NAMING-AT-BOTH-POINTS-MARK";
 const NAMING_AND_STOPPING_MARK: &[u8] = b"NAMING-AND-ASKING-TO-STOP-MARK";
 const FIRST_HOOK_PROGRAM: &str = "naming-first.cbc";
@@ -3151,7 +3328,7 @@ fn naming_and_asking_to_stop(name: &str) -> ProgramBody {
 
 fn image_naming_at_each_hook_point(from_signed_container: bool) -> Vec<u8> {
     let mut builder = builder_with_kinds();
-    builder.set_engine_features(&[EngineFeature::UnpackFsg]);
+    builder.set_engine_features(&[EngineFeature::UnpackFsg, EngineFeature::UnpackMew]);
     describe_executable_kinds(&mut builder);
     builder.set_program_rules(rules_with_the_facts_of_a_hook_point());
     for (identifier, kind, body, mark) in [
@@ -3179,6 +3356,12 @@ fn image_naming_at_each_hook_point(from_signed_container: bool) -> Vec<u8> {
             naming(LAST_HOOK_NAME),
             NAMING_AND_STOPPING_MARK,
         ),
+        (
+            "stopping-last.cbc",
+            ProgramKind::ExecutableUnpacker,
+            stopping(),
+            STOPPING_LAST_MARK,
+        ),
     ] {
         let id = builder
             .add_signature_program(SignatureProgram {
@@ -3199,6 +3382,11 @@ fn the_second_hook_point_is_reached_only_when_nothing_was_unpacked(requirement: 
     packed.extend_from_slice(NAMING_MARK);
     let mut not_packed = packed.clone();
     not_packed[0x460] = 0x90;
+    let mut mew_packed = Mew::of(&[(0, &mew_packed::marked_text())]).bytes();
+    let its_jump_to_the_loader = mew_packed.iter().rposition(|byte| *byte == 0xe9).unwrap();
+    mew_packed.extend_from_slice(NAMING_MARK);
+    let mut not_mew_packed = mew_packed.clone();
+    not_mew_packed[its_jump_to_the_loader] = 0x90;
     for (case, file, names) in [
         ("unpacked", &packed, json!([FIRST_HOOK_NAME])),
         (
@@ -3206,11 +3394,102 @@ fn the_second_hook_point_is_reached_only_when_nothing_was_unpacked(requirement: 
             &not_packed,
             json!([FIRST_HOOK_NAME, LAST_HOOK_NAME]),
         ),
+        (
+            "the first unpacker tried unpacks",
+            &mew_packed,
+            json!([FIRST_HOOK_NAME]),
+        ),
+        (
+            "the first unpacker tried does not know",
+            &not_mew_packed,
+            json!([FIRST_HOOK_NAME, LAST_HOOK_NAME]),
+        ),
     ] {
         assert_eq!(
             names_reported(&Scanned::under(&image, file, &every_match())),
             names,
             "{requirement}: an executable {case}"
+        );
+    }
+}
+
+fn a_stop_at_the_second_hook_point_leaves_nothing_out(requirement: &str) {
+    let image = image_naming_at_each_hook_point(true);
+    let image = Image::open(&image).unwrap();
+    let scanned = Scanned::of(&image, &hooked_executable(&[STOPPING_LAST_MARK]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: a program at the second that asks for the reading to end: {line}"
+    );
+    assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+}
+
+fn a_trigger_matched_in_a_view_of_the_executable_runs_its_program(requirement: &str) {
+    let mut builder = builder_with_kinds();
+    describe_executable_kinds(&mut builder);
+    describe_an_executable_holding_a_web_page(&mut builder);
+    builder.set_program_rules(rules_with_the_facts_of_a_hook_point());
+    let id = builder
+        .add_signature_program(hook_program(
+            FIRST_HOOK_PROGRAM,
+            ProgramKind::EveryExecutable,
+            naming(FIRST_HOOK_NAME),
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::HookTriggered(id),
+        VIEW_HOOK_MARK,
+    );
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let page = web_page_holding(TEXT_ONLY_ITS_VIEW_HOLDS_THE_MARK_OF);
+    let file = hooked_executable(&[&page]);
+    assert!(
+        !file
+            .windows(VIEW_HOOK_MARK.len())
+            .any(|window| window == VIEW_HOOK_MARK)
+    );
+    let scanned = Scanned::of(&image, &file);
+    assert_eq!(
+        names_reported(&scanned),
+        json!([FIRST_HOOK_NAME]),
+        "{requirement}: a trigger matched only in a view of the executable: {}",
+        scanned.native_line()
+    );
+}
+
+fn describe_an_executable_holding_a_web_page(builder: &mut ImageBuilder) {
+    for (kind, recognising_types, executable, retypes) in [
+        (ObjectKind::WindowsExecutable, true, true, Vec::new()),
+        (
+            ObjectKind::Html,
+            false,
+            false,
+            vec![ObjectKind::WindowsExecutable],
+        ),
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![GENERIC],
+                recognition: RecognitionRank {
+                    priority: 2,
+                    ..RecognitionRank::default()
+                },
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: retypes,
+                found_at_an_offset: None,
+                executable,
+            },
         );
     }
 }
@@ -3471,6 +3750,8 @@ fn the_programs_of_a_windows_executables_two_hook_points_run_there_and_see_its_h
     }
     the_second_hook_point_is_reached_only_when_nothing_was_unpacked(requirement);
     a_stop_beside_a_name_is_not_heeded(requirement);
+    a_stop_at_the_second_hook_point_leaves_nothing_out(requirement);
+    a_trigger_matched_in_a_view_of_the_executable_runs_its_program(requirement);
     programs_switched_off_do_not_run_at_a_hook_point(requirement);
 }
 
@@ -3520,6 +3801,23 @@ fn searching_its_object_again_and_again() -> ProgramBody {
     )
 }
 
+fn searching_image() -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    for identifier in ["searches.cbc", "searches-too.cbc"] {
+        let id = builder
+            .add_signature_program(hook_program(
+                identifier,
+                ProgramKind::Logical,
+                searching_its_object_again_and_again(),
+            ))
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), SEARCHING_MARK);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
 struct FirstReadsCounted<'o> {
     bytes: &'o [u8],
     read: std::cell::Cell<u64>,
@@ -3544,20 +3842,7 @@ impl ObjectBytes for FirstReadsCounted<'_> {
 #[test]
 fn a_signature_program_reads_each_part_of_its_object_from_the_file_once() {
     let requirement = "A Signature Program Reads Each Part Of Its Object From The File Once";
-    let mut builder = builder_with_kinds();
-    builder.set_program_rules(rules());
-    for identifier in ["searches.cbc", "searches-too.cbc"] {
-        let id = builder
-            .add_signature_program(hook_program(
-                identifier,
-                ProgramKind::Logical,
-                searching_its_object_again_and_again(),
-            ))
-            .unwrap();
-        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), SEARCHING_MARK);
-    }
-    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
-    let image = builder.finish().unwrap();
+    let image = searching_image();
     let image = Image::open(&image).unwrap();
     let mut file = file_holding(&[SEARCHING_MARK]);
     file.resize(50_000, b' ');
