@@ -191,7 +191,7 @@ impl Check {
             Self::ReferenceMentions => check_reference_mentions(root),
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
-            Self::Workflows => run_command(root, "zizmor", &["--offline", WORKFLOWS]),
+            Self::Workflows => check_workflows_offline(root),
             Self::WorkflowAdvisories => check_workflow_advisories(root, false),
             Self::SemanticVersion => check_semantic_version(root),
             Self::FuzzTargets => {
@@ -987,6 +987,24 @@ fn check_workflow_advisories(root: &Path, must_audit: bool) -> Result<(), Failur
             eprintln!("::warning title=Workflows not audited against advisories::{reason}");
             Ok(())
         }
+    }
+}
+
+fn check_workflows_offline(root: &Path) -> Result<(), Failure> {
+    let status = Command::new("zizmor")
+        .args(["--offline", WORKFLOWS])
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("ZIZMOR_GITHUB_TOKEN")
+        .current_dir(root)
+        .status()
+        .map_err(|error| Failure(format!("cannot run zizmor: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Failure(format!(
+            "`zizmor --offline {WORKFLOWS}` failed: {status}"
+        )))
     }
 }
 
