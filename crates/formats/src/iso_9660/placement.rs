@@ -20,6 +20,7 @@ const BLOCK_SIZE_AT: usize = 128;
 const PATH_TABLE_SIZE_AT: usize = 132;
 const FIELDS_THAT_AGREE_IN_A_DESCRIPTOR: usize = 3;
 const MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE: u64 = 15;
+const SECTORS_A_SYSTEM_LOOKS_IN: std::ops::RangeInclusive<u64> = 16..=100;
 const UDF_IDENTIFIERS: [&[u8]; 3] = [b"BEA01", b"NSR02", b"NSR03"];
 const OTHER_RECOGNISED_IDENTIFIERS: [&[u8]; 3] = [b"TEA01", b"BOOT2", b"CDW02"];
 
@@ -36,6 +37,7 @@ pub struct Placed {
     pub first_descriptor: u64,
     pub first_session_before: Option<FirstSession>,
     pub where_the_object_starts: Option<Box<Self>>,
+    pub another_block_size_may_be_meant: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +53,7 @@ impl Placed {
             first_descriptor: SYSTEM_AREA_SECTORS,
             first_session_before: None,
             where_the_object_starts: None,
+            another_block_size_may_be_meant: false,
         }
     }
 }
@@ -123,42 +126,47 @@ pub fn placement_of(object: &Object<'_>, mark_at: u64) -> Result<Placement, Inpu
         block_sizes: block_sizes_of(&stored),
         root: &root,
     };
-    if let Some(volume) = place.volume_with_its_first_descriptor_at(Some(mark_at))? {
-        return place.beside_one_where_the_object_starts(Placed::alone(volume));
+    let describes_a_volume = describes_a_volume(&stored);
+    for evidence in [RootEvidence::StatesItsPlace, RootEvidence::IsADirectory] {
+        if let Some(found) = place.volume_with_its_first_descriptor_at(Some(mark_at), evidence)? {
+            return place.beside_one_where_the_object_starts(Placed::at(&found));
+        }
+        if evidence == RootEvidence::IsADirectory
+            && let Some(image) = ImageTheReferenceReads::at_the_mark(object, mark_at)?
+            && image.a_record_stands_in_its_root(object)?
+        {
+            return place.beside_one_where_the_object_starts(Placed::alone(image.volume));
+        }
+        if !describes_a_volume {
+            continue;
+        }
+        if let Some(placement) = place.behind_other_descriptors(evidence)? {
+            return Ok(placement);
+        }
+        if let Placement::At(placed) = place.where_the_object_starts(evidence)? {
+            return Ok(Placement::At(placed));
+        }
     }
-    if let Some(image) = ImageTheReferenceReads::at_the_mark(object, mark_at)?
-        && image.a_record_stands_in_its_root(object)?
+    if let Some(found) =
+        place.volume_with_its_first_descriptor_at(Some(mark_at), RootEvidence::IsARecord)?
     {
-        return place.beside_one_where_the_object_starts(Placed::alone(image.volume));
+        return Ok(Placement::At(Placed::at(&found)));
     }
-    if !describes_a_volume(&stored) {
-        return Ok(if is_followed_by_another_descriptor(&stored) {
+    Ok(
+        if describes_a_volume
+            || is_followed_by_another_descriptor(&stored)
+            || stands_where_a_system_looks(mark_at)
+        {
             Placement::NoPlaceHoldsItsRoot
         } else {
             Placement::NoVolume
-        });
-    }
-    for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
-        let first_at = mark_at.checked_sub(before.saturating_mul(sector_bytes));
-        if let Some(volume) = place.volume_with_its_first_descriptor_at(first_at)? {
-            return match place.beside_the_first_descriptors_of(volume)? {
-                Placement::At(placed) => place.beside_one_where_the_object_starts(placed),
-                Placement::ReadForAnEarlierMark
-                | Placement::NoPlaceHoldsItsRoot
-                | Placement::NoVolume => {
-                    place
-                        .where_the_object_starts()
-                        .map(|placement| match placement {
-                            Placement::At(placed) => Placement::At(placed),
-                            Placement::ReadForAnEarlierMark
-                            | Placement::NoPlaceHoldsItsRoot
-                            | Placement::NoVolume => Placement::ReadForAnEarlierMark,
-                        })
-                }
-            };
-        }
-    }
-    place.where_the_object_starts()
+        },
+    )
+}
+
+fn stands_where_a_system_looks(mark_at: u64) -> bool {
+    mark_at.is_multiple_of(SECTOR_DATA_BYTES)
+        && SECTORS_A_SYSTEM_LOOKS_IN.contains(&(mark_at / SECTOR_DATA_BYTES))
 }
 
 fn bears_the_mark(descriptor_and_the_next_ones_mark: &[u8]) -> bool {
@@ -210,33 +218,108 @@ struct Place<'p, 'o> {
     root: &'p DirectoryRecord<'p>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RootEvidence {
+    IsARecord,
+    IsADirectory,
+    StatesItsPlace,
+}
+
+struct VolumeFound {
+    volume: Volume,
+    another_block_size_may_be_meant: bool,
+}
+
+impl Placed {
+    fn at(found: &VolumeFound) -> Self {
+        Self {
+            another_block_size_may_be_meant: found.another_block_size_may_be_meant,
+            ..Self::alone(found.volume)
+        }
+    }
+}
+
 impl Place<'_, '_> {
+    fn behind_other_descriptors(
+        &self,
+        evidence: RootEvidence,
+    ) -> Result<Option<Placement>, InputError> {
+        for before in 1..=MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE {
+            let first_at = self
+                .mark_at
+                .checked_sub(before.saturating_mul(self.sector_bytes));
+            let Some(found) = self.volume_with_its_first_descriptor_at(first_at, evidence)? else {
+                continue;
+            };
+            return match self.beside_the_first_descriptors_of(&found)? {
+                Placement::At(placed) => self.beside_one_where_the_object_starts(placed),
+                Placement::ReadForAnEarlierMark
+                | Placement::NoPlaceHoldsItsRoot
+                | Placement::NoVolume => self
+                    .where_the_object_starts(RootEvidence::IsADirectory)
+                    .map(|placement| match placement {
+                        Placement::At(placed) => Placement::At(placed),
+                        Placement::ReadForAnEarlierMark
+                        | Placement::NoPlaceHoldsItsRoot
+                        | Placement::NoVolume => Placement::ReadForAnEarlierMark,
+                    }),
+            }
+            .map(Some);
+        }
+        Ok(None)
+    }
+
     fn volume_with_its_first_descriptor_at(
         &self,
         at: Option<u64>,
-    ) -> Result<Option<Volume>, InputError> {
+        wanted: RootEvidence,
+    ) -> Result<Option<VolumeFound>, InputError> {
         let Some(at) = at else {
             return Ok(None);
         };
-        for block_bytes in self.block_sizes.into_iter().filter(|size| *size > 0) {
+        let mut best: Option<(RootEvidence, Volume)> = None;
+        let mut sizes_that_lead_to_a_root = 0u32;
+        for (nth, block_bytes) in self.block_sizes.into_iter().enumerate() {
+            if block_bytes == 0
+                || self
+                    .block_sizes
+                    .iter()
+                    .take(nth)
+                    .any(|size| *size == block_bytes)
+            {
+                continue;
+            }
             let Some(volume) =
                 Volume::starting_before(at, self.sector_bytes, block_bytes, self.object)
             else {
                 continue;
             };
-            let extent = self.root.extent();
-            for block in [extent.little_endian, extent.big_endian] {
-                if begins_as_a_directory(
-                    self.object,
-                    &volume,
-                    block,
-                    self.root.extended_attribute_blocks(),
-                )? {
-                    return Ok(Some(volume));
-                }
+            let Some(evidence) = self.evidence_of_a_root_in(&volume)? else {
+                continue;
+            };
+            if evidence > RootEvidence::IsARecord || nth == 0 {
+                sizes_that_lead_to_a_root = sizes_that_lead_to_a_root.saturating_add(1);
+            }
+            if best.is_none_or(|(held, _)| evidence > held) {
+                best = Some((evidence, volume));
             }
         }
-        Ok(None)
+        Ok(best
+            .filter(|(evidence, _)| *evidence >= wanted)
+            .map(|(_, volume)| VolumeFound {
+                volume,
+                another_block_size_may_be_meant: sizes_that_lead_to_a_root > 1,
+            }))
+    }
+
+    fn evidence_of_a_root_in(&self, volume: &Volume) -> Result<Option<RootEvidence>, InputError> {
+        let extent = self.root.extent();
+        let attribute_blocks = self.root.extended_attribute_blocks();
+        let low_byte_first =
+            evidence_of_a_directory(self.object, volume, extent.little_endian, attribute_blocks)?;
+        let high_byte_first =
+            evidence_of_a_directory(self.object, volume, extent.big_endian, attribute_blocks)?;
+        Ok(low_byte_first.max(high_byte_first))
     }
 
     fn first_descriptors_of(&self, volume: &Volume) -> Result<FirstDescriptors, InputError> {
@@ -266,7 +349,11 @@ impl Place<'_, '_> {
         Ok(first)
     }
 
-    fn beside_the_first_descriptors_of(&self, volume: Volume) -> Result<Placement, InputError> {
+    fn beside_the_first_descriptors_of(
+        &self,
+        found: &VolumeFound,
+    ) -> Result<Placement, InputError> {
+        let volume = found.volume;
         let first = self.first_descriptors_of(&volume)?;
         let mark_sector = self
             .mark_at
@@ -276,15 +363,14 @@ impl Place<'_, '_> {
         Ok(
             match (first.lead_to_the_mark, first.bear_a_mark_of_their_own) {
                 (true, true) => Placement::ReadForAnEarlierMark,
-                (true, false) => Placement::At(Placed::alone(volume)),
+                (true, false) => Placement::At(Placed::at(found)),
                 (false, _) => Placement::At(Placed {
-                    volume,
                     first_descriptor: mark_sector,
                     first_session_before: Some(FirstSession {
                         first_descriptor: SYSTEM_AREA_SECTORS,
                         is_read_for_a_mark_of_its_own: first.bear_a_mark_of_their_own,
                     }),
-                    where_the_object_starts: None,
+                    ..Placed::at(found)
                 }),
             },
         )
@@ -295,21 +381,33 @@ impl Place<'_, '_> {
         mut placed: Placed,
     ) -> Result<Placement, InputError> {
         if placed.volume.starts_at > 0
-            && let Placement::At(other) = self.where_the_object_starts()?
+            && let Placement::At(other) =
+                self.where_the_object_starts(self.evidence_asked_for_where_the_object_starts()?)?
         {
             placed.where_the_object_starts = Some(Box::new(other));
         }
         Ok(Placement::At(placed))
     }
 
-    fn where_the_object_starts(&self) -> Result<Placement, InputError> {
+    fn evidence_asked_for_where_the_object_starts(&self) -> Result<RootEvidence, InputError> {
+        let first_at = self.sector_bytes.saturating_mul(SYSTEM_AREA_SECTORS);
+        let a_system_reads_an_earlier_one =
+            bears_the_mark(&descriptor_and_the_next_ones_mark(self.object, first_at)?);
+        Ok(if a_system_reads_an_earlier_one {
+            RootEvidence::StatesItsPlace
+        } else {
+            RootEvidence::IsADirectory
+        })
+    }
+
+    fn where_the_object_starts(&self, evidence: RootEvidence) -> Result<Placement, InputError> {
         let first_at = self.sector_bytes.checked_mul(SYSTEM_AREA_SECTORS);
         if self.mark_at.checked_rem(self.sector_bytes) != Some(0) {
             return Ok(Placement::NoPlaceHoldsItsRoot);
         }
-        self.volume_with_its_first_descriptor_at(first_at)?
-            .map_or(Ok(Placement::NoPlaceHoldsItsRoot), |volume| {
-                self.beside_the_first_descriptors_of(volume)
+        self.volume_with_its_first_descriptor_at(first_at, evidence)?
+            .map_or(Ok(Placement::NoPlaceHoldsItsRoot), |found| {
+                self.beside_the_first_descriptors_of(&found)
             })
     }
 }
@@ -320,16 +418,33 @@ pub fn begins_as_a_directory(
     block: u32,
     extended_attribute_blocks: u8,
 ) -> Result<bool, InputError> {
+    evidence_of_a_directory(object, volume, block, extended_attribute_blocks)
+        .map(|evidence| evidence >= Some(RootEvidence::IsADirectory))
+}
+
+fn evidence_of_a_directory(
+    object: &Object<'_>,
+    volume: &Volume,
+    block: u32,
+    extended_attribute_blocks: u8,
+) -> Result<Option<RootEvidence>, InputError> {
     let first_block = u64::from(block).saturating_add(u64::from(extended_attribute_blocks));
     let at = volume.place_of(volume.address_of(first_block));
     let mut stored = [0u8; SHORTEST_RECORD];
     let end = at.checked_add(u64::try_from(SHORTEST_RECORD).unwrap_or(u64::MAX));
     if first_block == 0 || end.is_none_or(|end| end > object.length()) {
-        return Ok(false);
+        return Ok(None);
     }
     object.read_at(at, &mut stored)?;
     let itself = DirectoryRecord::at_the_start_of(&stored);
-    Ok(itself.names_itself()
-        && (itself.extent().is_said_to_be(block)
-            || (itself.is_a_directory() && itself.fields_agree())))
+    Ok(
+        if itself.names_itself() && itself.extent().is_said_to_be(block) {
+            Some(RootEvidence::StatesItsPlace)
+        } else if itself.names_itself() && itself.is_a_directory() && itself.fields_agree() {
+            Some(RootEvidence::IsADirectory)
+        } else {
+            (itself.length() >= SHORTEST_RECORD && itself.fields_agree())
+                .then_some(RootEvidence::IsARecord)
+        },
+    )
 }

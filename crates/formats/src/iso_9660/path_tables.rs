@@ -51,7 +51,7 @@ impl PathTable {
             let address = volume.address_of(u64::from(block));
             (block != 0 && volume.holds(address)).then_some(Self {
                 address,
-                length: u64::from(size.little_endian.min(size.big_endian)),
+                length: u64::from(size.little_endian.max(size.big_endian)),
                 stored_first,
             })
         })

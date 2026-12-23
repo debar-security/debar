@@ -905,7 +905,7 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
         (listing(ROOT, &[stated(&elsewhere)]), false),
         (
             listing(ROOT, &[stated(&[packing(10), packing(40_000)].concat())]),
-            false,
+            true,
         ),
         (
             root_skipping(&[stated(&[&[0; 14][..], &packing(40_000)].concat())]),
@@ -1110,15 +1110,17 @@ fn only_a_file_apart() -> Fields {
 
 #[test]
 fn two_marks_in_a_row_are_named_where_both_state_a_version() {
-    let marks = |version: u8| {
+    let marks = |sector_starts_at: usize, version: u8| {
         let mut bytes = vec![0; 40 * SECTOR];
-        for at in [20 * SECTOR, 21 * SECTOR] {
+        for sector in [20, 21] {
+            let at = sector * SECTOR + sector_starts_at;
             bytes[at..at + 7].copy_from_slice(&[1, b'C', b'D', b'0', b'0', b'1', version]);
         }
         Disc(bytes).scanned().left()
     };
-    assert_eq!(marks(1), [NAMED]);
-    assert_eq!(marks(b'x'), Vec::<String>::new());
+    assert_eq!(marks(100, 1), [NAMED]);
+    assert_eq!(marks(100, b'x'), Vec::<String>::new());
+    assert_eq!(marks(0, b'x'), [NAMED]);
 }
 
 #[test]

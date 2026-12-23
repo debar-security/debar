@@ -112,14 +112,16 @@ impl BootImage {
         let address = volume.address_of(u64::from(self.block));
         let around = files.around(volume.place_of(address));
         let stated = self.stated_bytes(volume, address, object)?;
-        let already_listed = around.longest_starting_here.map_or(0, |listed| {
-            listed
-                .div_ceil(SECTOR_DATA_BYTES)
-                .saturating_mul(SECTOR_DATA_BYTES)
-        });
+        let already_listed = around
+            .longest_in_one_piece_starting_here
+            .map_or(0, |listed| {
+                listed
+                    .div_ceil(SECTOR_DATA_BYTES)
+                    .saturating_mul(SECTOR_DATA_BYTES)
+            });
         let from_there = volume.run_from(address, u64::MAX);
         let there = from_there.length_before(volume.object_length);
-        let wanted = match (stated, around.longest_starting_here) {
+        let wanted = match (stated, around.longest_in_one_piece_starting_here) {
             (StatedBytes::Exactly(stated), _) | (StatedBytes::AtLeast(stated), Some(_)) => stated,
             (StatedBytes::AtLeast(stated), None) => stated.max(
                 from_there.length_before(

@@ -10,7 +10,7 @@ use crate::iso_9660::files_listed::{FilesListed, Listed};
 use crate::iso_9660::path_tables::PathTable;
 use crate::iso_9660::placement::{Descriptor, Placed, begins_as_a_directory};
 use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
-use crate::iso_9660::rock_ridge::{SaidOfAFile, bytes_skipped_in_each_record};
+use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, Learned, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
@@ -39,7 +39,7 @@ pub struct VolumeListing {
     going_on: Option<ChargedList<Strided>>,
     memory: BoundedMemory,
     left: LeftUnread,
-    bytes_skipped_in_each_record: usize,
+    skipped: BytesSkippedInEachRecord,
     read_last: Option<Box<Placed>>,
 }
 
@@ -129,7 +129,7 @@ impl VolumeListing {
             going_on: None,
             memory: memory.clone(),
             left: LeftUnread::default(),
-            bytes_skipped_in_each_record: 0,
+            skipped: BytesSkippedInEachRecord::default(),
             read_last: None,
         };
         listing.read_a_volume(placed, object)?;
@@ -140,6 +140,8 @@ impl VolumeListing {
         self.volume = placed.volume;
         self.directories_read = StretchesRead::within(&self.memory);
         self.path_tables_read = StretchesRead::within(&self.memory);
+        self.skipped = BytesSkippedInEachRecord::default();
+        self.left.something_was_damaged |= placed.another_block_size_may_be_meant;
         if let Some(first) = placed.first_session_before {
             self.add(StepLeft::Descriptors {
                 from_sector: first.first_descriptor,
@@ -276,11 +278,24 @@ impl VolumeListing {
         if self
             .volume
             .read_at_the_address(address, &mut stored, object)?
-            && let Some(skipped) =
-                bytes_skipped_in_each_record(&DirectoryRecord::at_the_start_of(&stored))
         {
-            self.bytes_skipped_in_each_record = skipped;
+            let learned = self.skipped.learn_from_the_root_itself(
+                &DirectoryRecord::at_the_start_of(&stored),
+                &self.volume,
+                object,
+            )?;
+            self.left.something_was_damaged |= learned == Learned::MoreThanAreRead;
         }
+        Ok(())
+    }
+
+    fn compare_what_each_record_skips(
+        &mut self,
+        itself: &DirectoryRecord<'_>,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let said = SaidOfAFile::in_the_system_use_of(itself, &self.skipped, &self.volume, object)?;
+        self.left.something_was_damaged |= said.was_damaged;
         Ok(())
     }
 
@@ -380,6 +395,7 @@ impl VolumeListing {
                     }
                 } else if record.names_itself() {
                     self.read_on_where_it_says_it_lies(&record);
+                    self.compare_what_each_record_skips(&record, object)?;
                 }
                 true
             }
@@ -410,7 +426,7 @@ impl VolumeListing {
             .take()
             .filter(|(start, end)| start < end)
             .or_else(|| {
-                let next = self.next_stretch_of(directory.whole);
+                let next = self.next_stretch_of(directory);
                 self.a_file_that_goes_on_ends_here();
                 next
             })
@@ -439,25 +455,79 @@ impl VolumeListing {
         Ok(true)
     }
 
-    fn next_stretch_of(&mut self, whole: Stretch) -> Option<(u64, u64)> {
-        let rounded_up = whole
-            .address
-            .saturating_add(whole.length)
-            .div_ceil(SECTOR_DATA_BYTES)
-            .saturating_mul(SECTOR_DATA_BYTES);
-        match self.directories_read.next_in(whole.address, rounded_up) {
-            NextToRead::Stretch { start, end } => Some((start, end)),
-            NextToRead::Nothing => None,
-            NextToRead::NoRoomToNoteIt => {
-                self.left.for_want_of_room = true;
-                None
+    fn next_stretch_of(&mut self, directory: &mut DirectoryBeingRead) -> Option<(u64, u64)> {
+        let end = self.end_of_what_is_there_of(directory.whole);
+        loop {
+            let start = directory.whole.address;
+            if start >= end {
+                return None;
+            }
+            let whole_sectors_end = end.saturating_sub(end % SECTOR_DATA_BYTES);
+            let starts_a_sector = start.is_multiple_of(SECTOR_DATA_BYTES);
+            let next = if starts_a_sector && start < whole_sectors_end {
+                self.directories_read.next_in(start, whole_sectors_end)
+            } else {
+                let sector_end = start
+                    .saturating_sub(start % SECTOR_DATA_BYTES)
+                    .saturating_add(SECTOR_DATA_BYTES);
+                let part_end = sector_end.min(end);
+                if starts_a_sector && self.directories_read.hold_all_of(start, part_end) {
+                    return None;
+                }
+                match self.directories_read.next_part_of_a_sector(start, part_end) {
+                    NextToRead::Nothing => {
+                        directory.whole = Stretch {
+                            address: part_end,
+                            length: end.saturating_sub(part_end),
+                        };
+                        continue;
+                    }
+                    next @ (NextToRead::Stretch { .. } | NextToRead::NoRoomToNoteIt) => next,
+                }
+            };
+            let read_up_to = match next {
+                NextToRead::Stretch { end, .. } => end,
+                NextToRead::Nothing => whole_sectors_end,
+                NextToRead::NoRoomToNoteIt => {
+                    self.left.for_want_of_room = true;
+                    return None;
+                }
+            };
+            directory.whole = Stretch {
+                address: read_up_to,
+                length: end.saturating_sub(read_up_to),
+            };
+            if let NextToRead::Stretch { start, end } = next {
+                return Some((start, end));
             }
         }
     }
 
+    fn end_of_what_is_there_of(&mut self, directory: Stretch) -> u64 {
+        let there = |length: u64| {
+            self.volume
+                .run_from(directory.address, length)
+                .length_before(self.volume.object_length)
+        };
+        let stated_is_there = there(directory.length) == directory.length;
+        let block = u64::from(self.volume.block_bytes).clamp(1, SECTOR_DATA_BYTES);
+        let blocks_end = directory
+            .address
+            .saturating_add(directory.length)
+            .div_ceil(block)
+            .saturating_mul(block);
+        let end = directory
+            .address
+            .saturating_add(there(blocks_end.saturating_sub(directory.address)));
+        self.left.something_was_damaged |= !stated_is_there;
+        end
+    }
+
     fn read_later(&mut self, directory: Stretch) {
         let end = directory.address.saturating_add(directory.length);
-        if !self.directories_read.hold_all_of(directory.address, end) {
+        let was_read_from_its_first_record = directory.address.is_multiple_of(SECTOR_DATA_BYTES)
+            && self.directories_read.hold_all_of(directory.address, end);
+        if !was_read_from_its_first_record {
             self.add(StepLeft::Directory(directory));
         }
     }
@@ -509,12 +579,7 @@ impl VolumeListing {
         missing: Missing,
         object: &Object<'_>,
     ) -> Result<Option<Strided>, InputError> {
-        let said = SaidOfAFile::in_the_system_use_of(
-            record,
-            self.bytes_skipped_in_each_record,
-            &self.volume,
-            object,
-        )?;
+        let said = SaidOfAFile::in_the_system_use_of(record, &self.skipped, &self.volume, object)?;
         self.left.something_was_damaged |= said.was_damaged && missing == Missing::IsDamage;
         if let Some(block) = said.directory_moved_to
             && !self.read_a_directory_moved_to(block, object)?
