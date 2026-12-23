@@ -3311,7 +3311,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         last_taken: &mut u64,
     ) -> Result<Flow, ScanFailure> {
         let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
-        if find.starts_at <= starts_before_the_match {
+        if find.starts_at <= starts_before_the_match
+            && !self.is_opened_where_the_object_starts(&find, starts_before_the_match)
+        {
             return Ok(Flow::Continue);
         }
         let starts_at = find.starts_at.saturating_sub(starts_before_the_match);
@@ -3370,6 +3372,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::Queued
             | Child::FailedOnItsOwn => Flow::Continue,
         })
+    }
+
+    fn is_opened_where_the_object_starts(
+        &self,
+        find: &EmbeddedFind,
+        starts_before_the_match: u64,
+    ) -> bool {
+        find.found_by == FoundBy::DebarAlone
+            && find.starts_at == starts_before_the_match
+            && find.found_kind.may_start_the_object_it_is_found_in()
+            && self.current_kind() != find.scanned_as
     }
 
     fn embedded_find_scanned(
@@ -4696,6 +4709,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::InstallShieldCabinet
         | ObjectKind::SevenZipSelfExtracting
         | ObjectKind::CabinetSelfExtracting
         | ObjectKind::ArjSelfExtracting

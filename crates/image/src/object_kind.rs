@@ -92,10 +92,11 @@ pub enum ObjectKind {
     Rar5SelfExtracting,
     Rar14SelfExtracting,
     Rar4FoundByDebarAlone,
+    InstallShieldCabinet,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 93] = [
         Self::Untyped,
         Self::Text,
         Self::TextUtf8,
@@ -188,12 +189,18 @@ impl ObjectKind {
         Self::Rar5SelfExtracting,
         Self::Rar14SelfExtracting,
         Self::Rar4FoundByDebarAlone,
+        Self::InstallShieldCabinet,
     ];
 
     #[must_use]
     pub fn code(self) -> u16 {
         let position = Self::ALL.binary_search(&self).unwrap_or(0);
         u16::try_from(position).map_or(u16::MAX, |position| position.saturating_add(1))
+    }
+
+    #[must_use]
+    pub const fn may_start_the_object_it_is_found_in(self) -> bool {
+        matches!(self, Self::InstallShieldCabinet)
     }
 
     #[must_use]

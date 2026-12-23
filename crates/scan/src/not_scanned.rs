@@ -97,6 +97,8 @@ const fn content(what: &'static str) -> KindLeftUnopened {
     }
 }
 
+const INSTALL_SHIELD: Option<KindLeftUnopened> = Some(content("installshield-installer"));
+
 pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnopened> {
     match kind {
         ObjectKind::Untyped
@@ -180,7 +182,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         }),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
-        ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
+        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => INSTALL_SHIELD,
         ObjectKind::XmlWord => Some(content("word-2003-xml-document")),
         ObjectKind::XmlSpreadsheet => Some(content("excel-2003-xml-document")),
         ObjectKind::XmlDataPackage => Some(content("xdp-package")),
