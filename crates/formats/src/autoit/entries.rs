@@ -1,0 +1,413 @@
+use std::rc::Rc;
+
+use debar_image::FoundBy;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::autoit::archive_walk::{ArchiveWalk, Step, marks_in, passed_over_as_too_small};
+use crate::autoit::members::{Archive, Member, MemberKind, Storage, Version};
+use crate::autoit::script::{
+    Characters, LEAST_SCRIPT_BYTES, Rendered, ScriptEnd, Strings, rendered,
+};
+use crate::autoit::unpacking::{HISTORY_BYTES, StoredData, UnpackingEnd, unpacked};
+use crate::byte_store::{Production, StoreError, released_unfinished};
+use crate::context::ModuleContext;
+use crate::limits::Limit;
+use crate::module::{
+    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+};
+use crate::object::Object;
+
+pub struct Entries<'o> {
+    object: Object<'o>,
+    marks_not_yet_walked: Option<std::vec::IntoIter<u64>>,
+    walk: Option<ArchiveWalk>,
+    script_with_lost_characters: Option<ScriptToRenderAgain>,
+}
+
+struct ScriptToRenderAgain {
+    tokens: Rc<dyn ObjectBytes>,
+    lies: ObjectWindow,
+}
+
+enum Taken<'o> {
+    HandedOn(ModuleOutput<'o>),
+    LeftOut,
+}
+
+struct Decoded {
+    bytes: Rc<dyn ObjectBytes>,
+    ended: DecodingEnd,
+}
+
+enum DecodedOrNot {
+    Decoded(Decoded),
+    LeftOut(Limit),
+}
+
+impl<'o> Entries<'o> {
+    pub const fn of(object: Object<'o>) -> Self {
+        Self {
+            object,
+            marks_not_yet_walked: None,
+            walk: None,
+            script_with_lost_characters: None,
+        }
+    }
+
+    fn next_walk(&mut self, context: &ModuleContext) -> Result<Option<ArchiveWalk>, InputError> {
+        let Some(marks) = &mut self.marks_not_yet_walked else {
+            let marks = if context.content_the_reference_passes_over_is_scanned() {
+                marks_in(&self.object)?
+            } else {
+                Vec::new()
+            };
+            self.marks_not_yet_walked = Some(marks.into_iter());
+            if let Some(archive) = Archive::at(&self.object, 0)? {
+                return Ok(Some(ArchiveWalk::new(archive, FoundBy::TheReference)));
+            }
+            return self.next_walk(context);
+        };
+        for mark in marks.by_ref().filter(|mark| *mark > 0) {
+            if let Some(archive) = Archive::at(&self.object, mark)? {
+                return Ok(Some(ArchiveWalk::new(archive, FoundBy::DebarAlone)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_where_found(&self, found_by: FoundBy, context: &ModuleContext) -> Object<'o> {
+        match (found_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => {
+                self.object.clone().read_again_and_metered_by(work)
+            }
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
+        }
+    }
+
+    fn member(
+        &mut self,
+        archive: &Archive,
+        member: &Member,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<Taken<'o>, ModuleError> {
+        if member.data.length == 0 {
+            return Ok(Taken::LeftOut);
+        }
+        let owed = context.content_owed();
+        let object = self.read_where_found(found_by, context);
+        let decoded = decoded(archive, member, object, found_by, context);
+        let decoded = match contained_where_found(found_by, decoded, context)? {
+            Some(DecodedOrNot::Decoded(decoded)) => decoded,
+            Some(DecodedOrNot::LeftOut(limit)) => {
+                context.left_out_where_found(found_by, limit).settles(owed);
+                return Ok(Taken::LeftOut);
+            }
+            None => {
+                owed.settled_by_the_scan();
+                return Ok(Taken::LeftOut);
+            }
+        };
+        if archive.version == Version::Ea06
+            && member.kind == MemberKind::RenderedScript
+            && decoded.bytes.length() >= LEAST_SCRIPT_BYTES
+        {
+            return self.script(member, &decoded, owed, found_by, context);
+        }
+        Ok(handed_on(decoded, member.data, owed, found_by, context))
+    }
+
+    fn script(
+        &mut self,
+        member: &Member,
+        tokens: &Decoded,
+        owed: ContentOwed,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<Taken<'o>, ModuleError> {
+        let work = self.read_where_found(found_by, context).work();
+        let made = rendered_script(
+            &tokens.bytes,
+            &work,
+            Strings::ByteForACharacter,
+            found_by,
+            context,
+        );
+        let Some((text, rendered)) = contained_where_found(found_by, made, context)? else {
+            owed.settled_by_the_scan();
+            return Ok(Taken::LeftOut);
+        };
+        if rendered.ended == ScriptEnd::PastTheRoom
+            && let Err(limit) = admitted(text.length(), found_by, context)
+        {
+            context.left_out_where_found(found_by, limit).settles(owed);
+            return Ok(Taken::LeftOut);
+        }
+        if rendered.characters == Characters::SomeLost
+            && context.content_the_reference_passes_over_is_scanned()
+        {
+            self.script_with_lost_characters = Some(ScriptToRenderAgain {
+                tokens: Rc::clone(&tokens.bytes),
+                lies: member.data,
+            });
+        }
+        let ended = match rendered.ended {
+            ScriptEnd::WhereItsLinesEnd => tokens.ended,
+            ScriptEnd::BeforeIt | ScriptEnd::PastTheRoom => DecodingEnd::BeforeIt,
+        };
+        Ok(handed_on(
+            Decoded { bytes: text, ended },
+            member.data,
+            owed,
+            found_by,
+            context,
+        ))
+    }
+
+    fn whole_script(
+        &self,
+        script: &ScriptToRenderAgain,
+        context: &mut ModuleContext,
+    ) -> Result<Taken<'o>, ModuleError> {
+        let owed = context.content_owed();
+        let found_by = FoundBy::DebarAlone;
+        let work = self.read_where_found(found_by, context).work();
+        let made = rendered_script(&script.tokens, &work, Strings::Whole, found_by, context);
+        let Some((text, rendered)) = contained_where_found(found_by, made, context)? else {
+            owed.settled_by_the_scan();
+            return Ok(Taken::LeftOut);
+        };
+        if rendered.ended == ScriptEnd::PastTheRoom {
+            context
+                .left_out_where_found(found_by, Limit::LargestFile)
+                .settles(owed);
+            return Ok(Taken::LeftOut);
+        }
+        Ok(handed_on(
+            Decoded {
+                bytes: text,
+                ended: DecodingEnd::WhereTheFormatEndsIt,
+            },
+            script.lies,
+            owed,
+            found_by,
+            context,
+        ))
+    }
+}
+
+impl<'o> PartSource<'o> for Entries<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            if let Some(script) = self.script_with_lost_characters.take() {
+                if let Taken::HandedOn(output) = self.whole_script(&script, context)? {
+                    return Ok(Some(output));
+                }
+                continue;
+            }
+            let Some(mut walk) = self.walk.take() else {
+                self.walk = self.next_walk(context)?;
+                if self.walk.is_none() {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let found_by = walk.found_by();
+            if found_by == FoundBy::TheReference && context.admit(0).is_err() {
+                return Ok(None);
+            }
+            let read = self.read_where_found(found_by, context);
+            let step = walk.next(&read).map_err(ModuleError::Input);
+            match contained_where_found(found_by, step, context)? {
+                Some(Step::Member(member)) => {
+                    let archive = *walk.archive();
+                    let found_by = walk.found_by();
+                    if found_by == FoundBy::DebarAlone
+                        && !context.content_the_reference_passes_over_is_scanned()
+                    {
+                        continue;
+                    }
+                    self.walk = Some(walk);
+                    if let Taken::HandedOn(output) =
+                        self.member(&archive, &member, found_by, context)?
+                    {
+                        return Ok(Some(output));
+                    }
+                }
+                Some(Step::Damaged) => {
+                    context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+                }
+                Some(Step::Ended) | None => {}
+            }
+        }
+    }
+}
+
+fn admitted(length: u64, found_by: FoundBy, context: &mut ModuleContext) -> Result<(), Limit> {
+    match found_by {
+        FoundBy::TheReference => context.admit(length),
+        FoundBy::DebarAlone if context.largest_file().is_some_and(|most| length > most) => {
+            Err(Limit::LargestFile)
+        }
+        FoundBy::DebarAlone => Ok(()),
+    }
+}
+
+fn room_where_found(found_by: FoundBy, context: &ModuleContext) -> u64 {
+    match found_by {
+        FoundBy::TheReference => context.most_written_before_admission(),
+        FoundBy::DebarAlone => context.largest_file().unwrap_or(u64::MAX),
+    }
+}
+
+fn production_where_found(
+    found_by: FoundBy,
+    context: &ModuleContext,
+) -> Result<Box<dyn Production>, StoreError> {
+    match found_by {
+        FoundBy::TheReference => context.produce(),
+        FoundBy::DebarAlone => context.produce_beyond_the_reference(),
+    }
+}
+
+fn decoded(
+    archive: &Archive,
+    member: &Member,
+    object: Object<'_>,
+    found_by: FoundBy,
+    context: &mut ModuleContext,
+) -> Result<DecodedOrNot, ModuleError> {
+    if let Err(limit) = admitted(member.data.length, found_by, context) {
+        return Ok(DecodedOrNot::LeftOut(limit));
+    }
+    if passed_over_as_too_small(member) || member.data.end() > object.length() {
+        return Ok(DecodedOrNot::LeftOut(Limit::DamagedStructure));
+    }
+    let keystream = archive.data_keystream(&object.work())?;
+    let mut data = StoredData::new(object, member.data, keystream);
+    let (production, unpacked) = match member.storage {
+        Storage::Stored => {
+            let mut production = production_where_found(found_by, context)?;
+            data.copied_to(production.as_mut())?;
+            (production, UnpackingEnd::WhereItDeclares)
+        }
+        Storage::Packed => {
+            let Some(header) = data.header()? else {
+                return Ok(DecodedOrNot::LeftOut(Limit::DamagedStructure));
+            };
+            let (magic, declared) = header.split_at(4);
+            if magic != archive.version.packed_magic() {
+                return Ok(DecodedOrNot::LeftOut(Limit::UndecodedCompression));
+            }
+            let declared = declared
+                .iter()
+                .fold(0, |size: u64, byte| (size << 8) | u64::from(*byte));
+            let size = if declared == 0 {
+                member.data.length
+            } else {
+                declared
+            };
+            if let Err(limit) = admitted(size, found_by, context) {
+                return Ok(DecodedOrNot::LeftOut(limit));
+            }
+            let history = match context.history(HISTORY_BYTES) {
+                Ok(history) => history,
+                Err(limit) => return Ok(DecodedOrNot::LeftOut(limit)),
+            };
+            let mut production = production_where_found(found_by, context)?;
+            let ended = unpacked(
+                &mut data,
+                archive.version,
+                size,
+                history,
+                production.as_mut(),
+            )?;
+            let ended = if data.only_zeros_are_left()? && declared > 0 {
+                ended
+            } else {
+                UnpackingEnd::BeforeIt
+            };
+            (production, ended)
+        }
+    };
+    let as_it_was_packed = data.checksum_of_what_was_read() == member.checksum
+        || member.kind == MemberKind::BeforeAnother;
+    let ended = if as_it_was_packed && unpacked == UnpackingEnd::WhereItDeclares {
+        DecodingEnd::WhereTheFormatEndsIt
+    } else {
+        DecodingEnd::BeforeIt
+    };
+    Ok(DecodedOrNot::Decoded(Decoded {
+        bytes: production.finished(),
+        ended,
+    }))
+}
+
+fn rendered_script(
+    tokens: &Rc<dyn ObjectBytes>,
+    work: &WorkMeter,
+    strings: Strings,
+    found_by: FoundBy,
+    context: &ModuleContext,
+) -> Result<(Rc<dyn ObjectBytes>, Rendered), ModuleError> {
+    let mut production = production_where_found(found_by, context)?;
+    let room = room_where_found(found_by, context);
+    match rendered(tokens, work, strings, room, production.as_mut()) {
+        Ok(rendered) => Ok((production.finished(), rendered)),
+        Err(failure) => {
+            released_unfinished(production);
+            Err(failure)
+        }
+    }
+}
+
+fn handed_on<'o>(
+    decoded: Decoded,
+    window: ObjectWindow,
+    owed: ContentOwed,
+    found_by: FoundBy,
+    context: &mut ModuleContext,
+) -> Taken<'o> {
+    if decoded.ended == DecodingEnd::BeforeIt {
+        context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+    }
+    let mut lies = WhereItLies::noted_in(context.accounts());
+    lies.read_on_from(window);
+    Taken::HandedOn(owed.handed_on_as(Part {
+        bytes: PartBytes::Decoded {
+            kept: decoded.bytes,
+            from: ReadFrom::TheObject(Box::new(lies)),
+            ended: decoded.ended,
+        },
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    }))
+}
+
+fn contained_where_found<T>(
+    found_by: FoundBy,
+    read: Result<T, ModuleError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match (found_by, read) {
+        (_, Ok(read)) => Ok(Some(read)),
+        (_, Err(ModuleError::Store(StoreError::Refused(limit)))) => {
+            context.reached_silently_where_found(found_by, limit);
+            Ok(None)
+        }
+        (FoundBy::DebarAlone, Err(ModuleError::Input(InputError::WorkSpent)))
+            if !context.scan_stopped() =>
+        {
+            context.reached_beyond_the_reference(Limit::AddedScanTime);
+            Ok(None)
+        }
+        (_, Err(failure)) => Err(failure),
+    }
+}
