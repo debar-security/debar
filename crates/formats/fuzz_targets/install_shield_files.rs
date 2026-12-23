@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-#[path = "../../../acceptance/src/windows_executable.rs"]
-#[allow(dead_code)]
-mod windows_executable;
-
 use std::alloc::System;
 use std::sync::OnceLock;
 
@@ -19,8 +15,6 @@ use debar_scan::{
     DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
     ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
-
-use windows_executable::program_with_resources;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -126,9 +120,6 @@ fn starting_as_chosen(choice: u8, contents: &[u8]) -> Vec<u8> {
     let choice = usize::from(choice >> 2);
     if let Some((start, _)) = STARTS.get(choice % 8) {
         return [start, contents].concat();
-    }
-    if choice % 8 == STARTS.len() {
-        return [program_with_resources(&[]).as_slice(), contents].concat();
     }
     contents.to_vec()
 }

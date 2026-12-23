@@ -516,6 +516,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/install_shield/packages.rs",
+        name: "MARK_LOOKED_FOR_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-installshield.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/install_shield/records.rs",
+        name: "STRING_LOOKED_FOR_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-installshield.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/install_shield/encoded_files.rs",
         name: "LONGEST_NAME_BYTES",
         basis: Basis::Format {
