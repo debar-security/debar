@@ -291,7 +291,7 @@ Pull requests, issues, comments and review text, and the dependencies, toolchain
 The programs and packages a release publishes. **Who:** the release workflow builds them; anyone downloads them. **Wants:** tampering (a changed program), code execution wherever Debar is installed.
 
 - **Nothing borrowed, nothing known open.** A release is cut only once `cargo xtask release-check` passes (§13), and waits for #99, no open `security` issue and a full audit (`architecture-overview/ROADMAP.md`, "Checks to build").
-- **Verifiable.** Every published program and package is signed, with its digest and build provenance published beside it, and is built reproducibly, so a user can tell a changed program from the one released (`architecture-overview/ROADMAP.md`, "Checks to build").
+- **Verifiable.** Every published program and package is signed, with its digest and build provenance published beside it, and is built reproducibly, so a user can tell a changed program from the one released (`docs/checking-a-release.md`).
 
 ## Where Debar differs on purpose
 
