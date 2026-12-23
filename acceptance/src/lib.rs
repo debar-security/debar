@@ -19,6 +19,7 @@ pub mod database_container;
 mod held_bytes_losses;
 pub mod image_swap_cost;
 pub mod largest_file;
+pub mod lzfse_stream;
 pub mod lzx_compression;
 pub mod ole2_document;
 mod prefix_code_lengths;

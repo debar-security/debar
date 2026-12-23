@@ -40,6 +40,7 @@ mod instruction_decoding;
 mod kept_window;
 mod limits;
 mod little_endian;
+mod lzfse;
 mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
@@ -94,6 +95,7 @@ pub use context::{
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
@@ -106,6 +108,7 @@ pub use held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
+pub use lzfse::Lzfse;
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
     LzmaProperties, LzmaStop, NoEarlierOutput,
