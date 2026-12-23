@@ -84,6 +84,7 @@ pub struct Object<'o> {
     read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
+    recognised_at: Option<u64>,
     work: WorkMeter,
     read_again_charging_instead_of: Option<WorkMeter>,
 }
@@ -147,6 +148,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: false,
             start: 0,
             length,
+            recognised_at: None,
             work,
             read_again_charging_instead_of: None,
         }
@@ -236,6 +238,19 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn recognised_by_a_mark_at(self, offset: Option<u64>) -> Self {
+        Self {
+            recognised_at: offset,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn recognised_at(&self) -> Option<u64> {
+        self.recognised_at
+    }
+
+    #[must_use]
     pub fn window(&self, offset: u64, length: u64) -> Option<Self> {
         if offset.checked_add(length)? > self.length {
             return None;
@@ -248,6 +263,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
+            recognised_at: None,
             work: self.work.clone(),
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         })
@@ -263,6 +279,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
+            recognised_at: self.recognised_at,
             work,
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         }

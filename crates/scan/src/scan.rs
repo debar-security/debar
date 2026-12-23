@@ -3109,7 +3109,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
-        if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
+        if found_kind != kind && self.retype(found_kind, None)? == Flow::Abort {
             return Ok(OwnBytesPassed::Aborted);
         }
         Ok(OwnBytesPassed::Finished {
@@ -3269,7 +3269,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::RetypesTheObject => {
-                    if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
+                    if description.acts_in(current_kind)
+                        && self.retype(found.kind, Some(found.offset))? == Flow::Abort
                     {
                         return Ok(Flow::Abort);
                     }
@@ -3556,10 +3557,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
+    fn retype(
+        &mut self,
+        kind: ObjectKind,
+        recognised_at: Option<u64>,
+    ) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
         self.note_a_kind_left_unopened(kind)?;
-        self.run_modules(kind, Stage::BeforeOwnBytes)
+        self.note_the_current_was_recognised_at(recognised_at);
+        let flow = self.run_modules(kind, Stage::BeforeOwnBytes);
+        self.note_the_current_was_recognised_at(None);
+        flow
+    }
+
+    fn note_the_current_was_recognised_at(&mut self, offset: Option<u64>) {
+        let current = self.current_mut();
+        current.bytes = current.bytes.clone().recognised_by_a_mark_at(offset);
     }
 
     fn extra_pass(
