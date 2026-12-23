@@ -125,6 +125,7 @@ pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
+pub use mail::MessagesOpened;
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use pdf::{

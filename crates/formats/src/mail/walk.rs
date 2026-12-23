@@ -9,7 +9,8 @@ use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
-    MailboxSeparators, Markers, Message, is_folded_into, read_a_header, read_inner_message,
+    MailboxSeparators, Markers, Message, charge_the_names_compared, is_folded_into, read_a_header,
+    read_inner_message,
 };
 use crate::mail::notable_lines::{Notable, NotableLines};
 use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
@@ -733,6 +734,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             }
             current = lines.next_line()?;
         }
+        charge_the_names_compared(self.object, &mut part)?;
         Ok(Message {
             headers: part,
             body: body_from.map(|from| Span { from, to: body_to }),
@@ -878,6 +880,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
         export_encodings(&mut part.message.headers, &mut yenc);
+        charge_the_names_compared(self.object, &mut part.message.headers)?;
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
         }
@@ -894,6 +897,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         let markers = self.markers(part)?;
         let mut yenc = (!part.yenc_used).then_some(markers.yenc_data).flatten();
         let exports = export_encodings(&mut part.message.headers, &mut yenc);
+        charge_the_names_compared(self.object, &mut part.message.headers)?;
         if yenc.is_none() && markers.yenc_data.is_some() {
             part.yenc_used = true;
         }

@@ -294,12 +294,11 @@ impl<'o> StoredLines<'o> {
         while !self.ended {
             let mark = self.next_mark();
             let read = if self.storing.lines == LineSource::Mailbox {
-                self.reader
-                    .next_line_up_to_a_line_feed()?
-                    .map(|raw| RawLine {
-                        text: without_line_ends(up_to_the_first_nul(&raw.text)).to_vec(),
-                        ..raw
-                    })
+                self.reader.next_line_up_to_a_line_feed()?.map(|mut raw| {
+                    let kept = without_line_ends(up_to_the_first_nul(&raw.text)).len();
+                    raw.text.truncate(kept);
+                    raw
+                })
             } else {
                 self.reader.next_line()?
             };

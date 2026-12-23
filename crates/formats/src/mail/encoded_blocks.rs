@@ -3,6 +3,7 @@ use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::starts_with_ignoring_case;
 use crate::mail::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
 use crate::mail::lines::RawLine;
+use crate::mail::marker_lines::names_binhex;
 
 const BINHEX_DATA: &[u8] = b":";
 const YENC_BEGIN: &[u8] = b"=ybegin ";
@@ -115,6 +116,10 @@ impl BlockSearch {
                 may_be_read_another_way(line) || lacks_blanks_at_its_end(text);
         }
         ended
+    }
+
+    pub const fn a_blank_line_changes_nothing(&self) -> bool {
+        matches!(self.within, Within::Nothing)
     }
 
     pub const fn goes_on(&mut self) {
@@ -251,6 +256,10 @@ impl BlockSearch {
     }
 }
 
+pub fn may_announce_a_block(text: &[u8]) -> bool {
+    starts_a_block(text) || text.trim_ascii_end() == ENCRYPTED_TEXT || names_binhex(text)
+}
+
 pub fn starts_a_block(text: &[u8]) -> bool {
     let as_written = Encodings {
         as_written: true,
@@ -263,6 +272,9 @@ fn start_of_a_block(text: &[u8], after: u64, encodings: Encodings) -> Within {
     if text.starts_with(YENC_BEGIN) {
         return Within::YencHeader;
     }
+    if encodings.quoted_printable && !encodings.as_written {
+        return Within::Nothing;
+    }
     if starts_with_ignoring_case(text, BASE64_BEGIN) {
         return Within::Base64 { from: after };
     }
@@ -274,7 +286,7 @@ fn start_of_a_block(text: &[u8], after: u64, encodings: Encodings) -> Within {
     if !starts_uuencoded_text(unmarked) {
         return Within::Nothing;
     }
-    if marks > 0 || encodings.quoted_printable {
+    if marks > 0 {
         return Within::AfterAUuencodedStartNotDecoded { marks };
     }
     Within::Uuencoded {

@@ -53,6 +53,53 @@ fn hostile(repeats: &'static str, start: &str, repeated: &str) -> Hostile {
     }
 }
 
+fn long_boundaries(before: &str) -> String {
+    (0..100).fold(String::new(), |mut stated, number| {
+        write!(
+            stated,
+            "; boundary=\"{before}{}{number:05}\"",
+            "Q".repeat(480)
+        )
+        .unwrap();
+        stated
+    })
+}
+
+fn ever_longer_boundaries() -> String {
+    (1..300).fold(String::new(), |mut stated, length| {
+        write!(stated, "; boundary=\"{}\"", "Q".repeat(length)).unwrap();
+        stated
+    })
+}
+
+fn hostile_boundaries() -> [Hostile; 4] {
+    [
+        hostile(
+            "near delimiters of long boundaries",
+            &format!("Content-Type: multipart/mixed{}\n\n", long_boundaries("")),
+            &format!("--{}XXXXX\n", "Q".repeat(480)),
+        ),
+        hostile(
+            "near delimiters behind a comment",
+            &format!("Content-Type: multipart/mixed{}\n\n", long_boundaries("")),
+            &format!("--{}(c)XXXXX\n", "Q".repeat(480)),
+        ),
+        hostile(
+            "delimiters that many boundaries start",
+            &format!(
+                "Content-Type: multipart/mixed{}\n\n",
+                ever_longer_boundaries()
+            ),
+            &format!("--{}!\n", "Q".repeat(480)),
+        ),
+        hostile(
+            "lines of dashes under boundaries of dashes",
+            &format!("Content-Type: multipart/mixed{}\n\n", long_boundaries("-")),
+            &format!("{}!\n", "-".repeat(900)),
+        ),
+    ]
+}
+
 fn hostile_messages() -> Vec<Hostile> {
     const TEXT: &str = "Content-Type: text/plain\n\n";
     let long_boundary = "Q".repeat(950);
@@ -140,6 +187,16 @@ fn hostile_messages() -> Vec<Hostile> {
             &format!("Content-Type: multipart/x{many_boundaries}\n"),
         ),
         hostile("empty lines", TEXT, "\n"),
+        hostile(
+            "text before any delimiter",
+            "Content-Type: multipart/mixed; boundary=q\n\n",
+            "=ybegin a\nkk\n=yend\n",
+        ),
+        hostile(
+            "encoded text that holds encoded blocks",
+            "Content-Type: multipart/mixed; boundary=q\n\n",
+            "--q\nContent-Transfer-Encoding: base64\n\nYmVnaW4gNjQ0IGEKIzg2KUMKYAplbmQK\n",
+        ),
         hostile("lines of one byte", TEXT, "x\n"),
         hostile("carriage returns", TEXT, "x\r"),
     ]
@@ -209,7 +266,11 @@ fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_i
     let (directory, compiled) = image("mail-reading-cost");
     let input = directory.join("message");
     let mut too_costly = Vec::new();
-    for message in hostile_messages().into_iter().chain(hostile_mailboxes()) {
+    let messages = hostile_messages()
+        .into_iter()
+        .chain(hostile_boundaries())
+        .chain(hostile_mailboxes());
+    for message in messages {
         let of_length = |bytes: usize| {
             let count = bytes.div_ceil(message.repeated.len());
             let contents = [message.start.clone(), message.repeated.repeat(count)].concat();

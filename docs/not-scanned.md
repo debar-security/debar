@@ -287,7 +287,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Uuencoded files, encoded scripts and CryptFF files
 
-- **What**: A uuencoded file, uuencoded text in a mail message that is quoted or itself sent as quoted-printable, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What**: A uuencoded file, uuencoded text in a mail message that is quoted, a script encoded by the Windows Script Encoder, and a CryptFF file.
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.

@@ -14,7 +14,8 @@ use debar_scan::{
     scan_with_modules,
 };
 use mail_message_from_fuzz_input::{
-    MAIL_MARKER, MailShape, STARTS_OF_MAIL, mail_message_with_a_marker_from,
+    MAIL_MARKER, MailShape, STARTS_OF_MAIL, base64, mail_message_with_a_marker_from,
+    quoted_printable,
 };
 
 const MESSAGES_TRIED: u64 = 20_000;
@@ -299,6 +300,47 @@ fn nested_too_deep_in_a_section_gone_past(nested: impl Fn(usize) -> String) -> S
     )
 }
 
+fn headers_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
+    use Found::{Detected, DetectedAndNamed};
+    vec![
+        (
+            "two stray lines among the headers",
+            format!(
+                "{HEAD}stray line\nanother one\nContent-Transfer-Encoding: base64\n\n\
+{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n"
+            ),
+            DetectedAndNamed,
+        ),
+        (
+            "a stray line and its folded end among the headers of a signed message",
+            base64_around("").replace(
+                "Content-Type: multipart/mixed",
+                "stray line\n and its end\nContent-Type: multipart/signed",
+            ),
+            DetectedAndNamed,
+        ),
+        (
+            "an attached message behind a line of blanks",
+            section(&format!(
+                "--abcd\nContent-Type: message/rfc822\n\n\t\nSubject: s\n\
+Content-Transfer-Encoding: base64\n\n{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n--abcd--\n"
+            )),
+            Detected,
+        ),
+        (
+            "a section that states an encoding its delimiters are not written in",
+            section(&format!(
+                "--abcd\nContent-Type: text/html\n\n{MARKER_IN_QUOTED_PRINTABLE}\n--abcd--\n"
+            ))
+            .replace(
+                "Content-Type: multipart",
+                "Content-Transfer-Encoding: quoted-printable\nContent-Type: multipart",
+            ),
+            Detected,
+        ),
+    ]
+}
+
 fn structure_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
     use Found::{Detected, DetectedAndNamed, Named};
     let words = "--abcd\nContent-Type: text/plain\n\nwords\n";
@@ -577,6 +619,78 @@ begin 644 a b.txt\n--abcd4\nContent-Transfer-Encoding: BASE64\n\
     ]
 }
 
+fn encoded_blocks() -> [(&'static str, String, Found); 6] {
+    let uuencoded = uuencoded_behind("");
+    let quoted = uuencoded
+        .lines()
+        .fold(String::new(), |all, line| all + "> " + line + "\n");
+    [
+        (
+            "yEnc",
+            format!("{}\n", yenc("zvkx~onwk|uo|")),
+            Found::Detected,
+        ),
+        (
+            "begin-base64",
+            format!("begin-base64 644 x\n{MARKER_IN_BASE64}\n====\n"),
+            Found::Detected,
+        ),
+        ("uuencoded", uuencoded, Found::Detected),
+        ("quoted uuencoded", quoted, Found::Named),
+        (
+            "PGP",
+            "-----BEGIN PGP MESSAGE-----\n\nabc\n-----END PGP MESSAGE-----\n".to_owned(),
+            Found::Named,
+        ),
+        (
+            "BinHex",
+            "(This file must be converted with BinHex 4.0)\n\n:abc:\n".to_owned(),
+            Found::Named,
+        ),
+    ]
+}
+
+#[test]
+fn an_encoded_block_is_found_in_every_text_a_message_yields() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let encoded = |lines: Vec<u8>| String::from_utf8(lines).unwrap();
+    let mut wrong = Vec::new();
+    for (block, text, expected) in encoded_blocks() {
+        for before in ["", "words\n\n"] {
+            let text = format!("{before}{text}");
+            for (place, message) in [
+                ("a body", in_one_part("7bit", &text)),
+                (
+                    "the text before the first delimiter",
+                    section(&format!("{text}--abcd\n\nwords\n--abcd--\n")),
+                ),
+                (
+                    "the text after the last delimiter",
+                    section(&format!("--abcd\n\nwords\n--abcd--\n{text}")),
+                ),
+                (
+                    "base64",
+                    in_one_part("base64", &encoded(base64(text.as_bytes()))),
+                ),
+                (
+                    "quoted-printable",
+                    in_one_part(
+                        "quoted-printable",
+                        &encoded(quoted_printable(text.as_bytes())),
+                    ),
+                ),
+            ] {
+                let found = found_in(&image, message.as_bytes());
+                if found != expected {
+                    wrong.push(format!("{block} in {place} after {before:?}: {found:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 fn found_in(image: &Image<'_>, message: &[u8]) -> Found {
     let report = scan_with_modules(
         image,
@@ -604,6 +718,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
     let mut wrong = Vec::new();
     for (name, message, expected) in [
         delimiters_readers_disagree_on(),
+        headers_readers_disagree_on(),
         structure_readers_disagree_on(),
         mailbox_lines_readers_disagree_on(),
         encoded_content_readers_disagree_on(),
@@ -684,4 +799,25 @@ fn nesting_too_deep_in_a_section_gone_past_names_the_level() {
             report.limits
         );
     }
+}
+
+#[test]
+fn a_soft_line_break_ended_by_two_returns_gives_no_line_end() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let message = in_one_part("quoted-printable", "words PLANTED=\r\r\nMARKER words");
+    assert_eq!(found_in(&image, message.as_bytes()), Found::Detected);
+}
+
+#[test]
+fn a_header_behind_a_lone_return_in_a_message_of_other_line_ends_is_named() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let message = section(&format!(
+        "--abcd\nContent-Type: message/rfc822\n\nTo: a@b.c\n\rContent-Transfer-Encoding: base64\n\n\
+{FIRST_LINE_IN_BASE64}\n{MARKER_IN_BASE64}\n--abcd--\n"
+    ))
+    .replace("multipart/mixed", "multipart/signed")
+    .replace('\n', "\r\n");
+    assert_eq!(found_in(&image, message.as_bytes()), Found::Named);
 }

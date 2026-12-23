@@ -1,10 +1,11 @@
 use crate::facts::{EncryptedContent, Fact, Unsupported};
-use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::header_text::{
     starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
 };
 use crate::mail::message::{MOST_HEADER_BYTES, MOST_HEADERS};
+use crate::mail::stated_boundaries::Boundaries;
 
 pub const BINHEX_FILE: Fact = Fact::Unsupported(Unsupported::BinhexFile);
 const SMIME_MESSAGE: Fact = Fact::Unsupported(Unsupported::SmimeMessage);
@@ -33,53 +34,19 @@ const HEADERS_OF_MAIL: [&[u8]; 8] = [
     b"subject",
     b"to",
 ];
-const BYTES_HELD_BESIDE_A_BOUNDARY: usize = 3 * size_of::<Vec<u8>>();
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 3] = [b"7bit", b"8bit", b"binary"];
-
-#[derive(Debug)]
-pub struct Boundaries {
-    stated: Vec<Vec<u8>>,
-    room: GrowingRoom,
-    any_did_not_fit: bool,
-}
-
-impl Boundaries {
-    pub fn within(memory: &BoundedMemory) -> Self {
-        Self {
-            stated: Vec::new(),
-            room: memory.growing_room(),
-            any_did_not_fit: false,
-        }
-    }
-
-    pub fn all(&self) -> &[Vec<u8>] {
-        &self.stated
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.stated.is_empty()
-    }
-
-    fn add(&mut self, boundary: Vec<u8>) {
-        if self.any_did_not_fit || self.stated.last() == Some(&boundary) {
-            return;
-        }
-        let bytes = boundary
-            .capacity()
-            .saturating_add(BYTES_HELD_BESIDE_A_BOUNDARY);
-        if self.room.grown_by(u64::try_from(bytes).unwrap_or(u64::MAX)) {
-            self.stated.push(boundary);
-        } else {
-            self.any_did_not_fit = true;
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Encodings {
     pub as_written: bool,
     pub base64: bool,
     pub quoted_printable: bool,
+}
+
+impl Encodings {
+    pub const fn is_encoded(self) -> bool {
+        self.base64 || self.quoted_printable
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,8 +116,7 @@ impl HeadersRead {
         }
     }
 
-    pub fn boundaries_stated_so_far(&mut self) -> &Boundaries {
-        self.finish_the_header();
+    pub const fn boundaries(&self) -> &Boundaries {
         &self.stated.boundaries
     }
 
@@ -176,7 +142,7 @@ impl HeadersRead {
         }
     }
 
-    fn finish_the_header(&mut self) {
+    pub fn finish_the_header(&mut self) {
         let header = std::mem::take(&mut self.pending);
         let cut = std::mem::take(&mut self.pending_cut);
         let Some((name, value)) = name_and_value(&header) else {
@@ -208,7 +174,7 @@ impl HeadersRead {
                     &mut self.stated.boundaries,
                 );
             }
-            if self.stated.boundaries.any_did_not_fit {
+            if self.stated.boundaries.any_did_not_fit() {
                 self.reached(Limit::ExtraSize);
             }
         } else {
@@ -225,7 +191,7 @@ impl Stated {
             .unwrap_or_default();
         let mut words = named
             .split(|byte| *byte == b'/')
-            .map(|word| word.trim_ascii_start().trim_matches_quotes());
+            .map(|word| without_controls_before_it(word).trim_matches_quotes());
         let media = words.next().unwrap_or_default();
         let subtype = words.next().unwrap_or_default();
         if media.is_empty() {
@@ -307,6 +273,18 @@ impl Stated {
             })
     }
 
+    pub fn readings_within(&self, section: Encodings) -> Encodings {
+        let stated = self.readings();
+        if stated.is_encoded() {
+            stated
+        } else {
+            Encodings {
+                as_written: true,
+                ..section
+            }
+        }
+    }
+
     pub fn readings(&self) -> Encodings {
         self.encodings.unwrap_or(Encodings {
             as_written: true,
@@ -314,6 +292,14 @@ impl Stated {
             quoted_printable: false,
         })
     }
+}
+
+fn without_controls_before_it(word: &[u8]) -> &[u8] {
+    let start = word
+        .iter()
+        .position(|byte| !byte.is_ascii_control() && *byte != b' ')
+        .unwrap_or(word.len());
+    word.get(start..).unwrap_or_default()
 }
 
 fn states_its_type_plainly(value: &[u8]) -> bool {
@@ -379,6 +365,18 @@ pub fn is_a_content_header(line: &[u8]) -> bool {
     starts_with_ignoring_case(line, CONTENT_HEADER_START) && name_and_value(line).is_some()
 }
 
+pub fn changes_how_what_follows_is_read(line: &[u8], memory: &BoundedMemory) -> bool {
+    if !is_a_content_header(line) {
+        return false;
+    }
+    let mut read = HeadersRead::within(memory);
+    read.starts(line);
+    let stated = read.finished();
+    let folds_before_its_type =
+        starts_with_ignoring_case(line, CONTENT_TYPE) && stated.says_no_type();
+    stated.holds_other_parts() || stated.readings().is_encoded() || folds_before_its_type
+}
+
 pub fn states_an_encoding(line: &[u8]) -> bool {
     starts_with_ignoring_case(line, CONTENT_ENCODING) && is_a_content_header(line)
 }
@@ -386,7 +384,8 @@ pub fn states_an_encoding(line: &[u8]) -> bool {
 pub fn has_blanks_before_its_colon(line: &[u8]) -> bool {
     line.split(|byte| *byte == b':')
         .next()
-        .is_some_and(|name| matches!(name.last(), Some(b' ' | b'\t')))
+        .and_then(<[u8]>::last)
+        .is_some_and(|last| last.is_ascii_whitespace() || last.is_ascii_control())
 }
 
 fn name_and_value(line: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -527,8 +526,9 @@ fn without_percent_signs(text: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Boundaries, HeadersRead, Stated, StatedType, add_boundaries_in};
+    use super::{HeadersRead, Stated, StatedType, add_boundaries_in};
     use crate::held_bytes::BoundedMemory;
+    use crate::mail::stated_boundaries::Boundaries;
 
     fn boundaries_in(value: &str) -> Vec<String> {
         let mut boundaries = Boundaries::within(&BoundedMemory::bounded_by(None));
@@ -574,11 +574,26 @@ mod tests {
         assert_eq!(read.boundaries.all(), [b"q".to_vec()]);
         assert!(read.readings().as_written && read.readings().base64);
     }
+
+    #[test]
+    fn a_type_behind_a_control_byte_is_read_and_the_header_is_named_as_damaged() {
+        let read = stated(&["Content-Type:\x0b message/rfc822"]);
+        assert!(read.says_it_is(StatedType::Message));
+        assert_eq!(read.limits, [crate::limits::Limit::DamagedStructure]);
+    }
+
     #[test]
     fn boundaries_are_held_within_the_memory_given_and_the_limit_is_named_when_they_do_not_fit() {
         let memory = BoundedMemory::bounded_by(Some(1000));
         let mut read = HeadersRead::within(&memory);
-        read.starts(format!("Content-Type: x{}", ";boundary=a;boundary=b".repeat(100)).as_bytes());
+        read.starts(
+            format!(
+                "Content-Type: x{}",
+                (0..100).fold(String::new(), |all, number| all
+                    + &format!(";boundary=a{number}"))
+            )
+            .as_bytes(),
+        );
         let stated = read.finished();
         assert_eq!(stated.limits, [crate::limits::Limit::ExtraSize]);
         assert!(memory.held() > 0 && memory.held() <= 1000);

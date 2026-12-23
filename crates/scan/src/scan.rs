@@ -1,13 +1,13 @@
 use debar_formats::{
     AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
     ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
-    ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor, SignatureTrust,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
+    Fact, FormatModule, HeaderCheck, Limit, MessagesOpened, ModuleContext, ModuleError,
+    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
+    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by,
+    executable_icons, file_system_volume, fingerprint_picture, holds_an_mbr_partition_table,
     program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
@@ -210,6 +210,7 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
     let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
+    let messages_opened = MessagesOpened::default();
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
@@ -263,6 +264,7 @@ fn scan_stopped_by(
         ),
         solid_blocks_kept: &solid_blocks_kept,
         auxiliary_content_kept: &auxiliary_content_kept,
+        messages_opened: &messages_opened,
         kept: &kept,
         extra_kept: &extra_kept,
         required_outputs: UncountedOutputs::allowing(settings.limits.most_uncounted_module_outputs),
@@ -639,6 +641,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: &'b SolidBlocksKept,
     auxiliary_content_kept: &'b AuxiliaryContentKept,
+    messages_opened: &'b MessagesOpened,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
     required_outputs: UncountedOutputs,
@@ -1834,6 +1837,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
+            .noting_messages_opened_in(self.messages_opened)
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?);

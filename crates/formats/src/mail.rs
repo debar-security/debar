@@ -13,10 +13,12 @@ mod lines;
 mod mailbox_separator;
 mod marker_lines;
 mod message;
+mod messages_opened;
 mod notable_lines;
 mod open_sections;
 mod output;
 mod similarity;
+mod stated_boundaries;
 mod stored;
 mod text_lines;
 mod typed_bounces;
@@ -25,13 +27,15 @@ mod walk;
 use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
+use debar_platform::input::InputError;
 
-use crate::context::ModuleContext;
+use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::limits::Limit;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::lines::Reading;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
+use crate::mail::messages_opened::StatedContent;
 use crate::mail::output::{Output, Planned, Written, produce};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
@@ -71,6 +75,8 @@ impl FormatModule for MailMessages {
     }
 }
 
+pub use messages_opened::MessagesOpened;
+
 struct MessageParts<'o> {
     object: Object<'o>,
     handed_on: Option<HandedOn>,
@@ -96,6 +102,10 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
         loop {
             match &mut self.state {
                 State::Unread => {
+                    if self.was_opened_before(context)? {
+                        self.state = State::Finished;
+                        continue;
+                    }
                     let plan = self.planned(context)?;
                     for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
                         context.reached_silently(*limit);
@@ -151,6 +161,9 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                 State::ReadingGenerously(reader) => {
                     let output = reader.next(context)?;
                     if output.is_none() {
+                        if reader.handed_any_part_on() {
+                            self.note_that_it_was_opened(context);
+                        }
                         self.state = State::Finished;
                     }
                     return Ok(output);
@@ -224,6 +237,32 @@ fn deepest_mime_nesting(context: &ModuleContext) -> u32 {
 }
 
 impl<'o> MessageParts<'o> {
+    fn stated_content(&self, context: &ModuleContext) -> Option<Result<StatedContent, InputError>> {
+        let work = context.work_beyond_the_reference()?;
+        let object = self.object.clone().read_again_and_metered_by(work);
+        Some(StatedContent::of(&object))
+    }
+
+    fn was_opened_before(&self, context: &ModuleContext) -> Result<bool, ModuleError> {
+        if context.content_being_scanned() == ContentBeingScanned::Required {
+            return Ok(false);
+        }
+        let (Some(opened), Some(stated)) =
+            (context.messages_opened(), self.stated_content(context))
+        else {
+            return Ok(false);
+        };
+        Ok(!opened.is_the_first_to_open(stated.map_err(ModuleError::Input)?))
+    }
+
+    fn note_that_it_was_opened(&self, context: &ModuleContext) {
+        if let (Some(opened), Some(Ok(stated))) =
+            (context.messages_opened(), self.stated_content(context))
+        {
+            opened.is_the_first_to_open(stated);
+        }
+    }
+
     fn reading_generously(&mut self, context: &mut ModuleContext) -> State<'o> {
         let memory = context.reading_beyond_the_reference().cloned();
         let (Some(handed_on), Some(memory)) = (self.handed_on.take(), memory) else {

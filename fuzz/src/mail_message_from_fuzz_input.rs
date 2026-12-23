@@ -439,7 +439,7 @@ impl Entity {
     }
 }
 
-fn base64(content: &[u8]) -> Vec<u8> {
+pub fn base64(content: &[u8]) -> Vec<u8> {
     let mut lines = Vec::new();
     for line in content.chunks(57) {
         for group in line.chunks(3) {
@@ -457,7 +457,7 @@ fn base64(content: &[u8]) -> Vec<u8> {
     lines
 }
 
-fn quoted_printable(content: &[u8]) -> Vec<u8> {
+pub fn quoted_printable(content: &[u8]) -> Vec<u8> {
     let mut lines = Vec::new();
     for line in content.chunks(24) {
         for byte in line {

@@ -13,6 +13,7 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
+use crate::mail::MessagesOpened;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -49,6 +50,7 @@ pub struct ModuleContext<'s> {
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
+    messages_opened: Option<&'s MessagesOpened>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -275,6 +277,7 @@ impl<'s> ModuleContext<'s> {
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
             auxiliary_content_kept: None,
+            messages_opened: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
@@ -387,6 +390,16 @@ impl<'s> ModuleContext<'s> {
     ) -> Self {
         self.auxiliary_content_kept = Some(auxiliary_content_kept);
         self
+    }
+
+    #[must_use]
+    pub const fn noting_messages_opened_in(mut self, messages_opened: &'s MessagesOpened) -> Self {
+        self.messages_opened = Some(messages_opened);
+        self
+    }
+
+    pub(crate) const fn messages_opened(&self) -> Option<&'s MessagesOpened> {
+        self.messages_opened
     }
 
     pub(crate) fn keep_auxiliary_content(&self) -> AuxiliaryKept {

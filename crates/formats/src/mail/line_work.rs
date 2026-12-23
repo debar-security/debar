@@ -3,8 +3,7 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 
-const WORK_OF_A_PART_IN_BYTES: usize = 3_000;
-const WORK_OF_A_COMPARISON_IN_BYTES: usize = 4;
+const WORK_OF_A_PART_IN_BYTES: usize = 3_600;
 
 pub fn charge_a_header_line(object: &Object<'_>, length: usize) -> Result<(), InputError> {
     charge(object, length)
@@ -12,19 +11,6 @@ pub fn charge_a_header_line(object: &Object<'_>, length: usize) -> Result<(), In
 
 pub fn charge_a_part(object: &Object<'_>) -> Result<(), InputError> {
     charge(object, WORK_OF_A_PART_IN_BYTES)
-}
-
-pub fn charge_comparisons(
-    object: &Object<'_>,
-    comparisons: usize,
-    longest: usize,
-) -> Result<(), InputError> {
-    charge(
-        object,
-        comparisons
-            .saturating_mul(WORK_OF_A_COMPARISON_IN_BYTES)
-            .saturating_add(longest),
-    )
 }
 
 fn charge(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {

@@ -7,7 +7,8 @@ use crate::object::Object;
 const MOST_BYTES_A_LINE_READ_TAKES: usize = 999;
 const BYTES_OF_A_CHUNK_AT_FIRST: usize = 1024;
 const BYTES_OF_A_CHUNK_IN_A_LONG_READ: usize = 64 * 1024;
-const WORK_OF_A_LINE_IN_BYTES: usize = 16;
+const WORK_OF_A_LINE_IN_BYTES: usize = 11;
+const WORK_OF_HOLDING_A_LINE_FEED_IN_BYTES: usize = 6;
 const WORK_OF_TAKING_A_LINE_IN_BYTES: usize = 32;
 
 pub fn charge_work_on(object: &Object<'_>, bytes: usize) -> Result<(), InputError> {
@@ -171,7 +172,8 @@ impl<'o> LineReader<'o> {
             return Ok(None);
         }
         self.at = position;
-        self.charge_a_line(start, true)?;
+        charge_work_on(&self.object, WORK_OF_HOLDING_A_LINE_FEED_IN_BYTES)?;
+        self.charge_a_line(start, text.len() > 1)?;
         Ok(Some(RawLine {
             start,
             ends: position,
@@ -302,6 +304,18 @@ mod tests {
             }
             expected.extend([b"cd".to_vec(), b"e".to_vec()]);
             assert_eq!(lines_of(&bytes), expected, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_mailbox_line_holds_at_most_as_many_bytes_as_a_read_takes_its_line_feed_among_them() {
+        for (length, taken) in [(997, 998), (998, 999), (999, 999), (1000, 999)] {
+            let mut bytes = vec![b'x'; length];
+            bytes.extend_from_slice(b"\nz");
+            let object = Object::held(bytes.clone(), debar_matching::WorkMeter::unlimited());
+            let mut reader = LineReader::new(&object, 0, object.length(), Reading::First);
+            let first = reader.next_line_up_to_a_line_feed().unwrap().unwrap().text;
+            assert_eq!(first, bytes[..taken], "{length}");
         }
     }
 }

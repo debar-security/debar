@@ -1,10 +1,12 @@
 use debar_platform::input::InputError;
 
-use crate::mail::generous_headers::Boundaries;
+use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::without_comments;
-use crate::mail::line_work::charge_comparisons;
-use crate::mail::lines::RawLine;
+use crate::mail::lines::{RawLine, charge_work_on};
+use crate::mail::stated_boundaries::Boundaries;
 use crate::object::Object;
+
+const COMPARISONS_WITH_A_BOUNDARY: usize = 4;
 
 pub struct OpenSection {
     boundaries: Boundaries,
@@ -12,6 +14,7 @@ pub struct OpenSection {
     message: u32,
     pub stated: SectionStated,
     pub level: u32,
+    pub encodings: Encodings,
     progress: Progress,
 }
 
@@ -34,7 +37,6 @@ pub enum SectionStated {
 #[derive(Default)]
 pub struct OpenSections {
     sections: Vec<OpenSection>,
-    boundaries: usize,
     message: u32,
 }
 
@@ -77,14 +79,20 @@ impl Delimiter {
 }
 
 impl OpenSections {
-    pub fn open(&mut self, boundaries: Boundaries, stated: SectionStated, level: u32) {
-        self.boundaries = self.boundaries.saturating_add(boundaries.all().len());
+    pub fn open(
+        &mut self,
+        boundaries: Boundaries,
+        stated: SectionStated,
+        level: u32,
+        encodings: Encodings,
+    ) {
         self.sections.push(OpenSection {
             boundaries,
             boundary_used: None,
             message: self.message,
             stated,
             level,
+            encodings,
             progress: Progress::BeforeAnyDelimiter,
         });
     }
@@ -97,10 +105,6 @@ impl OpenSections {
             .unwrap_or(self.sections.len());
         let kept = self.sections.split_off(of_the_last);
         let closed = self.close_every_one();
-        self.boundaries = kept
-            .iter()
-            .map(|section| section.boundaries.all().len())
-            .fold(0, usize::saturating_add);
         self.sections = kept;
         self.message = self.message.saturating_add(1);
         closed
@@ -146,28 +150,31 @@ impl OpenSections {
         {
             return Ok(None);
         }
-        charge_comparisons(object, self.boundaries, written.len())?;
         let mut best: Option<Delimiter> = None;
+        let mut work = written.len();
         for (index, section) in self.sections.iter().enumerate() {
-            for (stated, boundary) in section.boundaries.all().iter().enumerate() {
-                let found = [Some(written), cleaned]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|text| delimiter_of(text, boundary, line.cut))
-                    .max();
-                if let Some((certain, kind)) = found {
-                    best = best.max(Some(Delimiter {
-                        certain,
-                        exactly_as_stated: is_exactly_as_stated(line, boundary),
-                        open: section.is_open(),
-                        length: boundary.len(),
-                        section: index,
-                        boundary: stated,
-                        kind,
-                    }));
+            for text in [Some(written), cleaned].into_iter().flatten() {
+                for stated in section.boundaries.that_may_delimit(text, line.cut) {
+                    let boundary = section.boundaries.get(stated);
+                    section
+                        .boundaries
+                        .compares(COMPARISONS_WITH_A_BOUNDARY, boundary.len().min(text.len()));
+                    if let Some((certain, kind)) = delimiter_of(text, boundary, line.cut) {
+                        best = best.max(Some(Delimiter {
+                            certain,
+                            exactly_as_stated: is_exactly_as_stated(line, boundary),
+                            open: section.is_open(),
+                            length: boundary.len(),
+                            section: index,
+                            boundary: stated,
+                            kind,
+                        }));
+                    }
                 }
             }
+            work = work.saturating_add(section.boundaries.take_work_in_bytes());
         }
+        charge_work_on(object, work)?;
         Ok(best)
     }
 
@@ -213,9 +220,6 @@ impl OpenSections {
         self.sections
             .drain(kept..)
             .map(|section| {
-                self.boundaries = self
-                    .boundaries
-                    .saturating_sub(section.boundaries.all().len());
                 if matches!(
                     section.progress,
                     Progress::TextBeforeAnyDelimiter | Progress::ClosedWithNoPartRead
@@ -240,9 +244,16 @@ impl OpenSection {
 
 pub fn starts_a_part_of(line: &RawLine, boundaries: &Boundaries) -> bool {
     let written = trimmed(&line.text);
-    boundaries.all().iter().any(|boundary| {
-        delimiter_of(written, boundary, line.cut) == Some((true, DelimiterKind::StartsAPart))
-    })
+    boundaries
+        .that_may_delimit(written, line.cut)
+        .any(|stated| {
+            let boundary = boundaries.get(stated);
+            boundaries.compares(
+                COMPARISONS_WITH_A_BOUNDARY,
+                boundary.len().min(written.len()),
+            );
+            delimiter_of(written, boundary, line.cut) == Some((true, DelimiterKind::StartsAPart))
+        })
 }
 
 fn is_exactly_as_stated(line: &RawLine, boundary: &[u8]) -> bool {
@@ -297,8 +308,10 @@ fn after_the_boundary(after: &[u8], boundary_is_empty: bool) -> Option<(bool, De
 
 #[cfg(test)]
 mod tests {
-    use super::{DelimiterKind, delimiter_of, is_exactly_as_stated};
+    use super::{DelimiterKind, delimiter_of, is_exactly_as_stated, trimmed};
+    use crate::held_bytes::BoundedMemory;
     use crate::mail::lines::RawLine;
+    use crate::mail::stated_boundaries::Boundaries;
 
     #[test]
     fn a_delimiter_is_read_however_a_mail_program_writes_it() {
@@ -357,5 +370,69 @@ mod tests {
             ..line(b"--Q")
         };
         assert!(!is_exactly_as_stated(&with_a_nul, b"Q"));
+    }
+
+    fn text_of(seed: &mut u64, most: u64) -> Vec<u8> {
+        let mut next = |below: u64| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            (*seed >> 20).checked_rem(below).unwrap_or(0)
+        };
+        let length = next(most);
+        (0..length)
+            .map(|_| match next(5) {
+                0 | 1 => b'-',
+                2 => b'q',
+                3 => b'Q',
+                _ => b'z',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn of_many_boundaries_the_ones_looked_up_hold_the_one_a_line_delimits_best() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        for round in 0..4000_u32 {
+            let mut boundaries = Boundaries::within(&BoundedMemory::bounded_by(None));
+            for _ in 0..12 {
+                boundaries.add(text_of(&mut seed, 7));
+            }
+            let mut text = text_of(&mut seed, 12);
+            if round.is_multiple_of(2) {
+                text = [b"--".as_slice(), &text].concat();
+            }
+            let cut = round.is_multiple_of(3);
+            let line = RawLine {
+                start: 0,
+                ends: u64::try_from(text.len()).unwrap_or_default(),
+                cut,
+                ended_by: b"\n",
+                text,
+            };
+            let written = trimmed(&line.text);
+            let best_of = |places: Vec<usize>| {
+                places
+                    .into_iter()
+                    .filter_map(|place| {
+                        let boundary = boundaries.get(place);
+                        let (certain, kind) = delimiter_of(written, boundary, cut)?;
+                        let exactly = is_exactly_as_stated(&line, boundary);
+                        Some((certain, exactly, boundary.len(), kind))
+                    })
+                    .max()
+            };
+            assert_eq!(
+                best_of(boundaries.that_may_delimit(written, cut).collect()),
+                best_of((0..boundaries.all().len()).collect()),
+                "{:?} under {:?}",
+                String::from_utf8_lossy(&line.text),
+                boundaries
+                    .all()
+                    .iter()
+                    .map(|boundary| String::from_utf8_lossy(boundary))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }

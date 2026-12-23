@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use base64ct::{Base64, Encoding as _};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -597,6 +598,7 @@ fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
         .map(|(name, message)| (name.to_owned(), message.into_bytes())),
     );
     messages.extend(messages_a_mail_reader_reads_otherwise());
+    messages.extend(messages_with_a_block_outside_a_body());
     let text = mail("Content-Type: text/plain\n\nwords\n").into_bytes();
     for (name, header) in [
         ("a yEnc block", &b"=ybegin line=128 size=8 name=a.bin\n"[..]),
@@ -615,6 +617,40 @@ fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
         ));
     }
     messages
+}
+
+fn messages_with_a_block_outside_a_body() -> Vec<(String, Vec<u8>)> {
+    let block = format!(
+        "words\nbegin-base64 644 a.bin\n{}\n====\n",
+        Base64::encode_string(b"an attachment carrying PARTBODY inside")
+    );
+    let in_a_section = |before: &str, after: &str| {
+        mail(&format!(
+            "Content-Type: multipart/mixed; boundary=b\n\n{before}--b\n{HARMLESS_TEXT}--b--\n{after}"
+        ))
+    };
+    let encoded = |encoding: &str, text: &str| {
+        mail(&format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: {encoding}\n\n{text}\n"
+        ))
+    };
+    [
+        (
+            "a block before the first delimiter",
+            in_a_section(&block, ""),
+        ),
+        ("a block after the last delimiter", in_a_section("", &block)),
+        (
+            "a block in a text sent as base64",
+            encoded("base64", &Base64::encode_string(block.as_bytes())),
+        ),
+        (
+            "a block in a text sent as quoted-printable",
+            encoded("quoted-printable", &block.replace('=', "=3D")),
+        ),
+    ]
+    .map(|(name, message)| (name.to_owned(), message.into_bytes()))
+    .into()
 }
 
 fn messages_a_mail_reader_reads_otherwise() -> Vec<(String, Vec<u8>)> {
@@ -772,6 +808,28 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         "{REQUIREMENT}"
     );
 
+    for encoding in ["quoted-printable", "x-uuencode", "chunked"] {
+        let within_one_another = |levels: usize| {
+            let headers = format!("From: a@b.c\nContent-Transfer-Encoding: {encoding}\n\n");
+            objects(
+                &directory,
+                &compiled.image,
+                (headers.repeat(levels) + "words PARTBODY words\n").as_bytes(),
+            )
+        };
+        let found = within_one_another(8);
+        assert!(
+            found.len() <= 8 * 4,
+            "{REQUIREMENT}: {encoding}: {} objects",
+            found.len()
+        );
+        assert_eq!(
+            within_one_another(4).len() - within_one_another(3).len(),
+            within_one_another(5).len() - within_one_another(4).len(),
+            "{REQUIREMENT}: {encoding}"
+        );
+    }
+
     let not_scanned = content_that_cannot_be_scanned();
     let files: Vec<(String, Vec<u8>)> = not_scanned
         .iter()
@@ -797,7 +855,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 15] {
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 16] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -811,6 +869,14 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 15] {
         ("recursion", mailbox(&[nested_too_deep, text("words\n")])),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
+        (
+            "damaged-structure",
+            mail(&multipart("signed", &[HARMLESS_TEXT, HARMLESS_TEXT])).replacen(
+                "Content-Type",
+                "words\nmore words\nContent-Type",
+                1,
+            ),
+        ),
         (
             "damaged-structure",
             text("begin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n"),

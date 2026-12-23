@@ -55,8 +55,15 @@ pub fn read_a_header(
 ) -> Result<HeaderLine, InputError> {
     charge_a_header(object, header.len())?;
     let read = headers.read_header_line(header);
-    charge_work_on(object, headers.take_work_of_comparing_names_in_bytes())?;
+    charge_the_names_compared(object, headers)?;
     Ok(read)
+}
+
+pub fn charge_the_names_compared(
+    object: &Object<'_>,
+    headers: &mut PartHeaders,
+) -> Result<(), InputError> {
+    charge_work_on(object, headers.take_work_of_comparing_names_in_bytes())
 }
 
 fn charge_a_header(object: &Object<'_>, length: usize) -> Result<(), InputError> {
