@@ -76,11 +76,7 @@ fn compiled_image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, TNEF_MAGIC, ObjectKind::Tnef);
-        for kind in [
-            ObjectKind::Text,
-            ObjectKind::BinaryData,
-            ObjectKind::Tnef,
-        ] {
+        for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::Tnef] {
             describe(&mut builder, kind);
         }
         builder

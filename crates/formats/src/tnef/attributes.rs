@@ -8,7 +8,7 @@ pub const FIRST_ATTRIBUTE_AT: u64 = 6;
 pub const CHECKSUM_BYTES: u64 = 2;
 pub const LEVEL_OF_THE_MESSAGE: u8 = 1;
 pub const LEVEL_OF_AN_ATTACHMENT: u8 = 2;
-pub const UNITS_FOR_AN_ATTRIBUTE: u64 = 4;
+pub const UNITS_FOR_AN_ATTRIBUTE: u64 = 14;
 
 pub const ATTACHED_DATA: u16 = 0x800f;
 pub const ATTACHMENT_TITLE: u16 = 0x8010;
@@ -61,11 +61,11 @@ impl Attribute {
             | (0x0000..=0x0002 | 0x8007 | MESSAGE_PROPERTIES | RECIPIENT_TABLE, BYTES)
             | (0x0006 | 0x8008, WORD)
             | (0x9006, DOUBLE_WORD) => LEVEL_OF_THE_MESSAGE,
-            (CODE_PAGES, BYTES) if self.value.length == CODE_PAGES_BYTES => LEVEL_OF_THE_MESSAGE,
+            (CODE_PAGES, BYTES) if self.value.length <= CODE_PAGES_BYTES => LEVEL_OF_THE_MESSAGE,
             (ATTACHMENT_TITLE, STRING)
             | (0x8012 | 0x8013, DATE)
             | (ATTACHED_DATA | 0x8011 | ATTACHMENT_PROPERTIES, BYTES) => LEVEL_OF_AN_ATTACHMENT,
-            (RENDERING, BYTES) if self.value.length == RENDERING_BYTES => LEVEL_OF_AN_ATTACHMENT,
+            (RENDERING, BYTES) if self.value.length <= RENDERING_BYTES => LEVEL_OF_AN_ATTACHMENT,
             (TRANSPORT_FILE_NAME, BYTES) if !self.starts_with_a_count(file)? => {
                 LEVEL_OF_AN_ATTACHMENT
             }

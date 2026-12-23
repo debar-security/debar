@@ -6,6 +6,7 @@ use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
+use crate::tnef::charge_for_a_part;
 use crate::tnef::files_the_reference_reads::JoinedFile;
 
 const BYTES_COPIED_AT_ONCE: u64 = 16 * 1024;
@@ -15,6 +16,7 @@ pub fn handed_on<'o>(
     joined: &JoinedFile,
     context: &mut ModuleContext,
 ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+    charge_for_a_part(file, joined.length)?;
     let owed = context.content_owed();
     let bytes = if joined.pieces == 1 {
         PartBytes::Window {

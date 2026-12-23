@@ -4,7 +4,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tnef::contents::Content;
 
-const UNITS_FOR_A_FIELD: u64 = 1;
+const UNITS_FOR_A_FIELD: u64 = 10;
 const PADDED_TO: u64 = 4;
 const MANY_VALUES: u16 = 0x1000;
 const FIRST_NAMED_NUMBER: u16 = 0x8000;

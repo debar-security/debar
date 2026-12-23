@@ -524,6 +524,10 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
     let harmless = tnef_file(&[version(), title(b"a.txt"), data(b"nothing to find\n")]);
     for (file, verdict) in [
         (harmless.clone(), "clean"),
+        (
+            tnef_file(&[attribute(MESSAGE, 0x9007, 6, &[0xe4, 4, 0, 0])]),
+            "clean",
+        ),
         ([&harmless, b"\r\n".as_slice()].concat(), "clean"),
         (
             [&harmless, b"other bytes".as_slice()].concat(),

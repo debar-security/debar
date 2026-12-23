@@ -38,6 +38,7 @@
       "have": [
         "MIME parts and transfer encodings",
         "Mailboxes",
+        "TNEF (winmail.dat): attachments, bodies, properties and embedded messages",
         "uuencoded blocks",
         "Bounced messages",
         "Links checked against the monitored and allowed addresses the databases list"

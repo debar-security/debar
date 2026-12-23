@@ -7,6 +7,7 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
+use crate::tnef::charge_for_a_part;
 use crate::tnef::compressed_rich_text::{PackedText, RichText, rich_text_in, unpack};
 use crate::tnef::contents::{Content, Contents};
 use crate::tnef::files_the_reference_reads::{FilesTheReferenceReads, JoinedFile};
@@ -81,7 +82,10 @@ impl<'o> ContentPassedOver<'o> {
             return Err(ModuleError::Store(StoreError::Refused(limit)));
         }
         let bytes = match found {
-            Found::InPlace(window) => in_place(&self.file, window, beyond.accounts()),
+            Found::InPlace(window) => {
+                charge_for_a_part(&self.file, window.length)?;
+                in_place(&self.file, window, beyond.accounts())
+            }
             Found::Packed(text) => self.unpacked(text, beyond)?,
         };
         Ok(Some(Part {
@@ -132,6 +136,7 @@ impl<'o> ContentPassedOver<'o> {
     ) -> Result<PartBytes<'o>, ModuleError> {
         let mut production = beyond.produce()?;
         let unpacked = unpack(&self.file, text, production.as_mut())?;
+        charge_for_a_part(&self.file, production.length())?;
         if !unpacked.is_as_stated {
             self.name_damage(beyond);
         }

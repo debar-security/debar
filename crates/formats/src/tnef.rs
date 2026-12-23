@@ -11,8 +11,9 @@ use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::context::ModuleContext;
+use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::Unsupported;
+
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage,
 };
@@ -28,6 +29,7 @@ pub struct TnefFiles;
 pub static TNEF_FILES: TnefFiles = TnefFiles;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Tnef];
+const UNITS_TO_BEGIN_A_PART: u64 = 2_000;
 const SIGNATURE: [u8; 4] = [0x78, 0x9f, 0x3e, 0x22];
 
 impl FormatModule for TnefFiles {
@@ -96,6 +98,14 @@ impl StatesBytesInUse for TnefFiles {
 
 fn tnef_file_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
     Ok(signed(object)?.then_some(Unsupported::TnefFile))
+}
+
+fn charge_for_a_part(file: &Object<'_>, length: u64) -> Result<(), InputError> {
+    if length > LARGEST_OBJECT_LEFT_UNSCANNED {
+        file.work()
+            .charge_within_the_budget(UNITS_TO_BEGIN_A_PART)?;
+    }
+    Ok(())
 }
 
 fn signed(object: &Object<'_>) -> Result<bool, InputError> {
