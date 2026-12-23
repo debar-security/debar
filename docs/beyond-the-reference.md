@@ -292,6 +292,14 @@ Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/d
 - **Proved by**: `specs/iso-9660-images.lazyspec.md`, "What An ISO 9660 Image Holds Beside Its Two Main Trees Is Scanned As Extra Content".
 - **Never a false positive because**: the bytes scanned are those the image's own structures name as a file, and a detection in one is the detection the same file gives on its own.
 
+## Files of a UDF image outside one plain layout are scanned
+
+- **Debar reports**: the detections in every file a UDF volume lists that the reference scanner passes over: one whose entry is of the extended kind, whose bytes lie in several extents, inside its own entry or in stretches never recorded, whose name lies past its directory's first sector, a named stream, and every file of a volume with a virtual, sparing or metadata partition, of sectors of another size, or whose descriptors come in another order. Also those of a UDF volume beside an ISO 9660 one.
+- **The reference scanner reports**: only the files it finds by walking the sectors forward through descriptors of one fixed order, up to the first file it cannot read; of an image that holds an ISO 9660 volume too, only what that volume lists.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
+- **Proved by**: `specs/udf-images.lazyspec.md`, "What A UDF Image Holds Beside Those Files Is Scanned As Extra Content".
+- **Never a false positive because**: the bytes scanned are those the image's own structures name as a file, and a detection in one is the detection the same file gives on its own.
+
 ## A 7z file decoded before a later failure in its folder is found is scanned
 
 - **Debar reports**: the file as an object one level below the archive, and any detection in it, together with `damaged-structure` among the limits reached. This covers the first file the walk reaches in a 7z folder, when the folder fails to decode, or fails its own check, more than 64 KiB past that file's end, and a file of a folder after the x86 or ARM branch filter decoded before such a failure, which holds its filtered bytes. In a BCJ2 folder whose three streams together declare more than 64 KiB, the files in its first 64 KiB hold the bytes they hold when every stream decodes whole, even when its conversion fails there, and one of its streams failing later is found only after they are scanned.

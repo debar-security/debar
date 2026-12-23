@@ -218,21 +218,21 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `udf-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `dmg-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Parts of ISO 9660 images
+## Parts of ISO 9660 and UDF images
 
-- **What**: In an ISO 9660 image: a UDF volume beside it; a file packed by the second version of zisofs; a file stored interleaved in an image of raw sectors; and an HFS or other volume, or a partition, beside it. Also an image whose first descriptor no second one follows, which no signature recognises.
-- **What Debar does instead**: The files the ISO 9660 volume lists are scanned (`specs/iso-9660-images.lazyspec.md`). A UDF volume and an interleaved file name `not-built`, a file packed by the second version of zisofs is scanned as stored and names `undecoded-compression`, and the image is not wholly scanned. Another volume or partition beside it is matched as bytes of the image, and nothing names it unless its own mark is recognised. An image without a second descriptor is matched as its own bytes and nothing names it.
-- **Why**: UDF is the next piece ([#894](https://github.com/debar-security/debar/issues/894)). The others are rare, and the scanner the signatures were written for reads none of them.
-- **Status**: UDF is being built. The others are not yet planned.
+- **What**: In an ISO 9660 image: a file packed by the second version of zisofs; a file stored interleaved in an image of raw sectors; and an HFS or other volume, or a partition, beside it. Also an image whose first descriptor no second one follows, which no signature recognises. In a UDF image: an entry no directory names any more, and the extended attributes held inside an entry. Also an image that holds a UDF volume alone, when it is behind other bytes or made of raw sectors, which no signature recognises.
+- **What Debar does instead**: The files the volumes list are scanned (`specs/iso-9660-images.lazyspec.md`, `specs/udf-images.lazyspec.md`). An interleaved file names `not-built`, a file packed by the second version of zisofs is scanned as stored and names `undecoded-compression`, and the image is not wholly scanned. Another volume or partition beside it is matched as bytes of the image, and nothing names it unless its own mark is recognised. An entry no directory names, an attribute held inside an entry and an image no signature recognises are matched as bytes of the file, and nothing names them.
+- **Why**: They are rare, and the scanner the signatures were written for reads none of them.
+- **Status**: Not yet planned.
 
 ## Objects found in a file after ten others
 
-- **What**: An archive, executable or disk image inside a file, found by its mark after ten marks were found before it. Every mark counts, also one with no valid object behind it: a UDF image alone holds several UDF marks, so an archive after ten of them is past the count. ZIP archives, and executables inside an executable, are counted up to the scan's limit of files instead of ten.
+- **What**: An archive, executable or disk image inside a file, found by its mark after ten marks were found before it. Every mark counts, also one with no valid object behind it: an ISO 9660 image of several sessions holds a mark for each, so an archive after ten of them is past the count. ZIP archives, and executables inside an executable, are counted up to the scan's limit of files instead of ten.
 - **What Debar does instead**: The object's bytes are matched as part of the file, but it is not opened. The result names `object-found-past-the-recorded-count`, so a file with nothing detected is `incomplete`, never `clean`.
 - **Why**: The scanner the signatures were written for opens the first ten and says nothing of the rest. Opening more would find more than it does, which a comparison must prove first (Constitution §1).
 - **Status**: No. It is named in the result.

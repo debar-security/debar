@@ -6,7 +6,7 @@ use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
 use crate::object::Object;
-use crate::udf::descriptor_tags::{Tag, units_to_check};
+use crate::udf::descriptor_tags::{TAG_BYTES, Tag, units_to_check};
 use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
 use crate::udf::extents::{Extents, ReadHere};
 use crate::udf::file_entries::{FileEntry, Place, VIRTUAL_TABLE};
@@ -199,21 +199,40 @@ impl MapsRead<'_, '_> {
         for nth in 0..tables {
             let sector = fields.u32_at(TABLE_ADDRESSES_AT.saturating_add(nth.saturating_mul(4)));
             let address = u64::from(sector).saturating_mul(self.sequence.sector_bytes);
-            let mut head = [0u8; FIRST_SPARED_AT];
-            let is_a_table = self
-                .volume
-                .read_at_the_address(address, &mut head, self.object)?
-                && head
-                    .get(TABLE_NAME_AT..)
-                    .is_some_and(|name| name.starts_with(SPARING_TABLE));
-            if !is_a_table {
+            let Some(table) = self.sparing_table_at(address)? else {
                 self.left.something_was_damaged = true;
                 continue;
-            }
-            self.read_a_sparing_table(address, &head, &mut spared)?;
+            };
+            self.read_a_sparing_table(address, &table, &mut spared)?;
             return Ok(spared);
         }
         Ok(spared)
+    }
+
+    fn sparing_table_at(&self, address: u64) -> Result<Option<Vec<u8>>, InputError> {
+        let mut head = [0u8; TAG_BYTES];
+        if !self
+            .volume
+            .read_at_the_address(address, &mut head, self.object)?
+        {
+            return Ok(None);
+        }
+        let length = TAG_BYTES
+            .saturating_add(Tag::checked_length_in(&head))
+            .max(FIRST_SPARED_AT);
+        self.object
+            .work()
+            .charge_within_the_budget(units_to_check(length))?;
+        let mut table = vec![0u8; length];
+        let is_there = self
+            .volume
+            .read_at_the_address(address, &mut table, self.object)?;
+        let is_one = is_there
+            && Tag::of(&table).is_sound()
+            && table
+                .get(TABLE_NAME_AT..)
+                .is_some_and(|name| name.starts_with(SPARING_TABLE));
+        Ok(is_one.then_some(table))
     }
 
     fn read_a_sparing_table(

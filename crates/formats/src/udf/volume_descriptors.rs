@@ -14,10 +14,9 @@ use crate::udf::file_entries::AllocationDescriptor;
 
 pub const LARGEST_BLOCK_BYTES: u64 = 32_768;
 const SMALLEST_BLOCK_BYTES: u64 = 512;
-const SECTOR_SIZES: [u64; 4] = [2048, 512, 4096, 1024];
+const SECTOR_SIZES: [u64; 7] = [2048, 512, 4096, 1024, 8192, 16_384, 32_768];
 const ANCHOR_SECTOR: u64 = 256;
 const DESCRIPTOR_BYTES: usize = 512;
-const LARGEST_SECTOR_BYTES: usize = 4096;
 const MAIN_SEQUENCE_AT: usize = 16;
 const RESERVE_SEQUENCE_AT: usize = 24;
 const SEQUENCE_NUMBER_AT: usize = 16;
@@ -195,11 +194,7 @@ impl Sequence {
         volume: &Volume,
         object: &Object<'_>,
     ) -> Result<Option<(u32, u32)>, InputError> {
-        let mut stored = [0u8; LARGEST_SECTOR_BYTES];
-        let sector = usize::try_from(self.sector_bytes)
-            .ok()
-            .and_then(|length| stored.get_mut(..length))
-            .unwrap_or_default();
+        let sector = &mut vec![0u8; usize::try_from(self.sector_bytes).unwrap_or(DESCRIPTOR_BYTES)];
         let mut at = start;
         while at < end {
             if !volume.read_at_the_address(at, sector, object)? {

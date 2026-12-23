@@ -1,0 +1,34 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# UDF disk images
+
+What a scan finds inside a UDF disk image, and how each file is tested, as a user of the supported signature format observes it.
+
+## A UDF Image's Files Are Scanned As Objects Of Their Own
+
+- A file of one recorded extent is an object one level below the image, holding the bytes its file entry states.
+- A file the image lists under two names is scanned once.
+- A detection in a file is reported on the file.
+
+## What A UDF Image Holds Beside Those Files Is Scanned As Extra Content
+
+- A file is scanned however its bytes are stored: in several extents, in extents listed by another block, with stretches never recorded, or inside its own entry.
+- A file in a directory of any depth, a hidden one, one named as deleted whose entry is still there, and a named stream of a file are scanned.
+- The files of a volume of sparing tables, of a virtual allocation table or of a metadata file, and of sectors of 512 to 4,096 bytes, are scanned.
+- The scan is wholly scanned when nothing else was left out.
+
+## Damage To A UDF Image Is Named And What Is Left Of It Is Scanned
+
+- A file the end of the image cuts short is scanned as far as it goes, and so is every whole file before it.
+- `damaged-structure` is named, and the scan is not wholly scanned.
+- An image that ends before its volume is described names it too.
+
+## A File An ISO 9660 Volume And A UDF One In One Image Both List Is Scanned Once
+
+- The files the ISO 9660 volume lists are scanned as those of any ISO 9660 image.
+- A file only the UDF volume lists is scanned as extra content.
+- The scan is wholly scanned when nothing else was left out.

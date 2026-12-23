@@ -233,11 +233,10 @@ impl Disc {
 
     fn sector_of_metadata(&self, block: usize) -> usize {
         match self.volume.partition {
-            PartitionKind::Physical => PARTITION_SECTOR + block,
             PartitionKind::Spared if block / PACKET_BLOCKS == 0 => {
                 PARTITION_SECTOR + (PACKETS - 1) * PACKET_BLOCKS + block
             }
-            PartitionKind::Spared => PARTITION_SECTOR + block,
+            PartitionKind::Physical | PartitionKind::Spared => PARTITION_SECTOR + block,
             PartitionKind::Virtual | PartitionKind::VirtualByTheFirstRevision => {
                 PARTITION_SECTOR + virtual_block_lies_at(block)
             }
@@ -332,7 +331,7 @@ impl Disc {
         tagged(IDENTIFIER, &body, block)
     }
 
-    fn descriptor(&self, form: Form, length: usize, block: usize, partition: u16) -> Vec<u8> {
+    fn descriptor(form: Form, length: usize, block: usize, partition: u16) -> Vec<u8> {
         match form {
             Form::Short => extent(length, block),
             Form::Long => long(length, block, partition),
@@ -354,18 +353,10 @@ impl Disc {
             self.put_directory(streams, streams, &nodes, A_STREAM_DIRECTORY);
             streams
         });
-        let form = match self.volume.partition {
-            PartitionKind::Physical | PartitionKind::Spared => file.form,
-            PartitionKind::Virtual
-            | PartitionKind::VirtualByTheFirstRevision
-            | PartitionKind::Metadata
-                if file.form == Form::Short =>
-            {
-                Form::Long
-            }
-            PartitionKind::Virtual
-            | PartitionKind::VirtualByTheFirstRevision
-            | PartitionKind::Metadata => file.form,
+        let form = if file.form == Form::Short && self.metadata_partition() != 0 {
+            Form::Long
+        } else {
+            file.form
         };
         let mut lists = vec![Vec::new()];
         let mut blocks_of_lists = Vec::new();
@@ -376,18 +367,18 @@ impl Disc {
                 Extent::Recorded(_) if form == Form::Embedded => last.extend(&file.contents),
                 Extent::Recorded(length) => {
                     let data = self.data_blocks(&file.contents[at..at + length]);
-                    last.extend(self.descriptor(form, length, data, 0));
+                    last.extend(Self::descriptor(form, length, data, 0));
                     at += length;
                 }
                 Extent::Hole(length) => {
-                    last.extend(self.descriptor(form, length | 0x8000_0000, 0, 0));
+                    last.extend(Self::descriptor(form, length | 0x8000_0000, 0, 0));
                     at += length;
                 }
                 Extent::GoesOnInAnotherBlock => {
                     let next = self.metadata_blocks(1);
                     let partition = self.metadata_partition();
                     let length = self.block_bytes() | 0xc000_0000;
-                    last.extend(self.descriptor(form, length, next, partition));
+                    last.extend(Self::descriptor(form, length, next, partition));
                     blocks_of_lists.push(next);
                     lists.push(Vec::new());
                 }

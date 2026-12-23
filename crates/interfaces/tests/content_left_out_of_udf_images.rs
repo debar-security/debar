@@ -116,7 +116,7 @@ fn the_files_in_one_directory_are_handed_on_in_the_order_of_their_entries() {
 #[test]
 fn every_file_of_the_tree_is_handed_on_once_from_every_kind_of_partition() {
     for partition in EVERY_PARTITION {
-        for sector_bytes in [512, 1024, 2048, 4096] {
+        for sector_bytes in [512, 1024, 2048, 4096, 8192, 32_768] {
             for (extended_entries, embedded_directories) in
                 [(false, false), (true, false), (false, true)]
             {

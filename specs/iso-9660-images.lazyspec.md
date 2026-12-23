@@ -40,8 +40,3 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 
 - An image of several sessions holds a mark for each: the files each session lists are scanned.
 - The descriptors of one volume can hold several marks: the volume is read for the first and passed over for the others.
-
-## A UDF Volume Beside An ISO 9660 One Is Named
-
-- The files the ISO 9660 volume lists are scanned.
-- `not-built` is named, and the scan is not wholly scanned.

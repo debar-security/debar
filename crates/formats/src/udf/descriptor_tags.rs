@@ -51,7 +51,7 @@ impl Tag {
         let is_a_tag =
             head.iter().any(|byte| *byte != 0) && head.get(CHECKSUM_AT).copied() == Some(sum);
         let content_is_sound = || {
-            let length = usize::from(fields.u16_at(CHECKED_LENGTH_AT));
+            let length = Self::checked_length_in(descriptor);
             TAG_BYTES
                 .checked_add(length)
                 .and_then(|end| descriptor.get(TAG_BYTES..end))
@@ -68,6 +68,10 @@ impl Tag {
                 Standing::ItsContentIsDamaged
             },
         }
+    }
+
+    pub fn checked_length_in(descriptor: &[u8]) -> usize {
+        usize::from(Fields::of(descriptor).u16_at(CHECKED_LENGTH_AT))
     }
 
     pub fn is(self, identifier: u16) -> bool {
