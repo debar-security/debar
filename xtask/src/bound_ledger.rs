@@ -397,14 +397,14 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/tar/bytes_in_use.rs",
+        path: "crates/formats/src/tar/extended_records.rs",
         name: "LONGEST_EXTENDED_RECORD",
         basis: Basis::Format {
             fact: "an extended attribute is at most 64 KiB, which is 88 KiB in base64 with its name before it",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/tar/bytes_in_use.rs",
+        path: "crates/formats/src/tar/extended_records.rs",
         name: "LONGEST_RECORD_START",
         basis: Basis::Format {
             fact: "the length that starts an extended record is a 64-bit number of at most 20 digits and a space",

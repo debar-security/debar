@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -6,6 +8,65 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const PIECE: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryTheEndCuts {
+    pub header_at: u64,
+    pub data: ObjectWindow,
+}
+
+impl EntryTheEndCuts {
+    pub fn with_data_from(archive: &Object<'_>, header_at: u64, data_at: u64) -> Self {
+        Self {
+            header_at,
+            data: ObjectWindow {
+                offset: data_at,
+                length: archive.length().saturating_sub(data_at),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct HandedOn(VecDeque<ObjectWindow>);
+
+impl HandedOn {
+    pub fn only(window: ObjectWindow) -> Self {
+        let mut handed_on = Self::default();
+        handed_on.add(window);
+        handed_on
+    }
+
+    pub fn of(rest: ObjectWindow, archive_at: u64, cut: Option<EntryTheEndCuts>) -> Self {
+        let mut handed_on = Self::default();
+        if archive_at != rest.offset {
+            handed_on.add(rest);
+        }
+        let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
+        handed_on.add(ObjectWindow {
+            offset: archive_at,
+            length: whole_entries_end.saturating_sub(archive_at),
+        });
+        if let Some(cut) = cut {
+            handed_on.add(cut.data);
+        }
+        handed_on
+    }
+
+    pub fn add(&mut self, window: ObjectWindow) {
+        if window.length > 0 {
+            self.0.push_back(window);
+        }
+    }
+
+    pub fn add_all(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
+
+    pub fn next(&mut self) -> Option<ObjectWindow> {
+        self.0.pop_front()
+    }
+}
 
 pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
     let mut at = from;

@@ -4,8 +4,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Completion, FormatModules, NotScannedRecords, ScanReport, ScanSettings, ScanTime, Unobserved,
-    scan_with_modules,
+    Completion, FinishedObject, FormatModules, NotScannedRecords, ObjectObserver, ScanReport,
+    ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
 const MAGICS: [(u32, &[u8], ObjectKind); 11] = [
@@ -82,7 +82,28 @@ pub fn scanned_by(
     scanned_keeping(NotScannedRecords::Kept, module, document, longest_scan)
 }
 
+#[derive(Default)]
+pub struct EveryObject(pub Vec<Vec<u8>>);
+
+impl ObjectObserver for EveryObject {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+        object.bytes.read_at(0, &mut bytes).unwrap();
+        self.0.push(bytes);
+    }
+}
+
 pub fn scanned_keeping(
+    not_scanned: NotScannedRecords,
+    module: &dyn FormatModule,
+    document: &[u8],
+    longest_scan: Option<ScanTime>,
+) -> ScanReport {
+    scanned_before(&mut Unobserved, not_scanned, module, document, longest_scan)
+}
+
+pub fn scanned_before(
+    observer: &mut dyn ObjectObserver,
     not_scanned: NotScannedRecords,
     module: &dyn FormatModule,
     document: &[u8],
@@ -100,7 +121,7 @@ pub fn scanned_keeping(
         &document,
         &settings,
         FormatModules::new(&[module]),
-        &mut Unobserved,
+        observer,
     );
     assert!(
         !matches!(report.completion, Completion::Incomplete(_)),

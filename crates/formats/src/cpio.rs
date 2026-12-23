@@ -1,3 +1,4 @@
+mod after_the_end;
 mod bytes_in_use;
 mod entries;
 mod header;

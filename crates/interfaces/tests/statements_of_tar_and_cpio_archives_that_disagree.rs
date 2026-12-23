@@ -1,0 +1,296 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
+#[path = "modules/scans_by_one_module.rs"]
+#[allow(dead_code)]
+mod scans_by_one_module;
+#[path = "../../../acceptance/src/tar_archive.rs"]
+#[allow(dead_code)]
+mod tar_archive;
+
+use cpio_archive::{Variant, cpio_archive};
+use debar_formats::{CPIO_ARCHIVES, FormatModule, TAR_ARCHIVES};
+use debar_platform::input::ObjectBytes as _;
+use debar_scan::{LARGEST_OBJECT_LEFT_UNSCANNED, NotScannedRecords, Verdict};
+use scans_by_one_module::{EveryObject, scanned_before};
+use tar_archive::{Entry, tar_archive};
+
+const BLOCK: usize = 512;
+
+struct Scanned {
+    objects: Vec<Vec<u8>>,
+    is_named: bool,
+}
+
+fn scanned(module: &dyn FormatModule, archive: &[u8]) -> Scanned {
+    let mut objects = EveryObject::default();
+    let report = scanned_before(&mut objects, NotScannedRecords::Kept, module, archive, None);
+    Scanned {
+        objects: objects.0,
+        is_named: report.verdict != Verdict::NothingFound
+            || !report.limits.is_empty()
+            || !report.not_scanned.is_empty(),
+    }
+}
+
+fn text(name: &str, length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("{name}, line {line}\n").into_bytes())
+        .take(length)
+        .collect()
+}
+
+fn extended(type_flag: u8, name: &str, value: &str) -> Vec<u8> {
+    let rest = format!(" {name}={value}\n");
+    let length = (rest.len()..rest.len() + 10)
+        .find(|length| length.to_string().len() + rest.len() == *length)
+        .unwrap();
+    Entry::of_type("PaxHeader", type_flag, format!("{length}{rest}").as_bytes()).record()
+}
+
+fn number_at(bytes: &[u8], radix: u32) -> usize {
+    let text = std::str::from_utf8(bytes).unwrap();
+    usize::from_str_radix(text.trim_matches(['\0', ' ']), radix).unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SizesBelieved {
+    TheHeaders,
+    AFilesOwn,
+    AFilesOwnAndThoseForEveryFile,
+}
+
+#[derive(Clone, Copy)]
+struct ReaderOfTars {
+    sizes: SizesBelieved,
+    passes_over_the_data_of_links: bool,
+    takes_the_data_of_hard_links: bool,
+}
+
+impl ReaderOfTars {
+    fn every() -> impl Iterator<Item = Self> {
+        let by_the_headers_alone = Self {
+            sizes: SizesBelieved::TheHeaders,
+            passes_over_the_data_of_links: false,
+            takes_the_data_of_hard_links: false,
+        };
+        (0..8)
+            .map(|choice: u8| Self {
+                sizes: if choice & 1 == 0 {
+                    SizesBelieved::AFilesOwn
+                } else {
+                    SizesBelieved::AFilesOwnAndThoseForEveryFile
+                },
+                passes_over_the_data_of_links: choice & 2 != 0,
+                takes_the_data_of_hard_links: choice & 4 != 0,
+            })
+            .chain([by_the_headers_alone])
+    }
+
+    fn files_of(self, archive: &[u8]) -> Option<Vec<&[u8]>> {
+        let mut files = Vec::new();
+        let (mut own, mut for_all) = (None, None);
+        let mut at = 0;
+        while let Some(header) = archive.get(at..at + BLOCK) {
+            if header.iter().all(|byte| *byte == 0) {
+                return Some(files);
+            }
+            let sum: usize = header.iter().map(|byte| usize::from(*byte)).sum();
+            let stored: usize = header[148..156].iter().map(|byte| usize::from(*byte)).sum();
+            let recorded = std::str::from_utf8(&header[148..154]).ok()?;
+            if usize::from_str_radix(recorded, 8).ok()? != sum - stored + 8 * 32 {
+                return None;
+            }
+            let mut size = number_at(&header[124..136], 8);
+            let data_at = at + BLOCK;
+            match header[156] {
+                b'x' | b'g' => {
+                    let record = std::str::from_utf8(archive.get(data_at..data_at + size)?).ok()?;
+                    let value = record.trim_end().split_once('=')?.1.parse().ok();
+                    if header[156] == b'x' && self.sizes != SizesBelieved::TheHeaders {
+                        own = value;
+                    } else if header[156] == b'g'
+                        && self.sizes == SizesBelieved::AFilesOwnAndThoseForEveryFile
+                    {
+                        for_all = value;
+                    }
+                }
+                link @ (b'1' | b'2' | b'5') => {
+                    size = own.take().or(for_all).unwrap_or(size);
+                    let takes = link == b'1' && self.takes_the_data_of_hard_links;
+                    if takes {
+                        files.push(archive.get(data_at..data_at + size)?);
+                    }
+                    if !takes && !self.passes_over_the_data_of_links {
+                        size = 0;
+                    }
+                }
+                _ => {
+                    size = own.take().or(for_all).unwrap_or(size);
+                    files.push(archive.get(data_at..data_at + size)?);
+                }
+            }
+            at = data_at + size.next_multiple_of(BLOCK);
+        }
+        None
+    }
+}
+
+fn tars_that_state_a_size_twice() -> Vec<(String, Vec<u8>)> {
+    let hidden = Entry::file("hidden", &text("hidden", 700)).record();
+    let last = [
+        Entry::file("last", &text("last", 300)).record(),
+        vec![0; 2 * BLOCK],
+    ]
+    .concat();
+    let sizes = [
+        0,
+        1,
+        BLOCK - 1,
+        BLOCK,
+        BLOCK + 1,
+        2 * BLOCK,
+        BLOCK + hidden.len(),
+        3 * BLOCK + hidden.len(),
+        1 << 20,
+    ];
+    let mut archives = Vec::new();
+    for by_the_header in sizes.iter().take(8) {
+        let swallowing = |type_flag: u8| {
+            let data = [text("first", BLOCK), hidden.clone(), last.clone()].concat();
+            [
+                Entry::of_type("first", type_flag, b"")
+                    .declaring(*by_the_header)
+                    .header(),
+                data,
+            ]
+            .concat()
+        };
+        let headers_as_data = |type_flag: u8| {
+            [
+                Entry::of_type("first", type_flag, b"")
+                    .declaring(*by_the_header)
+                    .header(),
+                Entry::file("swallows", b"")
+                    .declaring(BLOCK + hidden.len())
+                    .header(),
+                text("between", BLOCK),
+                hidden.clone(),
+                last.clone(),
+            ]
+            .concat()
+        };
+        for type_flag in *b"01257" {
+            for (shape, archive) in [
+                ("text", swallowing(type_flag)),
+                ("headers", headers_as_data(type_flag)),
+            ] {
+                let named = format!("{} {by_the_header} {shape}", char::from(type_flag));
+                archives.push((named.clone(), archive.clone()));
+                for stated in sizes {
+                    for (kinds, before) in [
+                        ("x", vec![extended(b'x', "size", &stated.to_string())]),
+                        ("g", vec![extended(b'g', "size", &stated.to_string())]),
+                        (
+                            "g and x",
+                            vec![
+                                extended(b'g', "size", "1"),
+                                extended(b'x', "size", &stated.to_string()),
+                            ],
+                        ),
+                        (
+                            "x before another x",
+                            vec![
+                                extended(b'x', "size", "1"),
+                                extended(b'x', "size", &stated.to_string()),
+                            ],
+                        ),
+                    ] {
+                        archives.push((
+                            format!("{kinds} {stated} over {named}"),
+                            [before.concat(), archive.clone()].concat(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    archives
+}
+
+#[test]
+fn whichever_of_its_sizes_a_reader_follows_no_file_of_a_tar_is_left_out_unnamed() {
+    let mut lost = Vec::new();
+    let archives = tars_that_state_a_size_twice();
+    for (what, archive) in &archives {
+        let scanned = scanned(&TAR_ARCHIVES, archive);
+        if scanned.is_named {
+            continue;
+        }
+        for reader in ReaderOfTars::every() {
+            for file in reader.files_of(archive).unwrap_or_default() {
+                let is_worth_scanning = file.length() > LARGEST_OBJECT_LEFT_UNSCANNED;
+                if is_worth_scanning && !scanned.objects.iter().any(|object| object == file) {
+                    lost.push(format!("{what}: {} bytes", file.len()));
+                }
+            }
+        }
+    }
+    lost.dedup();
+    assert_eq!(lost, Vec::<String>::new(), "of {} archives", archives.len());
+}
+
+#[test]
+fn an_archive_after_other_bytes_past_the_end_has_its_files_scanned_as_objects() {
+    let file = text("appended", 900);
+    let rubbish = text("rubbish", BLOCK);
+    let archive = tar_archive(&[Entry::file("a", &text("a", 40))]);
+    let appended = tar_archive(&[Entry::file("b", &file), Entry::file("c", &text("c", 900))]);
+    let whole = [archive, rubbish.clone(), appended].concat();
+    for kept in [whole.len(), whole.len() - 3 * BLOCK] {
+        let scanned = scanned(&TAR_ARCHIVES, &whole[..kept]);
+        assert!(scanned.objects.contains(&file), "{kept}");
+        assert!(!scanned.is_named, "{kept}");
+    }
+    for variant in Variant::ALL {
+        let ended = [
+            cpio_archive(variant, &[cpio_archive::Entry::file("a", &text("a", 40))]),
+            vec![0; BLOCK],
+        ]
+        .concat();
+        let appended = [
+            cpio_archive::Entry::file("b", &file).record(variant),
+            cpio_archive::Entry::file("c", &text("c", 900)).record(variant),
+        ]
+        .concat();
+        for before in [&[][..], &rubbish] {
+            let whole = [ended.as_slice(), before, &appended].concat();
+            for kept in [whole.len(), whole.len() - 400] {
+                let scanned = scanned(&CPIO_ARCHIVES, &whole[..kept]);
+                assert!(scanned.objects.contains(&file), "{variant:?} {kept}");
+                assert!(!scanned.is_named, "{variant:?} {kept}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cpio_name_that_ends_before_its_size_says_is_named_unless_zeros_fill_it() {
+    let hidden = text("hidden", 60);
+    for variant in Variant::ALL {
+        for (after_the_zero, is_named) in [(hidden.as_slice(), true), (&[0; 60], false)] {
+            let name = [b"a\0", after_the_zero].concat();
+            let name = std::str::from_utf8(&name).unwrap();
+            let archive = cpio_archive(variant, &[cpio_archive::Entry::file(name, &text("a", 40))]);
+            let scanned = scanned(&CPIO_ARCHIVES, &archive);
+            assert_eq!(scanned.is_named, is_named, "{variant:?}");
+        }
+    }
+}

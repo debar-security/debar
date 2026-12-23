@@ -97,13 +97,16 @@ impl Layout {
         }
     }
 
-    pub fn magic_is_zero(self, header: &[u8]) -> bool {
-        let magic_bytes = match self {
-            Self::OldBinary => 2,
+    pub const fn magic_bytes(self) -> usize {
+        match self {
+            Self::OldBinary => OLD_BINARY_MAGIC_LITTLE_ENDIAN.len(),
             Self::Odc | Self::Newc | Self::Crc => ODC_MAGIC.len(),
-        };
+        }
+    }
+
+    pub fn magic_is_zero(self, header: &[u8]) -> bool {
         header
-            .get(..magic_bytes)
+            .get(..self.magic_bytes())
             .is_some_and(|magic| magic.iter().all(|byte| *byte == 0))
     }
 

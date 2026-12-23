@@ -46,6 +46,7 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 
 - An archive ends at its first header that starts with a zero byte. What follows that end, from its first block that is not all zeros, is an object one level below the archive.
 - Where a header whose checksum holds lies further on in it, what follows from the first such header is another object, so an archive appended to another is read.
+- An entry in what follows that the end of the archive cuts short is no damage of the archive, as old writers leave what an earlier write held after the end: the archive handed on ends before that entry, and what is left of the entry's data is an object of its own.
 - An entry whose header holds but has no name has its data scanned as a file, and what follows it as the rest.
 - Each is extra content (`extra-content`), scanned after the archive's files; an archive ended by zeros alone has none.
 - The comparison report neither scans nor names it.
@@ -56,5 +57,18 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 - The data of a long name or of extended headers names `bytes-in-use` with the cause `not-accounted-for`, unless it reads as one: a path of at most 4,095 bytes with no name in it longer than 255 and no control character, or extended records of at most 96 KiB each.
 - The data of an entry of type `N`, `A`, `E` or `I` always names it.
 - A file or header the end of the archive cuts short, and a size that is not written as the format defines or that the reference scanner reads otherwise, such as one in base 256, name `damaged-structure`.
-- An intact archive whose files are all scanned names nothing, and neither does the size a link declares.
+- An intact archive whose files are all scanned names nothing.
 - Nothing here is named in the comparison report.
+
+## A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files
+
+- A file's size is stated by its header, and may be stated again by the extended header before it or by one for every file after it. The files the header's size gives are scanned as the reference scanner reads them; where another size differs, the files that size gives are scanned as well, as extra content (`extra-content`).
+- The same holds for the size a link declares: the archive is read both as one that holds data after it and as one that does not.
+- A size in an extended header that is not a number, or that is larger than what is left of the archive, names `damaged-structure`, and so does a size for every file that differs from the size a header gives.
+- Sizes that agree add nothing.
+- The comparison report neither scans nor names any of it.
+
+## A Sparse File In A TAR Is Named As Not Built
+
+- An entry of type `S`, or whose extended header describes a sparse file (`GNU.sparse.`, `SCHILY.realsize` or `SUN.holesdata`), has its stored data scanned as it is, and the archive with nothing detected is `incomplete`, naming `not-built`.
+- The comparison report does not name it.
