@@ -49,6 +49,7 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SettingId),
@@ -61,6 +62,7 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::ProgramStop => Self::ProgramStop,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
@@ -76,6 +78,7 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::ProgramStop => "program-stop",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
@@ -89,6 +92,7 @@ impl NotScannedCause {
             | Self::Encrypted
             | Self::Limit
             | Self::ProgramFault
+            | Self::ProgramStop
             | Self::Damage
             | Self::Unsupported => None,
         }
@@ -1291,6 +1295,7 @@ mod tests {
             Given::Encrypted,
             Given::Limit,
             Given::ProgramFault,
+            Given::ProgramStop,
             Given::Damage,
             Given::Unsupported,
             Given::SwitchedOff(SwitchedOff::PictureHashes),
@@ -1309,6 +1314,7 @@ mod tests {
                 ("encrypted", None),
                 ("limit", None),
                 ("program-fault", None),
+                ("program-stop", None),
                 ("damage", None),
                 ("unsupported", None),
                 ("setting", setting_named(SettingId::PictureHashes)),

@@ -58,6 +58,7 @@ pub struct ModuleContext<'s> {
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
     unpackers_switched_on: UnpackersSwitchedOn,
+    hook_points: HookPoints,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +215,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoints {
+    Passed,
+    Given,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Residence {
     Held,
     MadeAgain,
@@ -234,6 +241,7 @@ pub enum PartOutcome {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    StoppedByAProgram,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -284,6 +292,7 @@ impl<'s> ModuleContext<'s> {
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            hook_points: HookPoints::Passed,
         }
     }
 
@@ -291,6 +300,17 @@ impl<'s> ModuleContext<'s> {
     pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
         self.unpackers_switched_on = switched_on;
         self
+    }
+
+    #[must_use]
+    pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
+        self.hook_points = hook_points;
+        self
+    }
+
+    #[must_use]
+    pub fn gives_its_hook_points(&self) -> bool {
+        self.hook_points == HookPoints::Given
     }
 
     #[must_use]

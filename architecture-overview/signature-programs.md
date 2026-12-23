@@ -177,6 +177,8 @@ The pinned programs, each with inputs built from its trigger, seed the corpus. F
 
 ## The build, in slices
 
+Slices 1a to 5 are built: 79 of the 82 programs run, one waits for slice 6, and the two PDF hooks are inert.
+
 Ordered by the detections each makes possible, from the survey in the study folder's note on signature programs ("Groups by what a runtime must provide"). Equal gains go to the smaller effort first. Each slice is one issue, created when it is claimed, and checked end to end.
 
 | # | Outcome | Programs | Names | Checked by |
@@ -185,7 +187,7 @@ Ordered by the detections each makes possible, from the survey in the study fold
 | 1b | The runtime and the host calls that read the object | 65 | 73 | Each of the 65 runs on inputs built from its trigger; the runtime fuzz target runs; each program's largest observed work and memory are recorded |
 | 2 | Triggered programs run in the scan: trigger counts and offsets from matching, the scan core driving runs in evaluation order, the class rule, the settings and the program work charge as requirements, not-runnable programs reported, "Signature programs confined" in `specs/` | the same 65 | 73 | The comparison shows no difference these programs make (today that is `Eicar-Signature`); the reference's throughput is re-measured with programs on; every budget passes, the 32 MiB memory requirements among them |
 | 3 | Executable facts, and the allocation and search calls for triggered programs, with program buffers in the store written in place and `limits.program-buffers`'s default set from measurement plus headroom | 3 | 3 | Account; requirement tests on built inputs, among them a buffer rewritten at an earlier offset after its page spilled, and the same result under `memory.produced-bytes` large and small |
-| 4 | The two hook points of a Windows executable as suspend points, and new content handed back (`write`, extraction, the end-of-run scan, nested runs), with the stop after a detection that ends the scan; after the byte store's step 6, for the `program-stop` record | 7 | 3 of their own, plus names found in what they write | The harness on built executables; real malware coverage; and, once extra content exists, a regression test that a program on extra content hands back a child and the required content scanned after it leaves the limits ledger, and required content's results, unchanged. Needs piece 6's executable module; the after-unpacking hook also depends on its unpackers |
+| 4 (built) | The two hook points of a Windows executable as suspend points, and new content handed back (`write`, extraction, the end-of-run scan, nested runs), with the stop after a detection that ends the scan; after the byte store's step 6, for the `program-stop` record | 7 | 3 of their own, plus names found in what they write | The harness on built executables; real malware coverage; and, once extra content exists, a regression test that a program on extra content hands back a child and the required content scanned after it leaves the limits ledger, and required content's results, unchanged. Needs piece 6's executable module; the after-unpacking hook also depends on its unpackers |
 | 5 (built) | x86 disassembly as a host call, Debar's own decoder, giving what the format's call gives | 4 (2 of them hook programs, which need slice 4 too) | 5 | Account; requirement tests; a fuzz target for the decoder |
 | 6 | Icon matching as a host call, once piece 6 matches icons | 1 | 1 | Account; harness |
 

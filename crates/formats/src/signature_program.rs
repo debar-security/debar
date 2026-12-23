@@ -12,6 +12,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
+use crate::program_content::{ContentCollected, ProgramContent, ScanEnded};
 use memory::{Memory, Pointer, TextPiece, value_of, write_value};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
@@ -45,6 +46,7 @@ pub enum RunEnd {
     },
     Fault(ProgramFault),
     LimitReached(ProgramLimit),
+    ScanEnded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +83,17 @@ pub struct ExecutableFacts {
     pub header_bytes: u32,
     pub header_offset: u32,
     pub sections: Vec<ExecutableSectionFacts>,
+    pub headers: Option<ExecutableHeaders>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutableHeaders {
+    pub file_header: Vec<u8>,
+    pub optional_header: Vec<u8>,
+    pub data_directories: Vec<u8>,
+    pub new_header_at: u32,
+    pub overlay_start: u32,
+    pub overlay_length: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,10 +109,10 @@ pub struct ExecutableSectionFacts {
     pub declared_length: u32,
 }
 
-#[derive(Clone, Copy)]
 pub struct ProgramHost<'h> {
     pub executable: Option<&'h ExecutableFacts>,
     pub buffers: &'h dyn ProgramBuffers,
+    pub content: &'h mut dyn ProgramContent,
 }
 
 #[derive(Debug)]
@@ -131,6 +144,13 @@ pub enum RunStop {
     Limit(ProgramLimit),
     Input(Box<InputError>),
     Store(Box<StoreFault>),
+    ScanEnded,
+}
+
+impl From<ScanEnded> for RunStop {
+    fn from(ScanEnded: ScanEnded) -> Self {
+        Self::ScanEnded
+    }
 }
 
 pub(crate) fn stopped_by_the_store(error: StoreError) -> RunStop {
@@ -184,6 +204,7 @@ pub fn run_program(
 ) -> Result<ProgramRun, RunFailure> {
     let uncharged = WorkMeter::unlimited();
     let buffers = ProgramBuffersInMemory::bounded_by(None);
+    let mut content = ContentCollected::default();
     run_program_charged(
         rules,
         code,
@@ -197,6 +218,7 @@ pub fn run_program(
         ProgramHost {
             executable: None,
             buffers: &buffers,
+            content: &mut content,
         },
     )
 }
@@ -210,14 +232,20 @@ pub fn run_program_charged(
     charge: ScanTimeCharge<'_>,
     host: ProgramHost<'_>,
 ) -> Result<ProgramRun, RunFailure> {
+    let ProgramHost {
+        executable,
+        buffers,
+        content,
+    } = host;
     let first_segment = bounds.work.min(PROGRAM_WORK_BETWEEN_CHARGES);
     let mut run = Run {
         rules,
         code,
         object,
         object_length: object.length(),
-        executable: host.executable,
-        memory: Memory::unheld(rules.pointers, host.buffers),
+        executable,
+        content,
+        memory: Memory::unheld(rules.pointers, buffers),
         search_chunk: Vec::new(),
         search_needle: Vec::new(),
         position: 0,
@@ -239,7 +267,7 @@ pub fn run_program_charged(
         Err(stop) => Err(stop),
     };
     if let Some(first) = run.memory.first_buffer() {
-        host.buffers.free_from(first);
+        buffers.free_from(first);
     }
     let settled = run.charge_what_is_left();
     let end = match (ended, settled) {
@@ -264,6 +292,7 @@ fn end_of(stop: RunStop) -> Result<RunEnd, RunFailure> {
         RunStop::Limit(limit) => Ok(RunEnd::LimitReached(limit)),
         RunStop::Input(error) => Err(RunFailure::Input(*error)),
         RunStop::Store(fault) => Err(RunFailure::Store(*fault)),
+        RunStop::ScanEnded => Ok(RunEnd::ScanEnded),
     }
 }
 
@@ -273,6 +302,7 @@ struct Run<'r> {
     object: &'r dyn ObjectBytes,
     object_length: u64,
     executable: Option<&'r ExecutableFacts>,
+    content: &'r mut dyn ProgramContent,
     memory: Memory<'r>,
     search_chunk: Vec<u8>,
     search_needle: Vec<u8>,
@@ -690,10 +720,12 @@ impl<'r> Run<'r> {
     }
 
     fn fact_setup_work(&self) -> u64 {
+        let at_a_hook_point = self.executable.is_some_and(|facts| facts.headers.is_some());
         self.rules
             .facts
             .iter()
             .flat_map(|region| &region.fields)
+            .filter(|field| at_a_hook_point || !field.fact.is_known_only_at_a_hook_point())
             .fold(0u64, |work, field| {
                 work.saturating_add(u64::from(field.count))
             })
@@ -931,6 +963,7 @@ impl<'f> FactSources<'f> {
         let first = (index == 0).then_some(());
         let executable = || first.and(self.executable);
         let section = || first.and(self.section);
+        let headers = || self.executable.and_then(|facts| facts.headers.as_ref());
         match fact {
             Fact::SubsignatureCount => self.trigger.counts.get(index).copied().map(u64::from),
             Fact::SubsignatureFirstOffset => self
@@ -962,8 +995,25 @@ impl<'f> FactSources<'f> {
             }
             Fact::SectionDeclaredStart => section().map(|held| u64::from(held.declared_start)),
             Fact::SectionDeclaredLength => section().map(|held| u64::from(held.declared_length)),
+            Fact::ExecutableFileHeader => word_stored(&headers()?.file_header, index),
+            Fact::ExecutableOptionalHeader => word_stored(&headers()?.optional_header, index),
+            Fact::ExecutableDataDirectories => word_stored(&headers()?.data_directories, index),
+            Fact::ExecutableNewHeaderAt => {
+                first.and(headers().map(|held| u64::from(held.new_header_at)))
+            }
+            Fact::ExecutableOverlayStart => {
+                first.and(headers().map(|held| u64::from(held.overlay_start)))
+            }
+            Fact::ExecutableOverlayLength => {
+                first.and(headers().map(|held| u64::from(held.overlay_length)))
+            }
         }
     }
+}
+
+fn word_stored(bytes: &[u8], index: usize) -> Option<u64> {
+    let word = bytes.as_chunks::<4>().0.get(index)?;
+    Some(u64::from(u32::from_le_bytes(*word)))
 }
 
 enum Next {

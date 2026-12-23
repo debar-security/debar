@@ -32,10 +32,10 @@ use debar_image::{
     ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
     FoundAtAnOffset, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts,
-    Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
-    ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
-    LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
-    ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    HookRules, Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature,
+    Image, ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions,
+    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts,
+    NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
     SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
@@ -5228,6 +5228,7 @@ const PROGRAM_BEHIND_AN_ICON: &str = "behind-an-icon.cbc";
 
 fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

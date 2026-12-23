@@ -110,7 +110,9 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
                     detection: None,
                     result,
                 } => format!("returned {result}"),
-                RunEnd::Fault(_) | RunEnd::LimitReached(_) => "failed".to_owned(),
+                RunEnd::Fault(_) | RunEnd::LimitReached(_) | RunEnd::ScanEnded => {
+                    "failed".to_owned()
+                }
             };
             let wanted = expected
                 .get(index)

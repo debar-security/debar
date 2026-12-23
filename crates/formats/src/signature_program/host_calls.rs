@@ -7,8 +7,12 @@ use debar_image::{
 
 use crate::instruction_decoding::{LONGEST_INSTRUCTION, instruction_record};
 
+use crate::program_content::{Admitted, HandedBack};
+
 use super::memory::Pointer;
-use super::{ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed};
+use super::{
+    ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed, stopped_by_the_store,
+};
 
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
@@ -124,6 +128,10 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::FindInMemory => find_in_memory(run, arguments),
         HostCall::ExecutableSection => executable_section(run, arguments),
         HostCall::DecodeInstruction => decode_instruction(run, arguments),
+        HostCall::WriteContent => write_content(run, arguments),
+        HostCall::HandBackContent => hand_back_content(run),
+        HostCall::ExecutableOffsetOfAnAddress => executable_offset_of(run, arguments),
+        HostCall::DescribeHost => describe_host(run, arguments),
     })
 }
 
@@ -613,5 +621,90 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         &FactSources::of_a_section(run.object_length, section),
     );
     run.memory.write(record, bytes)?;
+    Ok(0)
+}
+
+fn write_content(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let bytes = checked_pointer(
+        run,
+        arguments,
+        0,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    if length.cast_signed() < 0 {
+        return Ok(FAILED);
+    }
+    if length == 0 {
+        return Ok(0);
+    }
+    run.memory.check(bytes, length)?;
+    if run.content.admits(u64::from(length))? == Admitted::PastALimit {
+        return Ok(FAILED);
+    }
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
+    let mut piece = [0u8; OBJECT_READ_PIECE];
+    let mut moved = 0u32;
+    while moved < length {
+        let taken = length.saturating_sub(moved).min(OBJECT_READ_PIECE_WORD);
+        let held = piece
+            .get_mut(..usize::try_from(taken).map_err(|_| malformed())?)
+            .ok_or_else(malformed)?;
+        run.memory
+            .read(bytes.moved_within_region(moved.cast_signed()), held)?;
+        run.content.write(held).map_err(stopped_by_the_store)?;
+        moved = moved.saturating_add(taken);
+    }
+    Ok(length)
+}
+
+fn hand_back_content(run: &mut Run<'_>) -> Result<u32, RunStop> {
+    let answers = run.rules.hooks.hand_back_answers;
+    Ok(match run.content.hand_back(run.memory.held_bytes())? {
+        HandedBack::NothingWritten => 0,
+        HandedBack::KeptForALimit => FAILED,
+        HandedBack::Scanned => answers.scanned,
+        HandedBack::TooDeep => answers.too_deep,
+    })
+}
+
+fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let address = integer(run, arguments, 0)?;
+    let Some(executable) = run.executable else {
+        return Ok(FAILED);
+    };
+    if address < executable.header_bytes {
+        let is_inside = u64::from(address) < run.object_length;
+        return Ok(if is_inside { address } else { FAILED });
+    }
+    for section in executable.sections.iter().rev() {
+        run.charge_work(1)?;
+        if let Some(within) = address.checked_sub(section.virtual_address)
+            && within < section.length
+        {
+            return Ok(within.wrapping_add(section.start));
+        }
+    }
+    Ok(FAILED)
+}
+
+fn describe_host(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let record = checked_pointer(
+        run,
+        arguments,
+        0,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    let described = usize::try_from(length)
+        .ok()
+        .and_then(|length| run.rules.hooks.host_description.get(..length));
+    let Some(described) = described else {
+        return Ok(FAILED);
+    };
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
+    run.memory.write(record, described)?;
     Ok(0)
 }

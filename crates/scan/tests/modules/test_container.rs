@@ -8,10 +8,10 @@ use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
     Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
     EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HeldStarts,
-    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    HookRules, HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind,
+    OffsetsRecorded, Operand, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram,
     Subsignature, TypeFinding, TypingRules, Width, X86InstructionRecord,
 };
@@ -1242,6 +1242,7 @@ fn add_triggered_program(
     trigger: &[u8],
 ) -> Result<(), BuildError> {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: PROGRAM_GLOBALS,
             first_buffer: 8,

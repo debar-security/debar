@@ -7,15 +7,15 @@ mod x86_instruction_form;
 use std::cell::Cell;
 
 use debar_formats::{
-    ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, ProgramFault,
-    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge, StoreError,
-    TriggerFacts, run_program, run_program_charged,
+    ContentCollected, ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory,
+    ProgramFault, ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge,
+    StoreError, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
+    HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
+    SectionRecord, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86Operation,
     build_program_section,
 };
 use debar_matching::WorkMeter;
@@ -30,6 +30,7 @@ const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,
@@ -174,6 +175,7 @@ impl Program {
             ProgramHost {
                 executable: None,
                 buffers,
+                content: &mut ContentCollected::default(),
             },
         )
     }

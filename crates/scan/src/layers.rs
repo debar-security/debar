@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
-use debar_image::ObjectKind;
+use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
@@ -50,6 +50,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
+    pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -104,6 +105,7 @@ impl<'o> Layer<'o> {
             arrival,
             kind: None,
             hooks_reached_as: None,
+            programs_waiting_at_its_hook_points: Vec::new(),
             bytes,
             evidence: Evidence::default(),
             trusted: false,
@@ -295,6 +297,16 @@ impl<'o> Layers<'o> {
         Chain {
             top_level: &self.top_level,
             nested: &self.nested,
+        }
+    }
+
+    pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
+        if let Some(owner) = self
+            .each_from_the_current_up()
+            .find(|layer| layer.arrival != Arrival::View)
+            && !owner.programs_waiting_at_its_hook_points.contains(&program)
+        {
+            owner.programs_waiting_at_its_hook_points.push(program);
         }
     }
 
