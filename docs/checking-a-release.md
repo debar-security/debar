@@ -26,10 +26,10 @@ cd debar
 ./in-toolchain cargo xtask release-archive
 ```
 
-It prints the digest of the archive it wrote to `target/release-archive/` and of the two programs in it. The first is the line for your architecture in `SHA256SUMS`:
+It prints the digest of the archive it wrote to `target/release-archive/` and of the two programs in it. The first is the line for your architecture in the `SHA256SUMS` you downloaded, `linux-amd64` on x86_64 and `linux-arm64` on aarch64. If you cloned in the folder that holds it:
 
 ```bash
-grep linux-amd64 SHA256SUMS
+grep linux-amd64 ../SHA256SUMS
 ```
 
 Where you build it, when, with how many processors and under which user make no difference. What decides the bytes is all in the tagged commit:
@@ -37,6 +37,8 @@ Where you build it, when, with how many processors and under which user make no 
 - the source and its version;
 - every dependency at the version and SHA-256 digest `Cargo.lock` names;
 - the toolchain image, named by its digest in `toolchain-image`, which holds the Rust and C compilers, the linker, `tar` and `gzip`.
+
+The task builds a copy of the commit that it takes out of git itself, so a changed, ignored or hidden file in your clone plays no part. It refuses to build when a Cargo configuration outside the commit applies, such as one in a folder above the clone: `./in-toolchain` keeps those out.
 
 The programs name the folders they were built from as `/debar` and `/dependencies`, so they tell nothing about the machine that built them, and the archive's files carry the time of the commit, no owner's name and fixed permissions.
 

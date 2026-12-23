@@ -11,13 +11,16 @@ on:
       - "**/Cargo.lock"
       - "**/build.rs"
       - "**/.cargo/**"
+      - "!fuzz/**"
+      - "!acceptance/**"
+      - "!cost-search/**"
       - "rust-toolchain.toml"
       - "toolchain.Dockerfile"
       - "toolchain-image"
       - "in-toolchain"
       - "COPYING"
       - "xtask/src/release_archive.rs"
-      - "xtask/src/main.rs"
+      - "xtask/src/unsafe_reviews.rs"
       - "xtask/tests/release_archive.rs"
       - ".github/workflows/release-archives.yml"
       - ".github/workflows/release.yml"
@@ -40,6 +43,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             architecture: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -65,6 +69,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             architecture: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -73,20 +78,20 @@ jobs:
           persist-credentials: false
       - name: Build on another machine, later, in another folder, from another Cargo home, with another number of jobs
         run: |
+          mkdir -p compared/built-again
           ./in-toolchain sh -euc '
             git clone --quiet /work /elsewhere/a-longer-path/to/debar
             cd /elsewhere/a-longer-path/to/debar
             CARGO_HOME=/another/cargo-home cargo xtask release-archive --jobs 2
-            mkdir -p /work/target/built-again
-            cp target/release-archive/*.tar.gz /work/target/built-again/
+            cp target/release-archive/*.tar.gz /work/compared/built-again/
           '
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-linux-${{ matrix.architecture }}
-          path: target/built-first
+          path: compared/built-first
       - name: Compare the two archives, byte for byte
         run: |
-          cd target
+          cd compared
           sha256sum built-first/*.tar.gz built-again/*.tar.gz
           if ! diff --recursive --brief built-first built-again; then
             for build in built-first built-again; do

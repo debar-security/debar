@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::fs::Permissions;
 use std::num::NonZeroUsize;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,19 +19,31 @@ const LICENCE: &str = "COPYING";
 const CHECKOUT_IN_THE_PROGRAMS: &str = "/debar";
 const DEPENDENCIES_IN_THE_PROGRAMS: &str = "/dependencies";
 const BETWEEN_ENCODED_FLAGS: &str = "\u{1f}";
-const ENVIRONMENT_THAT_FINDS_THE_TOOLCHAIN: [&str; 5] = [
-    "PATH",
-    "HOME",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "RUSTUP_TOOLCHAIN",
+const ENVIRONMENT_THAT_FINDS_THE_TOOLCHAIN: [&str; 4] =
+    ["PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME"];
+const TOOLCHAIN_CHOSEN_BY_THE_CALLER: &str = "RUSTUP_TOOLCHAIN";
+const CONFIGURATION_FOLDER: &str = ".cargo";
+const CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
+const FILES_AS_COMMITTED: [&str; 8] = [
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.eol=lf",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "tar.umask=0022",
 ];
+const FOR_EVERYBODY_TO_RUN: u32 = 0o755;
+const FOR_EVERYBODY_TO_READ: u32 = 0o644;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArchiveError {
     CannotRun { program: String, reason: String },
     CommandFailed { command: String, reason: String },
     Folder { path: PathBuf, reason: String },
+    ConfiguredOutsideTheCommit(PathBuf),
+    NamesItsFolder { program: String, folder: String },
     NotCommitted(String),
     NoReleaseFor(String),
     NoVersion,
@@ -46,6 +60,15 @@ impl fmt::Display for ArchiveError {
                 write!(formatter, "`{command}` failed: {reason}")
             }
             Self::Folder { path, reason } => write!(formatter, "{}: {reason}", path.display()),
+            Self::ConfiguredOutsideTheCommit(path) => write!(
+                formatter,
+                "{} configures Cargo and is not in the commit, so it could change the programs; build with ./in-toolchain, or from a clone where no such file applies",
+                path.display()
+            ),
+            Self::NamesItsFolder { program, folder } => write!(
+                formatter,
+                "{program} names {folder}, a folder of this machine, so another machine would build other bytes"
+            ),
             Self::NotCommitted(changes) => write!(
                 formatter,
                 "a release archive is built from a commit, and this checkout holds work that is not committed:\n{changes}"
@@ -73,23 +96,33 @@ pub fn build_release_archive(
     jobs: Option<NonZeroUsize>,
 ) -> Result<String, ArchiveError> {
     refuse_uncommitted_work(root)?;
-    let metadata = output_of(cargo(root).args(["metadata", "--format-version", "1", "--locked"]))?;
-    let name = archive_name(&released_version(&metadata)?, std::env::consts::ARCH)?;
+    let commit = commit_and_time(root)?;
     let directory = root.join(RELEASE_ARCHIVE_DIRECTORY);
     empty_directory(&directory)?;
-    let built = directory.join("build");
-    build_programs(root, &built, jobs, &path_remappings(&metadata)?)?;
+    let source = directory.join("source");
+    export_commit(root, &commit.name, &directory, &source)?;
+    refuse_configuration_outside_the_commit(root, &source)?;
+    let metadata =
+        output_of(cargo(&source).args(["metadata", "--format-version", "1", "--locked"]))?;
+    let name = archive_name(&released_version(&metadata)?, std::env::consts::ARCH)?;
+    let folders = folders_named_when_building(&metadata)?;
+    let built = source.join("target");
+    build_programs(&source, &built, jobs, &remappings(&folders))?;
     let contents = directory.join(&name);
     empty_directory(&contents)?;
+    permit(&contents, FOR_EVERYBODY_TO_RUN)?;
     for program in PROGRAMS {
-        copy(
-            &built.join("release").join(program),
-            &contents.join(program),
-        )?;
+        let from = built.join("release").join(program);
+        refuse_a_folder_of_this_machine(program, &from, &folders)?;
+        copy(&from, &contents.join(program), FOR_EVERYBODY_TO_RUN)?;
     }
-    copy(&root.join(LICENCE), &contents.join(LICENCE))?;
+    copy(
+        &source.join(LICENCE),
+        &contents.join(LICENCE),
+        FOR_EVERYBODY_TO_READ,
+    )?;
     let archive = format!("{name}.tar.gz");
-    pack(&directory, &name, &archive, &commit_time(root)?)?;
+    pack(&directory, &name, &archive, &commit.time)?;
     digests(&directory, &name, &archive)
 }
 
@@ -103,6 +136,15 @@ pub fn archive_name(version: &str, architecture: &str) -> Result<String, Archive
 }
 
 pub fn path_remappings(metadata: &str) -> Result<Vec<String>, MetadataError> {
+    folders_named_when_building(metadata).map(|folders| remappings(&folders))
+}
+
+struct NamedFolder {
+    here: String,
+    in_the_programs: &'static str,
+}
+
+fn folders_named_when_building(metadata: &str) -> Result<Vec<NamedFolder>, MetadataError> {
     let checkout = parsed(metadata)?
         .get("workspace_root")
         .and_then(Value::as_str)
@@ -113,17 +155,27 @@ pub fn path_remappings(metadata: &str) -> Result<Vec<String>, MetadataError> {
         .filter_map(|package| Path::new(&package.directory).parent())
         .map(Path::to_path_buf)
         .collect();
-    let mut remappings = vec![remapping(&checkout, CHECKOUT_IN_THE_PROGRAMS)];
-    remappings.extend(
-        dependency_folders
-            .iter()
-            .map(|folder| remapping(&folder.to_string_lossy(), DEPENDENCIES_IN_THE_PROGRAMS)),
-    );
-    Ok(remappings)
+    let mut folders = vec![NamedFolder {
+        here: checkout,
+        in_the_programs: CHECKOUT_IN_THE_PROGRAMS,
+    }];
+    folders.extend(dependency_folders.iter().map(|folder| NamedFolder {
+        here: folder.to_string_lossy().into_owned(),
+        in_the_programs: DEPENDENCIES_IN_THE_PROGRAMS,
+    }));
+    Ok(folders)
 }
 
-fn remapping(folder: &str, in_the_programs: &str) -> String {
-    format!("--remap-path-prefix={folder}={in_the_programs}")
+fn remappings(folders: &[NamedFolder]) -> Vec<String> {
+    folders
+        .iter()
+        .map(|folder| {
+            format!(
+                "--remap-path-prefix={}={}",
+                folder.here, folder.in_the_programs
+            )
+        })
+        .collect()
 }
 
 fn parsed(metadata: &str) -> Result<Value, MetadataError> {
@@ -159,6 +211,71 @@ fn refuse_uncommitted_work(root: &Path) -> Result<(), ArchiveError> {
     } else {
         Err(ArchiveError::NotCommitted(changes))
     }
+}
+
+fn export_commit(
+    root: &Path,
+    commit: &str,
+    directory: &Path,
+    source: &Path,
+) -> Result<(), ArchiveError> {
+    let exported = directory.join("source.tar");
+    run(Command::new("git")
+        .args(FILES_AS_COMMITTED)
+        .args(["archive", "--format=tar", "--output"])
+        .arg(&exported)
+        .arg(commit)
+        .current_dir(root))?;
+    empty_directory(source)?;
+    let mut tar = Command::new("tar");
+    only_what_finds_the_toolchain(&mut tar);
+    run(tar
+        .args(["--extract", "--no-same-owner", "--file"])
+        .arg(&exported)
+        .current_dir(source))
+}
+
+fn refuse_configuration_outside_the_commit(root: &Path, source: &Path) -> Result<(), ArchiveError> {
+    let committed = |name: &str| std::fs::read(source.join(CONFIGURATION_FOLDER).join(name)).ok();
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(CONFIGURATION_FOLDER)));
+    let above = source
+        .ancestors()
+        .skip(1)
+        .map(|folder| folder.join(CONFIGURATION_FOLDER));
+    let outside = above
+        .chain(cargo_home)
+        .flat_map(|folder| CONFIGURATION_FILES.map(|name| folder.join(name)))
+        .filter(|path| path.exists())
+        .find(|path| {
+            !CONFIGURATION_FILES.iter().any(|name| {
+                *path == root.join(CONFIGURATION_FOLDER).join(name)
+                    && std::fs::read(path).ok() == committed(name)
+            })
+        });
+    outside.map_or(Ok(()), |path| {
+        Err(ArchiveError::ConfiguredOutsideTheCommit(path))
+    })
+}
+
+fn refuse_a_folder_of_this_machine(
+    program: &str,
+    path: &Path,
+    folders: &[NamedFolder],
+) -> Result<(), ArchiveError> {
+    let bytes = std::fs::read(path).map_err(|error| folder_error(path, &error))?;
+    let named = folders.iter().find(|folder| {
+        bytes
+            .windows(folder.here.len())
+            .any(|window| window == folder.here.as_bytes())
+    });
+    named.map_or(Ok(()), |folder| {
+        Err(ArchiveError::NamesItsFolder {
+            program: program.to_owned(),
+            folder: folder.here.clone(),
+        })
+    })
 }
 
 fn build_programs(
@@ -204,7 +321,6 @@ fn pack(
         .args(["--create", "--format=gnu", "--sort=name"])
         .arg(format!("--mtime=@{commit_time}"))
         .args(["--owner=0", "--group=0", "--numeric-owner"])
-        .arg("--mode=u=rwX,go=rX")
         .arg("--use-compress-program=gzip --no-name --best")
         .args(["--file", archive, name])
         .current_dir(directory))
@@ -219,18 +335,30 @@ fn digests(directory: &Path, name: &str, archive: &str) -> Result<String, Archiv
     output_of(sha256sum.current_dir(directory))
 }
 
-fn commit_time(root: &Path) -> Result<String, ArchiveError> {
-    output_of(
-        Command::new("git")
-            .args(["log", "-1", "--format=%ct"])
-            .current_dir(root),
-    )
-    .map(|time| time.trim().to_owned())
+struct Commit {
+    name: String,
+    time: String,
+}
+
+fn commit_and_time(root: &Path) -> Result<Commit, ArchiveError> {
+    let mut git = Command::new("git");
+    git.args(["log", "-1", "--format=%H %ct"]).current_dir(root);
+    let said = output_of(&mut git)?;
+    let (name, time) = said
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| failure(&git, "it named no commit".to_owned()))?;
+    Ok(Commit {
+        name: name.to_owned(),
+        time: time.to_owned(),
+    })
 }
 
 fn cargo(root: &Path) -> Command {
     let mut cargo = Command::new("cargo");
-    cargo.current_dir(root);
+    cargo
+        .current_dir(root)
+        .env_remove(TOOLCHAIN_CHOSEN_BY_THE_CALLER);
     cargo
 }
 
@@ -244,23 +372,27 @@ fn only_what_finds_the_toolchain(command: &mut Command) {
 }
 
 fn empty_directory(directory: &Path) -> Result<(), ArchiveError> {
-    let failed = |error: std::io::Error| ArchiveError::Folder {
-        path: directory.to_path_buf(),
-        reason: error.to_string(),
-    };
     if directory.exists() {
-        std::fs::remove_dir_all(directory).map_err(failed)?;
+        std::fs::remove_dir_all(directory).map_err(|error| folder_error(directory, &error))?;
     }
-    std::fs::create_dir_all(directory).map_err(failed)
+    std::fs::create_dir_all(directory).map_err(|error| folder_error(directory, &error))
 }
 
-fn copy(from: &Path, to: &Path) -> Result<(), ArchiveError> {
-    std::fs::copy(from, to)
-        .map(drop)
-        .map_err(|error| ArchiveError::Folder {
-            path: from.to_path_buf(),
-            reason: error.to_string(),
-        })
+fn copy(from: &Path, to: &Path, mode: u32) -> Result<(), ArchiveError> {
+    std::fs::copy(from, to).map_err(|error| folder_error(from, &error))?;
+    permit(to, mode)
+}
+
+fn permit(path: &Path, mode: u32) -> Result<(), ArchiveError> {
+    std::fs::set_permissions(path, Permissions::from_mode(mode))
+        .map_err(|error| folder_error(path, &error))
+}
+
+fn folder_error(path: &Path, error: &std::io::Error) -> ArchiveError {
+    ArchiveError::Folder {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    }
 }
 
 fn run(command: &mut Command) -> Result<(), ArchiveError> {
