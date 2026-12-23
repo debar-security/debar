@@ -110,6 +110,7 @@ pub struct DiskImage {
     pub before_the_first_run: Vec<u8>,
     pub other_resources: Vec<(String, Vec<u8>)>,
     pub data_in_every_table: u64,
+    pub data_fork_starts_at: usize,
     pub in_a_resource_fork_too: bool,
     pub resources_of_the_fork: Vec<(String, Vec<u8>)>,
     pub after_the_list: Vec<u8>,
@@ -141,7 +142,12 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
             bytes.extend_from_slice(&run.packed);
             places.push(start..bytes.len());
         }
-        tables.push(block_table(partition, &places, image.data_in_every_table));
+        tables.push(block_table(
+            partition,
+            &places,
+            image.data_in_every_table,
+            image.data_fork_starts_at,
+        ));
         runs.push(places);
     }
     let data_fork = bytes.len();
@@ -183,7 +189,7 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
         });
     bytes.extend_from_slice(&trailer(
         checksums.as_deref(),
-        data_fork,
+        image.data_fork_starts_at..data_fork,
         &property_list,
         &resource_fork,
         image.segments,
@@ -196,7 +202,12 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
 }
 
 #[must_use]
-pub fn block_table(partition: &Partition, places: &[Range<usize>], data_at: u64) -> Vec<u8> {
+pub fn block_table(
+    partition: &Partition,
+    places: &[Range<usize>],
+    data_at: u64,
+    fork_at: usize,
+) -> Vec<u8> {
     let sectors = partition
         .runs
         .iter()
@@ -219,7 +230,9 @@ pub fn block_table(partition: &Partition, places: &[Range<usize>], data_at: u64)
         for field in [
             run.first_sector,
             run.sectors,
-            wide(place.start).wrapping_sub(data_at),
+            wide(place.start)
+                .wrapping_sub(wide(fork_at))
+                .wrapping_sub(data_at),
             wide(place.len()),
         ] {
             table.extend_from_slice(&field.to_be_bytes());
@@ -344,7 +357,7 @@ fn checksum_field(checksum: u32) -> Vec<u8> {
 
 fn trailer(
     checksums_of_tables: Option<&[u8]>,
-    data_fork: usize,
+    data_fork: Range<usize>,
     property_list: &Range<usize>,
     resource_fork: &Range<usize>,
     segments: u32,
@@ -359,7 +372,13 @@ fn trailer(
     } else {
         resource_fork.start
     };
-    for field in [0, 0, data_fork, resource_fork_at, resource_fork.len()] {
+    for field in [
+        0,
+        data_fork.start,
+        data_fork.len(),
+        resource_fork_at,
+        resource_fork.len(),
+    ] {
         trailer.extend_from_slice(&wide(field).to_be_bytes());
     }
     trailer.extend_from_slice(&1u32.to_be_bytes());

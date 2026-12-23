@@ -25,7 +25,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, ReadFrom,
     StatesBytesInUse, everything_in,
 };
-use crate::apple_disk_image::block_table::{BlockTable, Holding, TableBytes, TableRead};
+use crate::apple_disk_image::block_table::{BlockTable, TableBytes, TableRead};
 use crate::apple_disk_image::bytes_in_no_run::{BytesInNoRun, RunsOfTheTables};
 use crate::apple_disk_image::coded_text::{CodedText, ReadAs};
 use crate::apple_disk_image::image_of_runs::image_of_the_runs;
@@ -601,9 +601,6 @@ impl<'o> DiskImage<'o> {
             )?;
             return Ok(());
         }
-        if runs.iter().any(|run| run.holding == Holding::Unknown) {
-            context.reached_beyond_the_reference(Limit::UndecodedCompression);
-        }
         table.put_in_the_order_of_sectors(&image)?;
         let measured = match image_of_the_runs(
             &image,
@@ -620,12 +617,13 @@ impl<'o> DiskImage<'o> {
                 return Ok(());
             }
         };
-        if measured.damaged || measured.undecoded {
-            context.reached_beyond_the_reference(if measured.damaged {
-                Limit::DamagedStructure
-            } else {
-                Limit::UndecodedCompression
-            });
+        for (is_so, limit) in [
+            (measured.damaged, Limit::DamagedStructure),
+            (measured.undecoded, Limit::UndecodedCompression),
+        ] {
+            if is_so {
+                context.reached_beyond_the_reference(limit);
+            }
         }
         self.runs_of_the_tables.a_table_was_read(
             &table,

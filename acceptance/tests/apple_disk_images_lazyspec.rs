@@ -254,6 +254,17 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
         list.replace_range(at..at + with.len(), with);
         list
     };
+    let last_of_the_first = list
+        .match_indices('=')
+        .map(|(at, _)| at)
+        .find(|at| *at > second_table - 700)
+        .unwrap()
+        - 1;
+    let one_byte_short = {
+        let mut list = list.clone();
+        list.replace_range(last_of_the_first..=last_of_the_first, "=");
+        list
+    };
     let (before_the_third, third_and_on) = list.split_at(third_table);
     let cases = [
         (list.clone(), every.clone()),
@@ -266,6 +277,7 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
         (list.replace("blkx", "cSum"), Vec::new()),
         (replaced(second_table, "AAAA"), without(1)),
         (replaced(second_table + 298, "////"), without(1)),
+        (one_byte_short, without(0)),
         (
             list.replacen("bWlza", "bWlzaA==</data><data>", 1),
             without(0),
@@ -312,6 +324,56 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
     }
 }
 
+fn partitions_that_only_look_unpackable_are_unpacked(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let before = text_of("nothing to find", 4);
+    let after = text_of("nothing either", 4);
+    let whole = text_of("damaged", 60);
+    let within_a_piece = text_of("longer", 17);
+    let mut without_its_end = bzip2_file(&whole);
+    without_its_end.truncate(without_its_end.len() - 6);
+    let too_many = Partition::named("too many")
+        .followed_by(Holding::Ignored, 1 << 56, Vec::new())
+        .followed_by(Holding::Stored, 4, after.clone());
+    let unpacked = apple_disk_image(&DiskImage::of(vec![
+        Partition::named("longer")
+            .followed_by(Holding::Zlib, 16, zlib(&within_a_piece))
+            .terminated(),
+        too_many.terminated(),
+        Partition::named("cut")
+            .followed_by(Holding::Bzip2, 60, without_its_end)
+            .terminated(),
+        one_run("before", Holding::Zlib, &before),
+    ]));
+    let found = objects(directory, image, &unpacked.bytes, &[]);
+    assert_eq!(
+        first_level(&found)[1..],
+        [
+            partition(&within_a_piece),
+            partition(&whole[..3 * 8192]),
+            partition(&before)
+        ],
+        "{requirement}"
+    );
+    let starved = Partition::named("starved")
+        .followed_by(Holding::Zlib, 2, zlib(&whole)[..2].to_vec())
+        .followed_by(Holding::Stored, 4, after.clone())
+        .terminated();
+    let goes_on = apple_disk_image(&DiskImage::of(vec![
+        starved,
+        one_run("before", Holding::Zlib, &before),
+    ]));
+    let found = objects(directory, image, &goes_on.bytes, &[]);
+    assert_eq!(
+        first_level(&found)[1..],
+        [partition(&after), partition(&before)],
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_dmg_ends_at_the_first_partition_that_cannot_be_unpacked() {
     const REQUIREMENT: &str = "A DMG Ends At The First Partition That Cannot Be Unpacked";
@@ -347,20 +409,7 @@ fn a_dmg_ends_at_the_first_partition_that_cannot_be_unpacked() {
             native.named
         );
     }
-    let starved = Partition::named("starved")
-        .followed_by(Holding::Zlib, 2, zlib(&whole)[..2].to_vec())
-        .followed_by(Holding::Stored, 4, after.clone())
-        .terminated();
-    let goes_on = apple_disk_image(&DiskImage::of(vec![
-        starved,
-        one_run("before", Holding::Zlib, &before),
-    ]));
-    let found = objects(&directory, &compiled.image, &goes_on.bytes, &[]);
-    assert_eq!(
-        first_level(&found)[1..],
-        [partition(&after), partition(&before)],
-        "{REQUIREMENT}"
-    );
+    partitions_that_only_look_unpackable_are_unpacked(REQUIREMENT, &directory, &compiled.image);
     let too_much = apple_disk_image(&DiskImage::of(vec![
         one_run("before", Holding::Zlib, &before),
         Partition::named("too much")
@@ -539,6 +588,9 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
     let unknown = Partition::named("unknown")
         .followed_by(Holding::Other(0x8000_0009), 1, text_of("unknown", 1))
         .terminated();
+    let mut volume = text_of("volume", 9);
+    volume[1024..1028].copy_from_slice(b"H+\0\x04");
+    let volume = one_run("volume", Holding::Lzfse, &volume);
     let mut overlapping = ordinary.clone();
     overlapping.runs.insert(1, overlapping.runs[0].clone());
     let mut longer = ordinary.clone();
@@ -558,6 +610,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         ),
         (DiskImage::of(vec![overlapping]), "damaged-structure"),
         (DiskImage::of(vec![longer]), "damaged-structure"),
+        (DiskImage::of(vec![volume]), "hfs-plus-partition"),
         (segment, "missing-volume"),
         (unlisted, "bytes-in-use"),
     ] {

@@ -459,33 +459,94 @@ mod tests {
             .collect()
     }
 
-    fn zlib_run(sectors: u64, work: &WorkMeter) -> ImageOfRuns<'static> {
+    fn zlib(contents: &[u8]) -> Vec<u8> {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(&contents(sectors)).unwrap();
-        let packed = encoder.finish().unwrap();
-        let length = sectors * SECTOR_BYTES;
+        encoder.write_all(contents).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn zlib_run(sectors: u64, work: &WorkMeter) -> ImageOfRuns<'static> {
+        let packed = zlib(&contents(sectors));
+        image_of(vec![(Holding::Zlib, sectors * SECTOR_BYTES, packed)], work)
+    }
+
+    fn image_of(packed: Vec<(Holding, u64, Vec<u8>)>, work: &WorkMeter) -> ImageOfRuns<'static> {
         let mut runs = ChargedList::within(&BoundedMemory::bounded_by(None));
-        assert!(runs.pushed(Placed {
-            run: Run {
-                holding: Holding::Zlib,
-                first_sector: 0,
-                sectors,
-                offset: 0,
-                length: packed.as_slice().length(),
-            },
-            starts_at: 0,
-            length,
-        }));
+        let mut file = Vec::new();
+        let mut starts_at = 0;
+        for (holding, length, packed) in packed {
+            assert!(runs.pushed(Placed {
+                run: Run {
+                    holding,
+                    first_sector: starts_at / SECTOR_BYTES,
+                    sectors: length / SECTOR_BYTES,
+                    offset: file.as_slice().length(),
+                    length: packed.as_slice().length(),
+                },
+                starts_at,
+                length,
+            }));
+            file.extend(packed);
+            starts_at += length;
+        }
         ImageOfRuns {
-            image: Object::held(packed, work.clone()),
+            image: Object::held(file, work.clone()),
             runs,
-            length,
+            length: starts_at,
             reading: RefCell::new(None),
             kept: RefCell::new(Vec::new()),
             lies: Cell::new(None),
             most_state: 0,
             largest_decoder: u64::MAX,
+        }
+    }
+
+    #[test]
+    fn decoding_is_charged_by_what_it_takes_and_starting_again_by_what_it_makes_ready() {
+        let work = WorkMeter::unlimited();
+        let image = zlib_run(40, &work);
+        let packed = image.runs.as_slice()[0].run.length;
+        image.read_at(0, &mut [0u8; 100]).unwrap();
+        assert!(work.spent() > packed);
+
+        let literals: Vec<u8> = [vec![0xff], vec![b'x'; 128]].concat();
+        let blocks = usize::try_from(LARGEST_RUN_KEPT / 128).unwrap() + 4;
+        let work = WorkMeter::unlimited();
+        let image = image_of(
+            vec![(
+                Holding::Adc,
+                LARGEST_RUN_KEPT + 512,
+                literals.repeat(blocks),
+            )],
+            &work,
+        );
+        let before = work.spent();
+        for _ in 0..50 {
+            image.read_at(200, &mut [0u8; 100]).unwrap();
+            image.read_at(0, &mut [0u8; 100]).unwrap();
+        }
+        assert!(work.spent() - before > 49 * ADC_STATE_BYTES / 256);
+    }
+
+    #[test]
+    fn runs_too_large_to_keep_are_read_by_turns() {
+        let sectors = SECTORS_KEPT + 1;
+        let contents = contents(sectors);
+        let length = sectors * SECTOR_BYTES;
+        let other: Vec<u8> = contents.iter().map(|byte| byte ^ 0xff).collect();
+        let runs = [&contents, &other]
+            .map(|contents| (Holding::Zlib, length, zlib(contents)))
+            .to_vec();
+        let image = image_of(runs, &WorkMeter::unlimited());
+        for at in [10, 300, 700_000] {
+            for (start, expected) in [(0, &contents), (length, &other)] {
+                let mut piece = [0u8; 100];
+                image
+                    .read_at(start + u64::try_from(at).unwrap(), &mut piece)
+                    .unwrap();
+                assert_eq!(piece[..], expected[at..at + 100], "{start} {at}");
+            }
         }
     }
 

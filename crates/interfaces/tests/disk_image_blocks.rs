@@ -106,9 +106,13 @@ fn a_block_cut_off_or_past_the_end_of_the_file_is_named() {
     }
     let cut_phrase = Partition::named("cut").followed_by(Holding::Adc, 1, vec![0x81, b'a']);
     assert!(names_damage(&one(cut_phrase)));
-    let mut image = DiskImage::of(vec![holding(1, Holding::Lzfse, 9)]);
-    image.data_in_every_table = 1u64.wrapping_neg() << 40;
-    assert!(names_damage(&whole(&image)));
+    let mut without_its_sum = holding(1, Holding::Zlib, 9);
+    let left = without_its_sum.runs[0].packed.len() - 4;
+    without_its_sum.runs[0].packed.truncate(left);
+    assert!(names_damage(&whole(&DiskImage::of(vec![without_its_sum]))));
+    let mut starting_past_the_end = DiskImage::of(vec![holding(1, Holding::Stored, 9)]);
+    starting_past_the_end.data_in_every_table = 300;
+    assert!(names_damage(&whole(&starting_past_the_end)));
 }
 
 #[test]
@@ -290,8 +294,68 @@ fn a_property_list_is_read_in_each_encoding_of_wide_characters_and_in_ebcdic() {
 
 #[test]
 fn a_phrase_that_goes_back_past_the_start_is_damage() {
-    let mut packed = adc_run(&text(1, 2));
-    packed.splice(0..0, [0x81, b'a', b'b', 0x00, 0x05]);
-    let partition = Partition::named("back").followed_by(Holding::Adc, 2, packed);
+    let mut packed = vec![0x81, b'a', b'b', 0x00, 0x05];
+    packed.extend(adc_run(&text(1, 1)[5..]));
+    let partition = Partition::named("back").followed_by(Holding::Adc, 1, packed);
     assert!(names_damage(&one(partition)));
+}
+
+#[test]
+fn an_image_that_lists_no_block_table_is_named() {
+    assert!(names_damage(&whole(&DiskImage::of(Vec::new()))));
+}
+
+#[test]
+fn blocks_are_read_from_where_the_trailer_says_the_data_starts() {
+    for how in [Holding::Stored, Holding::Zlib, Holding::Lzfse] {
+        let mut image = DiskImage::of(vec![
+            summed(holding(3, Holding::Stored, 1), &text(3, 1)),
+            summed(holding(1, how, 6), &text(1, 6)),
+        ]);
+        let hidden = Partition::named("hidden").followed_by(Holding::Comment, 0, text(9, 1));
+        image.partitions[1].runs.insert(1, hidden.runs[0].clone());
+        let is_unmoved = whole(&image);
+        assert_eq!(is_unmoved.times_holding(&text(9, 1)), 1, "{how:?}");
+        image.data_fork_starts_at = 16;
+        assert_eq!(whole(&image).times_holding(&text(1, 6)), 1, "{how:?}");
+        image.data_fork_starts_at = 0;
+        image.data_in_every_table = 16;
+        let seen = whole(&image);
+        assert_eq!(seen.times_holding(&text(1, 6)), 1, "{how:?}");
+        assert_eq!(seen.times_holding(&text(9, 1)), 1, "{how:?}");
+    }
+}
+
+#[test]
+fn blocks_stored_in_another_order_or_inside_one_another_leave_nothing_over_twice() {
+    let in_the_order_stored = [text(1, 2), text(2, 3)].concat();
+    let mut partition = Partition::named("two")
+        .followed_by(Holding::Stored, 2, text(1, 2))
+        .followed_by(Holding::Comment, 0, text(9, 1))
+        .followed_by(Holding::Stored, 3, text(2, 3))
+        .terminated()
+        .summing_to(sum_of(&[text(2, 3), text(1, 2)].concat()));
+    partition.runs[0].first_sector = 3;
+    partition.runs[2].first_sector = 0;
+    let seen = whole(&DiskImage::of(vec![partition]));
+    assert!(is_clean(&seen), "{:?}", seen.named());
+    assert_eq!(seen.times_holding(&text(9, 1)), 1);
+    assert_eq!(seen.times_holding(&in_the_order_stored), 0);
+    let of_the_list_and_the_mark = 2;
+    let of_the_partition_and_what_was_left = 2;
+    assert_eq!(
+        seen.objects.len(),
+        of_the_list_and_the_mark + of_the_partition_and_what_was_left
+    );
+}
+
+#[test]
+fn a_block_without_data_leaves_its_sectors_as_zeros() {
+    let partition = Partition::named("empty")
+        .followed_by(Holding::Zlib, 2, Vec::new())
+        .followed_by(Holding::Stored, 3, text(2, 3));
+    let expected = [vec![0; 2 * SECTOR], text(2, 3)].concat();
+    let seen = one(partition);
+    assert_eq!(seen.times_holding(&expected), 1);
+    assert!(names_damage(&seen));
 }
