@@ -671,7 +671,7 @@ fn a_page_whose_calls_the_reference_counts_from_an_earlier_interval_is_scanned_b
 #[test]
 fn the_formats_own_files_are_found_by_the_index_where_the_listing_ends_before_them() {
     let mut help = an_ordinary_help_file();
-    help.chunk_bytes = 400;
+    help.chunk_bytes = 200;
     let mut file = bytes_of(&help);
     let last_listed = DIRECTORY_AT + LAST_LISTING_CHUNK_AT;
     let mut last = [0; 4];
