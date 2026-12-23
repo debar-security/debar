@@ -48,6 +48,7 @@ const TABLE: u32 = 0xffff_fffd;
 const TABLE_OF_TABLES: u32 = 0xffff_fffc;
 const LOWEST_MARK: u32 = 0xffff_fffa;
 const NO_SUCH_SECTOR: u32 = 0x400;
+const SHORTEST_IN_WHOLE_SECTORS: usize = 4_096;
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
 const DAMAGED: &str = "DamagedStructure";
@@ -64,6 +65,10 @@ fn put(bytes: &mut [u8], at: usize, number: u32) {
 
 fn table_entry_at(sector: u32) -> usize {
     sector_offset(0) + usize::try_from(sector).unwrap() * 4
+}
+
+fn table_entry_in_large_sectors_at(sector: u32) -> usize {
+    LARGE_SECTOR_BYTES + usize::try_from(sector).unwrap() * 4
 }
 
 fn chain_from(document: &[u8], start: u32) -> Vec<u32> {
@@ -293,32 +298,82 @@ fn a_small_sector_stream_may_have_more_sectors_than_its_size_fills() {
 }
 
 #[test]
-fn a_chain_that_leaves_the_document_is_no_loop() {
-    let (mut document, _) = document_with_a_stream_to_lose();
-    let small_sector_table = number_at(&document, SMALL_SECTOR_TABLE_AT);
-    put(
-        &mut document,
-        table_entry_at(small_sector_table),
-        NO_SUCH_SECTOR,
-    );
+fn the_spare_sectors_of_a_small_sector_stream_end_where_the_table_begins() {
+    let (mut document, layout) = document_with_a_stream_to_lose();
+    let start_of = |entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT);
+    let (small_sector_stream, lost) = (start_of(0), start_of(LOST));
+    let its_last = *chain_from(&document, small_sector_stream).last().unwrap();
+    document[directory_entry_offset(layout, LOST) + TYPE_AT] = 0;
+    put(&mut document, table_entry_at(its_last), 0);
+    put(&mut document, table_entry_at(0), lost);
+    assert_eq!(named(&scanned(&document)), [BYTES_IN_USE]);
+}
+
+#[test]
+fn a_small_stream_does_not_start_in_the_sector_that_has_its_small_sectors_number() {
+    const SMALL_SECTOR: usize = 64;
+    let streams: Vec<Node> = (0..40)
+        .map(|stream| Node::stream(&format!("Small{stream}"), &text(SMALL_SECTOR)))
+        .collect();
+    let (mut document, layout) = ole2_document_with_layout(&streams);
+    let old_text = u32::try_from(document.len() / SECTOR - 1).unwrap();
+    let starts_of_small_streams: Vec<u32> = (1..=streams.len())
+        .map(|entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT))
+        .collect();
+    assert!(starts_of_small_streams.contains(&old_text));
+    let small_sector_stream = number_at(&document, directory_entry_offset(layout, 0) + START_AT);
+    let its_last = *chain_from(&document, small_sector_stream).last().unwrap();
+    document.extend(text(SECTOR));
+    put(&mut document, table_entry_at(its_last), old_text);
+    put(&mut document, table_entry_at(old_text), END);
     assert_eq!(named(&scanned(&document)), Vec::<String>::new());
 }
 
 #[test]
-fn a_document_with_a_stream_where_none_can_start_is_all_in_use() {
-    const SHORTEST_IN_WHOLE_SECTORS: usize = 4_096;
-    let (document, layout) = ole2_document_in_sectors_of(
-        LARGE_SECTOR_BYTES,
-        &[Node::stream("One", &text(SHORTEST_IN_WHOLE_SECTORS))],
-    );
-    assert_eq!(named(&scanned(&document)), Vec::<String>::new());
-    let start_at = directory_entry_offset(layout, 1) + START_AT;
-    let start = number_at(&document, start_at);
-    for starts_in in [start, layout.first_directory_sector] {
+fn a_small_sector_table_that_goes_on_into_no_sector_or_into_the_table_is_no_loop() {
+    let (document, _) = document_with_a_stream_to_lose();
+    let small_sector_table = number_at(&document, SMALL_SECTOR_TABLE_AT);
+    for (goes_on_into, sector) in [("no sector", NO_SUCH_SECTOR), ("the table", 0)] {
         let mut document = document.clone();
-        put(&mut document, start_at, starts_in);
-        let entry_at = LARGE_SECTOR_BYTES + usize::try_from(start).unwrap() * 4;
-        put(&mut document, entry_at, FREE);
+        put(&mut document, table_entry_at(small_sector_table), sector);
+        assert_eq!(
+            named(&scanned(&document)),
+            Vec::<String>::new(),
+            "{goes_on_into}"
+        );
+    }
+}
+
+#[test]
+fn a_document_with_a_stream_where_none_can_start_is_all_in_use() {
+    let (mut document, layout) = ole2_document_in_sectors_of(
+        LARGE_SECTOR_BYTES,
+        &[
+            Node::stream("One", &text(SHORTEST_IN_WHOLE_SECTORS)),
+            Node::stream("Small", &text(300)),
+        ],
+    );
+    let small_sector_table = number_at(&document, SMALL_SECTOR_TABLE_AT);
+    let spare = u32::try_from(document.len() / LARGE_SECTOR_BYTES - 1).unwrap();
+    document.extend([0xff; LARGE_SECTOR_BYTES]);
+    let spare_follows = table_entry_in_large_sectors_at(small_sector_table);
+    put(&mut document, spare_follows, spare);
+    put(&mut document, table_entry_in_large_sectors_at(spare), END);
+    assert_eq!(named(&scanned(&document)), Vec::<String>::new());
+    let start_at = |entry| directory_entry_offset(layout, entry) + START_AT;
+    let start = number_at(&document, start_at(1));
+    for (starts_in, sector) in [
+        ("a free sector", start),
+        ("the directory", layout.first_directory_sector),
+        (
+            "the last sector of the small-sector stream, not filled by its size",
+            number_at(&document, start_at(0)),
+        ),
+        ("a spare sector of the small-sector table", spare),
+    ] {
+        let mut document = document.clone();
+        put(&mut document, start_at(1), sector);
+        put(&mut document, table_entry_in_large_sectors_at(start), FREE);
         assert_eq!(named(&scanned(&document)), [BYTES_IN_USE], "{starts_in}");
     }
 }
@@ -389,6 +444,32 @@ fn a_lost_stream_is_named_though_the_header_counts_a_table_too_few_or_too_many()
 }
 
 #[test]
+fn a_sector_listed_after_the_tables_that_cover_the_document_is_no_table() {
+    let (document, layout) = ole2_document_in_sectors_of(
+        LARGE_SECTOR_BYTES,
+        &[
+            Node::stream("Seen", &text(SHORTEST_IN_WHOLE_SECTORS)),
+            Node::stream("Lost", &text(SHORTEST_IN_WHOLE_SECTORS)),
+        ],
+    );
+    assert_eq!(number_at(&document, TABLE_COUNT_AT), 1);
+    let start_of = |entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT);
+    let listing = |sector| {
+        let mut document = document.clone();
+        put(&mut document, TABLE_LIST_AT + 4, sector);
+        document
+    };
+    let of_a_stream_read_whole = listing(start_of(1));
+    assert_eq!(
+        named(&scanned(&of_a_stream_read_whole)),
+        Vec::<String>::new()
+    );
+    let mut of_a_lost_stream = listing(start_of(2));
+    of_a_lost_stream[directory_entry_offset(layout, 2) + TYPE_AT] = 0;
+    assert_eq!(named(&scanned(&of_a_lost_stream)), [BYTES_IN_USE]);
+}
+
+#[test]
 fn a_stream_the_tables_call_free_is_named_and_a_deleted_one_is_not() {
     for (entry_type, mark, expected) in [
         (3, FREE, vec![DAMAGED]),
@@ -416,12 +497,21 @@ fn small_streams_are_accounted_for_and_the_small_sectors_no_table_uses_are_not()
     let last = directory_entry_offset(layout, streams.len());
     put(&mut the_last_cut_short, last + SIZE_AT, 1_000);
     assert_eq!(named(&scanned(&the_last_cut_short)), [BYTES_IN_USE]);
-    let last_kept = 10;
     let small_sector_table = sector_offset(number_at(&document, SMALL_SECTOR_TABLE_AT));
-    for small_sector in last_kept..63 {
-        put(&mut document, small_sector_table + small_sector * 4, FREE);
+    let its_first = usize::try_from(number_at(&document, last + START_AT)).unwrap();
+    assert!(its_first > ENTRIES);
+    let its_last_kept = its_first + 1_000 / 64;
+    let entry_of = |small_sector: usize| small_sector_table + small_sector * 4;
+    put(&mut the_last_cut_short, entry_of(its_last_kept), END);
+    for small_sector in its_last_kept + 1..its_first + 63 {
+        put(&mut the_last_cut_short, entry_of(small_sector), FREE);
     }
-    put(&mut document, small_sector_table + (last_kept - 1) * 4, END);
+    assert_eq!(named(&scanned(&the_last_cut_short)), Vec::<String>::new());
+    let last_kept = 10;
+    for small_sector in last_kept..63 {
+        put(&mut document, entry_of(small_sector), FREE);
+    }
+    put(&mut document, entry_of(last_kept - 1), END);
     let size = u32::try_from(last_kept * 64).unwrap();
     let first = directory_entry_offset(layout, 1);
     put(&mut document, first + SIZE_AT, size);
@@ -846,6 +936,16 @@ fn a_large_scattered_document_is_checked_through_its_tables_of_tables() {
     let directory = sector_offset(number_at(&document, DIRECTORY_AT));
     document[directory + 128 + TYPE_AT] = 0;
     assert_eq!(named(&scanned(&document)), [BYTES_IN_USE]);
+}
+
+#[test]
+fn free_sectors_are_free_in_a_document_of_several_tables_of_tables() {
+    const FREE_AT_THE_END: usize = 200;
+    let document = document_of_sectors(40_000, 1, |all| {
+        (all.start..all.end - FREE_AT_THE_END).collect()
+    });
+    assert!(number_at(&document, TABLE_OF_TABLES_AT + 4) > 1);
+    assert_eq!(named(&scanned(&document)), Vec::<String>::new());
 }
 
 #[test]
