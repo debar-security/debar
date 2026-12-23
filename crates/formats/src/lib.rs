@@ -5,6 +5,7 @@ mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -38,6 +39,7 @@ mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
 mod kept_window;
+mod lha;
 mod limits;
 mod little_endian;
 mod lzma2_decoder;
@@ -133,6 +135,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
+pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
@@ -171,6 +174,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &LHA_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

@@ -2,8 +2,13 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
+
+#[path = "builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 
 use std::io::Write;
 use std::ops::Range;
@@ -12,6 +17,7 @@ use std::path::{Path, PathBuf};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
+use lha_archive::{Entry as LhaEntry, lha_archive};
 
 const MARKERS: [&[u8]; 5] = [
     b"FIRSTMARK",
@@ -22,14 +28,17 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
+const LHA_MARK: Range<usize> = 2..7;
 
 struct Planted {
-    name: &'static str,
+    name: String,
     file: Vec<u8>,
     structure: Vec<Range<usize>>,
+    resealed: fn(&mut [u8]),
 }
 
 fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
@@ -74,9 +83,56 @@ fn planted_ole2_document() -> Planted {
         .position(|window| window == first)
         .unwrap();
     Planted {
-        name: "ole2",
+        name: "ole2".to_owned(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_lha_archive(level: u8) -> Planted {
+    const COMMENT: u8 = 0x3f;
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let stored = LhaEntry::stored("one", &text_starting_with(second, 300)).at_level(level);
+    let entries = [
+        if level == 0 {
+            stored.with_bytes_beside_the_name(first)
+        } else {
+            stored.extended_by(COMMENT, first)
+        },
+        LhaEntry::compressed("two", "-lh5-", &text_starting_with(third, 900)).at_level(level),
+        LhaEntry::compressed("three", "-lh1-", &text_starting_with(fourth, 500)).at_level(level),
+        LhaEntry::compressed("four", "-lhx-", &text_starting_with(fifth, 700)).at_level(level),
+    ]
+    .map(LhaEntry::with_a_checked_header);
+    let file = lha_archive(&entries);
+    let mut structure = Vec::new();
+    let mut at = 0;
+    for entry in &entries {
+        structure.push(at..at + entry.header_length());
+        at += entry.bytes().len();
+    }
+    let comment_at = file
+        .windows(first.len())
+        .position(|window| window == first)
+        .unwrap();
+    structure[0].start = comment_at + first.len();
+    structure.push(LHA_MARK.end..comment_at);
+    structure.push(0..LHA_MARK.start);
+    structure.push(at..file.len());
+    Planted {
+        name: format!("lha-level-{level}"),
+        file,
+        structure,
+        resealed: lha_headers_resealed,
+    }
+}
+
+fn lha_headers_resealed(file: &mut [u8]) {
+    for at in 0..file.len().saturating_sub(40) {
+        if file[at + 2..at + 4] == *b"-l" && file[at + 6] == b'-' {
+            lha_archive::reseal(&mut file[at..]);
+        }
     }
 }
 
@@ -144,8 +200,12 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
                 continue;
             }
             file[at] = changed;
-            if seen(scanner, &file) == Seen::Silent {
-                silent.push((at, changed));
+            let mut resealed = file.clone();
+            (planted.resealed)(&mut resealed);
+            for damaged in [&file, &resealed] {
+                if seen(scanner, damaged) == Seen::Silent {
+                    silent.push((at, changed));
+                }
             }
         }
         file[at] = whole;
@@ -157,8 +217,11 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted = planted_ole2_document();
-    let silent = silent_losses(&scanner, &planted);
-    write_file(&directory.join(planted.name), &planted.file).unwrap();
-    assert_eq!(silent, [], "{}", planted.name);
+    let mut every = vec![planted_ole2_document()];
+    every.extend([0, 1, 2, 3].map(planted_lha_archive));
+    for planted in every {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(&planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
 }

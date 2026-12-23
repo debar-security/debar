@@ -209,9 +209,23 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
 - **Status**: Not yet. Roadmap piece 6.
 
+## LHA files Debar cannot decode
+
+- **What**: Files of an LHA or LZH archive compressed by a method no public description covers (any but `-lh0-` to `-lh7-`, `-lhx-`, `-lzs-`, `-lz4-`, `-lz5-` and `-pm0-` to `-pm2-`), and files whose data does not decode or does not give the size and CRC-16 their header lists.
+- **What Debar does instead**: Each file is tested against container signatures and the archive's other files are scanned, those behind a damaged header among them. A file that decodes to its listed size is scanned whatever its CRC-16, when the scanner whose signatures Debar supports scans it. The archive is reported not wholly scanned, naming `undecoded-compression` or `damaged-structure` (`specs/lha-archives.lazyspec.md`).
+- **Why**: No packer in use is known to write another method.
+- **Status**: Never silent.
+
+## LHA archives that start with a PMarc file, and those behind a program
+
+- **What**: An archive whose first file is compressed by `-pm1-` or `-pm2-`, and an LHA archive that stands behind other bytes, such as an LHA self-extractor.
+- **What Debar does instead**: The file is matched as its own bytes and nothing is unpacked from it, as in the scanner whose signatures Debar supports: its file-type database does not recognise either. Nothing names the archive.
+- **Why**: A file only Debar recognises needs a kind of its own, as RAR 4 archives found by Debar alone have.
+- **Status**: Not yet. Roadmap piece 6.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What**: ARJ, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
