@@ -276,14 +276,14 @@ impl MeasuredCache {
             self.after_a_tagged_state.meet(from, class, state);
         }
         let held_by_both_ends = left.saturating_add(self.states_held_in(state));
-        let made = StateMade {
+        let new_state = StateMade {
             of_states: held_by_both_ends,
             ranges_compared: left.saturating_mul(self.ranges_of_a_state),
         };
-        self.since_cleared.make(made);
+        self.since_cleared.make(new_state);
         Some(StateReached {
             state,
-            made: Some(made),
+            made: Some(new_state),
         })
     }
 
