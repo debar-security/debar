@@ -297,11 +297,14 @@ impl<'o> QuantumFolder<'o> {
     }
 
     fn keep_up_to(&mut self, end: u64, context: &ModuleContext) -> Result<(), Halt> {
-        if end <= self.kept.end() || self.seen.failure.is_some() {
+        if end <= self.kept.end() {
             return Ok(());
         }
         if let Some(limit) = self.refused_by {
             return Err(Halt::Refused(limit));
+        }
+        if self.seen.failure.is_some() {
+            return Ok(());
         }
         let mut production = context.produce().map_err(ModuleError::from)?;
         let mut decoding = self.resumed()?;

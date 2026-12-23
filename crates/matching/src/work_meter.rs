@@ -23,6 +23,8 @@ pub const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
+const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
 const INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL: u64 = 400;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
@@ -168,6 +170,8 @@ pub enum SetupWork {
     InflatedBlock,
     DeflateBlock,
     LzxBlock,
+    QuantumBlock,
+    BytePassedOverAfterAQuantumFrame,
     QuantumSymbol,
     QuantumModelShrunk {
         symbols: usize,
@@ -312,6 +316,10 @@ impl SetupWork {
             Self::InflatedBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_INFLATED_BLOCK),
             Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
             Self::LzxBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZX_BLOCK),
+            Self::QuantumBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_QUANTUM_BLOCK),
+            Self::BytePassedOverAfterAQuantumFrame => {
+                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME)
+            }
             Self::QuantumSymbol => parts_for_instructions(INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL),
             Self::QuantumModelShrunk { symbols, sorted } => {
                 let symbols = as_count(symbols);

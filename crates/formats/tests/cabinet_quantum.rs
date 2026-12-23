@@ -17,14 +17,15 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, SolidBlocksKept, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use quantum_compression::{
-    FRAME_BYTES, LONGEST_MATCH, QUANTUM_WINDOW_BITS, QuantumStep, farthest_offset, quantum_decoded,
-    quantum_frames,
+    FRAME_BYTES, LONGEST_MATCH, QUANTUM_WINDOW_BITS, QuantumMatches, QuantumSettings, QuantumStep,
+    farthest_offset, quantum_decoded, quantum_frames, quantum_steps,
 };
 
 #[global_allocator]
@@ -131,23 +132,39 @@ struct File {
 
 impl File {
     fn is_named_damaged(&self) -> bool {
-        self.reached
-            .contains(&Reached::Silently(Limit::DamagedStructure))
+        self.names(Limit::DamagedStructure)
+    }
+
+    fn names(&self, limit: Limit) -> bool {
+        self.reached.contains(&Reached::Silently(limit))
     }
 }
 
-fn files_within(
-    cabinet: &[u8],
-    work: WorkMeter,
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
     history: u64,
     largest_file: Option<u64>,
-) -> Result<Vec<File>, ModuleError> {
+    solid_blocks: Option<u64>,
+}
+
+const AMPLE: Bounds = Bounds {
+    history: HISTORY_FOR_EVERY_WINDOW,
+    largest_file: None,
+    solid_blocks: None,
+};
+
+fn files_within(cabinet: &[u8], work: WorkMeter, bounds: Bounds) -> Result<Vec<File>, ModuleError> {
     let held = ProducedBytesHeld::default();
-    let mut opening = context(&held, history, largest_file);
+    let solid_blocks = SolidBlocksKept::within(bounds.solid_blocks);
+    let within = || {
+        context(&held, bounds.history, bounds.largest_file)
+            .keeping_solid_blocks_within(&solid_blocks)
+    };
+    let mut opening = within();
     let mut outputs = CABINET_ARCHIVES.open(Object::held(cabinet.to_vec(), work), &mut opening)?;
     let mut files: Vec<File> = Vec::new();
     loop {
-        let mut walking = context(&held, history, largest_file);
+        let mut walking = within();
         let output = outputs.next(&mut walking);
         if let Some(last) = files.last_mut() {
             last.reached.extend(walking.into_refusals());
@@ -169,7 +186,7 @@ fn files_within(
 }
 
 fn files_of(cabinet: &[u8], history: u64) -> Vec<File> {
-    files_within(cabinet, WorkMeter::unlimited(), history, None).unwrap()
+    files_within(cabinet, WorkMeter::unlimited(), Bounds { history, ..AMPLE }).unwrap()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +289,7 @@ fn random_steps(random: &mut Random, window_bits: u32, least_length: usize) -> V
 
 struct AskedFor {
     step_ends: Vec<usize>,
+    overruns_at: usize,
     window: usize,
     decoded: usize,
     written: usize,
@@ -281,7 +299,17 @@ struct AskedFor {
 impl AskedFor {
     fn new(steps: &[QuantumStep], window: usize) -> Self {
         let mut end = 0;
+        let mut overruns_at = usize::MAX;
+        for step in steps {
+            if step.length() > FRAME_BYTES - end % FRAME_BYTES {
+                overruns_at = end;
+                break;
+            }
+            end += step.length();
+        }
+        end = 0;
         Self {
+            overruns_at,
             step_ends: steps
                 .iter()
                 .map(|step| {
@@ -309,6 +337,7 @@ impl AskedFor {
             let wanted_end = window_end.min(self.written + left);
             while self.decoded < wanted_end {
                 let next = self.step_ends.partition_point(|&end| end <= self.decoded);
+                let overruns = self.decoded == self.overruns_at;
                 self.decoded = self.step_ends[next];
                 if self.decoded > window_end {
                     if window_end - self.written > left {
@@ -317,6 +346,10 @@ impl AskedFor {
                     }
                     left -= window_end - self.written;
                     self.written = window_end;
+                }
+                if overruns {
+                    self.lost = true;
+                    return;
                 }
             }
             if self.decoded == window_end && self.decoded - self.written < left {
@@ -340,6 +373,9 @@ fn written_for_each(
             if file.offset < asked.written {
                 asked = AskedFor::new(steps, window);
             }
+            if file.length == 0 {
+                return file.offset..file.offset;
+            }
             asked.write(file.offset - asked.written);
             let from = asked.written;
             if from == file.offset {
@@ -348,6 +384,42 @@ fn written_for_each(
             from..asked.written
         })
         .collect()
+}
+
+fn end_past_the_frame(random: &mut Random, steps: &mut Vec<QuantumStep>) {
+    let decoded = quantum_decoded(steps).len();
+    let left = FRAME_BYTES - decoded % FRAME_BYTES;
+    let short = 1 + random.below(LONGEST_MATCH - 1);
+    let filled = left.saturating_sub(short);
+    steps.extend((0..filled / 200).map(|_| QuantumStep::Match {
+        offset: 1,
+        length: 200,
+    }));
+    steps.extend((0..filled % 200).map(|_| QuantumStep::Literal(random.byte())));
+    steps.push(QuantumStep::Match {
+        offset: 1,
+        length: LONGEST_MATCH,
+    });
+}
+
+fn at_an_edge_or_anywhere(
+    random: &mut Random,
+    steps: &[QuantumStep],
+    window_bits: u32,
+    length: usize,
+) -> usize {
+    let window = 1usize << window_bits;
+    let edge = match random.below(5) {
+        4 => length - steps[steps.len() - 1].length(),
+        0 => window * random.below(1 + length / window),
+        1 => {
+            let steps_before = random.below(steps.len() + 1);
+            steps[..steps_before].iter().map(|step| step.length()).sum()
+        }
+        2 => FRAME_BYTES * random.below(1 + length / FRAME_BYTES),
+        _ => random.below(length + 1),
+    };
+    edge.min(length)
 }
 
 #[test]
@@ -360,13 +432,22 @@ fn files_of_any_order_and_window_hold_what_a_decoder_writing_window_by_window_ha
         let mut random = Random::from(seed);
         let window_bits = 10 + u32::try_from(random.below(12)).unwrap();
         let length = 1 + random.below(if seed % 8 == 0 { 100_000 } else { 9_000 });
-        let steps = random_steps(&mut random, window_bits, length);
+        let mut steps = random_steps(&mut random, window_bits, length);
+        if seed % 3 == 0 {
+            end_past_the_frame(&mut random, &mut steps);
+        }
         let contents = quantum_decoded(&steps);
         let files: Vec<Listed> = (0..=random.below(8))
             .map(|_| {
-                let offset = random.below(contents.len());
-                let longest = (contents.len() - offset).min([300, 5_000, 100_000][random.below(3)]);
-                listed(offset, random.below(longest + 1))
+                let offset =
+                    at_an_edge_or_anywhere(&mut random, &steps, window_bits, contents.len());
+                let longest = [300, 5_000, 100_000][random.below(3)];
+                let end = match random.below(4) {
+                    0 => offset,
+                    1 => at_an_edge_or_anywhere(&mut random, &steps, window_bits, contents.len()),
+                    _ => offset + random.below(longest),
+                };
+                listed(offset, end.clamp(offset, contents.len()) - offset)
             })
             .collect();
         let cabinet = cabinet_of(
@@ -407,12 +488,16 @@ fn a_file_cut_to_the_largest_file_holds_the_start_of_what_it_holds_uncut() {
     for seed in 0..200 {
         let mut random = Random::from(seed);
         let window_bits = 10 + u32::try_from(random.below(12)).unwrap();
-        let steps = random_steps(&mut random, window_bits, 20_000);
+        let mut steps = random_steps(&mut random, window_bits, 20_000);
+        if seed % 2 == 0 {
+            end_past_the_frame(&mut random, &mut steps);
+        }
+        let folder_end = quantum_decoded(&steps).len();
         let frames = quantum_frames(&steps, window_bits).unwrap();
         let files: Vec<Listed> = (0..6)
             .map(|_| {
-                let offset = random.below(20_000);
-                listed(offset, random.below(20_000 - offset))
+                let offset = random.below(folder_end);
+                listed(offset, random.below(folder_end - offset + 1))
             })
             .collect();
         let cabinet = cabinet_of(window_bits, &[frames], &files);
@@ -422,12 +507,25 @@ fn a_file_cut_to_the_largest_file_holds_the_start_of_what_it_holds_uncut() {
         let cut = files_within(
             &cabinet,
             WorkMeter::unlimited(),
-            HISTORY_FOR_EVERY_WINDOW,
-            Some(u64::try_from(largest).unwrap()),
+            Bounds {
+                largest_file: Some(u64::try_from(largest).unwrap()),
+                ..AMPLE
+            },
         )
         .unwrap();
 
         for ((cut, uncut), listed) in cut.iter().zip(&uncut).zip(&files) {
+            assert_eq!(
+                cut.names(Limit::LargestFile),
+                listed.length > largest && cut.bytes.len() == largest,
+                "seed {seed}, window 2^{window_bits}, {listed:?} cut to {largest}: {:?}",
+                cut.reached
+            );
+            assert!(
+                cut.bytes.len() == listed.length.min(largest) || cut.is_named_damaged(),
+                "seed {seed}, window 2^{window_bits}, {listed:?} cut to {largest}: {:?}",
+                cut.reached
+            );
             assert!(
                 cut.bytes == uncut.bytes[..uncut.bytes.len().min(largest)],
                 "seed {seed}, window 2^{window_bits}, {listed:?} cut to {largest}: {} bytes of {}",
@@ -506,13 +604,7 @@ fn every_symbol_is_charged_before_it_is_decoded_so_a_folder_ends_within_the_work
     };
     let spent_on = |count: usize| {
         let work = WorkMeter::unlimited();
-        files_within(
-            &cabinet_of_literals(count),
-            work.clone(),
-            HISTORY_FOR_EVERY_WINDOW,
-            None,
-        )
-        .unwrap();
+        files_within(&cabinet_of_literals(count), work.clone(), AMPLE).unwrap();
         work.spent()
     };
     let (some, twice_as_many) = (spent_on(20_000), spent_on(40_000));
@@ -522,12 +614,7 @@ fn every_symbol_is_charged_before_it_is_decoded_so_a_folder_ends_within_the_work
         twice_as_many - some
     );
     let budget = WorkMeter::allowing(some / 2);
-    let ended = files_within(
-        &cabinet_of_literals(20_000),
-        budget.clone(),
-        HISTORY_FOR_EVERY_WINDOW,
-        None,
-    );
+    let ended = files_within(&cabinet_of_literals(20_000), budget.clone(), AMPLE);
     assert!(
         matches!(ended, Err(ModuleError::Input(InputError::WorkSpent))),
         "half the work ended in {ended:?}"
@@ -538,6 +625,8 @@ fn every_symbol_is_charged_before_it_is_decoded_so_a_folder_ends_within_the_work
 fn every_decoder_started_and_every_folder_decoded_again_is_charged() {
     const UNITS_FOR_A_START_AT_LEAST: u64 = 300;
     const SWITCHES: usize = 1_000;
+    const RESTARTS: usize = 50;
+    const UNITS_FOR_A_LITERAL_AT_LEAST: usize = 22;
     let _alone = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -545,13 +634,7 @@ fn every_decoder_started_and_every_folder_decoded_again_is_charged() {
     let folders = [frames.clone(), frames];
     let spent_on = |files: &[Listed]| {
         let work = WorkMeter::unlimited();
-        files_within(
-            &cabinet_of(10, &folders, files),
-            work.clone(),
-            HISTORY_FOR_EVERY_WINDOW,
-            None,
-        )
-        .unwrap();
+        files_within(&cabinet_of(10, &folders, files), work.clone(), AMPLE).unwrap();
         work.spent()
     };
     let switching: Vec<Listed> = (0..SWITCHES)
@@ -565,6 +648,30 @@ fn every_decoder_started_and_every_folder_decoded_again_is_charged() {
     assert!(
         started >= UNITS_FOR_A_START_AT_LEAST * u64::try_from(SWITCHES).unwrap(),
         "{SWITCHES} decoders were charged {started} units"
+    );
+
+    let one_after_another: Vec<Listed> = (0..RESTARTS).map(|file| listed(file, 1)).collect();
+    let restarted = WorkMeter::unlimited();
+    files_within(
+        &cabinet_of(
+            21,
+            &[quantum_frames(&literals(RESTARTS), 21).unwrap()],
+            &one_after_another,
+        ),
+        restarted.clone(),
+        Bounds {
+            history: NO_HISTORY,
+            ..AMPLE
+        },
+    )
+    .unwrap();
+    let decoded = (1..=RESTARTS).sum::<usize>();
+    let least = u64::try_from(decoded * UNITS_FOR_A_LITERAL_AT_LEAST).unwrap()
+        + UNITS_FOR_A_START_AT_LEAST * u64::try_from(RESTARTS).unwrap();
+    assert!(
+        restarted.spent() >= least,
+        "{RESTARTS} restarts were charged {} units, not {least}",
+        restarted.spent()
     );
 
     let backwards = |count: usize| -> Vec<Listed> {
@@ -616,4 +723,336 @@ fn a_folder_holds_its_window_and_its_files_and_little_else_while_it_is_decoded()
 
         assert_eq!(files[0].bytes.len(), decoded, "window 2^{window_bits}");
     }
+}
+
+fn text(length: usize) -> Vec<u8> {
+    let mut random = Random::from(5);
+    let mut text = Vec::with_capacity(length + 16);
+    while text.len() < length {
+        text.extend_from_slice(
+            format!("word{} is{} ", random.below(900), random.below(30)).as_bytes(),
+        );
+    }
+    text.truncate(length);
+    text
+}
+
+#[test]
+fn data_passed_over_at_the_end_of_a_frame_is_named_and_padding_is_not() {
+    const FIRST_FRAME: Listed = listed(0, FRAME_BYTES);
+    const OVER_TWO_FRAMES: Listed = listed(20_000, 30_000);
+    const AFTER_THE_FIRST_FRAME: Listed = listed(FRAME_BYTES, 9_000);
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents = text(100_000);
+    let files = [FIRST_FRAME, OVER_TWO_FRAMES, AFTER_THE_FIRST_FRAME];
+    for window_bits in QUANTUM_WINDOW_BITS {
+        let steps = quantum_steps(
+            &contents,
+            QuantumSettings {
+                window_bits,
+                matches: QuantumMatches::WithinTheWindow,
+            },
+        );
+        let frames = quantum_frames(&steps, window_bits).unwrap();
+        for padding in [0, 1, 4, 5_000] {
+            let mut padded = frames.clone();
+            for frame in &mut padded {
+                frame.resize(frame.len() + padding, 0);
+            }
+            let decoded = files_of(
+                &cabinet_of(window_bits, &[padded], &files),
+                HISTORY_FOR_EVERY_WINDOW,
+            );
+            for (file, listed) in decoded.iter().zip(&files) {
+                assert!(
+                    file.bytes == contents[listed.offset..listed.offset + listed.length],
+                    "window 2^{window_bits}, {padding} bytes of padding, {listed:?}"
+                );
+                assert_eq!(
+                    file.reached,
+                    [],
+                    "window 2^{window_bits}, {padding} bytes of padding"
+                );
+            }
+        }
+
+        let mut in_one_block = frames.concat();
+        in_one_block.truncate(usize::from(u16::MAX));
+        let mut marked_as_data = frames.clone();
+        marked_as_data[0].push(0xff);
+        marked_as_data[0].extend_from_slice(&frames[1]);
+        marked_as_data.remove(1);
+        let one_byte_more = |byte: u8| {
+            let mut frames = frames.clone();
+            frames[0].extend_from_slice(&[0, byte, 0]);
+            frames
+        };
+        for (change, blocks) in [
+            ("the frames in one block", vec![in_one_block]),
+            ("two frames in one block, 0xff between them", marked_as_data),
+            ("a byte more than padding", one_byte_more(1)),
+            ("a byte 0xff more", one_byte_more(0xff)),
+        ] {
+            let decoded = files_of(
+                &cabinet_of(window_bits, &[blocks], &files),
+                HISTORY_FOR_EVERY_WINDOW,
+            );
+            assert_eq!(decoded[0].reached, [], "window 2^{window_bits}, {change}");
+            assert!(decoded[0].bytes == contents[..FRAME_BYTES]);
+            for file in &decoded[1..] {
+                assert!(file.is_named_damaged(), "window 2^{window_bits}, {change}");
+            }
+        }
+        for missing in 1..=4 {
+            let mut short = frames.clone();
+            for frame in &mut short[..2] {
+                frame.truncate(frame.len() - missing);
+            }
+            for (file, listed) in files_of(
+                &cabinet_of(window_bits, &[short], &files),
+                HISTORY_FOR_EVERY_WINDOW,
+            )
+            .iter()
+            .zip(&files)
+            {
+                assert!(
+                    file.is_named_damaged()
+                        || file.bytes == contents[listed.offset..listed.offset + listed.length],
+                    "window 2^{window_bits}, blocks {missing} bytes short, {listed:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_past_the_solid_blocks_kept_names_that_bound_whatever_failed_after_it() {
+    const KEPT: usize = 10_000;
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for window_bits in QUANTUM_WINDOW_BITS {
+        let mut random = Random::from(u64::from(window_bits));
+        let mut steps = literals(20_000);
+        end_past_the_frame(&mut random, &mut steps);
+        let contents = quantum_decoded(&steps);
+        let files = [
+            listed(0, 4_000),
+            listed(4_000, 5_000),
+            listed(9_000, contents.len() - 9_000),
+            listed(12_000, 3_000),
+            listed(100, 900),
+        ];
+        let cabinet = cabinet_of(
+            window_bits,
+            &[quantum_frames(&steps, window_bits).unwrap()],
+            &files,
+        );
+
+        let decoded = files_within(
+            &cabinet,
+            WorkMeter::unlimited(),
+            Bounds {
+                solid_blocks: Some(u64::try_from(KEPT).unwrap()),
+                ..AMPLE
+            },
+        )
+        .unwrap();
+
+        for (file, listed) in decoded.iter().zip(&files) {
+            let end = listed.offset + listed.length;
+            if end > KEPT {
+                assert_eq!(file.bytes, [], "window 2^{window_bits}, {listed:?}");
+                assert_eq!(
+                    file.reached,
+                    [Reached::Silently(Limit::LargestSolidBlocks)],
+                    "window 2^{window_bits}, {listed:?}"
+                );
+            } else {
+                assert!(file.bytes == contents[listed.offset..end]);
+                assert_eq!(file.reached, [], "window 2^{window_bits}, {listed:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_window_past_the_decoder_memory_is_not_held_between_files() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = quantum_frames(&literals(20_000), 21).unwrap();
+    let files: Vec<Listed> = (0..20).map(|file| listed(1_000 * file, 1_000)).collect();
+    let cabinet = cabinet_of(21, &[frames], &files);
+    let spent_holding = |history: u64| {
+        let work = WorkMeter::unlimited();
+        files_within(&cabinet, work.clone(), Bounds { history, ..AMPLE }).unwrap();
+        work.spent()
+    };
+    let window = 2 * 1024 * 1024;
+    assert!(spent_holding(window - 1) >= 5 * spent_holding(window));
+}
+
+#[test]
+fn a_symbol_decoded_from_bits_the_file_lacks_is_named_and_one_that_needs_none_is_not() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut wrong, mut right) = (0, 0);
+    for seed in 0..3_000 {
+        let mut random = Random::from(seed);
+        let window_bits = 10 + u32::try_from(random.below(12)).unwrap();
+        let length = 1 + random.below(400);
+        let steps = if seed % 5 == 0 {
+            let mut steps = vec![QuantumStep::Literal(0); 8 * length];
+            steps.push(QuantumStep::Literal(random.byte()));
+            steps
+        } else {
+            random_steps(&mut random, window_bits, length)
+        };
+        let contents = quantum_decoded(&steps);
+        let mut frames = quantum_frames(&steps, window_bits).unwrap();
+        if seed % 2 == 0 {
+            frames.push((0..200).map(|_| random.byte()).collect());
+        }
+        let missing = 1 + random.below(4);
+        let kept = frames[0].len().saturating_sub(missing);
+        frames[0].truncate(kept);
+        let files = [listed(0, contents.len())];
+
+        let decoded = files_of(
+            &cabinet_of(window_bits, &[frames], &files),
+            HISTORY_FOR_EVERY_WINDOW,
+        );
+
+        if decoded[0].bytes != contents {
+            wrong += 1;
+            assert!(
+                decoded[0].is_named_damaged(),
+                "seed {seed}, window 2^{window_bits}, {missing} bytes short"
+            );
+        } else if !decoded[0].is_named_damaged() {
+            right += 1;
+        }
+    }
+    assert!(wrong > 1_000 && right > 400, "{wrong} wrong, {right} right");
+}
+
+#[test]
+fn a_folder_a_few_bytes_short_ends_where_the_input_runs_out() {
+    const LENGTH_SEED_MISSING_HANDED_ON_AND_NAMED: [(usize, u64, usize, usize, bool); 16] = [
+        (2048, 2, 0, 2072, false),
+        (2048, 2, 1, 1024, true),
+        (2048, 2, 2, 1024, true),
+        (2048, 2, 3, 1024, true),
+        (2048, 4, 0, 2109, false),
+        (2048, 4, 1, 1024, true),
+        (2048, 4, 2, 1024, true),
+        (2048, 4, 3, 1024, true),
+        (32768, 0, 0, 32768, false),
+        (32768, 0, 1, 31744, true),
+        (32768, 0, 2, 31744, true),
+        (32768, 0, 3, 31744, true),
+        (32768, 1, 0, 32768, false),
+        (32768, 1, 1, 31744, true),
+        (32768, 1, 2, 31744, true),
+        (32768, 1, 3, 31744, true),
+    ];
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (length, seed, missing, handed_on, named) in LENGTH_SEED_MISSING_HANDED_ON_AND_NAMED {
+        let steps = random_steps(&mut Random::from(seed), 10, length);
+        let contents = quantum_decoded(&steps);
+        let mut frames = quantum_frames(&steps, 10).unwrap();
+        let last = frames.last_mut().unwrap();
+        last.truncate(last.len() - missing);
+        let cabinet = cabinet_of(10, &[frames], &[listed(0, contents.len())]);
+
+        let files = files_of(&cabinet, HISTORY_FOR_EVERY_WINDOW);
+
+        assert_eq!(
+            (files[0].bytes.len(), files[0].is_named_damaged()),
+            (handed_on, named),
+            "{length} bytes of seed {seed}, {missing} bytes short"
+        );
+    }
+}
+
+#[test]
+fn copied_bytes_passed_over_bytes_and_blocks_are_charged() {
+    const BYTES_COPIED_FOR_A_UNIT_AT_MOST: usize = 256;
+    const UNITS_FOR_A_BYTE_PASSED_OVER_AT_LEAST: usize = 2;
+    const UNITS_FOR_A_BLOCK_AT_LEAST: usize = 8;
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let spent_on = |blocks: Vec<Vec<u8>>, length: usize| {
+        let work = WorkMeter::unlimited();
+        files_within(
+            &cabinet_of(10, &[blocks], &[listed(0, length)]),
+            work.clone(),
+            AMPLE,
+        )
+        .unwrap();
+        usize::try_from(work.spent()).unwrap()
+    };
+    let matches_of = |length: usize| {
+        let mut steps = vec![QuantumStep::Literal(7)];
+        steps.extend((0..100).map(|_| QuantumStep::Match { offset: 1, length }));
+        spent_on(quantum_frames(&steps, 10).unwrap(), 1 + 100 * length)
+    };
+    let (short, long) = (matches_of(5), matches_of(250));
+    assert!(
+        long - short >= 100 * 245 / BYTES_COPIED_FOR_A_UNIT_AT_MOST,
+        "{short} and {long}"
+    );
+    let frames = quantum_frames(&literals(FRAME_BYTES + 100), 10).unwrap();
+    let padded_with = |padding: usize| {
+        let mut frames = frames.clone();
+        let padded = frames[0].len() + padding;
+        frames[0].resize(padded, 0);
+        spent_on(frames, FRAME_BYTES + 100)
+    };
+    let (bare, padded) = (padded_with(0), padded_with(20_000));
+    assert!(
+        padded - bare >= 20_000 * UNITS_FOR_A_BYTE_PASSED_OVER_AT_LEAST,
+        "{bare} and {padded}"
+    );
+    let empty_blocks = |count: usize| spent_on(vec![Vec::new(); count], 60_000);
+    let (some, more) = (empty_blocks(1_000), empty_blocks(2_000));
+    assert!(
+        more - some >= 1_000 * UNITS_FOR_A_BLOCK_AT_LEAST,
+        "{some} and {more}"
+    );
+}
+
+#[test]
+fn a_block_of_zero_bytes_passed_over_is_named_though_the_frame_after_it_decodes() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let files = [listed(0, FRAME_BYTES), listed(FRAME_BYTES, 300)];
+    let mut passed_over = 0;
+    for seed in 0..60 {
+        let mut random = Random::from(seed);
+        let steps: Vec<QuantumStep> = (0..FRAME_BYTES + 300)
+            .map(|_| QuantumStep::Literal(random.byte()))
+            .collect();
+        let contents = quantum_decoded(&steps);
+        let mut blocks = quantum_frames(&steps, 10).unwrap();
+        let first = blocks[0].len();
+        blocks[0].truncate(first - 1);
+        blocks.insert(1, vec![0; 100]);
+
+        let decoded = files_of(&cabinet_of(10, &[blocks], &files), HISTORY_FOR_EVERY_WINDOW);
+
+        if decoded[0].reached.is_empty() && decoded[1].bytes == contents[FRAME_BYTES..] {
+            passed_over += 1;
+            assert!(decoded[1].is_named_damaged(), "seed {seed}");
+        }
+    }
+    assert!(passed_over > 0);
 }

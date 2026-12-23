@@ -1873,6 +1873,7 @@ fn a_cab_file_of_a_quantum_folder_that_fails_to_decode_keeps_the_whole_windows_b
     a_quantum_folder_cut_short(&directory, &compiled, REQUIREMENT);
     a_file_ending_inside_a_match_over_a_window_boundary(&directory, &compiled, REQUIREMENT);
     a_quantum_file_of_bytes_its_folder_does_not_hold(&directory, &compiled, REQUIREMENT);
+    quantum_data_passed_over_between_frames(&directory, &compiled, REQUIREMENT);
 }
 
 fn a_quantum_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
@@ -1987,6 +1988,57 @@ fn a_file_ending_inside_a_match_over_a_window_boundary(
             names(if whole { &[] } else { &["damaged-structure"] }),
             "{requirement}: the first file ends at {first_ends_at}"
         );
+    }
+}
+
+fn quantum_data_passed_over_between_frames(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let first = noise(41, BLOCK_BYTES);
+    let second = noise(42, 9_000);
+    for window_bits in QUANTUM_WINDOW_BITS {
+        let steps: Vec<QuantumStep> = [first.as_slice(), &second]
+            .concat()
+            .into_iter()
+            .map(QuantumStep::Literal)
+            .collect();
+        let frames = quantum_frames(&steps, window_bits).unwrap();
+        let one_block_short = frames[0].len() - 3;
+        for (what, first_block, names_damage) in [
+            ("zero bytes", [&frames[0][..], &[0; 200]].concat(), false),
+            ("a byte of data", [&frames[0][..], &[0, 1]].concat(), true),
+            ("another frame", frames.concat(), true),
+            (
+                "the next block",
+                frames[0][..one_block_short].to_vec(),
+                true,
+            ),
+        ] {
+            let archive = cabinet(&[Folder::of(
+                Compression::quantum(window_bits, QuantumMatches::None),
+                vec![
+                    File::new("first.bin", &first),
+                    File::new("second.bin", &second),
+                ],
+            )
+            .with_packed_frames(vec![first_block, frames[1].clone()])])
+            .unwrap();
+            let input = directory.join("passed-over.cab");
+            write_file(&input, &archive).unwrap();
+            let (_, verdict, limits) = verdict_and_limits(compiled, &input, &[]);
+            let expected = if names_damage {
+                ("NotWhollyScanned", names(&["DamagedStructure"]))
+            } else {
+                ("NothingFound", names(&[]))
+            };
+            assert_eq!(
+                (verdict.as_str(), limits),
+                expected,
+                "{requirement}: a window of 2^{window_bits} bytes, {what} passed over"
+            );
+        }
     }
 }
 

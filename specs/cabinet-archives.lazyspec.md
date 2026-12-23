@@ -99,6 +99,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - The folder's data is read in runs of 4,096 bytes from its start, and a run that reaches a data block cut short gives nothing.
 - A file at a higher offset listed after it is empty, and a file listed after it at a lower offset holds the same bytes it holds when listed first.
 - In a window smaller than 32 KiB, a file ending inside a match that also crosses a window boundary after the file's end holds only the whole windows before its end, however valid the data; a file that reaches the match's end is whole.
+- Each data block's frame of 32 KiB is decoded from that block alone, and only zero bytes may follow it there: a frame decoded past its block's end is decoded from bits the data lacks, and where anything else is passed over, every byte after that frame is as if decoded from such bits.
 - A file decoded from bits its folder's data lacks, or holding bytes copied from before its folder's start or anything after them, keeps those bytes.
 - Every such file names `damaged-structure` among the limits reached, so a cabinet in which nothing is detected is not wholly scanned, never clean.
 

@@ -1,3 +1,4 @@
+use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::{BlockOpened, DataBlocks};
@@ -14,7 +15,13 @@ const BYTE_BITS: u32 = 8;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadBits {
     pub value: u32,
-    pub not_in_the_file: u32,
+    pub missing: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BitsWaiting {
+    value: u32,
+    not_in_the_file: u32,
 }
 
 pub struct QuantumInput<'o> {
@@ -24,8 +31,9 @@ pub struct QuantumInput<'o> {
     held_from_the_file: Vec<bool>,
     used: usize,
     block_end_due: bool,
+    what_follows_is_missing: bool,
     ended: bool,
-    waiting: ReadBits,
+    waiting: BitsWaiting,
     bits_waiting: u32,
 }
 
@@ -38,8 +46,9 @@ impl<'o> QuantumInput<'o> {
             held_from_the_file: Vec::new(),
             used: 0,
             block_end_due: false,
+            what_follows_is_missing: false,
             ended: false,
-            waiting: ReadBits {
+            waiting: BitsWaiting {
                 value: 0,
                 not_in_the_file: 0,
             },
@@ -73,11 +82,16 @@ impl<'o> QuantumInput<'o> {
     pub fn start_after_the_next_block_end_mark(&mut self) -> Result<(), InputHalt> {
         self.taken(self.bits_waiting % BYTE_BITS);
         loop {
-            self.cabinet.charge_decoded(1)?;
+            self.cabinet
+                .work()
+                .charge_setup_within_the_budget(SetupWork::BytePassedOverAfterAQuantumFrame)?;
             if self.bits_waiting < BYTE_BITS {
                 self.refill()?;
             }
-            if self.taken(BYTE_BITS).value == u32::from(BYTE_AFTER_EACH_BLOCK) {
+            let byte = self.taken_whatever_block_they_are_of(BYTE_BITS);
+            let ends_a_block = byte.not_in_the_file != 0;
+            self.what_follows_is_missing |= byte.value != 0 && !ends_a_block;
+            if byte.value == u32::from(BYTE_AFTER_EACH_BLOCK) {
                 return Ok(());
             }
         }
@@ -96,18 +110,31 @@ impl<'o> QuantumInput<'o> {
             let run = wanted.min(self.bits_waiting);
             let next = self.taken(run);
             gathered.value = shifted_left(gathered.value, run) | next.value;
-            gathered.not_in_the_file =
-                shifted_left(gathered.not_in_the_file, run) | next.not_in_the_file;
+            gathered.missing = shifted_left(gathered.missing, run) | next.missing;
             wanted = wanted.saturating_sub(run);
         }
         Ok(gathered)
     }
 
     fn taken(&mut self, count: u32) -> ReadBits {
+        let taken = self.taken_whatever_block_they_are_of(count);
+        let missing = if self.what_follows_is_missing {
+            shifted_left(1, count).wrapping_sub(1)
+        } else {
+            every_bit_from_the_first_set(taken.not_in_the_file)
+        };
+        self.what_follows_is_missing |= missing != 0;
+        ReadBits {
+            value: taken.value,
+            missing,
+        }
+    }
+
+    fn taken_whatever_block_they_are_of(&mut self, count: u32) -> BitsWaiting {
         self.bits_waiting = self.bits_waiting.saturating_sub(count);
         let left = self.bits_waiting;
         let kept = shifted_left(1, count).wrapping_sub(1);
-        ReadBits {
+        BitsWaiting {
             value: shifted_right(self.waiting.value, left) & kept,
             not_in_the_file: shifted_right(self.waiting.not_in_the_file, left) & kept,
         }
@@ -164,6 +191,9 @@ impl<'o> QuantumInput<'o> {
                 self.held.push(BYTE_AFTER_EACH_BLOCK);
                 self.held_from_the_file.push(false);
             } else {
+                self.cabinet
+                    .work()
+                    .charge_setup_within_the_budget(SetupWork::QuantumBlock)?;
                 match self.blocks.open_next(&self.cabinet)? {
                     BlockOpened::Opened => self.block_end_due = true,
                     BlockOpened::NoneLeft => break,
@@ -173,6 +203,13 @@ impl<'o> QuantumInput<'o> {
         }
         Ok(true)
     }
+}
+
+fn every_bit_from_the_first_set(bits: u32) -> u32 {
+    if bits == 0 {
+        return 0;
+    }
+    shifted_right(u32::MAX, bits.leading_zeros())
 }
 
 fn shifted_left(value: u32, count: u32) -> u32 {

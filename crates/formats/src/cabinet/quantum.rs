@@ -253,7 +253,7 @@ impl<'o> QuantumDecoder<'o> {
             .wrapping_add(part_up_to(share.up_to))
             .wrapping_sub(1);
         interval.low = interval.low.wrapping_add(part_up_to(share.below));
-        if interval.code.not_in_the_file != 0 && !interval.holds_whatever_was_missing() {
+        if interval.code.missing != 0 && !interval.holds_whatever_was_missing() {
             self.unsure_from.get_or_insert(self.decoded);
         }
         interval.widen(&mut self.input)?;
@@ -279,7 +279,7 @@ impl<'o> QuantumDecoder<'o> {
 
     fn number(&mut self, bits: u32) -> Step<usize> {
         let number = self.input.number(bits)?;
-        if number.not_in_the_file != 0 {
+        if number.missing != 0 {
             self.unsure_from.get_or_insert(self.decoded);
         }
         Ok(usize::try_from(number.value).unwrap_or(0))
@@ -370,8 +370,8 @@ impl<'o> QuantumDecoder<'o> {
 
 impl Interval {
     const fn holds_whatever_was_missing(&self) -> bool {
-        let least = self.code.value & !self.code.not_in_the_file;
-        let most = self.code.value | self.code.not_in_the_file;
+        let least = self.code.value & !self.code.missing;
+        let most = self.code.value | self.code.missing;
         self.low <= least && most <= self.high
     }
 
@@ -382,14 +382,13 @@ impl Interval {
         if straddling > 0 {
             let top = ReadBits {
                 value: self.code.value & TOP_BIT,
-                not_in_the_file: self.code.not_in_the_file & TOP_BIT,
+                missing: self.code.missing & TOP_BIT,
             };
             self.shift(straddling, input)?;
             self.low &= BELOW_THE_TOP_BIT;
             self.high |= TOP_BIT;
             self.code.value = (self.code.value & BELOW_THE_TOP_BIT) | top.value;
-            self.code.not_in_the_file =
-                (self.code.not_in_the_file & BELOW_THE_TOP_BIT) | top.not_in_the_file;
+            self.code.missing = (self.code.missing & BELOW_THE_TOP_BIT) | top.missing;
         }
         Ok(())
     }
@@ -403,8 +402,7 @@ impl Interval {
         self.low = shifted(self.low, count) & REGISTER_MASK;
         self.high = (shifted(self.high, count) | vacated) & REGISTER_MASK;
         self.code.value = (shifted(self.code.value, count) | next.value) & REGISTER_MASK;
-        self.code.not_in_the_file =
-            (shifted(self.code.not_in_the_file, count) | next.not_in_the_file) & REGISTER_MASK;
+        self.code.missing = (shifted(self.code.missing, count) | next.missing) & REGISTER_MASK;
         Ok(())
     }
 }
