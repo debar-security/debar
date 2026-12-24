@@ -307,6 +307,7 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
         )
     };
     let unknown = b"packed in a way of its own";
+    let ticket = b"t8lr and what a notary wrote";
     check(
         REQUIREMENT,
         &directory,
@@ -318,11 +319,23 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
                 &[&CHECKSUM],
                 &[],
             ),
-            Layout::of(first(0), &[FIRST, &packed]).case(
+            Layout::of(first(packed.len()), &[&packed, FIRST]).case(
                 "a deleted file",
                 &[FIRST],
                 &[&packed, SECOND],
                 &["damaged-structure"],
+            ),
+            Layout::of(first(0), &[FIRST, ticket]).case(
+                "a ticket after the last file",
+                &[FIRST],
+                &[ticket],
+                &[],
+            ),
+            Layout::of(first(0), &[FIRST, &packed, ticket]).case(
+                "a packed file and a ticket after the last file",
+                &[FIRST],
+                &[&[&packed[..], ticket].concat(), SECOND, ticket],
+                &[],
             ),
             Layout::of(first(0), &[FIRST, &[0; 512]]).case("zeros", &[FIRST], &[], &[]),
             Layout::of(first(0) + &odd("application/zlib"), &[FIRST, &packed]).case(

@@ -193,7 +193,7 @@ impl<'o> XarParts<'o> {
             return Ok(Step::Ended);
         }
         let is_whole = unpacked.ended == UnpackingEnd::AsTheFormatEndsIt;
-        if !is_whole {
+        if !is_whole || unpacked.read != declared {
             context.reached_silently(Limit::DamagedStructure);
         }
         if written == 0 {
@@ -535,7 +535,10 @@ impl<'o> XarParts<'o> {
         if self.holds_only_zeros(window)? {
             return Ok(());
         }
-        context.reached_silently(Limit::DamagedStructure);
+        let follows_all_that_is_read = window.end() == self.archive.length();
+        if !follows_all_that_is_read {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         self.bytes_as_they_lie(window, context)?;
         self.unpacked_on_trial(window, context).map(|_| ())
     }
@@ -589,6 +592,9 @@ impl<'o> XarParts<'o> {
             };
             unpacked_some = true;
             left = from_to(left.offset.saturating_add(read), left.end());
+        }
+        if unpacked_some {
+            self.bytes_as_they_lie(left, context)?;
         }
         Ok(unpacked_some)
     }

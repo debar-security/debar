@@ -22,7 +22,8 @@ What a scan finds inside a XAR archive, the form of macOS installer packages (`.
 ## What Else A XAR Archive Holds Is Scanned In Native Mode As Extra Content
 
 - That is what the table describes after the place where the reference stops reading, or in a form that it does not read; the checksum of the table, the signatures, and a longer header.
-- Bytes that nothing in the archive accounts for, such as those of a deleted file, are scanned as they lie, and unpacked where they start as compressed data does. They name `damaged-structure`, unless they are all zero.
+- Bytes that nothing in the archive accounts for are scanned as they lie, and unpacked where they start as compressed data does; what follows that data is scanned by itself as well. Between the files, as where one was deleted, they name `damaged-structure`, unless they are all zero. After the last of the files they name nothing: signed installer packages carry the ticket of their notarization there.
+- A header that gives another length for the table of contents than it has names `damaged-structure`.
 - Data in an encoding Debar does not know is scanned as it lies and names `undecoded-compression`, unless it is as long as the file it unpacks to or starts as compressed data that Debar reads.
 - A comparison report leaves all of it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
