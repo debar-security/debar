@@ -2320,6 +2320,9 @@ fn cabinets_that_contradict_themselves(compression: Compression) -> Vec<LeavingO
         ),
     ];
     if compression == Compression::Stored {
+        let mut more_blocks = whole.bytes.clone();
+        more_blocks[BLOCKS_OF_THE_LAST_FOLDER_AT] += 1;
+        cases.push(("fewer blocks than it lists", more_blocks, Some(DAMAGED)));
         let mut decodes_to_nothing = whole.bytes;
         decodes_to_nothing[BLOCKS_OF_THE_LAST_FOLDER_AT] += 1;
         decodes_to_nothing.extend([0, 0, 0, 0, 9, 0, 0, 0]);

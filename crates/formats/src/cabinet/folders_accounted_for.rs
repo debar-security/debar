@@ -140,14 +140,10 @@ fn folder_accounted_for(
     let mut read = progress.packed_bytes_read;
     let mut packed = 0u64;
     let mut decoded = 0u64;
-    let mut closed = false;
     DataBlocks::each_block_whatever_it_decodes_to(cabinet, layout, |block| {
         let Piece { offset, length } = block.packed;
-        closed |= block.decodes_to == 0;
         packed = packed.saturating_add(length);
-        if !closed && block.is_whole {
-            decoded = decoded.saturating_add(block.decodes_to);
-        }
+        decoded = decoded.saturating_add(block.decodes_to);
         let length = length.min(read);
         read = read.saturating_sub(length);
         lies.read_on_from(ObjectWindow { offset, length });
