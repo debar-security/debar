@@ -38,12 +38,15 @@ const FOUR_STREAM_BIND_PAIRS: [(u8, u8); 3] = [(5, 0), (4, 1), (3, 2)];
 const FOUR_STREAM_PACK_STREAMS: [u8; 4] = [2, 6, 1, 0];
 const PPMD_ORDER: u8 = 6;
 pub const PPMD_MEMORY: u32 = 1 << 20;
+const MOST_LZMA_LITERAL_CONTEXT_BITS: u32 = 8;
+const MOST_LZMA_LITERAL_POSITION_BITS: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Copy,
     Lzma,
     LzmaEndingInAMarker,
+    LzmaOfTheMostLiteralCoders,
     LzmaRunningPastTheFolder { repeating_the_last_byte: usize },
     Lzma2,
     Lzma2WithALargeDictionary,
@@ -562,6 +565,16 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
             writer.write_all(filtered)?;
             (writer.finish()?, coder(&[0x03, 0x01, 0x01], &properties))
         }
+        Method::LzmaOfTheMostLiteralCoders => {
+            let mut options = LzmaOptions::with_preset(LZMA_PRESET);
+            options.lc = MOST_LZMA_LITERAL_CONTEXT_BITS;
+            options.lp = MOST_LZMA_LITERAL_POSITION_BITS;
+            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false)?;
+            let mut properties = vec![writer.props()];
+            properties.extend_from_slice(&options.dict_size.to_le_bytes());
+            writer.write_all(filtered)?;
+            (writer.finish()?, coder(&[0x03, 0x01, 0x01], &properties))
+        }
         Method::LzmaRunningPastTheFolder {
             repeating_the_last_byte,
         } => {
@@ -690,6 +703,7 @@ const fn whole(method: Method) -> Method {
         Method::Copy
         | Method::Lzma
         | Method::LzmaEndingInAMarker
+        | Method::LzmaOfTheMostLiteralCoders
         | Method::LzmaRunningPastTheFolder { .. }
         | Method::Lzma2
         | Method::Lzma2WithALargeDictionary

@@ -3,7 +3,8 @@
     clippy::unwrap_used,
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
 )]
 
 #[path = "../../../acceptance/tests/builders/jpegs.rs"]
@@ -42,7 +43,13 @@ fn admitted(bytes: &[u8], memory: u64) -> bool {
         Cursor::new(bytes),
         bytes.len() as u64,
         Some(memory),
-        |_| Err(()),
+        |work| {
+            if work.decoded_pixels > 0 {
+                Err(())
+            } else {
+                Ok(())
+            }
+        },
     ) != Err(NoFingerprint::Refused(Refusal::MemoryLimit))
 }
 
@@ -108,6 +115,64 @@ fn a_jpeg_decode_allocates_no_more_than_the_least_memory_it_is_admitted_with() {
             "{name}"
         );
     }
+}
+
+fn damaged_headers(jpeg: &[u8], number: usize) -> Vec<u8> {
+    const MARKERS: [u8; 12] = [
+        0xc0, 0xc1, 0xc2, 0xc4, 0xda, 0xdb, 0xdd, 0xe0, 0xee, 0xd8, 0xff, 0x00,
+    ];
+    let headers = jpeg
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xda])
+        .unwrap()
+        + 14;
+    let mut state = number as u64 + 1;
+    let mut below = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % bound
+    };
+    let mut damaged = jpeg.to_vec();
+    for _ in 0..=below(2) {
+        let at = 2 + below(headers - 2);
+        match below(5) {
+            0 => damaged[at] = below(256) as u8,
+            1 => damaged[at] ^= 1 << below(8),
+            2 => drop(damaged.splice(at..at, [0xff, MARKERS[below(12)]])),
+            3 => drop(damaged.splice(at..at, [0xff, MARKERS[below(12)], 0, 2 + below(6) as u8])),
+            _ => drop(damaged.drain(at..at + 1 + below(4))),
+        }
+    }
+    damaged
+}
+
+#[test]
+fn a_jpeg_of_damaged_headers_allocates_no_more_than_the_least_memory_it_is_admitted_with() {
+    let mut decoded = 0;
+    for sampling in [(4, 1), (1, 4), (2, 2)] {
+        let jpeg = jpegs::colour(900, 700, sampling);
+        for whole in [
+            jpeg.headers_only(),
+            jpeg.clone().scan_per_component().headers_only(),
+        ] {
+            for number in 0..200 {
+                let bytes = damaged_headers(&whole, number);
+                if admitted(&bytes, MOST_MEMORY_SEARCHED) {
+                    let memory = least_memory_admitting(&bytes);
+                    let outcome = fingerprint_within(&bytes, memory);
+                    assert_ne!(
+                        outcome,
+                        Err(NoFingerprint::Refused(Refusal::MemoryLimit)),
+                        "{}",
+                        bytes.escape_ascii()
+                    );
+                    decoded += u32::from(outcome.is_ok());
+                }
+            }
+        }
+    }
+    assert!(decoded > 300, "{decoded}");
 }
 
 #[test]
