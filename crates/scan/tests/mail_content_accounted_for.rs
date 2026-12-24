@@ -1429,6 +1429,46 @@ fn a_block_in_the_encoded_text_around_the_parts_of_a_section_is_found() {
 }
 
 #[test]
+fn a_block_in_a_decoded_part_is_found_in_a_file_the_databases_do_not_type_as_mail() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let decoded = |encoding: &str, text: &str| {
+        let lines = if encoding == "base64" {
+            base64(text.as_bytes())
+        } else {
+            quoted_printable(text.as_bytes())
+        };
+        String::from_utf8(lines).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for block in [uuencoded_marker(), yenc_marker(), base64_marker()] {
+        for before in ["", "X-Id: 1\n\nwords\n", "words\n\n"] {
+            for stated in ["message/rfc822", "message/x-odd", "text/plain", "a/b"] {
+                for encoding in ["base64", "quoted-printable"] {
+                    let content = decoded(encoding, &format!("{before}{block}"));
+                    let part = format!(
+                        "Content-Type: {stated}\nContent-Transfer-Encoding: {encoding}\n\n{content}\n"
+                    );
+                    for message in [
+                        format!("X-Odd: 1\n{part}"),
+                        format!(
+                            "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\n{part}--abcd--\n"
+                        ),
+                    ] {
+                        let found = found_in(&image, message.as_bytes());
+                        if found != Found::Detected {
+                            wrong.push(format!("{found:?}: {message}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong, {}", wrong.len(), wrong[0]);
+}
+
+#[test]
 fn a_section_that_states_no_subtype_is_read_as_a_section() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();

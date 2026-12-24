@@ -1,4 +1,4 @@
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes as _};
 use memchr::memchr2;
 
 use crate::byte_store::Production;
@@ -33,6 +33,17 @@ pub struct ContentLeft {
     pub to: u64,
     pub decoded: Decoded,
     pub is_a_message: bool,
+}
+
+impl ContentLeft {
+    pub fn the_whole_of(object: &Object<'_>) -> Self {
+        Self {
+            from: 0,
+            to: object.length(),
+            decoded: Decoded::AsWritten,
+            is_a_message: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

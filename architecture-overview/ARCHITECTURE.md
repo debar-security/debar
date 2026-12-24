@@ -246,7 +246,7 @@ OLE2 documents account for themselves this way.
 
 This is the one place these rules are written. A change that opens more objects as mail, or reads more of one, changes this section in the same pull request.
 
-**What is opened as mail.** An object typed as mail, the first file or a part of another. A part handed on as mail although its bytes do not type as mail: one whose own headers, or the section around it, state that it is a message, and a decoded text that announces an encoded block.
+**What is opened as mail.** An object typed as mail, the first file or a part of another. An object whose beginning is a mail header, whatever its type. A part handed on as mail although its bytes do not type as mail: one whose own headers, or the section around it, state that it is a message, and a decoded text that announces an encoded block.
 
 **What happens to an opened object**, in this order:
 
@@ -260,7 +260,7 @@ This is the one place these rules are written. A change that opens more objects 
 
 **Where data ends.** Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it. Text ends only at a declared delimiter.
 
-**What is not settled.** The second reading takes every object it is given for mail. That holds for what the types and the headers state, not for a file that only resembles mail at its beginning. A rule that opens such files as mail must say whether the second reading applies: with it, ordinary files are named or detected; without it, a message stated by its part can stay `clean` unread. The case to keep apart is a part that a message states to be a message.
+**A file known as mail only by its header.** An object the databases type as anything else is opened as mail when its beginning is a header that states parts or an encoding, or names a sender beside another field of mail (`mail/message_start.rs`). Such a file may only resemble mail, so step 3 is left out for it, and step 2 plans only what is found in it: a body written in the encoding its header names, a part behind a declared delimiter, an encoded block. One judgement, `mail/written_encodings.rs`, says whether a body is written in an encoding, and the decoder reads what that judgement read. An attached message that is written as it is, is opened in place under the same rule. What is decoded is handed on as the file it holds, and typed like any file: typed as mail, all three steps apply to it; known by its header, this rule does. When it is neither and announces an encoded block, it is handed on a second time as mail, and all three steps apply.
 
 ### Compatibility mode
 

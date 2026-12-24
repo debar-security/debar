@@ -27,17 +27,22 @@ mod walk;
 mod what_is_opened;
 mod written_encodings;
 
-use crate::accounts::AccountsForItself;
-use crate::charged_list::ChargedItems;
+use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
+use crate::charged_list::ChargedItems;
 use crate::context::{ContentBeingScanned, ModuleContext, OpenedAs};
 use crate::limits::Limit;
+use crate::mail::content_left::{
+    BlocksSearchedFor, ContentLeft, Decoded, announces_an_encoded_block, first_line_of,
+};
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::headers::HeaderReading;
+use crate::mail::line_decoding::Decoding;
 use crate::mail::lines::Reading;
 use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
 use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
@@ -117,6 +122,7 @@ enum State<'o> {
         outputs: Box<PlannedOutputs>,
         finding: Option<Box<StoredLines<'o>>>,
         limit: Option<Limit>,
+        again_as_mail: Option<Output>,
     },
     ReadingGenerously(Box<GenerousReader<'o>>),
     Finished,
@@ -147,7 +153,20 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     outputs,
                     finding,
                     limit,
+                    again_as_mail,
                 } => {
+                    if let Some(output) = again_as_mail.take() {
+                        if let Produced::Bytes(bytes, _) = self.bytes_of(&output, context)? {
+                            return Ok(Some(ModuleOutput::Part(Part {
+                                bytes: PartBytes::Kept(bytes),
+                                role: PartRole::Child {
+                                    kind: Some(ObjectKind::Mail),
+                                    found_by: FoundBy::TheReference,
+                                },
+                            })));
+                        }
+                        continue;
+                    }
                     if let Some(text) = outputs.texts_with_links.next() {
                         let most = LARGEST_TEXT_CHECKED_FOR_LINKS;
                         match produced_whole(&self.object, text, most)? {
@@ -184,8 +203,13 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         handed_on.record(&output, written.given);
                     }
                     if let Some(bytes) = bytes {
+                        if context.opened_as() == OpenedAs::AKindItsBeginningShows
+                            && self.holds_blocks_only_mail_opens(&output, &bytes, context)?
+                        {
+                            self.state.hand_on_again_as_mail(output);
+                        }
                         return Ok(Some(ModuleOutput::Part(Part {
-                            bytes,
+                            bytes: PartBytes::Kept(bytes),
                             role: PartRole::Child {
                                 kind: None,
                                 found_by: FoundBy::TheReference,
@@ -209,10 +233,18 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     }
 }
 
-enum Produced<'o> {
+enum Produced {
     Nothing,
     PastALimitNamed(Written),
-    Bytes(PartBytes<'o>, Written),
+    Bytes(Rc<dyn ObjectBytes>, Written),
+}
+
+impl State<'_> {
+    fn hand_on_again_as_mail(&mut self, output: Output) {
+        if let Self::Yielding { again_as_mail, .. } = self {
+            *again_as_mail = Some(output);
+        }
+    }
 }
 
 fn plan_outputs<'o>(plan: Plan) -> State<'o> {
@@ -226,6 +258,7 @@ fn plan_outputs<'o>(plan: Plan) -> State<'o> {
         }),
         finding: None,
         limit: plan.limit,
+        again_as_mail: None,
     }
 }
 
@@ -380,7 +413,7 @@ impl<'o> MessageParts<'o> {
         &self,
         output: &Output,
         context: &mut ModuleContext,
-    ) -> Result<Produced<'o>, ModuleError> {
+    ) -> Result<Produced, ModuleError> {
         let mut production = context.produce()?;
         let written = produce(
             &self.object,
@@ -394,9 +427,54 @@ impl<'o> MessageParts<'o> {
         if context.admit_a_part(written.length).is_err() {
             return Ok(Produced::PastALimitNamed(written));
         }
-        Ok(Produced::Bytes(
-            PartBytes::Kept(production.finished()),
-            written,
-        ))
+        Ok(Produced::Bytes(production.finished(), written))
+    }
+
+    fn holds_blocks_only_mail_opens(
+        &self,
+        output: &Output,
+        decoded: &Rc<dyn ObjectBytes>,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        let decoded = Object::kept(Rc::clone(decoded), self.object.work());
+        let announces = match output {
+            Output::Lines {
+                decoding: Decoding::AsWritten,
+                ..
+            } => false,
+            Output::Lines {
+                lines,
+                decoding: Decoding::QuotedPrintable,
+            } => announces_an_encoded_block(
+                &self.object,
+                &ContentLeft {
+                    from: lines.from.position,
+                    to: lines.to,
+                    decoded: Decoded::QuotedPrintable,
+                    is_a_message: false,
+                },
+                BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce,
+            )?,
+            _ => announces_an_encoded_block(
+                &decoded,
+                &ContentLeft::the_whole_of(&decoded),
+                BlocksSearchedFor::Any,
+            )?,
+        };
+        Ok(announces
+            && message_an_ordinary_reader_opens(&decoded)?.is_none()
+            && !self.is_typed_as_mail(&decoded, context)?)
+    }
+
+    fn is_typed_as_mail(
+        &self,
+        decoded: &Object<'_>,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        let Some(magic) = context.type_magic() else {
+            return Ok(false);
+        };
+        let first_line = first_line_of(decoded, &ContentLeft::the_whole_of(decoded))?;
+        LineTyping::charged_to(&self.object, magic)?.types_as_mail(&self.object, &first_line)
     }
 }
