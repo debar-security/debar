@@ -150,7 +150,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## What follows a tar or CPIO archive's end is scanned
 
-- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds by a size its headers do not give, stated in an extended header or for a link, and in the data of an old binary CPIO entry that is not a regular file.
+- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where the archive states a size twice, and in the data of an old binary CPIO entry that is not a regular file.
 - **The reference scanner reports**: only what matches in the archive's own bytes there.
 - **Settings that matter**: native mode only, with archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report does not change.
 - **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content".

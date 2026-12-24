@@ -575,7 +575,7 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
             "{REQUIREMENT}: {what}"
         );
     }
-    for size in ["511", "99999999", "x", "-1", "99999999999999999999999"] {
+    for size in ["99999999", "x", "-1", "99999999999999999999999"] {
         let unreadable = [
             sized(b'x', size),
             Entry::file(

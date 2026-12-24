@@ -9,6 +9,7 @@ const LONGEST_EXTENDED_RECORD: usize = 96 * 1024;
 const LONGEST_RECORD_START: usize = 32;
 const RECORDS_READ_AT_ONCE: u64 = 192 * 1024;
 const UNITS_FOR_A_RECORD: u64 = 4;
+const UNITS_FOR_A_LINE: u64 = 4;
 const SEARCHED_AT_ONCE: u64 = 64 * 1024;
 const LONGEST_START_OF_A_LINE: usize = 128;
 const LONGEST_KEY: usize = 16;
@@ -100,11 +101,21 @@ pub fn stated_in_the_blocks_of(
             .charge_bytes_within_the_budget(ByteWork::Decoded, read)?;
         piece.resize(usize::try_from(read).unwrap_or(0), 0);
         archive.read_at(at, &mut piece)?;
-        let mut lines = piece.split(|byte| matches!(byte, b'\n' | 0)).peekable();
+        let written = piece
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .map_or(0, |last| last.saturating_add(1));
+        let ends_in_zeros = written < piece.len();
+        let mut lines = piece
+            .get(..written)
+            .unwrap_or_default()
+            .split(|byte| matches!(byte, b'\n' | 0))
+            .peekable();
         while let Some(line) = lines.next() {
+            archive.work().charge_within_the_budget(UNITS_FOR_A_LINE)?;
             let room = LONGEST_START_OF_A_LINE.saturating_sub(start_of_a_line.len());
             start_of_a_line.extend_from_slice(line.get(..room).unwrap_or(line));
-            if lines.peek().is_some() {
+            if ends_in_zeros || lines.peek().is_some() {
                 stated.add(&start_of_a_line);
                 start_of_a_line.clear();
             }
