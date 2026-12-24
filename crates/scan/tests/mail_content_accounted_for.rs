@@ -525,6 +525,27 @@ Content-Transfer-Encoding: base64\n\n{}",
             Clean,
         ),
         (
+            "a block encoded past a separator, behind one that is not",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}{HEAD}\nbegin 644 b\n#0V%T\n`\nend\nbegin=20644 a.exe\n{}\n`\nend\n",
+                MARKER_UUENCODED.replace('=', "=3D")
+            ),
+            Detected,
+        ),
+        (
+            "a mailbox of an encoded message and one with an attachment and a block",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}Received: from a by b\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\n\
+{FIRST_LINE_IN_BASE64}\n\n{DATED}{}",
+                section(
+                    "--abcd\nContent-Type: text/plain\n\nbegin 644 b\n#0V%T\n`\nend\n--abcd--\n"
+                )
+            ),
+            Clean,
+        ),
+        (
             "a mailbox whose first message is encoded",
             format!(
                 "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\n\
@@ -1192,6 +1213,73 @@ impl ObjectObserver for ObjectsScanned {
     fn object_finished(&mut self, _: &FinishedObject<'_>) {
         self.0 = self.0.saturating_add(1);
     }
+}
+
+#[test]
+fn no_object_holds_what_two_parts_between_undeclared_delimiters_decode_to() {
+    let marker = std::str::from_utf8(MAIL_MARKER).unwrap();
+    let (first, second) = marker.split_at(marker.len().div_euclid(2));
+    let first = format!("{first:?>width$}", width = first.len().next_multiple_of(3));
+    let second_padded = format!(
+        "{second:?<width$}",
+        width = second.len().next_multiple_of(3)
+    );
+    let part = |boundary: &str, content: &str| {
+        format!(
+            "--{boundary}\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{}\n",
+            String::from_utf8(base64(content.as_bytes()))
+                .unwrap()
+                .trim_end()
+        )
+    };
+    let mut detected = Vec::new();
+    for boundary in ["b", "bb", "bbb", "bbbb"] {
+        let joined = letters_decoded(&format!(
+            "{}{}",
+            part(boundary, &first).split_once("base64\n\n").unwrap().1,
+            part(boundary, &second_padded)
+        ));
+        let image = image_with_a_signature_for(&joined);
+        let image = Image::open(&image).unwrap();
+        for headers in [
+            HEAD,
+            "From: a@b.c\nContent-Type : multipart/mixed; boundary=z\n",
+        ] {
+            let parts = format!(
+                "{}{}",
+                part(boundary, &first),
+                part(boundary, &second_padded)
+            );
+            let message = format!("{headers}\nwords\n\n{parts}--{boundary}--\n");
+            if matches!(
+                found_in(&image, message.as_bytes()),
+                Found::Detected | Found::DetectedAndNamed
+            ) {
+                detected.push(boundary);
+            }
+        }
+    }
+    assert_eq!(detected, Vec::<&str>::new());
+}
+
+fn letters_decoded(text: &str) -> Vec<u8> {
+    let sixes: Vec<u8> = text
+        .bytes()
+        .filter_map(|byte| match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        })
+        .collect();
+    sixes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[a, b, c, d]| [a << 2 | b >> 4, b << 4 | c >> 2, c << 6 | d])
+        .collect()
 }
 
 fn objects_scanned_in(message: &str) -> usize {

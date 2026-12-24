@@ -97,6 +97,18 @@ impl OpenSections {
         });
     }
 
+    pub fn go_on_between_undeclared_delimiters(
+        &mut self,
+        boundaries: Boundaries,
+        level: u32,
+        encodings: Encodings,
+    ) {
+        self.open(boundaries, SectionStated::OnlyABoundary, level, encodings);
+        if let Some(section) = self.sections.last_mut() {
+            section.progress = Progress::BetweenDelimiters;
+        }
+    }
+
     pub fn another_message(&mut self) -> Vec<Closed> {
         let of_the_last = self
             .sections

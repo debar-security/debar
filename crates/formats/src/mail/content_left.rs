@@ -127,15 +127,38 @@ pub fn first_line_of(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u
     Ok(piece)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlocksSearchedFor {
+    Any,
+    ThoseTheLinesAsWrittenDoNotAnnounce,
+}
+
 pub fn announces_an_encoded_block(
     object: &Object<'_>,
     content: &ContentLeft,
+    searched_for: BlocksSearchedFor,
 ) -> Result<bool, InputError> {
     charge_work_on(object, WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES)?;
     let mut decoding = Decoding::of(object, content);
+    let mut as_written = match searched_for {
+        BlocksSearchedFor::Any => None,
+        BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce => Some(Decoding::of(
+            object,
+            &ContentLeft {
+                decoded: Decoded::AsWritten,
+                ..*content
+            },
+        )),
+    };
+    let mut written = Vec::new();
     let mut piece = Vec::new();
     let mut line = Vec::new();
     while decoding.next_line(&mut piece)? {
+        written.clear();
+        if let Some(lines) = &mut as_written {
+            lines.next_line(&mut written)?;
+        }
+        let announced_as_written = !written.is_empty() && may_announce_a_block(&written);
         charge_work_on(
             object,
             piece
@@ -145,7 +168,7 @@ pub fn announces_an_encoded_block(
         let mut rest = piece.as_slice();
         while let Some(end) = memchr2(b'\n', b'\r', rest) {
             line.extend_from_slice(rest.get(..end).unwrap_or_default());
-            if may_announce_a_block(&line) {
+            if may_announce_a_block(&line) && !announced_as_written {
                 return Ok(true);
             }
             line.clear();

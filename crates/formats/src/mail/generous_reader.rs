@@ -10,7 +10,8 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
-    ContentLeft, Decoded, Irregular, announces_an_encoded_block, decode, first_line_of,
+    BlocksSearchedFor, ContentLeft, Decoded, Irregular, announces_an_encoded_block, decode,
+    first_line_of,
 };
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
@@ -28,6 +29,7 @@ use crate::mail::marker_lines::is_a_binhex_notice;
 use crate::mail::open_sections::{
     Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated, starts_a_part_of,
 };
+use crate::mail::stated_boundaries::Boundaries;
 use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -61,12 +63,25 @@ pub struct GenerousReader<'o> {
     headers_broken_off: BrokenOff,
     possible_message: Option<PossibleMessage>,
     the_file_as_one_message: AsOneMessage,
+    undeclared: Option<UndeclaredDelimiter>,
+}
+
+struct UndeclaredDelimiter {
+    boundary: Vec<u8>,
+    starts: u64,
+    content_before_it_ends: u64,
+    ends: u64,
 }
 
 enum AsOneMessage {
     NoOtherHasBegun,
-    GoesOnToTheEnd(Content),
+    GoesOnPastASeparator(OneMessage),
     HoldsNothingMore,
+}
+
+struct OneMessage {
+    body: Content,
+    base64_ends: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -170,6 +185,7 @@ enum Holds {
     AMessage,
     TextOfTheFileItself,
     ASectionWithoutABoundary,
+    TheFileAsOneMessage,
 }
 
 impl<'o> GenerousReader<'o> {
@@ -208,6 +224,7 @@ impl<'o> GenerousReader<'o> {
             headers_broken_off: BrokenOff::No,
             possible_message: None,
             the_file_as_one_message: AsOneMessage::NoOtherHasBegun,
+            undeclared: None,
         }
     }
 
@@ -324,8 +341,8 @@ impl<'o> GenerousReader<'o> {
                 &mut self.the_file_as_one_message,
                 AsOneMessage::HoldsNothingMore,
             );
-            if let AsOneMessage::GoesOnToTheEnd(body) = as_one_message {
-                self.content_ended(&body, end, context)?;
+            if let AsOneMessage::GoesOnPastASeparator(message) = as_one_message {
+                self.read_as_one_message(message, end, context)?;
             }
             return Ok(());
         };
@@ -350,9 +367,9 @@ impl<'o> GenerousReader<'o> {
         } else {
             LineEnd::LikeTheOneBefore
         };
-        if let AsOneMessage::GoesOnToTheEnd(body) = &mut self.the_file_as_one_message {
+        if let AsOneMessage::GoesOnPastASeparator(message) = &mut self.the_file_as_one_message {
             charge_work_on(&self.object, line.text.len())?;
-            body.irregular.note(&line);
+            message.goes_on(&line);
         }
         let goes_on = std::mem::replace(&mut self.after_a_cut, line.cut);
         if goes_on {
@@ -435,6 +452,17 @@ impl<'o> GenerousReader<'o> {
             }
             self.uncertain = Some((delimiter, line.start));
         }
+        if self.goes_on_as_data_past_any_text()
+            && is_a_content_header(&line.text)
+            && let Some(delimiter) = self
+                .undeclared
+                .take_if(|delimiter| delimiter.ends == line.start)
+        {
+            return self.part_behind(delimiter, line, context);
+        }
+        if let Some(delimiter) = UndeclaredDelimiter::on(line, self.previous_ends) {
+            self.undeclared = Some(delimiter);
+        }
         if self.first_line != FirstLine::OfAMessage && line.text.starts_with(MAILBOX_SEPARATOR) {
             let in_headers = matches!(self.at, At::Start | At::Headers(_));
             let here = PossibleMessage {
@@ -457,6 +485,43 @@ impl<'o> GenerousReader<'o> {
         self.within_what_is_open(line, context)
     }
 
+    const fn goes_on_as_data_past_any_text(&self) -> bool {
+        match &self.at {
+            At::Content(content) => {
+                content.encodings.base64 || self.blocks.a_block_of_any_text_is_open()
+            }
+            At::OutsideEveryPart { .. }
+            | At::Start
+            | At::Preface
+            | At::Headers(_)
+            | At::ScannedAsAnObject { .. }
+            | At::LeftUntilTheNextDelimiter
+            | At::TheEnd => false,
+        }
+    }
+
+    fn part_behind(
+        &mut self,
+        delimiter: UndeclaredDelimiter,
+        header: &RawLine,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        context.reached_silently(Limit::DamagedStructure);
+        self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
+        let around = self
+            .sections
+            .innermost()
+            .map(|section| (section.level, section.encodings));
+        let (level, encodings) = around.unwrap_or_default();
+        let mut boundaries = Boundaries::within(&self.memory);
+        boundaries.add(delimiter.boundary);
+        self.sections
+            .go_on_between_undeclared_delimiters(boundaries, level, encodings);
+        self.at =
+            At::Headers(self.headers(HeadersOf::APart, level.saturating_add(1), header.start));
+        self.within_what_is_open(header, context)
+    }
+
     fn within_encoded_content(&self) -> bool {
         matches!(&self.at, At::Content(part)
             if part.encodings.base64 || part.encodings.quoted_printable)
@@ -477,6 +542,34 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
+    fn read_as_one_message(
+        &mut self,
+        message: OneMessage,
+        end: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let OneMessage { body, base64_ends } = message;
+        for (encodings, to) in [
+            (
+                Encodings {
+                    quoted_printable: false,
+                    ..body.encodings
+                },
+                base64_ends.unwrap_or(end),
+            ),
+            (
+                Encodings {
+                    base64: false,
+                    ..body.encodings
+                },
+                end,
+            ),
+        ] {
+            self.content_ended(&Content { encodings, ..body }, to, context)?;
+        }
+        Ok(())
+    }
+
     fn body_that_goes_on_past(&self, separator: PossibleMessage) -> AsOneMessage {
         match &self.at {
             At::Content(body) => {
@@ -488,10 +581,21 @@ impl<'o> GenerousReader<'o> {
                 if !encodings.is_encoded() || self.sections.innermost().is_some() {
                     return AsOneMessage::HoldsNothingMore;
                 }
-                AsOneMessage::GoesOnToTheEnd(Content {
-                    first_text: body.first_text.or(Some(separator.starts)),
-                    encodings,
-                    ..*body
+                AsOneMessage::GoesOnPastASeparator(OneMessage {
+                    body: Content {
+                        first_text: body.first_text.or(Some(separator.starts)),
+                        encodings,
+                        holds: match body.holds {
+                            Holds::AMessage => Holds::AMessage,
+                            Holds::AFile
+                            | Holds::AReport
+                            | Holds::TextOfTheFileItself
+                            | Holds::ASectionWithoutABoundary
+                            | Holds::TheFileAsOneMessage => Holds::TheFileAsOneMessage,
+                        },
+                        ..*body
+                    },
+                    base64_ends: None,
                 })
             }
             At::Start
@@ -593,8 +697,11 @@ impl<'o> GenerousReader<'o> {
     ) -> Result<(), InputError> {
         let blank = line.text.trim_ascii().is_empty();
         if after != After::Text && is_a_content_header(&line.text) {
-            if after == After::AnUndeclaredDelimiter {
-                context.reached_silently(Limit::DamagedStructure);
+            if after == After::AnUndeclaredDelimiter
+                && let Some(delimiter) = self.undeclared.take()
+            {
+                self.at = At::OutsideEveryPart { after, encoded };
+                return self.part_behind(delimiter, line, context);
             }
             self.blocks.end(line.start);
             self.blocks_ended(context)?;
@@ -967,7 +1074,8 @@ impl<'o> GenerousReader<'o> {
                 Holds::AFile
                 | Holds::AReport
                 | Holds::AMessage
-                | Holds::ASectionWithoutABoundary => {
+                | Holds::ASectionWithoutABoundary
+                | Holds::TheFileAsOneMessage => {
                     AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, first_text)
                 }
             };
@@ -978,6 +1086,11 @@ impl<'o> GenerousReader<'o> {
             self.account_for(
                 found,
                 scanned.filter(|_| !read_another_way && !left_as_text),
+                if part.holds == Holds::TheFileAsOneMessage {
+                    BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce
+                } else {
+                    BlocksSearchedFor::Any
+                },
                 context,
             )?;
             if part.irregular.goes_on_after_padding() {
@@ -1034,7 +1147,12 @@ impl<'o> GenerousReader<'o> {
                 Decoded::Base64StartedAgainAfterPadding,
                 Decoded::Base64WithPaddingPassedOver,
             ] {
-                self.account_for(ContentLeft { decoded, ..found }, None, context)?;
+                self.account_for(
+                    ContentLeft { decoded, ..found },
+                    None,
+                    BlocksSearchedFor::Any,
+                    context,
+                )?;
             }
         }
         Ok(())
@@ -1044,6 +1162,7 @@ impl<'o> GenerousReader<'o> {
         &mut self,
         found: ContentLeft,
         scanned: Option<AlreadyScanned>,
+        searched_for: BlocksSearchedFor,
         context: &ModuleContext,
     ) -> Result<(), InputError> {
         let left = self.accounts.found(found);
@@ -1055,7 +1174,7 @@ impl<'o> GenerousReader<'o> {
         let its_lines_are_searched_here = found.decoded == Decoded::AsWritten;
         if its_lines_are_searched_here
             || found.is_a_message
-            || !announces_an_encoded_block(&self.object, &found)?
+            || !announces_an_encoded_block(&self.object, &found, searched_for)?
         {
             return Ok(());
         }
@@ -1106,7 +1225,7 @@ impl<'o> GenerousReader<'o> {
             return Ok(());
         }
         let scanned = taken_out.filter(|_| !block.has_another_reading);
-        self.account_for(found, scanned, context)?;
+        self.account_for(found, scanned, BlocksSearchedFor::Any, context)?;
         if block.goes_on_after_padding {
             self.account_for_what_goes_on_after_padding(found, context)?;
         }
@@ -1117,6 +1236,30 @@ impl<'o> GenerousReader<'o> {
 fn name_the_sections_never_read(closed: &[Closed], context: &mut ModuleContext) {
     if closed.contains(&Closed::WithItsDelimiterNeverSeen) {
         context.reached_silently(Limit::DamagedStructure);
+    }
+}
+
+impl OneMessage {
+    fn goes_on(&mut self, line: &RawLine) {
+        if self.base64_ends.is_none() || self.body.encodings.quoted_printable {
+            self.body.irregular.note(line);
+        }
+        if self.base64_ends.is_none() && line.text.contains(&b'=') {
+            self.base64_ends = Some(line.ends);
+        }
+    }
+}
+
+impl UndeclaredDelimiter {
+    fn on(line: &RawLine, content_before_it_ends: u64) -> Option<Self> {
+        let named = line.text.strip_prefix(b"--")?.trim_ascii_end();
+        let boundary = named.strip_suffix(b"--").unwrap_or(named);
+        (!line.cut && !boundary.is_empty()).then(|| Self {
+            boundary: boundary.to_vec(),
+            starts: line.start,
+            content_before_it_ends,
+            ends: line.after(),
+        })
     }
 }
 

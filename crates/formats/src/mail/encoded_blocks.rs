@@ -144,6 +144,10 @@ impl BlockSearch {
         self.uuencoded.open.is_some() || self.base64.is_some() || self.yenc.is_some()
     }
 
+    pub const fn a_block_of_any_text_is_open(&self) -> bool {
+        self.yenc.is_some()
+    }
+
     pub const fn a_blank_line_changes_nothing(&self) -> bool {
         !self.any_block_is_open() && self.quoted.is_none()
     }
