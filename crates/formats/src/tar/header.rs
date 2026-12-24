@@ -15,6 +15,7 @@ const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
+const BYTES_OF_A_SUM: usize = 4;
 
 pub type Block = [u8; BLOCK_BYTES];
 
@@ -42,6 +43,63 @@ pub fn checksum_holds(block: &Block) -> bool {
         signed_sum = signed_sum.wrapping_add(i32::from(i8::from_ne_bytes([counted])));
     }
     recorded == unsigned_sum || recorded == signed_sum
+}
+
+pub fn a_reader_finds_its_checksum(block: &Block) -> bool {
+    if checksum_holds(block) {
+        return true;
+    }
+    let field = block.get(CHECKSUM_AT..CHECKSUM_END).unwrap_or_default();
+    let counted = |at: usize, byte: u8| {
+        if (CHECKSUM_AT..CHECKSUM_END).contains(&at) {
+            SPACE
+        } else {
+            byte
+        }
+    };
+    let mut unsigned_sum = 0u64;
+    let mut signed_sum = 0i64;
+    for (at, byte) in block.iter().enumerate() {
+        let byte = counted(at, *byte);
+        unsigned_sum = unsigned_sum.wrapping_add(u64::from(byte));
+        signed_sum = signed_sum.wrapping_add(i64::from(i8::from_ne_bytes([byte])));
+    }
+    let is_a_sum = |value: u64| value == unsigned_sum || value == signed_sum.unsigned_abs();
+    let in_octal = field
+        .split(|byte| !is_octal(*byte))
+        .filter(|digits| !digits.is_empty())
+        .any(|digits| is_a_sum(number_of(digits, 3, |digit| digit.wrapping_sub(b'0'))));
+    let in_other_digits = field.split_first().is_some_and(|(first, rest)| {
+        let last = rest.get(rest.len().saturating_sub(BYTES_OF_A_SUM)..);
+        match first {
+            b'+' | b'-' => is_a_sum(number_of(rest, 6, base_64_digit)),
+            first if first & IN_BASE_256 != 0 => {
+                is_a_sum(number_of(last.unwrap_or_default(), 8, |byte| byte))
+            }
+            _ => false,
+        }
+    });
+    in_octal || in_other_digits
+}
+
+fn number_of(digits: &[u8], bits: u32, value_of: impl Fn(u8) -> u8) -> u64 {
+    digits.iter().fold(0u64, |value, digit| {
+        value.wrapping_shl(bits) | u64::from(value_of(*digit))
+    })
+}
+
+const fn base_64_digit(digit: u8) -> u8 {
+    match digit {
+        b'A'..=b'Z' => digit.wrapping_sub(b'A'),
+        b'a'..=b'z' => digit.wrapping_sub(b'a').wrapping_add(26),
+        b'0'..=b'9' => digit.wrapping_sub(b'0').wrapping_add(52),
+        b'+' => 62,
+        _ => 63,
+    }
+}
+
+const fn is_octal(byte: u8) -> bool {
+    matches!(byte, b'0'..=b'7')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +214,27 @@ pub fn size_the_format_declares(block: &Block) -> Option<u64> {
             .checked_mul(8)?
             .checked_add(u64::from(digit.wrapping_sub(b'0')))
     })
+}
+
+pub fn size_is_oddly_written(block: &Block) -> bool {
+    let field = block
+        .get(SIZE_AT..SIZE_AT.saturating_add(SIZE_BYTES))
+        .unwrap_or_default();
+    size_the_format_declares(block).is_none()
+        && field.iter().any(|byte| *byte != 0 && !is_c_space(*byte))
+}
+
+pub fn may_be_read_in_another_way(block: &Block) -> bool {
+    let size = size_the_format_declares(block);
+    match entry_type(block) {
+        EntryType::NotFollowed => size.is_some_and(|size| size > 0),
+        EntryType::DataSkipped => size == Some(0),
+        EntryType::Member => size.is_some_and(|size| size > 0) && is_named_as_a_folder(block),
+    }
+}
+
+fn is_named_as_a_folder(block: &Block) -> bool {
+    matches!(block.get(TYPE_AT), Some(0 | b'0')) && name(block).ends_with(b"/")
 }
 
 pub fn size_of_the_data_after(block: &Block) -> u64 {

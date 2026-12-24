@@ -5,6 +5,7 @@ mod entries;
 mod extended_records;
 mod header;
 mod headers_passed_over;
+mod stated_again;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;

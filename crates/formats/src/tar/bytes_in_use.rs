@@ -63,7 +63,7 @@ fn what_follows_is_told(
 ) -> Result<(), InputError> {
     let block = found.saturating_sub(found.checked_rem(BLOCK_LENGTH).unwrap_or(0));
     let rest = within(archive, found, archive.length());
-    match entry_the_end_cuts(archive, block)? {
+    match entry_the_end_cuts(archive, block, |_, _| Ok(()))? {
         Some(cut) if each(rest.up_to(cut.header_at)) == AfterTheWindow::GoOn => each(cut.data),
         Some(_) => AfterTheWindow::Stop,
         None => each(rest),
