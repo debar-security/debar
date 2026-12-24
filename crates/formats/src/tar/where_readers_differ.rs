@@ -12,8 +12,7 @@ use crate::tar::header::{
     is_of_the_entry_after_it, recognised_header, size_is_oddly_written, size_of_the_data_after,
     size_the_format_declares, whose_data_follows,
 };
-
-const LONGEST_NAME_READ: u64 = 4096;
+use crate::unix_path::LONGEST_PATH;
 
 #[derive(Debug, Default)]
 pub struct WhereReadersDiffer {
@@ -89,7 +88,7 @@ impl WhereReadersDiffer {
             self.differ_from(at);
         }
         if holds_a_long_file_name(block) {
-            let is_a_folders = text_ends_in_a_slash(archive, data)?;
+            let is_a_folders = may_name_a_folder(archive, data)?;
             self.named_before(is_a_folders);
         }
         if !holds_extended_records(block) {
@@ -216,10 +215,11 @@ pub fn what_follows_a_link(
     })
 }
 
-fn text_ends_in_a_slash(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
-    let read = data.length.min(LONGEST_NAME_READ);
+fn may_name_a_folder(archive: &Object<'_>, name: ObjectWindow) -> Result<bool, InputError> {
+    let read = name.length.min(LONGEST_PATH.saturating_add(1));
     let mut text = vec![0; usize::try_from(read).unwrap_or(0)];
-    archive.read_at(data.offset, &mut text)?;
-    let name = text.split(|byte| *byte == 0).next().unwrap_or_default();
-    Ok(name.ends_with(b"/"))
+    archive.read_at(name.offset, &mut text)?;
+    let path = text.split(|byte| *byte == 0).next().unwrap_or_default();
+    let ends_beyond_what_was_read = path.len() == text.len() && read < name.length;
+    Ok(path.ends_with(b"/") || ends_beyond_what_was_read)
 }

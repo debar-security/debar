@@ -562,6 +562,13 @@ fn a_header_readers_take_otherwise_than_the_walk_is_named() {
             before(record_of(b'L', b"a folder/\0")),
         ),
         (
+            "a long name longer than any path",
+            before(record_of(
+                b'L',
+                format!("{}/\0", "a/b".repeat(3000)).as_bytes(),
+            )),
+        ),
+        (
             "a path of a folder",
             before(extended(b'x', "path", "a folder/")),
         ),
