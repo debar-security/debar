@@ -232,16 +232,24 @@ fn described_by(list: &str, rest: &str) -> String {
     format!("{before}<!DOCTYPE plist {rest}>{behind}")
 }
 
-fn lists_described_within(list: &str) -> [String; 2] {
+fn lists_described_within(list: &str) -> [String; 3] {
     [
+        "[<!ENTITY % kinds \"ANY\"><!ENTITY % kind \"<!ELEMENT dict &#37;kinds;>\">%kind;]",
         "[<!ELEMENT plist ANY><!ATTLIST plist version CDATA \"1.0\">]",
         "[<!--it's of one part--><?made by=\"hand\"?><!ENTITY name \"]>\">] ",
     ]
     .map(|within| described_by(list, within))
 }
 
-fn lists_with_a_fault_at_their_start(list: &str) -> [String; 9] {
+fn list_that_refers_to(list: &str, declared: &str) -> String {
+    described_by(list, declared).replacen("<string>", "<string>&name;", 1)
+}
+
+fn lists_with_a_fault_at_their_start(list: &str) -> [String; 12] {
     [
+        list_that_refers_to(list, "[<!ENTITY other \"text\">]"),
+        list_that_refers_to(list, "[<!ENTITY name \"<text>\">]"),
+        list_that_refers_to(list, "[<!ENTITY name \"&name;\">]"),
         list.replacen("version=\"1.0\"", "version=\"1<0\"", 1),
         list.replacen("<?xml ", "<?xm? ", 1),
         list.replacen("DOCTYPE plist", "DOCTYPE/plist", 1),
