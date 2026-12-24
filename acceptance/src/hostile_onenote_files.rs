@@ -61,20 +61,19 @@ fn many_references_of(kind: u32, size: usize, apart: usize, length: usize) -> Ve
     on_disk_with_nodes(&nodes)
 }
 
-fn many_objects(size: usize) -> Vec<u8> {
-    const LENGTH: usize = 84;
-    let (held, _) = property_sets(&[(0x2222, Value::Bytes(vec![b'x'; 64]))]);
-    let count = size / 100;
+fn many_objects(size: usize, properties: &[Property]) -> Vec<u8> {
+    let (held, _) = property_sets(properties);
+    let length = held.len().next_multiple_of(4);
+    let count = size / (16 + length);
     let start = 2048 + 16 * count;
     let nodes: Vec<u8> = (0..count)
-        .flat_map(|number| node(OBJECT, 1, start + LENGTH * number, held.len(), &[]))
+        .flat_map(|number| node(OBJECT, 1, start + length * number, held.len(), &[]))
         .collect();
     let mut section = on_disk_with_nodes(&nodes);
     section.resize(start, 0);
-    for _ in 0..count {
+    for number in 1..=count {
         section.extend_from_slice(&held);
-        section.resize(section.len().next_multiple_of(2), 0);
-        section.resize(section.len() + LENGTH - held.len().next_multiple_of(2), 0);
+        section.resize(start + length * number, 0);
     }
     section
 }
@@ -300,11 +299,11 @@ pub fn hostile_sections_on_disk(size: usize) -> Vec<(&'static str, Vec<u8>)> {
             "many objects over one another",
             many_references_of(OBJECT, size, 8, size),
         ),
+        ("many objects of nothing", many_objects(size, &[])),
         (
-            "many objects of nothing",
-            many_references_of(OBJECT, size, 12, 12),
+            "many objects",
+            many_objects(size, &[(0x2222, Value::Bytes(vec![b'x'; 64]))]),
         ),
-        ("many objects", many_objects(size)),
         (
             "many small nodes",
             on_disk_with_nodes(&repeated(
