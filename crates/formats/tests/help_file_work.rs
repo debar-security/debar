@@ -51,6 +51,7 @@ const FEWEST_UNITS_FOR_AN_INTERVAL_PASSED_OVER: u64 = 40;
 const FEWEST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 600;
 const MOST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 1_500;
 const FEWEST_UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 10_000;
+const MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER: u64 = 12_000;
 const MOST_UNITS_PAST_THE_LAST_CHARGE: u64 = 40_000;
 
 struct Counted;
@@ -431,6 +432,41 @@ fn passing_over_the_same_intervals_that_do_not_decode_is_paid_for_each_time() {
         "{} units",
         bounded.0.spent()
     );
+}
+
+#[test]
+fn a_page_is_paid_for_only_as_far_as_it_reaches_into_its_interval() -> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let intervals = 16usize;
+    let cheap_and_dear_frames: Vec<u8> = (0..intervals)
+        .flat_map(|_| {
+            let dear = (0..FRAME_BYTES).scan(1u32, |state, _| {
+                *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                Some(state.to_be_bytes()[0])
+            });
+            std::iter::repeat_n(b'a', FRAME_BYTES).chain(dear)
+        })
+        .collect();
+    let help = HelpFile::default().with_unlisted_compressed(&cheap_and_dear_frames);
+    assert_eq!(help.interval_frames, 2);
+    let help = listing(&help, intervals, |entry| {
+        let interval = intervals.saturating_sub(entry.saturating_add(1));
+        (
+            interval.saturating_mul(2).saturating_mul(FRAME_BYTES),
+            PAGE_BYTES,
+        )
+    });
+    let work = WorkMeter::unlimited();
+    let handed_on = opened(help.written().ok_or("not written")?.bytes, &work);
+    assert!(matches!(handed_on, Ok(pages) if pages == intervals));
+    let most = u64::try_from(intervals)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER)
+        .saturating_add(UNITS_FOR_THE_FILE);
+    assert!(work.spent() <= most, "{} units", work.spent());
+    Ok(())
 }
 
 #[test]

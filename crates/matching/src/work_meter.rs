@@ -46,7 +46,9 @@ const INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY: u64 = 145;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY: u64 = 16;
 const INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH: u64 = 500;
 const INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH: u64 = 50;
-const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP: u64 = 150;
 const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
 const INSTRUCTIONS_FOR_A_BYTE_MADE: u64 = 1;
 const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
@@ -342,6 +344,8 @@ pub enum DecodingWork {
     HelpFileStretch,
     HelpFileStretchesSorted { looks: u64 },
     HelpFileStep,
+    HelpFileIntervalBegun,
+    HelpFileIntervalLookedUp,
     KeptStretchesJoined { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
     RarFilterRead { bytes: u64 },
@@ -365,6 +369,8 @@ impl DecodingWork {
                 looks.saturating_mul(INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH)
             }
             Self::HelpFileStep => INSTRUCTIONS_FOR_A_HELP_FILE_STEP,
+            Self::HelpFileIntervalBegun => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN,
+            Self::HelpFileIntervalLookedUp => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP,
             Self::KeptStretchesJoined { stretches } => {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)
             }

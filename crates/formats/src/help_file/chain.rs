@@ -15,7 +15,7 @@ use crate::object::Object;
 
 pub struct SectionReading<'o> {
     pub section: Section,
-    pub intervals: Intervals,
+    pub intervals: Intervals<'o>,
     from_the_beginning: Option<Box<LzxFolder<'o, SectionFrom>>>,
     left_out_from_the_beginning: Option<Box<LzxFolder<'o, SectionFrom>>>,
     decoder: Option<Decoder<'o>>,
@@ -246,14 +246,13 @@ impl<'o> SectionReading<'o> {
                 )?;
                 match reached {
                     Reached::WhollyDecoded => {
-                        return Ok(self.kept_by_intervals(asked, asked.scanned_end, &file.work()));
+                        return self.kept_by_intervals(asked, asked.scanned_end, &file.work());
                     }
                     Reached::FailedAt(end) => {
-                        return Ok(if ended_before(end, decoder.frames_asked_for) {
-                            DecodedTo::HadEndedBefore
-                        } else {
-                            self.kept_by_intervals(asked, end, &file.work())
-                        });
+                        if ended_before(end, decoder.frames_asked_for) {
+                            return Ok(DecodedTo::HadEndedBefore);
+                        }
+                        return self.kept_by_intervals(asked, end, &file.work());
                     }
                     Reached::LeftOutUnder(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
                     Reached::NotJoined(because) => (*interval, *compressed_at, because),
@@ -284,18 +283,21 @@ impl<'o> SectionReading<'o> {
         replay.decoded_to(started_at, decoder.frames_asked_for, asked, context)
     }
 
-    fn kept_by_intervals(&self, asked: Asked, end: u64, work: &WorkMeter) -> DecodedTo {
+    fn kept_by_intervals(
+        &self,
+        asked: Asked,
+        end: u64,
+        work: &WorkMeter,
+    ) -> Result<DecodedTo, ModuleError> {
         let end = end.min(asked.scanned_end);
-        let run = self
-            .intervals
-            .whole_run_from(&self.section, asked.offset, end, work);
+        let run = self.intervals.whole_run_from(asked.offset, end, work)?;
         let length = run.as_ref().map_or(0, |(_, length)| *length);
-        DecodedTo::Emitted {
+        Ok(DecodedTo::Emitted {
             bytes: run.map(|(bytes, _)| bytes),
             read_by: ReadBy::EachIntervalAlone,
             end: asked.offset.saturating_add(length),
             whole: true,
-        }
+        })
     }
 
     fn decoded_from_the_beginning(

@@ -45,6 +45,7 @@ const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 const SECOND_IDENTIFIER_AT: usize = 40;
 const LENGTH_OF_THE_FILE_AT: usize = 56;
 const FIRST_LISTING_CHUNK_AT: usize = 32;
+const LESS_THAN_THE_SMALLEST_WINDOW: u64 = 32 * 1024 - 1;
 
 struct Forgetting {
     the_parts: Vec<usize>,
@@ -291,6 +292,49 @@ fn an_ordinary_help_file_names_nothing_however_its_section_is_compressed() {
             ],
             "{settings:?}"
         );
+    }
+}
+
+#[test]
+fn a_page_of_an_interval_decoded_as_far_as_an_earlier_page_is_read_whole() {
+    let section = text("a section of long intervals", 24 * FRAME_BYTES);
+    let pages: Vec<Range<usize>> = (0..23)
+        .map(|frame| (frame + 1) * FRAME_BYTES - 40 - frame)
+        .map(|start| start..start + 40 + FRAME_BYTES / 2)
+        .collect();
+    for settings in settings_of_each_kind()
+        .into_iter()
+        .filter(|settings| settings.translation_size.is_none())
+    {
+        for largest_decoder_history in [
+            ScanSettings::default().limits.largest_decoder_history,
+            LESS_THAN_THE_SMALLEST_WINDOW,
+        ] {
+            let mut help = HelpFile {
+                interval_frames: 8,
+                ..HelpFile::default()
+            }
+            .with_unlisted_compressed(&section)
+            .compressed_by(settings);
+            for page in &pages {
+                help = help.with_entry(&format!("/{:07}", page.start), 1, page.start, page.len());
+            }
+            let mut scan_settings = ScanSettings {
+                not_scanned: NotScannedRecords::Kept,
+                ..ScanSettings::default()
+            };
+            scan_settings.limits.largest_decoder_history = largest_decoder_history;
+            let (report, parts) = scanned_with(&scan_settings, Vec::new(), &bytes_of(&help));
+            let read = parts.found_by(FoundBy::TheReference);
+            assert_eq!(named(&report), Vec::<String>::new(), "{settings:?}");
+            assert_eq!(read.len(), pages.len());
+            for (page, read) in pages.iter().zip(read) {
+                assert!(
+                    read == &section[page.clone()],
+                    "{page:?} with {largest_decoder_history} bytes of history"
+                );
+            }
+        }
     }
 }
 

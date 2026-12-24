@@ -27,6 +27,7 @@ const DECLARED_LENGTH_AT: usize = 104;
 const DIRECTORY_AT: usize = 120;
 const DIRECTORY_HEADER_BYTES: usize = 84;
 const BYTES_FROM_EITHER_END: usize = 4_000;
+const INTERVALS_TOO_LONG_FOR_ONE_OBJECT: usize = 3_400;
 const MEASURED_AT_ONCE: usize = 4;
 
 struct Shape {
@@ -449,6 +450,60 @@ fn a_byte_repeated_passed_over_many_times() -> Shape {
     }
 }
 
+fn entries_over_every_interval(help: HelpFile, intervals: usize, entries: usize) -> HelpFile {
+    (0..entries).fold(help, |help, entry| {
+        help.with_entry(
+            &format!("::{entry:05}"),
+            1,
+            entry,
+            intervals * FRAME_BYTES - entry,
+        )
+    })
+}
+
+fn intervals_kept_one_by_one_and_passed_over() -> Shape {
+    let intervals = INTERVALS_TOO_LONG_FOR_ONE_OBJECT;
+    let mut tokens = literals(b"ab");
+    let mut left = FRAME_BYTES - 2;
+    while left > 0 {
+        let length = left.min(LONGEST_MATCH - 1);
+        tokens.push(LzxToken::Match { length, offset: 2 });
+        left -= length;
+    }
+    let encoded = lzx_of_blocks(WINDOW_BITS, &[coded(tokens, FRAME_BYTES)]).unwrap();
+    let help = help_file_decoding_the_same(&encoded, intervals);
+    let help = (0..intervals).fold(help, |help, interval| {
+        help.with_entry(&format!("/{interval:05}"), 1, interval * FRAME_BYTES, 0)
+            .with_entry(&format!("/{interval:05}."), 1, interval * FRAME_BYTES, 6)
+    });
+    Shape {
+        what: "entries over intervals kept one by one".to_owned(),
+        file: entries_over_every_interval(help, intervals, 600)
+            .written()
+            .unwrap()
+            .bytes,
+    }
+}
+
+fn intervals_past_the_end_of_the_file(intervals: usize, entries: usize) -> Shape {
+    let mut help = help_file_decoding_the_same(&[], intervals);
+    if let Some(table) = &mut help.table {
+        let places = table.len() - 8 * intervals;
+        table[places..]
+            .chunks_mut(8)
+            .for_each(|place| place.copy_from_slice(&u64::from(u32::MAX).to_le_bytes()));
+    }
+    Shape {
+        what: format!(
+            "{intervals} intervals past the end of the file, passed over {entries} times"
+        ),
+        file: entries_over_every_interval(help, intervals, entries)
+            .written()
+            .unwrap()
+            .bytes,
+    }
+}
+
 fn shapes() -> Vec<Shape> {
     let mut shapes = Vec::new();
     for (what, intervals, encoded) in sections() {
@@ -469,6 +524,9 @@ fn shapes() -> Vec<Shape> {
     shapes.extend(stretches_of_one_byte());
     shapes.push(frames_cut_by_the_end_of_the_file(2_000));
     shapes.push(a_byte_repeated_passed_over_many_times());
+    shapes.push(intervals_kept_one_by_one_and_passed_over());
+    shapes.push(intervals_past_the_end_of_the_file(20_000, 1));
+    shapes.push(intervals_past_the_end_of_the_file(2_000, 60));
     shapes.extend(
         directories()
             .into_iter()

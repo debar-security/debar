@@ -2,46 +2,70 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use debar_matching::{DecodingWork, WorkMeter};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::{DecoderHistory, HistoryCharged};
 use crate::folder_kept::joined;
-use crate::help_file::compressed::SectionFrom;
+use crate::help_file::compressed::{CompressedFrom, SectionFrom};
 use crate::help_file::section::{FRAME, Section};
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
-use crate::lzx::StartsAnLzxFolder;
+use crate::lzx::{LzxFrames, StartsAnLzxFolder};
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
 
 const HELD_FOR_AN_INTERVAL: u64 = 256;
+const HELD_FOR_A_STRETCH: u64 = 256;
 
-pub struct Intervals {
+pub struct Intervals<'o> {
     decoded: BTreeMap<u64, Interval>,
+    stretches: BTreeMap<u64, StretchKept>,
+    set_aside: Option<Decoding<'o>>,
     held: Option<HistoryCharged>,
     within_the_solid_blocks: SolidBlockKept,
     kept: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
 struct Interval {
-    kept: Option<Rc<dyn ObjectBytes>>,
-    kept_at: u64,
     length: u64,
+    ending: Ending,
     compressed: Option<ObjectWindow>,
     depends_on_where_it_started: bool,
     translates_calls: bool,
-    ended_whole: bool,
 }
 
-struct Decoded {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Ending {
+    #[default]
+    NotReached,
+    Failed,
+    WholeWithBytesPastTheInput,
+    Whole,
+}
+
+pub type Run = (Rc<dyn ObjectBytes>, u64);
+
+struct StretchKept {
+    kept: Rc<dyn ObjectBytes>,
+    kept_at: u64,
     length: u64,
-    compressed: Option<ObjectWindow>,
-    depends_on_where_it_started: bool,
-    translates_calls: bool,
-    ended_whole: bool,
+}
+
+struct Decoding<'o> {
+    interval: u64,
+    compressed_at: u64,
+    decoded: u64,
+    frames: Box<LzxFrames<'o, CompressedFrom>>,
+}
+
+#[derive(Default)]
+struct NewlyKept {
+    production: Option<Box<dyn Production>>,
+    stretches: Vec<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,10 +81,58 @@ pub enum Reached {
     LeftOutUnder(Limit),
 }
 
-impl Intervals {
+enum Halt {
+    Limit(Limit),
+    Module(ModuleError),
+}
+
+impl From<Limit> for Halt {
+    fn from(limit: Limit) -> Self {
+        Self::Limit(limit)
+    }
+}
+
+impl From<InputError> for Halt {
+    fn from(error: InputError) -> Self {
+        Self::Module(error.into())
+    }
+}
+
+impl From<StoreError> for Halt {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Refused(limit) => Self::Limit(limit),
+            fault @ StoreError::Fault(_) => Self::Module(fault.into()),
+        }
+    }
+}
+
+impl NewlyKept {
+    fn goes_on_at(&self, at: u64) -> bool {
+        self.stretches.last().is_some_and(|last| last.end() == at)
+    }
+
+    fn add(&mut self, at: u64, bytes: &[u8], context: &ModuleContext) -> Result<(), Halt> {
+        let production = match &mut self.production {
+            Some(production) => production,
+            none => none.insert(context.produce()?),
+        };
+        production.write(bytes)?;
+        let length = bytes.length();
+        match self.stretches.last_mut() {
+            Some(last) if last.end() == at => last.length = last.length.saturating_add(length),
+            _ => self.stretches.push(ObjectWindow { offset: at, length }),
+        }
+        Ok(())
+    }
+}
+
+impl<'o> Intervals<'o> {
     pub fn none_yet(context: &ModuleContext) -> Self {
         Self {
             decoded: BTreeMap::new(),
+            stretches: BTreeMap::new(),
+            set_aside: None,
             held: None,
             within_the_solid_blocks: context.keep_a_solid_block(),
             kept: 0,
@@ -69,7 +141,7 @@ impl Intervals {
 
     pub fn reached(
         &mut self,
-        file: &Object<'_>,
+        file: &Object<'o>,
         section: &Section,
         from: u64,
         end: u64,
@@ -79,12 +151,13 @@ impl Intervals {
         let interval_bytes = section.interval_bytes();
         let last = interval_of(end.saturating_sub(1), interval_bytes);
         let first = (*joined_through).max(from);
-        if let Err(limit) = self.decoded_through(file, section, first, last, context)? {
+        let start = first.saturating_mul(interval_bytes);
+        if let Err(limit) = self.decoded_through(file, section, start, end, context)? {
             return Ok(Reached::LeftOutUnder(limit));
         }
         for at in first..=last {
+            file.charge_decoding(DecodingWork::HelpFileIntervalLookedUp)?;
             if at > from
-                && at > *joined_through
                 && let Some(because) = self.does_not_join_the_one_before(at)
             {
                 return Ok(Reached::NotJoined(because));
@@ -111,7 +184,9 @@ impl Intervals {
             .compressed
             .zip(next.compressed)
             .is_some_and(|(before, next)| before.end() == next.offset);
-        if !(before.ended_whole && !next.depends_on_where_it_started && ends_where_the_next_starts)
+        if !(before.ending == Ending::Whole
+            && !next.depends_on_where_it_started
+            && ends_where_the_next_starts)
         {
             return Some(Because::TheTableDisagrees);
         }
@@ -120,188 +195,247 @@ impl Intervals {
 
     pub fn decoded_through(
         &mut self,
-        file: &Object<'_>,
+        file: &Object<'o>,
         section: &Section,
-        first: u64,
-        last: u64,
+        from: u64,
+        end: u64,
         context: &ModuleContext,
     ) -> Result<Result<(), Limit>, ModuleError> {
-        let mut production = None;
-        let mut decoded = Vec::new();
-        let mut ended = Ok(Ok(()));
-        for at in first..=last {
-            if let Some(earlier) = self.decoded.get(&at) {
-                if earlier.length < section.interval_bytes() {
-                    break;
-                }
-                continue;
-            }
-            if let Err(limit) = self.room_for_one_more(context) {
-                ended = Ok(Err(limit));
-                break;
-            }
-            let production = match &mut production {
-                Some(production) => production,
-                none => none.insert(context.produce()?),
-            };
-            match self.interval(file, section, at, production.as_mut()) {
-                Ok(Ok(interval)) => {
-                    let broken = interval.length < section.interval_bytes();
-                    decoded.push((at, interval));
-                    if broken {
-                        break;
-                    }
-                }
-                Ok(Err(limit)) => {
-                    ended = Ok(Err(limit));
-                    break;
-                }
-                Err(error) => {
-                    ended = Err(error);
-                    break;
-                }
-            }
+        let mut newly_kept = NewlyKept::default();
+        let decoded = self.missing_ones_decoded(file, section, from, end, &mut newly_kept, context);
+        self.keep(newly_kept);
+        match decoded {
+            Ok(()) => Ok(Ok(())),
+            Err(Halt::Limit(limit)) => Ok(Err(limit)),
+            Err(Halt::Module(error)) => Err(error),
         }
-        if let Some(production) = production {
-            self.keep(decoded, &production.finished());
-        }
-        ended
     }
 
-    fn keep(&mut self, decoded: Vec<(u64, Decoded)>, kept: &Rc<dyn ObjectBytes>) {
-        let mut kept_at = 0;
-        for (at, interval) in decoded {
-            self.kept = self.kept.saturating_add(interval.length);
-            self.decoded.insert(
-                at,
-                Interval {
-                    kept: Some(Rc::clone(kept)),
-                    kept_at,
-                    length: interval.length,
-                    compressed: interval.compressed,
-                    depends_on_where_it_started: interval.depends_on_where_it_started,
-                    translates_calls: interval.translates_calls,
-                    ended_whole: interval.ended_whole,
-                },
-            );
-            kept_at = kept_at.saturating_add(interval.length);
+    fn missing_ones_decoded(
+        &mut self,
+        file: &Object<'o>,
+        section: &Section,
+        from: u64,
+        end: u64,
+        newly_kept: &mut NewlyKept,
+        context: &ModuleContext,
+    ) -> Result<(), Halt> {
+        let interval_bytes = section.interval_bytes();
+        let mut at = from;
+        while at < end {
+            file.charge_decoding(DecodingWork::HelpFileIntervalLookedUp)?;
+            let interval = interval_of(at, interval_bytes);
+            let starts = interval.saturating_mul(interval_bytes);
+            let wanted = end.saturating_sub(starts).min(interval_bytes);
+            let known = self.decoded.get(&interval).copied().unwrap_or_default();
+            let kept_through = starts.saturating_add(known.length);
+            if kept_through > at {
+                at = self.kept_from(kept_through, end, &file.work(), &mut |_, _| {})?;
+                continue;
+            }
+            if known.ending != Ending::NotReached {
+                break;
+            }
+            let length =
+                self.decoded_further(file, section, interval, wanted, newly_kept, context)?;
+            if length < wanted {
+                break;
+            }
+            at = starts.saturating_add(length);
+        }
+        Ok(())
+    }
+
+    fn decoded_further(
+        &mut self,
+        file: &Object<'o>,
+        section: &Section,
+        interval: u64,
+        wanted: u64,
+        newly_kept: &mut NewlyKept,
+        context: &ModuleContext,
+    ) -> Result<u64, Halt> {
+        let Some(mut decoding) = self.resumed(file, section, interval, context)? else {
+            return Ok(0);
+        };
+        let starts = interval.saturating_mul(section.interval_bytes());
+        let mut known = self.decoded.get(&interval).copied().unwrap_or_default();
+        while decoding.decoded < wanted {
+            let Some(frame) = decoding.frames.next_frame()? else {
+                known.ending = Ending::Failed;
+                break;
+            };
+            let at = decoding.decoded;
+            let bytes = decoding.frames.decoded(frame).unwrap_or_default();
+            decoding.decoded = at.saturating_add(bytes.length());
+            if at < known.length {
+                continue;
+            }
+            self.within_the_solid_blocks.reserve(FRAME)?;
+            let place = starts.saturating_add(at);
+            if !newly_kept.goes_on_at(place) {
+                self.room_for_more(HELD_FOR_A_STRETCH, context)?;
+            }
+            newly_kept.add(place, bytes, context)?;
+            self.kept = self.kept.saturating_add(bytes.length());
+            known.length = decoding.decoded;
+            known.compressed = Some(ObjectWindow {
+                offset: decoding.compressed_at,
+                length: decoding
+                    .frames
+                    .compressed_bytes_used()
+                    .min(file.length().saturating_sub(decoding.compressed_at)),
+            });
+            if known.length == section.interval_bytes() {
+                known.ending = if decoding.frames.went_past_the_input() {
+                    Ending::WholeWithBytesPastTheInput
+                } else {
+                    Ending::Whole
+                };
+            }
+            self.decoded.insert(interval, known);
+        }
+        known.depends_on_where_it_started = decoding.frames.depends_on_where_it_started();
+        known.translates_calls = decoding.frames.translates_calls();
+        self.decoded.insert(interval, known);
+        if known.ending == Ending::NotReached
+            && context.count_history(decoding.frames.history_mut()).is_ok()
+        {
+            self.set_aside = Some(decoding);
+        }
+        Ok(known.length)
+    }
+
+    fn resumed(
+        &mut self,
+        file: &Object<'o>,
+        section: &Section,
+        interval: u64,
+        context: &ModuleContext,
+    ) -> Result<Option<Decoding<'o>>, Halt> {
+        if let Some(mut decoding) = self
+            .set_aside
+            .take()
+            .filter(|decoding| decoding.interval == interval)
+        {
+            decoding.frames.history_mut().counted_alone();
+            return Ok(Some(decoding));
+        }
+        file.charge_decoding(DecodingWork::HelpFileIntervalBegun)?;
+        let known = self.decoded.get(&interval).copied();
+        if known.is_none() {
+            self.room_for_more(HELD_FOR_AN_INTERVAL, context)?;
+        }
+        let started = match section.compressed_at(file, interval)? {
+            Some(compressed_at) => {
+                let start = SectionFrom::of(section, compressed_at, None);
+                let whole_window = DecoderHistory::held_alone(start.window_bytes())?;
+                file.charge_decoding(DecodingWork::LzxFolderOpened)?;
+                let read_before_up_to = known
+                    .and_then(|known| known.compressed)
+                    .map_or(0, |compressed| compressed.end());
+                start
+                    .frames(file, read_before_up_to, whole_window)
+                    .map(|frames| (compressed_at, frames))
+            }
+            None => None,
+        };
+        let begun = Interval {
+            ending: if started.is_none() {
+                Ending::Failed
+            } else {
+                Ending::NotReached
+            },
+            compressed: started.as_ref().map(|(offset, _)| ObjectWindow {
+                offset: *offset,
+                length: 0,
+            }),
+            ..Interval::default()
+        };
+        self.decoded.entry(interval).or_insert(begun);
+        Ok(started.map(|(compressed_at, frames)| Decoding {
+            interval,
+            compressed_at,
+            decoded: 0,
+            frames: Box::new(frames),
+        }))
+    }
+
+    fn keep(&mut self, newly_kept: NewlyKept) {
+        if let Some(production) = newly_kept.production {
+            let kept = production.finished();
+            let mut kept_at = 0;
+            for stretch in newly_kept.stretches {
+                self.stretches.insert(
+                    stretch.offset,
+                    StretchKept {
+                        kept: Rc::clone(&kept),
+                        kept_at,
+                        length: stretch.length,
+                    },
+                );
+                kept_at = kept_at.saturating_add(stretch.length);
+            }
         }
         self.within_the_solid_blocks.give_back_beyond(self.kept);
     }
 
-    fn room_for_one_more(&mut self, context: &ModuleContext) -> Result<(), Limit> {
+    fn room_for_more(&mut self, bytes: u64, context: &ModuleContext) -> Result<(), Limit> {
         let memory = context.decoder_memory();
         if let Some(held) = &mut self.held {
-            return memory.charged_more(held, HELD_FOR_AN_INTERVAL);
+            return memory.charged_more(held, bytes);
         }
-        self.held = Some(memory.charged(HELD_FOR_AN_INTERVAL)?);
+        self.held = Some(memory.charged(bytes)?);
         Ok(())
     }
 
-    fn interval(
-        &mut self,
-        file: &Object<'_>,
-        section: &Section,
-        at: u64,
-        production: &mut dyn Production,
-    ) -> Result<Result<Decoded, Limit>, ModuleError> {
-        let nothing = Decoded {
-            length: 0,
-            compressed: None,
-            depends_on_where_it_started: false,
-            translates_calls: false,
-            ended_whole: false,
-        };
-        let Some(compressed_at) = section.compressed_at(file, at)? else {
-            return Ok(Ok(nothing));
-        };
-        let start = SectionFrom::of(section, compressed_at, None);
-        let whole_window = match DecoderHistory::held_alone(start.window_bytes()) {
-            Ok(whole_window) => whole_window,
-            Err(limit) => return Ok(Err(limit)),
-        };
-        file.charge_decoding(DecodingWork::LzxFolderOpened)?;
-        let Some(mut frames) = start.frames(file, 0, whole_window) else {
-            return Ok(Ok(nothing));
-        };
-        let mut length = 0u64;
-        let mut used = 0;
-        for _ in 0..section.interval_frames.get() {
-            let Some(frame) = frames.next_frame()? else {
-                break;
-            };
-            let bytes = frames.decoded(frame).unwrap_or_default();
-            if let Err(limit) = self.within_the_solid_blocks.reserve(FRAME) {
-                return Ok(Err(limit));
-            }
-            match production.write(bytes) {
-                Ok(()) => {}
-                Err(StoreError::Refused(limit)) => return Ok(Err(limit)),
-                Err(fault) => return Err(fault.into()),
-            }
-            length = length.saturating_add(bytes.length());
-            used = frames.compressed_bytes_used();
-        }
-        Ok(Ok(Decoded {
-            length,
-            compressed: Some(ObjectWindow {
-                offset: compressed_at,
-                length: used.min(file.length().saturating_sub(compressed_at)),
-            }),
-            depends_on_where_it_started: frames.depends_on_where_it_started(),
-            translates_calls: frames.translates_calls(),
-            ended_whole: length == section.interval_bytes() && !frames.went_past_the_input(),
-        }))
-    }
-
-    pub fn whole_run_from(
+    fn kept_from(
         &self,
-        section: &Section,
-        offset: u64,
+        from: u64,
         end: u64,
         work: &WorkMeter,
-    ) -> Option<(Rc<dyn ObjectBytes>, u64)> {
-        let interval_bytes = section.interval_bytes();
-        let mut windows: Vec<(Rc<dyn ObjectBytes>, u64, u64)> = Vec::new();
-        let mut at = offset;
+        each: &mut dyn FnMut(&StretchKept, ObjectWindow),
+    ) -> Result<u64, InputError> {
+        let mut at = from;
         while at < end {
-            let interval = interval_of(at, interval_bytes);
-            let within = at.saturating_sub(interval.saturating_mul(interval_bytes));
-            let Some(found) = self.decoded.get(&interval) else {
+            work.charge_decoding_within_the_budget(DecodingWork::HelpFileIntervalLookedUp)?;
+            let Some((starts, stretch)) = self.stretches.range(..=at).next_back() else {
                 break;
             };
-            let Some(kept) = &found.kept else {
-                break;
-            };
-            let length = found
+            let within = at.saturating_sub(*starts);
+            let length = stretch
                 .length
                 .saturating_sub(within)
                 .min(end.saturating_sub(at));
             if length == 0 {
                 break;
             }
-            let kept_at = found.kept_at.saturating_add(within);
-            match windows.last_mut() {
-                Some((before, starts, taken))
-                    if Rc::ptr_eq(before, kept) && starts.saturating_add(*taken) == kept_at =>
-                {
-                    *taken = taken.saturating_add(length);
-                }
-                _ => windows.push((Rc::clone(kept), kept_at, length)),
-            }
+            each(
+                stretch,
+                ObjectWindow {
+                    offset: stretch.kept_at.saturating_add(within),
+                    length,
+                },
+            );
             at = at.saturating_add(length);
-            if within.saturating_add(length) < interval_bytes {
-                break;
-            }
         }
-        work.charge_decoding(DecodingWork::KeptStretchesJoined {
+        Ok(at)
+    }
+
+    pub fn whole_run_from(
+        &self,
+        offset: u64,
+        end: u64,
+        work: &WorkMeter,
+    ) -> Result<Option<Run>, InputError> {
+        let mut windows = Vec::new();
+        let at = self.kept_from(offset, end, work, &mut |stretch, window| {
+            windows.extend(KeptWindow::of(&stretch.kept, window.offset, window.length));
+        })?;
+        work.charge_decoding_within_the_budget(DecodingWork::KeptStretchesJoined {
             stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
-        });
-        let windows: Vec<KeptWindow> = windows
-            .iter()
-            .filter_map(|(kept, starts, length)| KeptWindow::of(kept, *starts, *length))
-            .collect();
-        (at > offset).then(|| (joined(windows), at.saturating_sub(offset)))
+        })?;
+        Ok((at > offset).then(|| (joined(windows), at.saturating_sub(offset))))
     }
 
     pub fn each_compressed_window(&self, each: &mut dyn FnMut(ObjectWindow)) {

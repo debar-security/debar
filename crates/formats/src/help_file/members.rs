@@ -698,19 +698,15 @@ impl<'o> Walk<'o> {
                 beyond.reached_silently(Limit::DamagedStructure);
                 return Ok(Step::On);
             }
-            let first = interval_of(at, interval_bytes);
-            let last = interval_of(end.saturating_sub(1), interval_bytes);
             if let Err(limit) =
                 reading
                     .intervals
-                    .decoded_through(file, &reading.section, first, last, beyond)?
+                    .decoded_through(file, &reading.section, at, end, beyond)?
             {
                 beyond.reached_silently(limit);
                 return Ok(Step::LimitReached);
             }
-            reading
-                .intervals
-                .whole_run_from(&reading.section, at, end, &file.work())
+            reading.intervals.whole_run_from(at, end, &file.work())?
         } else {
             match reading.read_from_the_beginning(file, at, end, beyond)? {
                 MemberRead::Bytes { bytes, length, .. } => Some((bytes, length)),
@@ -844,23 +840,21 @@ impl<'o> Walk<'o> {
         let Some(reading) = self.section(file, beyond)? else {
             return Ok(Step::On);
         };
-        let interval_bytes = reading.section.interval_bytes();
-        let first = interval_of(window.offset, interval_bytes);
-        let last = interval_of(window.end().saturating_sub(1), interval_bytes);
-        if let Err(limit) =
-            reading
-                .intervals
-                .decoded_through(file, &reading.section, first, last, beyond)?
-        {
-            beyond.reached_silently(limit);
-            return Ok(Step::LimitReached);
-        }
-        let Some((bytes, _)) = reading.intervals.whole_run_from(
+        if let Err(limit) = reading.intervals.decoded_through(
+            file,
             &reading.section,
             window.offset,
             window.end(),
-            &file.work(),
-        ) else {
+            beyond,
+        )? {
+            beyond.reached_silently(limit);
+            return Ok(Step::LimitReached);
+        }
+        let Some((bytes, _)) =
+            reading
+                .intervals
+                .whole_run_from(window.offset, window.end(), &file.work())?
+        else {
             return Ok(Step::On);
         };
         Ok(Step::Output(ModuleOutput::Part(child(
