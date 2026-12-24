@@ -4,7 +4,6 @@ use crate::pdf::tokens::{hex_pair, is_digit, is_structure_space};
 const BYTES_READ_AHEAD: u64 = 128;
 const BYTES_COUNTED_FOR_A_READ_AHEAD: u64 = 4;
 const NAME_BYTES_KEPT: usize = 32;
-pub const KEY_OF_AN_ATTACHED_FILE: &[u8] = b"EF";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Word {
@@ -85,7 +84,6 @@ pub struct EndsInsideAToken;
 
 pub struct Lexer<'t, T: Searchable + ?Sized> {
     text: &'t T,
-    names_an_attached_file: bool,
     at: u64,
     end: u64,
     ahead: Vec<u8>,
@@ -104,7 +102,6 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     pub fn within(text: &'t T, from: u64, end: u64) -> Self {
         Self {
             text,
-            names_an_attached_file: false,
             at: from,
             end: end.min(text.length()),
             ahead: Vec::new(),
@@ -115,10 +112,6 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
 
     pub const fn at(&self) -> u64 {
         self.at
-    }
-
-    pub const fn names_an_attached_file(&self) -> bool {
-        self.names_an_attached_file
     }
 
     pub fn go_back_to(&mut self, at: u64) {
@@ -138,7 +131,6 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
             b']' => Token::ArrayClose,
             b'/' => {
                 let name = self.name();
-                self.names_an_attached_file |= name.is(KEY_OF_AN_ATTACHED_FILE);
                 Token::Name(name)
             }
             b'(' => self.literal_string()?,

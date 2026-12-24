@@ -12,7 +12,7 @@ use crate::pdf::reading_by_the_format::ReadByTheReference;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
     Neighbours, NumberedObjects, ObjectHeads, ObjectRead, ObjectReader, Ration, RationedText,
-    WereAllFound, WhatFollows, attached_files, count_held_at, objects_referred_to,
+    WereAllFound, WhatFollows, count_held_at, objects_referred_to,
 };
 
 #[derive(Clone, Copy)]
@@ -201,7 +201,6 @@ impl<'o> ObjectsByTheFormat<'o> {
             heads,
             reader,
             members,
-            attached,
             ..
         } = self;
         let text = RationedText::new(document, ration);
@@ -229,9 +228,6 @@ impl<'o> ObjectsByTheFormat<'o> {
             },
         );
         claimants.failure.into_inner()?;
-        if read.names_an_attached_file {
-            attached_files(&text, start, &mut |number| attached.meet(number));
-        }
         members.held_by_an_object_read(object.id, start, &read.follows, &searched, surroundings);
         document.take_failure()?;
         if read.follows != WhatFollows::Unsettled {
@@ -257,7 +253,6 @@ impl<'o> ObjectsByTheFormat<'o> {
         };
         self.members
             .attached_files_are_sought(&searched, surroundings, &mut self.attached)?;
-        self.a_stream_was_left_out |= self.members.an_attached_file_may_be_unknown();
         loop {
             if let Some(attached) = self.attached_objects.pop() {
                 return Ok(Some(candidate_at(

@@ -1,6 +1,6 @@
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
-use crate::pdf::syntax::stream_dictionary::{attached_files, skip_a_value, skip_to_the_close};
+use crate::pdf::syntax::stream_dictionary::{skip_a_value, skip_to_the_close};
 
 const KEYWORD_OF_A_TABLE: &[u8] = b"xref";
 const IN_USE: u8 = b'n';
@@ -9,7 +9,6 @@ const ROW_OF_AN_OBJECT_IN_USE: u64 = 1;
 const FIELDS_OF_A_ROW: usize = 3;
 const BYTES_OF_A_NUMBER: u64 = 8;
 const FIRST_ROW_IS_FREE_WITH: u64 = 65_535;
-const KEYWORD_OF_A_TRAILER: &[u8] = b"trailer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedAt {
@@ -36,14 +35,6 @@ pub fn each_row_of_a_table<T: Searchable + ?Sized>(
         }
     }
     true
-}
-
-pub fn files_attached_in_the_trailers<T: Searchable + ?Sized>(text: &T, each: &mut dyn FnMut(u32)) {
-    let mut from = 0;
-    while let Some(at) = text.find(KEYWORD_OF_A_TRAILER, from, text.length()) {
-        from = at.saturating_add(Searchable::length(KEYWORD_OF_A_TRAILER));
-        attached_files(text, from, each);
-    }
 }
 
 fn rows_of_a_table<T: Searchable + ?Sized>(

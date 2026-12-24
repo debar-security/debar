@@ -2,7 +2,7 @@ use crate::pdf::filters::Prediction;
 use crate::pdf::objects::{Filter, MOST_FILTERS};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::choices::{ALTERNATIVES_TOLD_APART, Choices, told_apart};
-use crate::pdf::syntax::lexer::{EndsInsideAToken, KEY_OF_AN_ATTACHED_FILE, Lexer, Token, Word};
+use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, Word};
 use crate::pdf::syntax::object_reader::{NumberedObjects, STREAM, WereAllFound};
 
 const FILTER_NAMES: [(&[u8], &[u8], Filter); 10] = [
@@ -26,7 +26,8 @@ const KEYS_OF_PARAMETERS: [&[u8]; 5] = [
     b"EarlyChange",
 ];
 
-const ESCAPED_LETTER_OF_THE_KEY: &[u8] = b"#4";
+const KEY_OF_AN_ATTACHED_FILE: &[u8] = b"EF";
+const SPELLINGS_OF_THE_KEY_OF_AN_ATTACHED_FILE: [&[u8]; 3] = [b"/EF", b"/E#46", b"/#45"];
 
 const KEY_OF_THE_FIRST_MEMBER: &[u8] = b"First";
 const KEY_OF_THE_WIDTHS_OF_ROWS: [&[u8]; 8] = [
@@ -751,33 +752,6 @@ impl Entries {
     }
 }
 
-pub fn attached_files<T: Searchable + ?Sized>(text: &T, start: u64, each: &mut dyn FnMut(u32)) {
-    let _ = files_attached_in_a_value(&mut Lexer::within(text, start, text.length()), each);
-}
-
-fn files_attached_in_a_value<T: Searchable + ?Sized>(
-    lexer: &mut Lexer<'_, T>,
-    each: &mut dyn FnMut(u32),
-) -> Result<(), EndsInsideAToken> {
-    let mut dictionaries = 0u64;
-    let mut arrays = 0u64;
-    loop {
-        match lexer.next()?.ok_or(EndsInsideAToken)? {
-            Token::DictionaryOpen => dictionaries = dictionaries.saturating_add(1),
-            Token::DictionaryClose => dictionaries = dictionaries.saturating_sub(1),
-            Token::ArrayOpen => arrays = arrays.saturating_add(1),
-            Token::ArrayClose => arrays = arrays.saturating_sub(1),
-            Token::Name(key) if key.is(KEY_OF_AN_ATTACHED_FILE) => {
-                references_in_a_value(lexer, each)?;
-            }
-            Token::Name(_) | Token::Count(_) | Token::Keyword(_) | Token::Text => {}
-        }
-        if dictionaries == 0 && arrays == 0 {
-            return Ok(());
-        }
-    }
-}
-
 fn references_in_a_value<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
     each: &mut dyn FnMut(u32),
@@ -866,8 +840,19 @@ pub fn may_hold_members_or_rows<T: Searchable + ?Sized>(text: &T) -> bool {
         || holds_one_of(text, &ESCAPED_LETTERS_OF_THOSE_KEYS)
 }
 
-pub fn may_name_an_attached_file<T: Searchable + ?Sized>(text: &T) -> bool {
-    holds_one_of(text, &[KEY_OF_AN_ATTACHED_FILE, ESCAPED_LETTER_OF_THE_KEY])
+pub fn each_attached_file_named_in<T: Searchable + ?Sized>(text: &T, each: &mut dyn FnMut(u32)) {
+    for written in SPELLINGS_OF_THE_KEY_OF_AN_ATTACHED_FILE {
+        let mut from = 0;
+        while let Some(at) = text.find(written, from, text.length()) {
+            from = at.saturating_add(1);
+            let mut lexer = Lexer::within(text, at, text.length());
+            if let Ok(Some(Token::Name(key))) = lexer.next()
+                && key.is(KEY_OF_AN_ATTACHED_FILE)
+            {
+                let _ = references_in_a_value(&mut lexer, each);
+            }
+        }
+    }
 }
 
 fn holds_one_of<T: Searchable + ?Sized>(text: &T, sought: &[&[u8]]) -> bool {

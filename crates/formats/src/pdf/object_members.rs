@@ -17,10 +17,9 @@ use crate::pdf::reading_by_the_format::{decoding_of, window_deciphered};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
     Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader, Ration,
-    RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, attached_files,
-    count_held_at, each_member_listed, each_row_of_a_table, files_attached_in_the_trailers,
-    lowest_bits_of, may_hold_members_or_rows, may_name_an_attached_file, rows_laid_out_by,
-    value_of_the_object_at,
+    RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, count_held_at,
+    each_attached_file_named_in, each_member_listed, each_row_of_a_table, lowest_bits_of,
+    may_hold_members_or_rows, rows_laid_out_by, value_of_the_object_at,
 };
 
 const BYTES_HELD_FOR_A_NUMBER: u64 = 128;
@@ -119,7 +118,6 @@ pub struct ObjectMembers<'o> {
     is_sought_in_order: bool,
     sought: Sought,
     one_is_unknown: bool,
-    an_attached_file_may_be_unknown: bool,
     last_read: Option<(usize, DocumentBytes<'o>)>,
     failure: Option<ModuleError>,
 }
@@ -184,7 +182,6 @@ impl<'o> ObjectMembers<'o> {
             is_sought_in_order: true,
             sought: Sought::default(),
             one_is_unknown: false,
-            an_attached_file_may_be_unknown: false,
             last_read: None,
             failure: None,
         }
@@ -196,10 +193,6 @@ impl<'o> ObjectMembers<'o> {
 
     pub const fn one_is_unknown(&self) -> bool {
         self.one_is_unknown
-    }
-
-    pub const fn an_attached_file_may_be_unknown(&self) -> bool {
-        self.an_attached_file_may_be_unknown
     }
 
     pub const fn a_head_is_passed_over(&mut self) {
@@ -275,7 +268,7 @@ impl<'o> ObjectMembers<'o> {
         }
         self.holders_are_sought(searched, surroundings);
         let text = RationedText::new(searched.document, searched.ration);
-        files_attached_in_the_trailers(&text, &mut |number| attached.meet(number));
+        each_attached_file_named_in(&text, &mut |number| attached.meet(number));
         for holder in 0..self.holders.len() {
             self.files_attached_are_read_in(holder, searched, surroundings, attached)?;
         }
@@ -371,39 +364,17 @@ impl<'o> ObjectMembers<'o> {
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
     ) -> Result<(), ModuleError> {
-        if !matches!(
-            self.holders.get(holder),
-            Some(Holder {
-                holding: Holding::Members { .. },
-                ..
-            })
-        ) {
+        let holds_members = |holder: &Holder<'_>| matches!(holder.holding, Holding::Members { .. });
+        if !self.holders.get(holder).is_some_and(holds_members) {
             return Ok(());
         }
         self.is_read(holder, searched, surroundings);
-        let (
-            Some(Holder {
-                holding: Holding::Members { first_at },
-                ..
-            }),
-            Some((_, text)),
-        ) = (self.holders.get(holder), &self.last_read)
-        else {
+        let Some((_, text)) = &self.last_read else {
             return Ok(());
         };
         searched.ration.grown_by_a_text_of(Searchable::length(text));
-        if may_name_an_attached_file(text) {
-            let rationed = RationedText::new(text, searched.ration);
-            let were_all_read = !first_at.is_empty()
-                && first_at.iter().all(|first| {
-                    each_member_listed(&rationed, *first, &mut |MemberAt { at, .. }| {
-                        rationed.count_an_object_read();
-                        attached_files(&rationed, at, &mut |number| attached.meet(number));
-                        !rationed.refused()
-                    })
-                });
-            self.an_attached_file_may_be_unknown |= !were_all_read;
-        }
+        let rationed = RationedText::new(text, searched.ration);
+        each_attached_file_named_in(&rationed, &mut |number| attached.meet(number));
         Ok(text.take_failure()?)
     }
 

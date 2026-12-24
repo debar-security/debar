@@ -52,7 +52,6 @@ pub enum WhatFollows {
 pub struct ObjectRead {
     pub follows: WhatFollows,
     pub end: u64,
-    pub names_an_attached_file: bool,
 }
 
 pub struct Neighbours<'r> {
@@ -110,11 +109,7 @@ impl ObjectReader {
             WhatFollows::Unsettled => text.length(),
             WhatFollows::NoStream => lexer.at(),
         };
-        ObjectRead {
-            follows,
-            end,
-            names_an_attached_file: lexer.names_an_attached_file(),
-        }
+        ObjectRead { follows, end }
     }
 
     fn what_follows<T: Searchable + ?Sized>(

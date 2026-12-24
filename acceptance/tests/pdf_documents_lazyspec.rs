@@ -1722,8 +1722,21 @@ fn what_a_decoder_does_not_reach_is_read_or_named(requirement: &str) {
     );
 }
 
+fn runs_around_a_run_of(literal_starting_with_its_length: &[u8]) -> Vec<u8> {
+    let length = usize::from(literal_starting_with_its_length[0]) + 2;
+    assert_eq!(literal_starting_with_its_length.len(), length);
+    let mut coded = run_length(b"a first part");
+    coded.pop();
+    coded.extend_from_slice(literal_starting_with_its_length);
+    coded.extend_from_slice(&run_length(&text_holding(
+        STREAM_BODY,
+        &"and a second, ".repeat(9),
+    )));
+    coded
+}
+
 fn a_length_that_cannot_be_settled_is_read_or_named(requirement: &str) {
-    let coded = run_length(&holding_the_end_of_a_stream());
+    let coded = runs_around_a_run_of(b"\nendstream r");
     let short = coded
         .windows(10)
         .position(|window| window == b"\nendstream")
@@ -1785,16 +1798,7 @@ fn a_length_that_cannot_be_settled_is_read_or_named(requirement: &str) {
             ),
             (
                 attached_and_beside(
-                    &attached(
-                        "/None",
-                        &run_length(
-                            &[
-                                &b"a first part\nendobj "[..],
-                                &text_holding(STREAM_BODY, &"and a second, ".repeat(9)),
-                            ]
-                            .concat(),
-                        ),
-                    ),
+                    &attached("/None", &runs_around_a_run_of(b"\nendobj next")),
                     &[],
                 ),
                 Expected::Named,
@@ -1822,6 +1826,12 @@ fn filters_that_may_be_none_are_read_or_named(requirement: &str) {
     );
     followed_by_another_object.truncate(followed_by_another_object.len() - b"\nendobj\n".len());
     followed_by_another_object.extend_from_slice(b"\n21 0 obj\n296\nendobj\n");
+    let with_its_length_elsewhere = [
+        format!("@5 0 obj\n<< {APPLICATION_TYPE} /Filter /RL /Length 21 0 R >>stream\n").as_bytes(),
+        &runs[..runs.len() - 1],
+        format!("\nendstream\n21 0 obj\n{}\nendobj\n", runs.len() - 1).as_bytes(),
+    ]
+    .concat();
     let nothing = numbered(6, b"null");
     let list_of_one = numbered(6, b"[/Fl]");
     let parameters = numbered(7, COLUMN_BY_COLUMN.as_bytes());
@@ -1854,6 +1864,11 @@ fn filters_that_may_be_none_are_read_or_named(requirement: &str) {
                 "runs without a mark in an object that never ends",
             ),
             (
+                attached_and_beside(&with_its_length_elsewhere, &[]),
+                Expected::Found,
+                "runs without a mark before a line end the reference decodes",
+            ),
+            (
                 attached_and_beside(&attached("/F [null /Fl]", &flated), &[]),
                 Expected::Found,
                 "no filter before the filter a file key names",
@@ -1882,16 +1897,18 @@ fn objects_only_a_table_or_a_member_gives_are_read(requirement: &str) {
             &hex(&zlib(&file)),
         ),
     );
-    let headed_otherwise = numbered(14, FILE_SPECIFICATION.as_bytes());
+    let headed_otherwise = format!("@4 0 named {FILE_SPECIFICATION} endnamed\n").into_bytes();
     let behind_other_bytes =
         format!("@other\n14 0 obj\n{FILE_SPECIFICATION}\nendobj\n").into_bytes();
     let second_member = FILE_SPECIFICATION.len() + 1;
     let places = format!("4 0 8 {second_member} ");
     let holder = numbered(
         9,
-        &object_stream(
-            &places.len().to_string(),
-            &format!("{places}{FILE_SPECIFICATION} null"),
+        &attachment(
+            &format!("/Type /ObjStm /N 2 /First {} {FLATE}", places.len()),
+            "",
+            ON_ITS_OWN_LINE,
+            &zlib(format!("{places}{FILE_SPECIFICATION} null").as_bytes()),
         ),
     );
     let by_reference = numbered(
@@ -1906,7 +1923,7 @@ fn objects_only_a_table_or_a_member_gives_are_read(requirement: &str) {
             (
                 with_a_table(&[(1, &catalog), (4, &headed_otherwise), (5, &image)]),
                 Expected::Found,
-                "a file attached by an object a table alone numbers",
+                "a file attached by an object a table alone gives",
             ),
             (
                 with_a_table(&[(1, &catalog), (4, &behind_other_bytes), (5, &image)]),
@@ -2006,7 +2023,7 @@ fn members_the_document_may_mean_are_read_or_named(requirement: &str) {
             ),
             (
                 with_a_table(&[(1, &catalog), (5, &image), (9, &names_a_file)]),
-                Expected::Named,
+                Expected::Found,
                 "a file attached by a member after the interruption",
             ),
             (
