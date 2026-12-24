@@ -132,20 +132,18 @@ impl<'h> HeaderReader<'h> {
     }
 
     pub fn property_of_the_archive(&mut self, property: u64) -> Result<(), Unread> {
-        let mut size_alone = Self::new(self.bytes, 0);
-        let size = size_alone.number()?;
-        if size <= size_alone.left() {
-            return self.property_beside_the_list(property);
+        let size = self.number()?;
+        if size <= self.left() {
+            return self.sized_property_beside_the_list(property, size);
         }
-        self.bytes = size_alone.bytes;
         self.holds_content_beside_the_list();
         Ok(())
     }
 
     pub fn taken_if_next(&mut self, property: u64) {
-        let mut ahead = Self::new(self.bytes, 0);
-        if ahead.number() == Ok(property) {
-            self.bytes = ahead.bytes;
+        let from_here = self.bytes;
+        if self.number() != Ok(property) {
+            self.bytes = from_here;
         }
     }
 

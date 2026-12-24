@@ -20,6 +20,7 @@ use seven_zip_archive::{
 };
 
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
+const DAMAGED: &str = "DamagedStructure";
 const CONTENTS: &[u8] = b"the contents of the one file this archive lists";
 const HIDDEN: &[u8] = b"content that is no part of the file list";
 const START_HEADER_BYTES: usize = 32;
@@ -442,6 +443,7 @@ fn an_empty_file_beside_a_folder(
 
 const NO_STREAM_OF_THE_FOLDER: &[u8] = &[8, 0x0d, 0, 0];
 const COPY_CODER: &[u8] = &[1, 0];
+const X86_FILTER: &[u8] = &[4, 3, 3, 1, 3];
 const FOUR_STREAMS_CODER: &[u8] = &[0x14, 3, 3, 1, 0x1b, 4, 1];
 
 #[test]
@@ -688,8 +690,47 @@ fn a_packed_stream_no_folder_has_is_named_with_its_check_and_without() {
 }
 
 #[test]
+fn packed_streams_given_again_or_reaching_past_every_offset_are_damage() {
+    let once = header_of(COPY, Place::AfterTheEnd, b"");
+    let length = byte(CONTENTS.len());
+    let again = [&once[..2], &[6, 0, 1, 9, length, 0], &once[2..]].concat();
+    let wraps_to_nothing = (u64::MAX - u64::from(length) + 1).to_le_bytes();
+    let past_every_offset = [
+        &[1, 4, 6, 0, 2, 9, length, 0xff][..],
+        &wraps_to_nothing,
+        &once[7..],
+    ]
+    .concat();
+    for header in [again, past_every_offset] {
+        for archive in archives_with(&header) {
+            assert_eq!(named_in(&archive), [DAMAGED]);
+        }
+    }
+}
+
+#[test]
+fn a_size_one_folder_of_several_contradicts_is_named() {
+    let length = byte(CONTENTS.len());
+    for (before_the_filter, named) in [(0, vec![]), (5, vec![NOT_HANDED_ON.to_owned()])] {
+        let header = [
+            &[1, 4, 6, 0, 2, 9, length, 0, 0, 7, 0x0b, 2, 0][..],
+            COPY,
+            &[2],
+            COPY_CODER,
+            X86_FILTER,
+            &[1, 0, 0x0c, length, before_the_filter, 0, 0, 8, 0, 0, 5, 2],
+            &property(0x11, &[0, b'a', 0, 0, 0, b'b', 0, 0, 0]),
+            &[0, 0],
+        ]
+        .concat();
+        for archive in archives_with(&header) {
+            assert_eq!(named_in(&archive), named, "{before_the_filter}");
+        }
+    }
+}
+
+#[test]
 fn a_size_before_a_branch_filter_that_is_not_the_folders_is_named() {
-    const X86_FILTER: &[u8] = &[4, 3, 3, 1, 3];
     let filtered = [&[2][..], COPY_CODER, X86_FILTER, &[1, 0]].concat();
     let length = byte(CONTENTS.len());
     let sizes_of_one = [0x0c, length, 0, 8];
