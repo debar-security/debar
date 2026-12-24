@@ -121,7 +121,7 @@ impl<'o> Members<'o> {
         self.format_at = None;
         let archive = read_beyond_the_reference(&self.archive, context);
         let read = step_at(&archive, place).map_err(ModuleError::Input);
-        let Some(step) = contained_beyond_the_reference(read, context)? else {
+        let Some(step) = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? else {
             return Ok(None);
         };
         self.format_at = step.next;
@@ -386,7 +386,7 @@ impl<'o> Members<'o> {
         }
         let archive = read_beyond_the_reference(&self.archive, context);
         let read = part_beyond_the_reference(&archive, &member, context);
-        let left_out = match contained_beyond_the_reference(read, context)? {
+        let left_out = match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
             Some(Beyond::Proved(bytes)) => {
                 self.pending
                     .push_back(owed.handed_on_as(child(FoundBy::DebarAlone, bytes)));

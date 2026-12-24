@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::numbers::{leading_number, outside_the_functionality_level, scanned_hexadecimal};
-use debar_image::EngineFeature;
+use debar_image::{EngineFeature, WhenSwitchedOff};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SwitchModule {
@@ -35,12 +35,6 @@ const MODULES: [(&[u8], SwitchModule, u32); 11] = [
 pub const CERTIFICATES: (SwitchModule, u32) = (SwitchModule::Executable, 0x2_0000);
 pub const PHISHING_ENGINE: (SwitchModule, u32) = (SwitchModule::Phishing, 0x1);
 const PROGRAM_ENGINES: u32 = 0xF;
-
-pub fn switched_by_the_executable_module(feature: EngineFeature) -> bool {
-    FEATURES
-        .iter()
-        .any(|(module, _, switched)| *module == SwitchModule::Executable && *switched == feature)
-}
 
 const FEATURES: [(SwitchModule, u32, EngineFeature); 91] = [
     (
@@ -277,6 +271,113 @@ const FEATURES: [(SwitchModule, u32, EngineFeature); 91] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThingSwitched {
+    ByDebar(WhenSwitchedOff),
+    DebarLacks,
+    ChangesNoDetection,
+}
+
+const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
+    match feature {
+        EngineFeature::ExecutableSectionHashes
+        | EngineFeature::UnpackUpx
+        | EngineFeature::UnpackFsg
+        | EngineFeature::UnpackPetite
+        | EngineFeature::UnpackPespin
+        | EngineFeature::UnpackYc
+        | EngineFeature::UnpackWwpack
+        | EngineFeature::UnpackNspack
+        | EngineFeature::UnpackMew
+        | EngineFeature::UnpackUpack
+        | EngineFeature::UnpackAspack
+        | EngineFeature::ExecutableCertificates
+        | EngineFeature::ExecutableIcons
+        | EngineFeature::MachOParsing
+        | EngineFeature::ArchiveRar
+        | EngineFeature::ArchiveZip
+        | EngineFeature::ArchiveGzip
+        | EngineFeature::ArchiveBzip2
+        | EngineFeature::ArchiveSzdd
+        | EngineFeature::ArchiveArj
+        | EngineFeature::ArchiveCab
+        | EngineFeature::ArchiveOle2
+        | EngineFeature::ArchiveTar
+        | EngineFeature::ArchiveCpio
+        | EngineFeature::ArchiveSevenZip
+        | EngineFeature::ArchiveXz
+        | EngineFeature::DocumentHtml
+        | EngineFeature::DocumentRtf
+        | EngineFeature::DocumentPdf
+        | EngineFeature::DocumentScript
+        | EngineFeature::DocumentJavaScriptNormalisation
+        | EngineFeature::DocumentSwf
+        | EngineFeature::MailMbox
+        | EngineFeature::OtherJpeg
+        | EngineFeature::OtherPdfNameObjects
+        | EngineFeature::OtherLzw
+        | EngineFeature::OtherPng
+        | EngineFeature::OtherGif
+        | EngineFeature::OtherTiff
+        | EngineFeature::OtherImageFuzzyHash
+        | EngineFeature::PhishingEngine
+        | EngineFeature::ProgramInterpreter
+        | EngineFeature::RegularExpressionSupport => {
+            ThingSwitched::ByDebar(WhenSwitchedOff::ScansLess)
+        }
+        EngineFeature::DocumentHtmlSkipRaw
+        | EngineFeature::PhishingEntityConversion
+        | EngineFeature::RegularExpressionOptions
+        | EngineFeature::RegularExpressionGlobal => {
+            ThingSwitched::ByDebar(WhenSwitchedOff::MatchesDifferently)
+        }
+        EngineFeature::ExecutablePariteCheck
+        | EngineFeature::ExecutableKrizCheck
+        | EngineFeature::ExecutableMagistrCheck
+        | EngineFeature::ExecutablePoliposCheck
+        | EngineFeature::ExecutableSwizzorCheck
+        | EngineFeature::ExecutableCatalogs
+        | EngineFeature::ExecutableImportHashes
+        | EngineFeature::ArchiveChm
+        | EngineFeature::ArchiveBinhex
+        | EngineFeature::ArchiveSis
+        | EngineFeature::ArchiveNsis
+        | EngineFeature::ArchiveAutoIt
+        | EngineFeature::ArchiveInstallShield
+        | EngineFeature::ArchiveIso9660
+        | EngineFeature::ArchiveDmg
+        | EngineFeature::ArchiveXar
+        | EngineFeature::ArchiveHfsPlus
+        | EngineFeature::ArchiveEncrypted
+        | EngineFeature::ArchiveMbr
+        | EngineFeature::ArchiveGpt
+        | EngineFeature::ArchiveApm
+        | EngineFeature::ArchiveEgg
+        | EngineFeature::ArchiveUdf
+        | EngineFeature::ArchiveLha
+        | EngineFeature::ArchiveAlz
+        | EngineFeature::DocumentMsXml
+        | EngineFeature::DocumentHwp
+        | EngineFeature::DocumentOneNote
+        | EngineFeature::MailTnef
+        | EngineFeature::OtherUuencoded
+        | EngineFeature::OtherScriptEncoder
+        | EngineFeature::OtherRiff
+        | EngineFeature::OtherCryptFf
+        | EngineFeature::OtherDataLossPrevention
+        | EngineFeature::OtherMydoomLog
+        | EngineFeature::OtherPartitionIntersection => ThingSwitched::DebarLacks,
+        EngineFeature::ElfParsing
+        | EngineFeature::DocumentOoxml
+        | EngineFeature::OtherPrefiltering
+        | EngineFeature::ProgramCompilerX86
+        | EngineFeature::ProgramCompilerPpc
+        | EngineFeature::ProgramCompilerArm
+        | EngineFeature::StatisticsOff
+        | EngineFeature::SectionStatisticsOff => ThingSwitched::ChangesNoDetection,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MalformedSwitchLine;
 
 impl fmt::Display for MalformedSwitchLine {
@@ -289,7 +390,8 @@ impl fmt::Display for MalformedSwitchLine {
 pub enum ReadSwitchLine {
     NotASwitch,
     OutsideFunctionalityLevel,
-    Applied,
+    Applied(SwitchModule),
+    AppliedButTurnsOnWhatDebarLacks(SwitchModule),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +426,21 @@ impl EngineSwitches {
             .is_some_and(|word| word & PROGRAM_ENGINES != 0)
     }
 
+    pub fn turned_off(
+        &self,
+    ) -> impl Iterator<Item = (SwitchModule, EngineFeature, WhenSwitchedOff)> + '_ {
+        FEATURES
+            .iter()
+            .filter(|(module, bit, feature)| {
+                !self.is_on((*module, *bit))
+                    && (*feature != EngineFeature::ProgramInterpreter || !self.runs_programs())
+            })
+            .filter_map(|(module, _, feature)| match thing_switched(*feature) {
+                ThingSwitched::ByDebar(debar) => Some((*module, *feature, debar)),
+                ThingSwitched::DebarLacks | ThingSwitched::ChangesNoDetection => None,
+            })
+    }
+
     #[must_use]
     pub fn enabled_features(&self) -> Vec<EngineFeature> {
         FEATURES
@@ -334,10 +451,10 @@ impl EngineSwitches {
     }
 
     pub fn read_line(&mut self, line: &[u8]) -> Result<ReadSwitchLine, MalformedSwitchLine> {
-        let Some((prefix, module)) = MODULES
+        let Some((prefix, module, default)) = MODULES
             .iter()
             .find(|(prefix, _, _)| line.starts_with(prefix))
-            .map(|(prefix, module, _)| (*prefix, *module))
+            .copied()
         else {
             return Ok(ReadSwitchLine::NotASwitch);
         };
@@ -352,7 +469,17 @@ impl EngineSwitches {
         if let Some(word) = Self::slot(module).and_then(|slot| self.words.get_mut(slot)) {
             *word = value;
         }
-        Ok(ReadSwitchLine::Applied)
+        let turned_on = value & !default;
+        let lacks_what_it_turns_on = FEATURES.iter().any(|(switched_by, bit, feature)| {
+            *switched_by == module
+                && turned_on & bit != 0
+                && thing_switched(*feature) == ThingSwitched::DebarLacks
+        });
+        Ok(if lacks_what_it_turns_on {
+            ReadSwitchLine::AppliedButTurnsOnWhatDebarLacks(module)
+        } else {
+            ReadSwitchLine::Applied(module)
+        })
     }
 }
 

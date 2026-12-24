@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use debar_matching::LinkFoundIn;
 
+use crate::context::CharacterReferences;
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
@@ -255,6 +256,7 @@ impl Tag {
 }
 
 pub struct PageNormaliser {
+    references: CharacterReferences,
     state: State,
     element: Element,
     space_written: bool,
@@ -290,8 +292,13 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(without_comments: Output, without_tags: Output) -> Self {
+    pub fn new(
+        without_comments: Output,
+        without_tags: Output,
+        references: CharacterReferences,
+    ) -> Self {
         Self {
+            references,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -930,6 +937,11 @@ impl PageNormaliser {
             self.state = State::NumericEntityOpening(from);
             return Step::Consumed;
         }
+        if self.references == CharacterReferences::NumericAlone {
+            self.write_undecoded_entity(from);
+            self.state = return_state(from);
+            return Step::Again;
+        }
         self.state = State::NamedEntity(from);
         Step::Again
     }
@@ -1010,8 +1022,14 @@ impl PageNormaliser {
                 let lowercased = low_byte(value).to_ascii_lowercase();
                 self.write_numeric_byte(from, lowercased);
             } else {
-                self.without_comments
-                    .write_all(&entity_bytes(value & ENTITY_VALUE_MASK));
+                match self.references {
+                    CharacterReferences::NamedAndNumeric => self
+                        .without_comments
+                        .write_all(&entity_bytes(value & ENTITY_VALUE_MASK)),
+                    CharacterReferences::NumericAlone => self
+                        .without_comments
+                        .write(low_byte(value).to_ascii_lowercase()),
+                }
                 if from == EntityEnteredFrom::Value {
                     self.tag.push_value_byte(low_byte(value));
                 }

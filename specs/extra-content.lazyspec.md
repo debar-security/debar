@@ -31,13 +31,14 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 - What `debar settings --describe` says `limits.scan-time` does and what it says `limits.added-scan-time` does each say that a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.
 
-## limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together
+## limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time, limits.program-time And limits.added-scan-time Together
 
-- What `debar settings --describe` says of the sizing of `limits.certificate-trust-time` is that a scan's processor work is at most the sum of it and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content.
+- What `debar settings --describe` says of the sizing of `limits.certificate-trust-time` is that a scan's processor work is at most the sum of it, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content.
 
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 
 - A RAR comment the reference drops is extra content no comparison has proved.
 - So are a RAR 5 archive inside another file that other bytes follow, or whose end block or headers cannot be read whole, a RAR 1.4 archive inside a self-extractor, a RAR 1.5 to 4.x or RAR 5 archive ending a partition object, and the entries after a file a size limit refuses that continues into a later volume (`specs/rar-archives.lazyspec.md`).
+- So is what a ZIP member compressed with deflate64, bzip2 or implode decodes to before its data is damaged (`specs/zip-archives.lazyspec.md`).
 - A scan does not scan it, whatever its settings: the limit its format names for it is named among the limits reached, and the scan is not wholly scanned.
 - `debar comparison-report --unproved-extra-content` scans it as extra content, under the extra-content limits, for that report alone.

@@ -34,7 +34,7 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 - A header counts where it starts, though it reaches over an object that was opened.
 - Another archive a type signature recognises, however far behind, is opened and leaves no finding, however many stand there with other bytes between them. An archive of no files is left out without a finding.
 - The search for all this stops at the added-scan-time limit, which is named.
-- With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `not-built`, and one past the recorded count of objects names `object-found-past-the-recorded-count`.
+- With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `database-switch`, and one past the recorded count of objects names `object-found-past-the-recorded-count`.
 - With one byte of any header changed, a detection in a file is still made or the file is not `clean`, for an archive at the start of a file and behind a program, as long as a type signature recognises its main header, and for an archive directly behind another.
 
 ## An ARJ File Debar Cannot Decode Is Named

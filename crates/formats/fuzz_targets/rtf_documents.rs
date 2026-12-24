@@ -91,7 +91,7 @@ fn compiled_image() -> &'static [u8] {
         });
         builder.add_type_magic(MagicTable::Files, 0, RTF_MAGIC, ObjectKind::RichText);
         builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
-        builder.set_engine_features(&[EngineFeature::DocumentRtf]);
+        builder.set_engine_features(&[EngineFeature::DocumentRtf, EngineFeature::ArchiveOle2]);
         for kind in [
             ObjectKind::Text,
             ObjectKind::BinaryData,

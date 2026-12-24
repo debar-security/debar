@@ -790,7 +790,7 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
     let seen = switched_off.seen(&behind_a_program(&[&whole]));
     assert_eq!(
         seen.content_named(),
-        [(&json!("arj-archive"), &json!("not-built"))],
+        [(&json!("arj-archive"), &json!("database-switch"))],
         "{REQUIREMENT}"
     );
     let seen = switched_off.seen(&behind_a_program(&[
@@ -799,7 +799,7 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
     ]));
     assert_eq!(
         seen.content_named(),
-        [(&json!("arj-archive"), &json!("not-built"))],
+        [(&json!("arj-archive"), &json!("database-switch"))],
         "{REQUIREMENT}"
     );
     let past_the_count = [

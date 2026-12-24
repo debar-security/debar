@@ -97,7 +97,7 @@ pub fn tokens_of(contents: &[u8], window: usize) -> Vec<Token> {
     let mut latest: BTreeMap<&[u8], usize> = BTreeMap::new();
     let mut tokens = Vec::new();
     let mut at = 0;
-    while at < contents.len() {
+    while let Some(byte) = contents.get(at) {
         let next = contents.get(at..at + SHORTEST_COPY);
         let from = next.and_then(|next| latest.insert(next, at));
         let copied = from.filter(|from| at - from <= window).map(|from| {
@@ -110,7 +110,7 @@ pub fn tokens_of(contents: &[u8], window: usize) -> Vec<Token> {
                 length,
             }
         });
-        let token = copied.unwrap_or(Token::Literal(contents[at]));
+        let token = copied.unwrap_or(Token::Literal(*byte));
         at += match token {
             Token::Literal(_) => 1,
             Token::Copy { length, .. } => length,

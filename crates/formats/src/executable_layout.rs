@@ -12,7 +12,7 @@ pub(crate) use installer_marks::installer_carrying_its_files;
 pub(crate) use windows_executable::{
     CertificateTableEntry, PackingLayout, PackingSection, WidePackingLayout, aligned_down,
     aligned_up_without_wrapping, certificate_table_entry, hashed_sections, holds_its_headers,
-    narrow_packing_layout, wide_packing_layout,
+    hook_point_facts, narrow_packing_layout, wide_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 

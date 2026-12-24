@@ -49,10 +49,12 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SettingId),
     NotAccountedFor,
+    SwitchedOffByTheDatabases(&'static str),
 }
 
 impl NotScannedCause {
@@ -62,11 +64,15 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::ProgramStop => Self::ProgramStop,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
             debar_scan::NotScannedCause::NotAccountedFor => Self::NotAccountedFor,
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
                 Self::SwitchedOff(setting_switching_off(switch))
+            }
+            debar_scan::NotScannedCause::SwitchedOffByTheDatabases(feature) => {
+                Self::SwitchedOffByTheDatabases(feature.name())
             }
         }
     }
@@ -78,10 +84,12 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::ProgramStop => "program-stop",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
             Self::NotAccountedFor => "not-accounted-for",
+            Self::SwitchedOffByTheDatabases(_) => "database-switch",
         }
     }
 
@@ -92,9 +100,26 @@ impl NotScannedCause {
             | Self::Encrypted
             | Self::Limit
             | Self::ProgramFault
+            | Self::ProgramStop
             | Self::Damage
             | Self::Unsupported
-            | Self::NotAccountedFor => None,
+            | Self::NotAccountedFor
+            | Self::SwitchedOffByTheDatabases(_) => None,
+        }
+    }
+
+    const fn database_switch(self) -> Option<&'static str> {
+        match self {
+            Self::SwitchedOffByTheDatabases(switch) => Some(switch),
+            Self::NotBuilt
+            | Self::Encrypted
+            | Self::Limit
+            | Self::ProgramFault
+            | Self::ProgramStop
+            | Self::NotAccountedFor
+            | Self::Damage
+            | Self::Unsupported
+            | Self::SwitchedOff(_) => None,
         }
     }
 }
@@ -651,6 +676,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
+        Limit::ProgramTime => SettingId::ProgramTime,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,
@@ -775,16 +801,43 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 const MOST_FILES_LEFT_OUT_NAMED: usize = 3;
 const WHERE_EVERY_FILE_LEFT_OUT_IS_LISTED: &str = "the account written when the image was compiled";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutBecause {
+    NotSupported,
+    SwitchedOff,
+}
+
+impl LeftOutBecause {
+    const fn of(because: debar_image::LeftOutBecause) -> Self {
+        match because {
+            debar_image::LeftOutBecause::NotSupported => Self::NotSupported,
+            debar_image::LeftOutBecause::SwitchedOff => Self::SwitchedOff,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not-supported",
+            Self::SwitchedOff => "database-switch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLeftOut {
     pub file: String,
     pub holds: String,
     pub lines: u64,
+    pub because: LeftOutBecause,
 }
 
 impl fmt::Display for FileLeftOut {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} ({})", self.file, self.holds)
+        let because = match self.because {
+            LeftOutBecause::NotSupported => "",
+            LeftOutBecause::SwitchedOff => ", switched off by the databases",
+        };
+        write!(formatter, "{} ({}{because})", self.file, self.holds)
     }
 }
 
@@ -802,7 +855,11 @@ impl SignaturesLeftOut {
             return Ok(None);
         }
         Ok(Some(Self {
-            files: recorded.len(),
+            files: recorded
+                .iter()
+                .map(|left_out| (&left_out.file, &left_out.member))
+                .collect::<BTreeSet<_>>()
+                .len(),
             lines: recorded
                 .iter()
                 .map(|left_out| left_out.lines)
@@ -817,6 +874,7 @@ impl SignaturesLeftOut {
                     },
                     holds: left_out.holds,
                     lines: left_out.lines,
+                    because: LeftOutBecause::of(left_out.because),
                 })
                 .collect(),
         }))
@@ -831,6 +889,7 @@ impl SignaturesLeftOut {
                     "file": left_out.file,
                     "holds": left_out.holds,
                     "lines": left_out.lines,
+                    "cause": left_out.because.name(),
                 })
             })
             .collect();
@@ -1053,9 +1112,12 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                             format!("{} {}", what.name(), escaped_for_text(program))
                         }
                     };
-                    match cause.setting() {
-                        Some(setting) => format!("{named} by {setting}"),
-                        None => named,
+                    match (cause.setting(), cause.database_switch()) {
+                        (Some(setting), _) => format!("{named} by {setting}"),
+                        (None, Some(switch)) => {
+                            format!("{named} by the databases' switch {switch}")
+                        }
+                        (None, None) => named,
                     }
                 }
             })
@@ -1098,6 +1160,9 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         entry.insert("cause".to_owned(), json!(cause.name()));
                         if let Some(setting) = cause.setting() {
                             entry.insert("setting".to_owned(), json!(setting));
+                        }
+                        if let Some(switch) = cause.database_switch() {
+                            entry.insert("switch".to_owned(), json!(switch));
                         }
                     }
                 }
@@ -1221,6 +1286,7 @@ mod tests {
                     holds: "YARA rules".to_owned(),
                     lines: 2,
                     signed_by_the_publisher: false,
+                    because: debar_image::LeftOutBecause::NotSupported,
                 })
                 .collect(),
         );
@@ -1259,9 +1325,9 @@ mod tests {
         assert_eq!(
             left_out["first"],
             json!([
-                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2 },
-                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2 },
-                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2 },
+                { "file": "0\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "1\n.cud:own.ldb", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
+                { "file": "2\n.cud", "holds": "YARA rules", "lines": 2, "cause": "not-supported" },
             ])
         );
         assert!(record.to_string().len() < 1_000, "{record}");
@@ -1295,6 +1361,7 @@ mod tests {
             Given::Encrypted,
             Given::Limit,
             Given::ProgramFault,
+            Given::ProgramStop,
             Given::Damage,
             Given::Unsupported,
             Given::SwitchedOff(SwitchedOff::PictureHashes),
@@ -1313,6 +1380,7 @@ mod tests {
                 ("encrypted", None),
                 ("limit", None),
                 ("program-fault", None),
+                ("program-stop", None),
                 ("damage", None),
                 ("unsupported", None),
                 ("setting", setting_named(SettingId::PictureHashes)),
