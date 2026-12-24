@@ -1914,15 +1914,15 @@ fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
 
 #[test]
 fn looking_for_what_every_match_must_hold_is_charged_by_what_is_looked_at() {
-    let object = [b"MARK ".to_vec(), b"5 ".repeat(1 << 19)].concat();
-    for (expression, lacking) in [
-        ("[0-9]{8}[a-z]?", "a run of digits"),
-        ("[0-9 ]{0,900}[0-9]{0,900}wxyz", "a piece of text"),
+    for (expression, between, lacking) in [
+        ("[0-9]{64}[a-z]?", b"x ", "a run of digits"),
+        ("[0-9 ]{0,900}[0-9]{0,900}wxyz", b"5 ", "a piece of text"),
     ] {
+        let object = [b"MARK ".to_vec(), between.repeat(1 << 19)].concat();
         let image = image_of(&[with_expression(leaf(1), regular(expression))], None);
-        let (found, charged) = matched_whole_and_charged(&image, object.clone(), None);
+        let (found, charged) = matched_whole_and_charged(&image, object, None);
         assert_eq!(found, Vec::<String>::new());
-        assert!(charged > 50_000, "{lacking}: {charged} units");
+        assert!(charged > 17_500, "{lacking}: {charged} units");
     }
 }
 

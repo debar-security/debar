@@ -51,6 +51,7 @@ const UNITS_FOR_A_START: u64 = 2;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
 const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
+const PARTS_FOR_LOOKING_THROUGH: u64 = PARTS_OF_A_UNIT;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,6 +450,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         if wanted == WantedBytes::None {
             return Ok(None);
         }
+        Self::charge(work, PARTS_FOR_LOOKING_THROUGH)?;
         let mut at = from;
         while at < to {
             let end = at.saturating_add(BYTES_LOOKED_THROUGH_AT_A_TIME).min(to);
@@ -473,6 +475,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         if wanted == WantedBytes::None {
             return Ok(None);
         }
+        Self::charge(work, PARTS_FOR_LOOKING_THROUGH)?;
         let mut end = to;
         while end > from {
             let start = end.saturating_sub(BYTES_LOOKED_THROUGH_AT_A_TIME).max(from);
