@@ -21,6 +21,11 @@ impl DecodingTally {
         }
     }
 
+    pub fn charge_from_now_on(&mut self, work: WorkMeter) {
+        self.settle();
+        self.work = work;
+    }
+
     #[cfg(test)]
     pub const fn uncharged(&self) -> Decoded {
         self.uncharged
@@ -82,6 +87,14 @@ impl DecodingTally {
         self.charge()
     }
 
+    fn settle(&mut self) {
+        self.held_back = 0;
+        self.work.charge_decoding(DecodingWork::Decoded {
+            by: self.by,
+            decoded: std::mem::take(&mut self.uncharged),
+        });
+    }
+
     #[cold]
     #[inline(never)]
     fn charge(&mut self) -> Result<(), InputError> {
@@ -96,10 +109,7 @@ impl DecodingTally {
 
 impl Drop for DecodingTally {
     fn drop(&mut self) {
-        self.work.charge_decoding(DecodingWork::Decoded {
-            by: self.by,
-            decoded: self.uncharged,
-        });
+        self.settle();
     }
 }
 

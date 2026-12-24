@@ -208,6 +208,13 @@ impl ObjectBytes for JoinedWindows {
         self.each_part(offset, into, KeptWindow::read_again_at)
     }
 
+    fn bytes_held_to_join_it(&self) -> u64 {
+        u64::try_from(
+            size_of_val(self.windows.as_slice()).saturating_add(size_of_val(self.ends.as_slice())),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
     fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
         let first = self.ends.partition_point(|end| *end <= offset);
         let last = self

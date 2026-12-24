@@ -52,6 +52,7 @@ const FEWEST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 600;
 const MOST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 1_500;
 const FEWEST_UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 10_000;
 const MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER: u64 = 12_000;
+const MOST_TIMES_A_SECTION_IS_PAID_FOR: u64 = 4;
 const MOST_UNITS_PAST_THE_LAST_CHARGE: u64 = 40_000;
 
 struct Counted;
@@ -442,11 +443,7 @@ fn a_page_is_paid_for_only_as_far_as_it_reaches_into_its_interval() -> Result<()
     let intervals = 16usize;
     let cheap_and_dear_frames: Vec<u8> = (0..intervals)
         .flat_map(|_| {
-            let dear = (0..FRAME_BYTES).scan(1u32, |state, _| {
-                *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                Some(state.to_be_bytes()[0])
-            });
-            std::iter::repeat_n(b'a', FRAME_BYTES).chain(dear)
+            std::iter::repeat_n(b'a', FRAME_BYTES).chain(bytes_without_a_pattern(FRAME_BYTES))
         })
         .collect();
     let help = HelpFile::default().with_unlisted_compressed(&cheap_and_dear_frames);
@@ -466,6 +463,92 @@ fn a_page_is_paid_for_only_as_far_as_it_reaches_into_its_interval() -> Result<()
         .saturating_mul(MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER)
         .saturating_add(UNITS_FOR_THE_FILE);
     assert!(work.spent() <= most, "{} units", work.spent());
+    Ok(())
+}
+
+fn bytes_without_a_pattern(length: usize) -> Vec<u8> {
+    (0..length)
+        .scan(1u32, |state, _| {
+            *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Some(state.to_be_bytes()[0])
+        })
+        .collect()
+}
+
+#[test]
+fn pages_that_go_from_one_interval_to_another_and_back_decode_neither_anew_each_time()
+-> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = 32usize;
+    let section = bytes_without_a_pattern(frames.saturating_mul(2).saturating_mul(FRAME_BYTES));
+    let help = HelpFile {
+        interval_frames: frames,
+        ..HelpFile::default()
+    }
+    .with_unlisted_compressed(&section);
+    let pages = frames.saturating_mul(4);
+    let paid = |frame_of: &dyn Fn(usize) -> usize| {
+        let help = listing(&help, pages, |entry| {
+            let offset = if entry.is_multiple_of(2) {
+                frame_of(entry / 2).saturating_mul(FRAME_BYTES)
+            } else {
+                section.len()
+            };
+            (offset, PAGE_BYTES)
+        });
+        let work = WorkMeter::unlimited();
+        let handed_on = opened(help.written().ok_or("not written")?.bytes, &work);
+        assert!(matches!(handed_on, Ok(handed_on) if handed_on == pages / 2));
+        Ok::<_, &'static str>(work.spent())
+    };
+    let in_order = paid(&|page| page)?;
+    let back_and_forth = paid(&|page| {
+        page.checked_rem(2)
+            .unwrap_or(0)
+            .saturating_mul(frames)
+            .saturating_add(page / 2)
+    })?;
+    assert!(
+        back_and_forth <= in_order.saturating_mul(MOST_TIMES_A_SECTION_IS_PAID_FOR),
+        "{back_and_forth} units, {in_order} in order"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_interval_decoded_further_is_paid_for_by_whoever_needs_more_of_it() -> Result<(), &'static str>
+{
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = 16usize;
+    let mut section = vec![b'a'; FRAME_BYTES];
+    section.extend(bytes_without_a_pattern(
+        frames
+            .saturating_mul(FRAME_BYTES)
+            .saturating_sub(FRAME_BYTES),
+    ));
+    let help = HelpFile {
+        interval_frames: frames,
+        ..HelpFile::default()
+    }
+    .with_unlisted_compressed(&section);
+    let file = listing(&help, 1, |_| (0, PAGE_BYTES))
+        .written()
+        .ok_or("not written")?
+        .bytes;
+    let work = WorkMeter::unlimited();
+    let beyond = BeyondTheReference(WorkMeter::unlimited());
+    assert!(opened_with(file, &work, Some(&beyond)).is_ok());
+    assert!(
+        work.spent() <= UNITS_FOR_THE_FILE.saturating_add(MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER),
+        "{} units",
+        work.spent()
+    );
+    let decoded = u64::try_from(section.len()).unwrap_or(u64::MAX);
+    assert!(beyond.0.spent() >= decoded, "{} units", beyond.0.spent());
     Ok(())
 }
 

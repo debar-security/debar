@@ -57,6 +57,11 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
         }
     }
 
+    pub fn read_on_by(&mut self, object: Object<'o>) {
+        self.tally.charge_from_now_on(object.work());
+        self.object = object;
+    }
+
     pub fn read_up_to(&self) -> u64 {
         self.bytes.read_up_to()
     }

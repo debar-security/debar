@@ -178,6 +178,11 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         self
     }
 
+    pub fn read_on_by(&mut self, object: Object<'o>) {
+        self.work = object.work();
+        self.input.read_on_by(object);
+    }
+
     pub fn next_frame(&mut self) -> Result<Option<usize>, InputError> {
         if self.ending != Ending::Going {
             return Ok(None);

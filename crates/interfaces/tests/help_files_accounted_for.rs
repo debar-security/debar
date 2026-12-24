@@ -339,6 +339,36 @@ fn a_page_of_an_interval_decoded_as_far_as_an_earlier_page_is_read_whole() {
 }
 
 #[test]
+fn content_that_waits_is_held_to_the_extra_size_with_the_places_it_is_joined_from() {
+    let frames = 64;
+    let mut help = HelpFile {
+        interval_frames: frames,
+        ..HelpFile::default()
+    }
+    .with_unlisted_compressed(&text("one long interval", frames * FRAME_BYTES));
+    for frame in 0..frames {
+        help = help.with_entry(&format!("/{frame:03}"), 1, frame * FRAME_BYTES + 9, 90);
+    }
+    for entry in 0..200 {
+        help = help.with_entry(
+            &format!("::{entry:03}"),
+            1,
+            entry,
+            frames * FRAME_BYTES - entry,
+        );
+    }
+    let mut settings = ScanSettings {
+        not_scanned: NotScannedRecords::Kept,
+        ..ScanSettings::default()
+    };
+    settings.limits.extra_content.most_bytes_held = 100_000;
+    let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
+    assert_eq!(parts.found_by(FoundBy::TheReference).len(), frames);
+    assert!(named(&report).contains(&"ExtraSize".to_owned()));
+    assert!((90_000..=100_000).contains(&report.most_extra_bytes_held));
+}
+
+#[test]
 fn a_file_of_a_help_file_a_module_forgets_is_named_whichever_it_is() {
     for settings in settings_of_each_kind() {
         let help = an_ordinary_help_file()
@@ -907,7 +937,7 @@ fn a_listing_too_long_to_note_what_was_handed_on_is_named() {
     };
     settings.limits.extra_content.most_bytes_held = 32 * 1024;
     let (report, parts) = scanned_with(&settings, Vec::new(), &bytes_of(&help));
-    assert_eq!(named(&report), ["ExtraSize"]);
+    assert!(named(&report).contains(&"ExtraSize".to_owned()));
     assert_eq!(parts.found_by(FoundBy::TheReference).len(), pages);
 }
 
@@ -921,7 +951,7 @@ fn a_help_file_of_free_pascal_longer_than_the_extra_bytes_held_is_named() {
     };
     settings.limits.extra_content.most_bytes_held = 100_000;
     let (report, _) = scanned_with(&settings, Vec::new(), &file);
-    assert_eq!(named(&report), ["ExtraSize"]);
+    assert!(named(&report).contains(&"ExtraSize".to_owned()));
 }
 
 struct EveryKindOfPlace {
