@@ -6,7 +6,7 @@ const BLOCK_BYTES: usize = 16;
 
 pub fn distributed(contents: &[u8], seed: u32) -> Vec<u8> {
     let (record, key) = key_record(seed);
-    let cipher = Aes128::new(&Array::from(key));
+    let cipher = Aes128::new_from_slice(&key).unwrap();
     let mut padded = contents.to_vec();
     padded.resize(contents.len().next_multiple_of(BLOCK_BYTES), 0);
     let mut stream = record.to_vec();

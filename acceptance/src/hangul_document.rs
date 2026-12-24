@@ -79,8 +79,10 @@ pub fn document_information(items_never_compressed: &[u16]) -> Vec<u8> {
     records
 }
 
+const BYTES_OF_A_KEY: usize = 16;
+
 #[must_use]
-pub fn key_record(seed: u32) -> ([u8; BYTES_BEFORE_THE_CIPHERED], [u8; 16]) {
+pub fn key_record(seed: u32) -> ([u8; BYTES_BEFORE_THE_CIPHERED], Vec<u8>) {
     let mut random = seed;
     let mut next = move || {
         random = random.wrapping_mul(214_013).wrapping_add(2_531_011);
@@ -99,14 +101,13 @@ pub fn key_record(seed: u32) -> ([u8; BYTES_BEFORE_THE_CIPHERED], [u8; 16]) {
     let hidden_at = seeded
         .len()
         .saturating_add(usize::try_from(seed & 0xf).unwrap_or(0));
-    let mut key = [0u8; 16];
-    for ((into, byte), mask) in key
-        .iter_mut()
-        .zip(record.iter().skip(hidden_at))
-        .zip(mask.iter().skip(hidden_at))
-    {
-        *into = byte ^ mask;
-    }
+    let key = record
+        .iter()
+        .zip(&mask)
+        .skip(hidden_at)
+        .take(BYTES_OF_A_KEY)
+        .map(|(byte, mask)| byte ^ mask)
+        .collect();
     let mut whole = [0u8; BYTES_BEFORE_THE_CIPHERED];
     for (into, byte) in whole
         .iter_mut()

@@ -1,5 +1,5 @@
 use aes::Aes128;
-use aes::cipher::{Array, BlockCipherDecrypt as _, KeyInit as _};
+use aes::cipher::{Array, BlockCipherDecrypt as _, Key, KeyInit as _};
 use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -43,10 +43,15 @@ impl<'o> DistributedStream<'o> {
         let mut record = [0u8; KEY_RECORD_BYTES];
         stream.read_at(RECORD_HEADER.length(), &mut record)?;
         work.charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
+        let key = key_in(record).ok_or(InputError::BeyondTheEnd {
+            offset: RECORD_HEADER.length(),
+            wanted: record.length(),
+            length: stream.length(),
+        })?;
         let ciphered = stream.length().saturating_sub(BYTES_BEFORE_THE_CIPHERED);
         Ok(Self {
             stream,
-            cipher: Aes128::new(&Array::from(key_in(record))),
+            cipher: Aes128::new(&key),
             accounts: accounts.cloned(),
             work,
             length: ciphered.saturating_sub(ciphered % BLOCK_BYTES),
@@ -147,7 +152,7 @@ impl Regenerable for DistributedStream<'_> {
     }
 }
 
-fn key_in(record: [u8; KEY_RECORD_BYTES]) -> [u8; KEY_BYTES] {
+fn key_in(record: [u8; KEY_RECORD_BYTES]) -> Option<Key<Aes128>> {
     let seed = Fields::of(&record).u32_at(0);
     let mut random = seed;
     let mut next = || {
@@ -166,9 +171,5 @@ fn key_in(record: [u8; KEY_RECORD_BYTES]) -> [u8; KEY_BYTES] {
         }
     }
     let at = SEED_BYTES.saturating_add(usize::try_from(seed & KEY_PLACE_MASK).unwrap_or(0));
-    let mut key = [0u8; KEY_BYTES];
-    for (byte, hidden) in key.iter_mut().zip(plain.iter().skip(at)) {
-        *byte = *hidden;
-    }
-    key
+    Key::<Aes128>::try_from_iter(plain.into_iter().skip(at).take(KEY_BYTES)).ok()
 }
