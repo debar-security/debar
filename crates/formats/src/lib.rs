@@ -104,8 +104,7 @@ pub use facts::{
 };
 pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
-    bytes_held_by,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{

@@ -194,7 +194,9 @@ impl<'o> Carried<'o> {
     const fn role_of_a_window(&self) -> PartRole {
         match self.step {
             Step::TheHeaderWhole | Step::CabinetsWhole { .. } | Step::TheWholeChainByTheFormat => {
-                PartRole::ReadingOfOtherParts { kind: None }
+                PartRole::ChildAnotherPartOpensAs {
+                    format: ObjectKind::InstallShieldMsi,
+                }
             }
             _ => PartRole::Child {
                 kind: None,
@@ -266,8 +268,7 @@ impl<'o> Carried<'o> {
             _ => None,
         };
         let Some(items) = items else {
-            self.left_to_the_format = true;
-            self.step = Step::TheHeaderWhole;
+            self.records_are_handed_on_whole();
             return Ok(());
         };
         self.left_to_the_format |=
@@ -305,13 +306,12 @@ impl<'o> Carried<'o> {
             Some(Item::PassedOver) => return Ok(None),
             None => {
                 self.cabinets.put_in_order_of_their_places();
-                self.left_to_the_format |=
-                    self.is_odd || self.a_cabinet_holds_data_left_unread(context)?;
-                self.step = if self.is_odd {
-                    Step::TheHeaderWhole
+                if self.is_odd {
+                    self.records_are_handed_on_whole();
                 } else {
-                    Step::TheWholeChainByTheFormat
-                };
+                    self.left_to_the_format |= self.a_cabinet_holds_data_left_unread(context)?;
+                    self.step = Step::TheWholeChainByTheFormat;
+                }
                 return Ok(None);
             }
         };
@@ -396,6 +396,11 @@ impl<'o> Carried<'o> {
             }
         }
         Ok(false)
+    }
+
+    fn records_are_handed_on_whole(&mut self) {
+        self.left_to_the_format = true;
+        self.step = Step::TheHeaderWhole;
     }
 
     fn ended_early(&mut self) {

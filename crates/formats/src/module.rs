@@ -259,11 +259,8 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
-    ReadingOfOtherParts {
-        kind: Option<ObjectKind>,
-    },
-    WholeOfOtherParts {
-        kind: Option<ObjectKind>,
+    ChildAnotherPartOpensAs {
+        format: ObjectKind,
     },
     NormalisedChild,
     View {

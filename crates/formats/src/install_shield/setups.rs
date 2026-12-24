@@ -1,4 +1,4 @@
-use debar_image::ObjectKind;
+use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
@@ -45,8 +45,9 @@ pub const fn setup_read_by_the_format<'o>(window: ObjectWindow) -> ModuleOutput<
             offset: window.offset,
             length: window.length,
         },
-        role: PartRole::WholeOfOtherParts {
+        role: PartRole::Child {
             kind: Some(ObjectKind::InstallShieldMsi),
+            found_by: FoundBy::DebarAlone,
         },
     })
 }
