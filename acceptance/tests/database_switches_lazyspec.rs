@@ -1,6 +1,14 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
+#[path = "builders/autoit_script.rs"]
+#[allow(dead_code)]
+mod autoit_script;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
@@ -503,8 +511,30 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
+    let autoit = |version| {
+        autoit_script::autoit_archive(
+            version,
+            &[autoit_script::Member::stored(
+                autoit_script::PLAIN_SCRIPT,
+                MARK,
+            )],
+        )
+        .bytes
+    };
     let mut files = Vec::new();
     for (archive, line, what, switch) in [
+        (
+            autoit(autoit_script::Version::Ea05),
+            "ARCHIVE:0x3fffdfff",
+            "autoit-script",
+            "archive-autoit",
+        ),
+        (
+            autoit(autoit_script::Version::Ea06),
+            "ARCHIVE:0x3fffdfff",
+            "autoit-script",
+            "archive-autoit",
+        ),
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (
             seven_zip,
