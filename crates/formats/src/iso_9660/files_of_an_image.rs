@@ -6,7 +6,7 @@ use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::directory_records::StoredExtent;
-use crate::iso_9660::files_listed::FilesListed;
+use crate::iso_9660::files_listed::{FilesListed, an_earlier_run_handed_on};
 use crate::iso_9660::names::NamesStoredAs;
 use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
@@ -366,6 +366,10 @@ impl<'o> FilesOfAnImage<'o> {
         while let Some(file) = listing.next_file(object)? {
             match file {
                 FileFound::Listed(runs) => {
+                    if an_earlier_run_handed_on(runs.as_slice(), object)? {
+                        self.note_if_packed(runs, beyond)?;
+                        continue;
+                    }
                     let part = self.part_of(runs.as_slice(), FoundBy::DebarAlone, beyond)?;
                     self.note_if_packed(runs, beyond)?;
                     if part.is_some() {
@@ -374,6 +378,9 @@ impl<'o> FilesOfAnImage<'o> {
                     beyond.reached_silently(Limit::RegeneratedReadingMemory);
                 }
                 FileFound::OfAUdfVolume { .. } => {
+                    if an_earlier_run_handed_on(&file, object)? {
+                        continue;
+                    }
                     let part = self.part_of(&file, FoundBy::DebarAlone, beyond)?;
                     if part.is_some() {
                         return Ok(part);

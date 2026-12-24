@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 
-use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
@@ -24,7 +23,6 @@ use crate::udf::extents::{Extents, RunsOfExtents};
 use crate::udf::recognition::MarksOfTheStandard;
 use crate::udf::volume_descriptors::AnchorStanding;
 use crate::udf::volume_listing::UdfListing;
-use crate::udf::{RoomForThem, files_read_for_the_first_mark};
 
 const BOOT_RECORD: u8 = 0;
 const PRIMARY: u8 = 1;
@@ -186,7 +184,6 @@ impl VolumeListing {
         self.path_tables_read = PathTablesRead::within(&self.memory);
         self.skipped = BytesSkippedInEachRecord::default();
         self.left.something_was_damaged |= placed.another_reading_may_be_meant;
-        self.pass_over_the_files_read_for_a_udf_mark(object)?;
         match placed.first_session_before {
             Some(first) if first.is_read_for_a_mark_of_its_own => {
                 let left_before = self.left;
@@ -354,25 +351,6 @@ impl VolumeListing {
         }
     }
 
-    fn the_udf_volume_was_read_for_its_own_mark(&self, object: &Object<'_>) -> bool {
-        self.volume.starts_at == 0 && object.was_opened_as(ObjectKind::Udf)
-    }
-
-    fn pass_over_the_files_read_for_a_udf_mark(
-        &mut self,
-        object: &Object<'_>,
-    ) -> Result<(), InputError> {
-        if !self.the_udf_volume_was_read_for_its_own_mark(object) {
-            return Ok(());
-        }
-        let files = std::mem::replace(&mut self.files, FilesListed::within(&self.memory));
-        let (files, room) =
-            files_read_for_the_first_mark(self.volume, files, &self.memory, object)?;
-        self.left.for_want_of_room |= room == RoomForThem::TooLittle;
-        self.files = files;
-        Ok(())
-    }
-
     fn look_for_a_udf_volume(&mut self, object: &Object<'_>) -> Result<(), InputError> {
         let UdfBeside::NotLookedFor {
             session_starts_at_sector,
@@ -382,11 +360,6 @@ impl VolumeListing {
             return Ok(());
         };
         self.udf = UdfBeside::NotThere;
-        if session_starts_at_sector == SYSTEM_AREA_SECTORS
-            && self.the_udf_volume_was_read_for_its_own_mark(object)
-        {
-            return Ok(());
-        }
         let files = std::mem::replace(&mut self.files, FilesListed::within(&self.memory));
         let udf = UdfListing::of(
             self.volume,

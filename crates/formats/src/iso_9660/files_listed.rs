@@ -1,8 +1,13 @@
 use std::collections::BTreeSet;
 
+use debar_image::FoundBy;
+use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::module::ObjectWindow;
+use crate::object::Object;
+use crate::places_handed_on::PlaceOfAPart;
 use crate::strided_bytes::{BetweenThePieces, Run, RunsInOrder};
 
 const HELD_FOR_A_FILE_BYTES: u64 = 96;
@@ -82,6 +87,41 @@ impl PlaceOfAFile {
     }
 }
 
+impl From<PlaceOfAFile> for PlaceOfAPart {
+    fn from(place: PlaceOfAFile) -> Self {
+        let lies_whole_in_one_piece = !place.lies_in_pieces
+            && place.starts_at.checked_add(place.length) == Some(place.ends_at);
+        if lies_whole_in_one_piece {
+            return Self::Window(ObjectWindow {
+                offset: place.starts_at,
+                length: place.length,
+            });
+        }
+        let mut digest = Sha256::new();
+        for stated in [place.starts_at, place.length, place.ends_at] {
+            digest.update(stated.to_le_bytes());
+        }
+        digest.update(place.breaks);
+        Self::Scattered {
+            told_apart_by: digest.finalize().into(),
+        }
+    }
+}
+
+pub fn place_of_a_part(runs: &(impl RunsInOrder + ?Sized)) -> Option<PlaceOfAPart> {
+    PlaceOfAFile::of(runs).map(PlaceOfAPart::from)
+}
+
+pub fn an_earlier_run_handed_on(
+    file: &(impl RunsInOrder + ?Sized),
+    object: &Object<'_>,
+) -> Result<bool, InputError> {
+    match place_of_a_part(file) {
+        Some(place) => object.was_handed_on(&place, FoundBy::DebarAlone),
+        None => Ok(false),
+    }
+}
+
 impl FilesListed {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
@@ -132,6 +172,56 @@ impl FilesListed {
                 .range(after..)
                 .next()
                 .map(|place| place.starts_at),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::place_of_a_part;
+    use crate::module::ObjectWindow;
+    use crate::places_handed_on::PlaceOfAPart;
+    use crate::strided_bytes::{Run, RunsInOrder, Strided};
+
+    struct Pieces(Vec<Run>);
+
+    impl RunsInOrder for Pieces {
+        fn each_run(&self, each: &mut dyn FnMut(Run)) {
+            self.0.iter().copied().for_each(each);
+        }
+    }
+
+    fn stored(offset: u64, length: u64) -> Run {
+        Run::Stored(Strided::contiguous(ObjectWindow { offset, length }))
+    }
+
+    #[test]
+    fn parts_of_other_bytes_lie_in_other_places() {
+        let place = |runs: Vec<Run>| place_of_a_part(&Pieces(runs)).unwrap();
+        let whole = place(vec![stored(100, 300)]);
+        let expected = ObjectWindow {
+            offset: 100,
+            length: 300,
+        };
+        assert_eq!(whole, PlaceOfAPart::Window(expected));
+        assert_eq!(place(vec![stored(100, 200), stored(300, 100)]), whole);
+
+        let others = [
+            whole,
+            place(vec![stored(100, 200)]),
+            place(vec![stored(100, 200), Run::Zeros(100)]),
+            place(vec![stored(100, 100), stored(500, 100), stored(300, 100)]),
+            place(vec![stored(100, 100), stored(600, 100), stored(300, 100)]),
+            place(vec![stored(100, 100), stored(300, 100), stored(500, 100)]),
+            place(vec![stored(100, 100), Run::Zeros(100), stored(300, 100)]),
+        ];
+
+        for (nth, one) in others.iter().enumerate() {
+            assert!(
+                !others.iter().skip(nth + 1).any(|other| other == one),
+                "{nth}"
+            );
         }
     }
 }

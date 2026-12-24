@@ -5,6 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
 #[path = "builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
@@ -17,6 +20,7 @@ use work_cost::Shape;
 
 const FILE_TYPES: &str = "\
 1:0,32768:004245413031:UDF:CL_TYPE_ANY:CL_TYPE_UDF
+1:*:014344303031{2043-2443}4344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
 ";
 const SECTOR: usize = 2048;
 const FIRST_SEQUENCE: usize = 40;
@@ -529,6 +533,51 @@ fn shapes_of_directories() -> Vec<Shape> {
     ]
 }
 
+fn with_an_empty_iso_9660_volume_beside_it(mut image: Vec<u8>) -> Vec<u8> {
+    let (descriptors, root) = (19, 21);
+    let directory = iso_9660_image::Fields {
+        flags: iso_9660_image::DIRECTORY,
+        ..iso_9660_image::Fields::default()
+    };
+    let itself = iso_9660_image::record(&[0], 21, 2_048, directory);
+    let parent = iso_9660_image::record(&[1], 21, 2_048, directory);
+    for (sector, stored) in [
+        (descriptors, iso_9660_image::descriptor(1, b"", &itself)),
+        (descriptors + 1, iso_9660_image::descriptor(0xff, b"", b"")),
+        (root, [itself, parent].concat()),
+    ] {
+        let at = sector * SECTOR;
+        image[at..at + stored.len()].copy_from_slice(&stored);
+    }
+    image
+}
+
+fn shapes_of_files_two_volumes_find() -> Vec<Shape> {
+    [("in one piece", 1), ("in pieces", 2)]
+        .map(|(lies, pieces)| {
+            let name = format!("files {lies} beside a second volume");
+            Shape::new(name.leak(), 1_000, move |count| {
+                let mut disc = Disc::new();
+                for _ in 0..count {
+                    let first = disc.blocks(2 * pieces);
+                    let extents: Vec<_> = (0..pieces)
+                        .map(|nth| {
+                            disc.put(
+                                first + 2 * nth,
+                                format!("{first:08}").repeat(256).as_bytes(),
+                            );
+                            short(SECTOR, first + 2 * nth)
+                        })
+                        .collect();
+                    let entry = disc.file(pieces * SECTOR, &extents.concat());
+                    disc.name(entry, NAMES_A_FILE);
+                }
+                with_an_empty_iso_9660_volume_beside_it(disc.stored())
+            })
+        })
+        .into()
+}
+
 fn shapes_of_extents() -> Vec<Shape> {
     vec![
         Shape::new("files of many extents out of order", 200, |count| {
@@ -796,6 +845,7 @@ fn reading_a_udf_image_costs_what_it_is_charged() {
     let shapes = [
         shapes_of_directories(),
         shapes_of_extents(),
+        shapes_of_files_two_volumes_find(),
         shapes_of_volumes(),
         shapes_of_spared_and_metadata_partitions(),
         shapes_of_virtual_tables(),

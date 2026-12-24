@@ -15,6 +15,8 @@ mod iso_9660_image;
 #[allow(dead_code)]
 mod udf_image;
 
+use std::io::Write as _;
+
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
 use debar_scan::Limits;
@@ -764,17 +766,24 @@ fn an_image_cut_anywhere_before_its_files_is_named() {
     }
 }
 
-fn placed(name: &str, sector: usize) -> Node {
+fn placed(name: &str, sector: usize, length: usize) -> Node {
     let fields = Fields {
-        placed: Some((u32::try_from(sector).unwrap(), 300)),
+        placed: Some((
+            u32::try_from(sector).unwrap(),
+            u32::try_from(length).unwrap(),
+        )),
         ..Fields::default()
     };
     Node::file_with(name, &[], fields)
 }
 
 fn iso_9660_and_udf() -> Disc {
+    iso_9660_and_udf_listing_both(&text("one"))
+}
+
+fn iso_9660_and_udf_listing_both(one: &[u8]) -> Disc {
     let iso = iso_9660_image(&Contents {
-        primary: vec![placed("ONE", FIRST_FILE_SECTOR)],
+        primary: vec![placed("ONE", FIRST_FILE_SECTOR, one.len())],
         sectors_after_the_descriptors: 4,
         ..Contents::default()
     });
@@ -782,8 +791,42 @@ fn iso_9660_and_udf() -> Disc {
         &iso,
         Volume::default(),
         18 * SECTOR,
-        &[file("one"), file("two")],
+        &[UdfNode::file("one", one), file("two")],
     ))
+}
+
+fn packed_by_zisofs(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    let block = encoder.finish().unwrap();
+    let begins_at = 24;
+    [
+        &[0x37, 0xe4, 0x53, 0x96, 0xc9, 0xdb, 0xd6, 0x07][..],
+        &low_32(contents.len()),
+        &[4, 15, 0, 0],
+        &low_32(begins_at),
+        &low_32(begins_at + block.len()),
+        &block,
+    ]
+    .concat()
+}
+
+#[test]
+fn a_file_the_udf_volume_lists_as_it_is_packed_is_unpacked_for_the_iso_9660_one() {
+    let packed = packed_by_zisofs(&text("one"));
+    let disc = with_the_udf_mark_first(iso_9660_and_udf_listing_both(&packed));
+
+    let found = scanned_for_both_marks(&disc);
+
+    let mut handed_on: Vec<_> = found
+        .handed_on
+        .into_iter()
+        .map(|part| part.contents)
+        .collect();
+    handed_on.sort();
+    let mut expected = [packed, text("one"), text("two")];
+    expected.sort();
+    assert!(handed_on == expected, "{} files", handed_on.len());
 }
 
 #[test]
@@ -901,6 +944,36 @@ fn a_file_both_volumes_list_is_scanned_once_for_whichever_mark_it_is_read_for() 
             assert_eq!(found.left(), Vec::<String>::new());
         }
     }
+}
+
+#[test]
+fn a_file_in_pieces_the_udf_volume_lists_is_not_scanned_for_the_iso_9660_mark_too() {
+    let iso = iso_9660_image(&Contents {
+        primary: vec![Node::file("ONLY HERE", &text("three"))],
+        sectors_after_the_descriptors: 4,
+        ..Contents::default()
+    });
+    let in_pieces = |name: &str, between: Extent, length: usize| {
+        UdfNode::File(UdfFile {
+            extents: vec![Extent::Recorded(SECTOR), between, Extent::Recorded(100)],
+            ..UdfFile::new(name, &text(name).repeat(20)[..length])
+        })
+    };
+    let nodes = [
+        in_pieces("one", Extent::GoesOnInAnotherBlock, SECTOR + 100),
+        in_pieces("two", Extent::Hole(SECTOR), 2 * SECTOR + 100),
+    ];
+    let whole = Disc(udf_volume_put_on(
+        &iso,
+        Volume::default(),
+        18 * SECTOR,
+        &nodes,
+    ));
+
+    let found = scanned_for_both_marks(&with_the_udf_mark_first(whole));
+
+    assert_eq!(found.handed_on.len(), 3);
+    assert_eq!(found.left(), Vec::<String>::new());
 }
 
 #[test]

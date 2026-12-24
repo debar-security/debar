@@ -21,7 +21,7 @@ use crate::accounts::{
 };
 use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
-use crate::iso_9660::files_listed::FilesListed;
+use crate::iso_9660::files_listed::{FilesListed, an_earlier_run_handed_on};
 use crate::iso_9660::files_of_an_image::FilesOfAnImage;
 use crate::iso_9660::placement::{Placement, placement_of};
 use crate::iso_9660::volume_listing::VolumeListing;
@@ -75,6 +75,9 @@ impl StatesBytesInUse for Iso9660Images {
             FoundAtTheMark::NothingToRead => return Ok(BytesInUse::Stated),
         };
         while let Some(file) = listing.next_file(object)? {
+            if an_earlier_run_handed_on(&file, object)? {
+                continue;
+            }
             if stated_whole(&file, each) == AfterTheWindow::Stop {
                 return Ok(BytesInUse::Stated);
             }
