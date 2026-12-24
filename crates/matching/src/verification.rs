@@ -19,7 +19,40 @@ pub struct ExaminedBytes {
     work: WorkMeter,
     unpaid: Cell<Examined>,
     unpaid_verified: Cell<u64>,
+    unpaid_kept: UnpaidKept,
     refused: Cell<bool>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub parts_chained: u64,
+    pub part_ends_weighed: u64,
+    pub places_moved: u64,
+    pub waits: u64,
+}
+
+#[derive(Debug, Default)]
+struct UnpaidKept {
+    parts_chained: Cell<u64>,
+    part_ends_weighed: Cell<u64>,
+    places_moved: Cell<u64>,
+    waits: Cell<u64>,
+}
+
+impl UnpaidKept {
+    fn take(&self) -> Kept {
+        Kept {
+            parts_chained: self.parts_chained.take(),
+            part_ends_weighed: self.part_ends_weighed.take(),
+            places_moved: self.places_moved.take(),
+            waits: self.waits.take(),
+        }
+    }
+}
+
+#[inline]
+fn add(count: &Cell<u64>, more: u64) {
+    count.set(count.get().wrapping_add(more));
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +68,7 @@ impl ExaminedBytes {
             work,
             unpaid: Cell::new(Examined::default()),
             unpaid_verified: Cell::new(0),
+            unpaid_kept: UnpaidKept::default(),
             refused: Cell::new(false),
         }
     }
@@ -66,6 +100,26 @@ impl ExaminedBytes {
     }
 
     #[inline]
+    pub fn part_chained(&self) {
+        add(&self.unpaid_kept.parts_chained, 1);
+    }
+
+    #[inline]
+    pub fn part_ends_weighed(&self, ends: usize) {
+        add(&self.unpaid_kept.part_ends_weighed, as_count(ends));
+    }
+
+    #[inline]
+    pub fn kept_out_of_order(&self, places_moved: u32) {
+        add(&self.unpaid_kept.places_moved, u64::from(places_moved));
+    }
+
+    #[inline]
+    pub fn kept_waiting(&self) {
+        add(&self.unpaid_kept.waits, 1);
+    }
+
+    #[inline]
     fn examined(&self, more: Examined) -> bool {
         let unpaid = self.unpaid.get();
         let unpaid = Examined {
@@ -92,13 +146,16 @@ impl ExaminedBytes {
         if self.refused.get() {
             return Err(InputError::WorkSpent);
         }
-        let mut unpaid = self.unpaid.take();
-        unpaid.verified = unpaid.verified.saturating_add(self.unpaid_verified.take());
-        if unpaid == Examined::default() {
+        let kept = self.unpaid_kept.take();
+        let mut examined = self.unpaid.take();
+        examined.verified = examined
+            .verified
+            .saturating_add(self.unpaid_verified.take());
+        if kept == Kept::default() && examined == Examined::default() {
             return Ok(());
         }
         self.work
-            .charge_candidates_within_the_budget(CandidateWork::Examined(unpaid))
+            .charge_candidates_within_the_budget(CandidateWork::Verified { examined, kept })
             .inspect_err(|_| self.refused.set(true))
     }
 
@@ -455,7 +512,12 @@ fn run_matches_at(
         .map_or(RunComparison::NOTHING_COMPARED, |rest| {
             compare_run(run, rest)
         });
-    compared.set(compared.get().wrapping_add(comparison.bytes_compared));
+    compared.set(
+        compared
+            .get()
+            .wrapping_add(comparison.bytes_compared)
+            .wrapping_add(BYTES_A_COMPARISON_STARTS_FOR),
+    );
     comparison.matched
 }
 
@@ -537,6 +599,8 @@ fn each_possible_start(
     }
 }
 
+const BYTES_A_COMPARISON_STARTS_FOR: usize = 5;
+const BYTES_A_STEP_STARTS_FOR: usize = 18;
 const BYTES_PER_WORD: usize = 8;
 const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
@@ -608,7 +672,17 @@ pub fn match_ends(
         if positions.is_empty() {
             return Ok(positions);
         }
+        let ranges = positions.ranges().count();
+        if !bytes
+            .examined
+            .compared(ranges.saturating_mul(BYTES_A_STEP_STARTS_FOR))
+        {
+            return Ok(PositionSet::default());
+        }
         positions = apply_step(step?, bytes, &positions)?;
+    }
+    if program.after.is_none() {
+        return Ok(positions);
     }
     let mut ends = PositionSet::default();
     for end in positions.positions() {
@@ -745,7 +819,10 @@ fn context_holds(
         let Some(window) = first.and_then(|first| bytes.slice(first, length)) else {
             continue;
         };
-        if !bytes.examined.compared(length) {
+        if !bytes
+            .examined
+            .compared(length.saturating_add(BYTES_A_COMPARISON_STARTS_FOR))
+        {
             return Ok(false);
         }
         if window

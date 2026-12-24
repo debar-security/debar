@@ -1,0 +1,105 @@
+name: Release archives
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/build.rs"
+      - "**/.cargo/**"
+      - "**/.gitattributes"
+      - "!fuzz/**"
+      - "!acceptance/**"
+      - "!cost-search/**"
+      - "rust-toolchain.toml"
+      - "toolchain.Dockerfile"
+      - "toolchain-image"
+      - "in-toolchain"
+      - "COPYING"
+      - "xtask/src/release_archive.rs"
+      - "xtask/src/unsafe_reviews.rs"
+      - "xtask/tests/release_archive.rs"
+      - ".github/workflows/release-archives.yml"
+      - ".github/workflows/release.yml"
+
+permissions: {}
+
+concurrency:
+  group: release-archives-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: release archive (${{ matrix.architecture }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo xtask release-archive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.architecture }}
+          path: target/release-archive/*.tar.gz
+          if-no-files-found: error
+
+  build-again:
+    name: a release built again is the same (${{ matrix.architecture }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build on another machine, later, in another folder, from another Cargo home, with another number of jobs
+        run: |
+          mkdir -p compared/built-again
+          ./in-toolchain sh -euc '
+            git clone --quiet /work /elsewhere/a-longer-path/to/debar
+            cd /elsewhere/a-longer-path/to/debar
+            CARGO_HOME=/another/cargo-home cargo xtask release-archive --jobs 2
+            cp target/release-archive/*.tar.gz /work/compared/built-again/
+          '
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-${{ matrix.architecture }}
+          path: compared/built-first
+      - name: Compare the two archives, byte for byte
+        run: |
+          cd compared
+          sha256sum built-first/*.tar.gz built-again/*.tar.gz
+          if ! diff --recursive --brief built-first built-again; then
+            for build in built-first built-again; do
+              mkdir "$build-unpacked"
+              tar --extract --gzip --file "$build"/*.tar.gz --directory "$build-unpacked"
+            done
+            diff --recursive --brief built-first-unpacked built-again-unpacked || true
+            echo "::error::Two builds of $GITHUB_SHA on this architecture differ."
+            exit 1
+          fi
