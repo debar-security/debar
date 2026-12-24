@@ -36,7 +36,7 @@ pub fn next_behind_padding(
             };
             starts_at = differs.map(|differs| {
                 let found = at.saturating_add(u64::try_from(differs).unwrap_or(u64::MAX));
-                if found.saturating_sub(left.offset) < FEWEST_BYTES_OF_PADDING {
+                if value != 0 || found.saturating_sub(left.offset) < FEWEST_BYTES_OF_PADDING {
                     left.offset
                 } else {
                     found

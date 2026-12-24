@@ -30,7 +30,7 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 - Each extended attribute of a file, and the text of a symbolic link.
 - Bytes that lie behind the end of a file in its last block, before or after the volume's header, or behind the volume, unless they are one byte repeated.
 - A volume whose mark is that of one version and whose version is the other's, and one whose header is damaged but whose spare header is whole.
-- Bytes of the volume's own files that hold nothing of the volume: free nodes and free space in the nodes of its trees, its bitmap behind the last block, its startup file, and what stands in place of its spare header, unless they are one byte repeated.
+- Bytes of the volume's own files that hold nothing of the volume: free nodes and free space in the nodes of its trees, its bitmap behind the last block, its startup file, and what stands in place of its spare header, unless they are one byte repeated. Bytes of the volume's own files that follow zeros are scanned from where they start too.
 - An HFS+ volume wrapped in an HFS one, as disk images of early macOS versions hold it.
 
 ## What An HFS+ Volume Holds That Debar Cannot Read Is Named

@@ -527,3 +527,29 @@ fn a_list_of_chunks_that_does_not_fit_its_file_is_named() {
         }
     }
 }
+
+#[test]
+fn zeros_before_and_inside_what_an_own_file_keeps_for_nobody_cost_nothing_of_it() {
+    let whole = written(vec![File::holding("one", &text(1, 50))]);
+    let leaf = whole.catalog.start + NODE;
+    let mut file = whole.bytes;
+    let records = usize::from(u16::from_be_bytes(
+        file[leaf + 10..leaf + 12].try_into().unwrap(),
+    ));
+    let offsets = leaf + NODE - 2 * (records + 1);
+    let free = usize::from(u16::from_be_bytes(
+        file[offsets..offsets + 2].try_into().unwrap(),
+    ));
+    let hidden = text(8, 100);
+    let at = leaf + free + 600;
+    file[at..at + hidden.len()].copy_from_slice(&hidden);
+    file[offsets - 9] = 7;
+    let seen = VOLUMES.scanned(&file);
+    for starts_at in [leaf + free, at] {
+        assert_eq!(
+            seen.times_holding(&file[starts_at..offsets]),
+            1,
+            "{starts_at}"
+        );
+    }
+}

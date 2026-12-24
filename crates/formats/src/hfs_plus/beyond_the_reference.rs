@@ -55,17 +55,45 @@ enum Phase<'o> {
     Finished,
 }
 
+const NO_BYTES: ObjectWindow = ObjectWindow {
+    offset: 0,
+    length: 0,
+};
+
 struct UnusedInAnOwnFile<'o> {
     fork: ForkInPlace<'o>,
     windows: ChargedItems<ObjectWindow>,
+    window: ObjectWindow,
     left: ObjectWindow,
+    behind_its_zeros: Option<ObjectWindow>,
 }
 
 impl UnusedInAnOwnFile<'_> {
-    fn goes_on(&mut self) -> bool {
-        let next = self.windows.next();
-        self.left = next.unwrap_or(self.left);
-        next.is_some()
+    fn next(&mut self) -> Result<Option<ObjectWindow>, InputError> {
+        loop {
+            if let Some(content) = self.behind_its_zeros.take() {
+                return Ok(Some(content));
+            }
+            if self.left.length == 0 {
+                let Some(window) = self.windows.next() else {
+                    return Ok(None);
+                };
+                self.window = window;
+                self.left = window;
+            }
+            let is_the_first = self.left.offset == self.window.offset;
+            let Some(piece) = next_behind_padding(&self.fork, &mut self.left)? else {
+                continue;
+            };
+            if !is_the_first {
+                return Ok(Some(piece));
+            }
+            self.behind_its_zeros = (piece.offset != self.window.offset).then(|| ObjectWindow {
+                offset: piece.offset,
+                length: self.window.end().saturating_sub(piece.offset),
+            });
+            return Ok(Some(self.window));
+        }
     }
 }
 
@@ -161,15 +189,14 @@ impl<'o> EverythingInTheVolume<'o> {
                     left,
                     unused: Some(mut unused),
                 } => {
-                    let is_more_left = unused.left.length > 0 || unused.goes_on();
-                    let window = next_behind_padding(&unused.fork, &mut unused.left)?;
+                    let window = unused.next()?;
                     let handed = match window {
                         Some(window) => self.unused_handed_on(&unused.fork, window, context)?,
                         None => None,
                     };
                     self.phase = Phase::OwnFiles {
                         left,
-                        unused: is_more_left.then_some(unused),
+                        unused: window.is_some().then_some(unused),
                     };
                     handed
                 }
@@ -252,10 +279,9 @@ impl<'o> EverythingInTheVolume<'o> {
         Ok(UnusedInAnOwnFile {
             fork: surveyed.fork,
             windows: surveyed.unused.into_items(),
-            left: ObjectWindow {
-                offset: 0,
-                length: 0,
-            },
+            window: NO_BYTES,
+            left: NO_BYTES,
+            behind_its_zeros: None,
         })
     }
 
