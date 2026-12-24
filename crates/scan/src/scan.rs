@@ -1,15 +1,16 @@
 use debar_formats::{
-    AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry,
-    ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
-    ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
-    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
-    ScanTimeCharge, ScannedFor, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, run_program_charged, starts_with_an_arj_main_header, unopened_format,
+    Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
+    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld,
+    EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck,
+    Limit, LinksInMail, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld,
+    ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable,
+    RunEnd, RunFailure, ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept,
+    Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
+    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table, links_in,
+    office_document_in_xml, program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -34,6 +35,7 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
+use crate::account_of_an_object::{AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS};
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
@@ -49,14 +51,15 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Embedding, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass, PlaceInTheTree,
+    ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    format_left_unopened, kind_left_unopened, left_unscanned_by, volume_left_unopened,
-    xml_document_left_unopened,
+    ACCOUNT_NOT_CHECKED, ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
+    NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
+    WhatWasNotScanned, format_left_unopened, kind_left_unopened, left_unscanned_by,
+    volume_left_unopened, xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
@@ -66,7 +69,7 @@ use crate::report::{
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
-use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
+use crate::scan_time::{PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanTime, work_meter_for};
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
@@ -237,7 +240,18 @@ fn scan_stopped_by(
         &held_beyond_the_reference,
         extra_work.meter(),
     );
+    let accounts = Accounts::kept_apart(
+        BoundedMemory::bounded_by(Some(ROOM_FOR_THE_ACCOUNTS)),
+        work_meter_for(
+            settings
+                .limits
+                .longest_scan
+                .map(ScanTime::share_for_the_accounts),
+            stop,
+        ),
+    );
     let mut scan = Scan {
+        accounts,
         image,
         settings,
         modules,
@@ -458,6 +472,13 @@ enum TableExamination {
 }
 
 impl Child {
+    const fn is_scanned_or_waits_to_be(self) -> bool {
+        match self {
+            Self::Scanned | Self::Trusted | Self::Queued => true,
+            Self::Refused(_) | Self::FailedOnItsOwn | Self::Aborted => false,
+        }
+    }
+
     const fn of_part_in(self, object: &Layer<'_>) -> Option<PartOutcome> {
         match self {
             Self::Scanned => Some(PartOutcome::Scanned),
@@ -653,6 +674,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
+    accounts: Accounts,
     last_part_scanned: Option<LastPart<'o>>,
     container_signature_tests: ContainerSignatureTests<'m>,
 }
@@ -1231,6 +1253,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.uncounted_outputs()
             .allow_for_an_object_of(object.length());
         let trust_work = trust.as_ref().map(|trust| trust.work.clone());
+        self.start_an_account_of_the_current(module);
         let context = self.module_context(None, trust.as_ref(), &room)?;
         let opened = self.module_opened(module, object, context);
         self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
@@ -1247,6 +1270,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let handled = self.module_output_handled(&mut *parts, &mut run, &room);
             self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
             if let Stepped::Ended(flow) = handled? {
+                drop(parts);
+                if flow == Flow::Continue {
+                    self.close_the_account_with(module)?;
+                }
                 return Ok(flow);
             }
         }
@@ -1331,22 +1358,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                let child = if matches!(
-                    part.role,
-                    PartRole::Child { .. } | PartRole::NormalisedChild
-                ) && self.nested_in_a_certificate_table()
-                {
-                    Child::Aborted
-                } else {
-                    self.part_scanned_or_contained(part)?
-                };
-                run.last_part = child.of_part_in(self.current());
-                if child == Child::Aborted {
-                    Flow::Abort
-                } else {
-                    Flow::Continue
-                }
+                flow_after_a_part(self.part_of_a_module_scanned(part, run)?)
             }
+            Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
+                Settlement::Part(part) => {
+                    let child = self.part_of_a_module_scanned(part, run)?;
+                    if child.is_scanned_or_waits_to_be() {
+                        owed.settled_by_the_scan();
+                    }
+                    flow_after_a_part(child)
+                }
+                Settlement::Fact(fact) => {
+                    if left_unscanned_by(fact).is_some() {
+                        owed.settled_by_the_scan();
+                    }
+                    self.module_fact(fact)?
+                }
+            },
             Ok(Some(ModuleOutput::Entry(entry))) => {
                 self.container_entry(self.current_kind(), &entry)?
             }
@@ -1384,9 +1412,34 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn part_of_a_module_scanned(
+        &mut self,
+        part: Part<'o>,
+        run: &mut ModuleRun,
+    ) -> Result<Child, ScanFailure> {
+        let child = if matches!(
+            part.role,
+            PartRole::Child { .. } | PartRole::NormalisedChild
+        ) && self.nested_in_a_certificate_table()
+        {
+            Child::Aborted
+        } else {
+            self.part_scanned_or_contained(part)?
+        };
+        run.last_part = child.of_part_in(self.current());
+        if !child.is_scanned_or_waits_to_be() {
+            self.the_module_named_what_it_left_out();
+        }
+        Ok(child)
+    }
+
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
-            ModuleOutput::Part(part) if self.waits_as_extra_content(part) => {
+            ModuleOutput::Part(part)
+            | ModuleOutput::Settling {
+                settlement: Settlement::Part(part),
+                ..
+            } if self.waits_as_extra_content(part) => {
                 self.extra_work
                     .meter()
                     .charge_setup(SetupWork::ContentOutput);
@@ -1395,6 +1448,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleOutput::Part(_)
             | ModuleOutput::Entry(_)
             | ModuleOutput::Fact(_)
+            | ModuleOutput::Settling { .. }
             | ModuleOutput::TextWithLinks(_)
             | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
@@ -1506,6 +1560,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
+                    | ModuleOutput::Settling { .. }
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
                     | ModuleOutput::TextWithLinks(_)
@@ -1732,7 +1787,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             bytes @ (PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_)
-            | PartBytes::KeptCopy { .. }) => self.part_bytes(bytes),
+            | PartBytes::KeptCopy { .. }
+            | PartBytes::Decoded { .. }) => self.part_bytes(bytes),
         }
     }
 
@@ -1755,10 +1811,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
-        if let ModuleOutput::Part(Part {
-            role: PartRole::Child { .. } | PartRole::NormalisedChild,
+        if let ModuleOutput::Part(part)
+        | ModuleOutput::Settling {
+            settlement: Settlement::Part(part),
             ..
-        }) = output
+        } = output
+            && matches!(
+                part.role,
+                PartRole::Child { .. } | PartRole::NormalisedChild
+            )
         {
             return Ok(());
         }
@@ -1866,7 +1927,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
-            .unpacking_with(self.unpackers_switched_on()?);
+            .unpacking_with(self.unpackers_switched_on()?)
+            .keeping_accounts(self.accounts_of_the_current());
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -1961,6 +2023,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
+            if !matches!(reached, Reached::DecliningTrust(_)) {
+                self.the_module_named_what_it_left_out();
+            }
             flow = match (flow, reached) {
                 (_, Reached::DecliningTrust(limit)) => {
                     self.trust_declined_for(limit);
@@ -1990,7 +2055,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn the_module_named_what_it_left_out(&mut self) {
+        self.current_mut().naming = Naming::SomethingLeftOut;
+    }
+
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
+        self.the_module_named_what_it_left_out();
         match error {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
@@ -2010,12 +2080,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
-        let carried = windows_a_child_carries(&part);
+    fn scan_part(&mut self, mut part: Part<'o>) -> Result<Child, ScanFailure> {
+        let its_own_windows = windows_a_part_names(&part.bytes);
+        let carried = match part.role {
+            PartRole::Child { .. } => its_own_windows.as_slice(),
+            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+        };
+        let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
         let child = self.part_scanned(part);
         let last_part = self.last_part_scanned.take();
         let child = child?;
+        if child.is_scanned_or_waits_to_be()
+            && let Some(account) = &mut self.current_mut().account
+        {
+            account.add(in_the_account, &its_own_windows);
+        }
         if matches!(child, Child::Scanned | Child::Trusted)
             && let Some(LastPart {
                 searched,
@@ -2025,7 +2105,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let noted = self
                 .note_the_fragments_of(scanned_in_it)
                 .and_then(|()| match child {
-                    Child::Scanned => self.carried_by_a_part(&carried, &searched),
+                    Child::Scanned => self.carried_by_a_part(carried, &searched),
                     Child::Trusted
                     | Child::Refused(_)
                     | Child::Queued
@@ -2043,6 +2123,46 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(child)
+    }
+
+    fn start_an_account_of_the_current(&mut self, module: &dyn FormatModule) {
+        if self.settings.not_scanned != NotScannedRecords::Kept
+            || self.ledger.charges_signature_trust()
+        {
+            return;
+        }
+        let accounts = self.accounts.of_one_more_object();
+        self.current_mut().account = Some(AccountOfAnObject::kept_in(
+            accounts,
+            &module.accounts_for_itself(),
+        ));
+    }
+
+    fn accounts_of_the_current(&self) -> Option<Accounts> {
+        let account = self.current().account.as_ref()?;
+        Some(account.accounts.clone())
+    }
+
+    fn close_the_account_with(&mut self, module: &dyn FormatModule) -> Result<(), ScanFailure> {
+        if self.current().naming == Naming::SomethingLeftOut
+            || self.current().trusted_by_its_signature
+            || self.layers.current_is_a_fragment()
+        {
+            return Ok(());
+        }
+        let Some(account) = self.current_mut().account.take() else {
+            return Ok(());
+        };
+        let bytes = self.current().bytes.clone();
+        let closed = account.closed_with(&module.accounts_for_itself(), &bytes);
+        self.current_mut().account = Some(account);
+        match closed {
+            Ok(None) => {}
+            Ok(Some(left)) => self.record_left_unscanned(left),
+            Err(InputError::WorkSpent) => self.record_left_unscanned(ACCOUNT_NOT_CHECKED),
+            Err(failure) => return Err(failure.into()),
+        }
+        Ok(())
     }
 
     fn note_a_member_scanned_where_it_starts(&mut self, starts_at: u64) {
@@ -2203,7 +2323,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_)
-            | PartBytes::KeptCopy { .. } => Ok(self
+            | PartBytes::KeptCopy { .. }
+            | PartBytes::Decoded { .. } => Ok(self
                 .part_bytes(bytes)?
                 .map(|(object, _)| WaitingBytes::Found(object))),
         }
@@ -2270,7 +2391,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     0,
                 )))
             }
-            PartBytes::Kept(kept) | PartBytes::KeptCopy { kept, .. } => {
+            PartBytes::Kept(kept)
+            | PartBytes::KeptCopy { kept, .. }
+            | PartBytes::Decoded { kept, .. } => {
                 Ok(Ok((Object::kept(kept, self.ledger.shared_work()), 0)))
             }
         }
@@ -2498,6 +2621,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         if let Some(left) = left_unscanned_by(Fact::Unsupported(unopened)) {
+            self.the_module_named_what_it_left_out();
             self.record_left_unscanned(left);
         }
     }
@@ -2572,9 +2696,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.end_signature_trusts_work();
                 return Ok(Flow::Abort);
             }
+            self.the_module_named_what_it_left_out();
             return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
+            self.the_module_named_what_it_left_out();
             self.record_left_unscanned(left);
             if self.ledger.charges_signature_trust() {
                 return Ok(Flow::Abort);
@@ -4477,7 +4603,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             work_spent: self
                 .ledger
                 .work_spent()
-                .saturating_add(self.extra_work.spent()),
+                .saturating_add(self.extra_work.spent())
+                .saturating_add(self.accounts.work().spent()),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
             most_bytes_kept: self.kept.most_bytes_kept(),
             most_extra_bytes_held: self.held_beyond_the_reference.most_bytes(),
@@ -4888,21 +5015,29 @@ enum IconsSettled {
     Aborted,
 }
 
-fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
-    match (part.role, &part.bytes) {
-        (PartRole::Child { .. }, PartBytes::Window { offset, length }) => vec![ObjectWindow {
+const fn flow_after_a_part(child: Child) -> Flow {
+    match child {
+        Child::Aborted => Flow::Abort,
+        Child::Scanned
+        | Child::Trusted
+        | Child::Queued
+        | Child::Refused(_)
+        | Child::FailedOnItsOwn => Flow::Continue,
+    }
+}
+
+fn windows_a_part_names(bytes: &PartBytes<'_>) -> Vec<ObjectWindow> {
+    match bytes {
+        PartBytes::Window { offset, length } => vec![ObjectWindow {
             offset: *offset,
             length: *length,
         }],
-        (PartRole::Child { .. }, PartBytes::KeptCopy { of, .. }) => of.clone(),
-        (
-            PartRole::Child { .. },
-            PartBytes::Produced(_)
-            | PartBytes::HeldElsewhere { .. }
-            | PartBytes::Regenerable(_)
-            | PartBytes::Kept(_),
-        )
-        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+        PartBytes::KeptCopy { of, .. } => of.clone(),
+        PartBytes::Produced(_)
+        | PartBytes::HeldElsewhere { .. }
+        | PartBytes::Regenerable(_)
+        | PartBytes::Kept(_)
+        | PartBytes::Decoded { .. } => Vec::new(),
     }
 }
 

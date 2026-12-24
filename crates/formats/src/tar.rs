@@ -4,6 +4,7 @@ mod header;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -23,6 +24,10 @@ impl FormatModule for TarArchives {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "tar" }
     }
 
     fn open<'o>(
