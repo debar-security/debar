@@ -209,10 +209,13 @@ Every module states its stage (`FormatModule::stage`), the point of an object's 
 | Stage | The scan core runs the module |
 | --- | --- |
 | `BeforeOwnBytes` | before it matches the object's own bytes; also when it retypes the object to the module's kind at a mark found at an offset |
-| `WhereItsMarkIsFound` | only when it retypes the object at a mark found at an offset in its own bytes, among the other finds in the order of their offsets. An object typed so from its first bytes is opened only once its mark is found too |
+| `WhereItsMarkIsFound` | only when it retypes the object at a mark found at an offset in its own bytes, among the other finds in the order of their offsets. An object typed so from its first bytes is opened only when its mark is found too |
 | `AfterOwnBytes` | after it has matched the object's own bytes and acted on what was found in them, for the kind the object was typed as first |
 
-Before it retypes an object at a mark, the scan core asks the found kind's modules whether their header holds (`FormatModule::header_check`), and passes the mark over where it fails. It then asks them for the kind it is in truth (`FormatModule::refined_kind`), and runs the modules of that kind. An object refined to the kind it already has is not opened again before its own bytes.
+Before it retypes an object at a mark, the scan core asks the found kind's modules whether their header holds (`FormatModule::header_check`), and passes the mark over where it fails. It then asks them for the kind it is in truth (`FormatModule::refined_kind`), and runs the modules of that kind.
+
+- **A module opens an object once**, however many marks of its kind the object holds, and whether the first bytes or a mark gave the kind. One that reads from its mark onward, and so finds something else at each, says so (`FormatModule::opens_an_object_again_at_each_mark`).
+- **A header too damaged to check** is named, and leaves the object the kind it has.
 
 ### How a format module accounts for what it was given
 
