@@ -252,6 +252,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: EGG archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/egg-archives.lazyspec.md`, "An EGG's Files Are Scanned As Objects Of Their Own", "The Files Of A Solid EGG Are Scanned" and "What An EGG Holds Beside Its Files' Own Bytes Is Scanned".
 - **Never a false positive because**: each such file is one an EGG extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own.
+- **Admitted by**: the comparison harness's verified cause `egg-part` (its pull request 121): an extractor independent of Debar reads the archive's records itself and has Python's `zlib`, `bz2` and `lzma` decode each block, keeping a file only when every block of it has the size and CRC-32 it lists, a file of a solid archive only when the whole run holds and nothing in the archive is damaged, and a comment only when nothing is; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. The files of a solid archive with any damage in it are not proved, nor are its comments, so a detection only in one of them needs a person to look at it.
 
 ## What the reference scanner goes past in an ALZ archive is scanned
 
@@ -260,6 +261,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: ALZ archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/alz-archives.lazyspec.md`, "An ALZ's Files Are Scanned As Objects Of Their Own", "A Damaged ALZ Is Never Clean" and "An ALZ Behind Another's End Is Opened".
 - **Never a false positive because**: each such file is one an ALZ extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own.
+- **Admitted by**: the comparison harness's verified cause `alz-part` (its pull request 121): an extractor independent of Debar reads the archive's headers itself and has Python's `zlib` and `bz2` decode each file, after putting back the parts of a bzip2 stream that ALZ writers leave out, keeping it only when its size and CRC-32 equal those its header lists; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. A file of more than one bzip2 block is not proved, so a detection only in it needs a person to look at it.
 
 ## A RAR 5 self-extracting archive is opened
 
