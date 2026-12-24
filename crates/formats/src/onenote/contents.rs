@@ -10,7 +10,8 @@ use crate::onenote::bytes::{
 };
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
 use crate::onenote::package::{Element, ElementKind, Grammar, Seen, read_package};
-use crate::onenote::property_sets::{Identities, PropertySets, identities_of};
+use crate::onenote::property_sets::{PropertySets, identities_of};
+use crate::onenote::record::{Record, from_to};
 use crate::onenote::revision_store;
 
 const LENGTH_OF_A_KIND: u64 = 4;
@@ -74,6 +75,7 @@ impl Contents {
         memory: &BoundedMemory,
     ) -> Read<bool> {
         let mut sets = PropertySets::within(memory);
+        let mut record = Record::within(memory);
         let mut named = ChargedList::within(memory);
         let mut blobs = ChargedList::within(memory);
         let read = read_package(object, Grammar::OfTheFormat, &mut |seen| match seen {
@@ -97,7 +99,8 @@ impl Contents {
                 self.hold_what_is_not_padding(object, after(window, LENGTH_OF_A_KIND))
             }
             Seen::PropertiesOfAnObject(window) => {
-                self.hold_what_properties_hold(object, window, &mut sets)
+                self.read_properties(object, window, &mut sets, &mut record)?;
+                record.hand_on_the_rest(object, window, self)
             }
         });
         let whole = match read.ended {
@@ -123,50 +126,70 @@ impl Contents {
         Ok(true)
     }
 
-    pub fn hold_what_properties_hold(
+    pub fn read_properties(
         &mut self,
         object: &Object<'_>,
         window: ObjectWindow,
         sets: &mut PropertySets,
+        record: &mut Record,
     ) -> Read<()> {
-        let end = identities_of(object, window.offset, window.end()).and_then(|identities| {
-            for stream in [identities.objects, identities.spaces, identities.contexts] {
-                self.hold_what_are_no_identities(object, stream)?;
-            }
-            sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
-                self.hold_a_value(object, value)
-            })
-        });
-        let used = match end {
+        let before = record.point();
+        match self.read_properties_as_the_format_has_them(object, window, sets, record) {
             Err(Unread::NotAsTheFormatHasIt) => {
                 self.properties = Properties::SomeNotAsTheFormatHasThem;
-                0
+                record.forget_since(before);
+                Ok(())
             }
-            end => end?.saturating_sub(window.offset),
-        };
-        self.hold_what_is_not_padding(object, after(window, used))
+            read => read,
+        }
     }
 
-    pub fn hold_a_value(&mut self, object: &Object<'_>, value: ObjectWindow) -> Read<()> {
-        if value.length < SHORTEST_VALUE_SCANNED
-            || is_text_of_two_byte_characters(object, value.offset, value.length)?
-        {
-            return Ok(());
+    fn read_properties_as_the_format_has_them(
+        &mut self,
+        object: &Object<'_>,
+        window: ObjectWindow,
+        sets: &mut PropertySets,
+        record: &mut Record,
+    ) -> Read<()> {
+        let identities = identities_of(object, window.offset, window.end())?;
+        let mut read_up_to = window.offset;
+        for stream in [identities.objects, identities.spaces, identities.contexts] {
+            if stream.count > 0 {
+                record.accounts_for(from_to(read_up_to, stream.at))?;
+                let listed = ObjectWindow {
+                    offset: stream.at,
+                    length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
+                };
+                if listed.length >= SHORTEST_VALUE_SCANNED
+                    && !are_short_identities(object, listed.offset, listed.length)?
+                {
+                    self.hold(listed)?;
+                }
+                record.accounts_for(listed)?;
+                read_up_to = listed.end();
+            }
         }
-        self.hold(value)
+        let end =
+            sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
+                record.accounts_for(from_to(read_up_to, value.offset))?;
+                read_up_to = value.end();
+                self.hold_a_field(object, value, record)
+            })?;
+        record.accounts_for(from_to(read_up_to, end))
     }
 
-    fn hold_what_are_no_identities(&mut self, object: &Object<'_>, stream: Identities) -> Read<()> {
-        let window = ObjectWindow {
-            offset: stream.at,
-            length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
-        };
-        if window.length < SHORTEST_VALUE_SCANNED
-            || are_short_identities(object, window.offset, window.length)?
+    pub fn hold_a_field(
+        &mut self,
+        object: &Object<'_>,
+        field: ObjectWindow,
+        record: &mut Record,
+    ) -> Read<()> {
+        if field.length >= SHORTEST_VALUE_SCANNED
+            && !is_text_of_two_byte_characters(object, field.offset, field.length)?
         {
-            return Ok(());
+            self.hold(field)?;
         }
-        self.hold(window)
+        record.accounts_for(field)
     }
 
     pub fn hold_what_is_not_padding(

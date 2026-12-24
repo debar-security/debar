@@ -121,49 +121,41 @@ pub fn files_of_a_section(object: &Object<'_>, memory: &BoundedMemory) -> Read<F
             &mut section,
             &[(*series, Expected::Exactly(kinds::PAGE_SERIES))],
         )?;
-        if !seen {
-            reading.open(&section, at)?;
-            reading.each_page_space(&mut |cell| room_was_found(pages.pushed(cell)))?;
-        }
-    }
-    let mut from_the_last = ChargedList::within(store.memory());
-    for series in all_series.as_slice().iter().rev() {
-        let at = section.position_of(&object.work(), *series)?;
-        let gathered = section
-            .objects
-            .get_mut(at)
-            .is_none_or(|placed| std::mem::replace(&mut placed.gathered, true));
-        if !gathered {
-            reading.open(&section, at)?;
-            let first = from_the_last.len();
-            reading.each_page_space(&mut |cell| room_was_found(from_the_last.pushed(cell)))?;
-            from_the_last.reverse_from(first);
-        }
-    }
-    drop(section);
-    for (order, page) in from_the_last.as_slice().iter().enumerate() {
-        let at = match store.position_of_cell(*page) {
-            Err(Unread::NotAsTheFormatHasIt) => continue,
-            at => at?,
-        };
-        if let Some(cell) = store.cells.get_mut(at) {
-            cell.named_last.get_or_insert(order);
-        }
-    }
-    for page in pages.as_slice() {
-        let at = store.position_of_cell(*page)?;
-        let Some(cell) = store.cells.get_mut(at) else {
+        if seen {
             continue;
-        };
-        let order = cell.named_last.unwrap_or(usize::MAX);
-        if !std::mem::replace(&mut cell.walked, true) {
-            holds(!roots.holds_the_section_itself(*page))?;
-            let mut space = store.space_of(at, &mut reading.sets)?;
-            reading.check_a_page(&mut space)?;
-            reading.gather_from_a_page(&mut space, order, &mut files)?;
+        }
+        reading.open(&section, at)?;
+        pages.clear();
+        reading.each_page_space(&mut |cell| room_was_found(pages.pushed(cell)))?;
+        for page in pages.as_slice() {
+            let at = store.position_of_cell(*page)?;
+            let read_already = store
+                .cells
+                .get_mut(at)
+                .is_none_or(|cell| std::mem::replace(&mut cell.walked, true));
+            if !read_already {
+                holds(!roots.holds_the_section_itself(*page))?;
+                let mut space = store.space_of(at, &mut reading.sets)?;
+                reading.check_a_page(&mut space)?;
+                reading.gather_from_a_page(&mut space, at, &mut files)?;
+            }
         }
     }
+    reading.number_pages_from_the_last(&mut store, &mut section, &all_series)?;
+    place_from_the_last(&store, &mut files);
     files.in_the_order_of_the_reference(object)
+}
+
+fn place_from_the_last(store: &Store<'_, '_>, files: &mut FilesOfASection) {
+    files.files.for_each_mut(|placed| {
+        let (cell, file) = placed.from_the_last;
+        let named_last = store
+            .cells
+            .as_slice()
+            .get(cell)
+            .and_then(|cell| cell.named_last);
+        placed.from_the_last = (named_last.unwrap_or(usize::MAX), file);
+    });
 }
 
 struct Reading<'a, 'o> {
@@ -177,6 +169,35 @@ struct Reading<'a, 'o> {
 }
 
 impl Reading<'_, '_> {
+    fn number_pages_from_the_last(
+        &mut self,
+        store: &mut Store<'_, '_>,
+        section: &mut Space,
+        all_series: &ChargedList<Id>,
+    ) -> Read<()> {
+        let mut from_the_last = ChargedList::within(&self.memory);
+        for series in all_series.as_slice().iter().rev() {
+            let at = section.position_of(&self.object.work(), *series)?;
+            let gathered = section
+                .objects
+                .get_mut(at)
+                .is_none_or(|placed| std::mem::replace(&mut placed.gathered, true));
+            if !gathered {
+                self.open(section, at)?;
+                let first = from_the_last.len();
+                self.each_page_space(&mut |cell| room_was_found(from_the_last.pushed(cell)))?;
+                from_the_last.reverse_from(first);
+            }
+        }
+        for (order, page) in from_the_last.as_slice().iter().enumerate() {
+            let at = store.position_of_cell(*page)?;
+            if let Some(cell) = store.cells.get_mut(at) {
+                cell.named_last.get_or_insert(order);
+            }
+        }
+        Ok(())
+    }
+
     fn open(&mut self, space: &Space, at: usize) -> Read<()> {
         let Some(placed) = space.objects.as_slice().get(at).copied() else {
             return Err(Unread::NotAsTheFormatHasIt);
@@ -684,7 +705,7 @@ impl Reading<'_, '_> {
     fn gather_from_a_page(
         &mut self,
         space: &mut Space,
-        order: usize,
+        cell: usize,
         files: &mut FilesOfASection,
     ) -> Read<()> {
         let work = self.object.work();
@@ -713,7 +734,7 @@ impl Reading<'_, '_> {
                 ),
                 _ => {
                     if let Some(window) = placed.file_data {
-                        let from_the_last = (order, files.len());
+                        let from_the_last = (cell, files.len());
                         room_was_found(files.files.pushed(Placed {
                             window,
                             from_the_last,

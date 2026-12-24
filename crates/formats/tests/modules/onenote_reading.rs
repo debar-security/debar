@@ -26,7 +26,7 @@ pub const REFERS_TO_DATA: u32 = 1;
 pub const FRAGMENT_BYTES: usize = 36;
 pub const UNITS_FOR_A_FRAGMENT: u64 = 16;
 pub const UNITS_FOR_THE_FIELDS_OF_A_FRAGMENT: u64 = 12;
-pub const JUNK_AFTER_A_CHUNK: [u8; 8] = [0xee; 8];
+pub const ZEROS_AFTER_A_CHUNK: [u8; 8] = [0; 8];
 
 pub const PAGE_MANIFEST_ELEMENT: usize = 0x100c;
 pub const PAGE_REVISION: usize = 0x100d;
@@ -296,7 +296,7 @@ impl Disk {
         let (mut set, _) = property_sets(&[(0x2222, Value::Bytes(value.to_vec()))]);
         set.resize(set.len().next_multiple_of(8), 0);
         let chunk = self.holding(&set);
-        self.0.extend_from_slice(&JUNK_AFTER_A_CHUNK);
+        self.0.extend_from_slice(&ZEROS_AFTER_A_CHUNK);
         chunk
     }
 

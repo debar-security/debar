@@ -103,7 +103,6 @@ fn a_short_start_of_all_ones_names_no_place() -> Result<(), ModuleError> {
     Ok(())
 }
 
-const LENGTH_OF_AN_OBJECT_NODE: usize = 12;
 const VALUES: [[u8; 64]; 3] = [[b'a'; 64], [b'b'; 64], [b'c'; 64]];
 
 fn a_list_in_two_fragments(commits: &[u32]) -> Vec<u8> {
@@ -135,31 +134,11 @@ fn a_list_in_two_fragments(commits: &[u32]) -> Vec<u8> {
 }
 
 #[test]
-fn a_list_is_read_as_far_as_the_log_last_committed_it_across_its_fragments()
--> Result<(), ModuleError> {
-    for (commits, read) in [
-        (vec![], 3),
-        (vec![1], 1),
-        (vec![2], 2),
-        (vec![3], 3),
-        (vec![1, 2], 2),
-        (vec![3, 1], 1),
-    ] {
+fn a_list_is_read_to_its_end_whatever_count_the_log_last_committed() -> Result<(), ModuleError> {
+    for commits in [vec![], vec![1], vec![2], vec![3], vec![1, 2], vec![3, 1]] {
         let file = a_list_in_two_fragments(&commits);
         let opened = opened(&file)?;
-        let mut expected: Vec<Window> = VALUES
-            .iter()
-            .take(read)
-            .map(|value| window_of(value, &file))
-            .collect();
-        if read == 2 {
-            let header_of_the_list = list_fragment(ROOT_LIST, 1, &[], None);
-            let second_fragment = place_of(header_of_the_list.get(..16).unwrap_or_default(), &file);
-            expected.push(Window {
-                offset: second_fragment + 16 + LENGTH_OF_AN_OBJECT_NODE,
-                length: LENGTH_OF_AN_OBJECT_NODE,
-            });
-        }
+        let expected = VALUES.map(|value| window_of(&value, &file));
         assert_eq!(
             opened.by_debar_alone(),
             expected.iter().collect::<Vec<_>>(),
@@ -241,6 +220,10 @@ fn the_whole_of_an_eight_byte_start_or_length_counts() -> Result<(), ModuleError
 fn what_follows_the_header_is_past_an_expected_end_inside_it() -> Result<(), ModuleError> {
     let mut disk = Disk::new();
     let after_the_header = [b'h'; 80];
+    disk.rooted_at(Chunk {
+        start: 0,
+        length: 0,
+    });
     disk.holding(&after_the_header);
     let mut file = disk.finished();
     put(&mut file, EXPECTED_LENGTH_AT, &0u64.to_le_bytes());

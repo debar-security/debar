@@ -16,9 +16,10 @@ const FILE_TYPES: &str =
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 10;
-const SHAPES_WHOSE_COST_IS_SCANNING_THE_FILES_THEY_HOLD: [&str; 7] = [
+const SHAPES_WHOSE_COST_IS_SCANNING_THE_FILES_THEY_HOLD: [&str; 8] = [
     "small file data",
     "bare marks",
+    "lists within lists",
     "many references",
     "many objects",
     "many attached files",

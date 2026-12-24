@@ -50,6 +50,59 @@ fn many_lists(size: usize) -> Vec<u8> {
     on_disk_with_nodes(&nodes)
 }
 
+fn named_within_one_another(
+    size: usize,
+    header: impl Fn(usize) -> Vec<u8>,
+    end: &[u8],
+    name: impl Fn(usize, usize) -> Vec<u8>,
+) -> Vec<u8> {
+    let count = size / 64;
+    let apart = header(0).len();
+    let filled = (size / 2).next_multiple_of(8);
+    let length = apart * count + filled + end.len();
+    let start = (4096 + 32 * count).next_multiple_of(8);
+    let nodes: Vec<u8> = (0..count)
+        .flat_map(|number| name(start + apart * number, length - apart * number))
+        .collect();
+    let mut section = on_disk_with_nodes(&nodes);
+    section.resize(start, 0);
+    for number in 0..count {
+        section.extend(header(length - apart * (number + 1) - end.len()));
+    }
+    section.resize(section.len() + filled, b'x');
+    section.extend_from_slice(end);
+    section
+}
+
+fn files_within_files(size: usize) -> Vec<u8> {
+    let whole = file_data_object(&[]);
+    let (start, end) = whole.split_at(whole.len() - 16);
+    named_within_one_another(
+        size,
+        |after| {
+            let mut header = start.to_vec();
+            header.resize(40, 0);
+            if let Some(declared) = header.get_mut(16..24) {
+                declared.copy_from_slice(&u64::try_from(after + 4).unwrap_or(0).to_le_bytes());
+            }
+            header
+        },
+        end,
+        |start, length| node(FILE_DATA_REFERENCE, 1, start, length, &[]),
+    )
+}
+
+fn lists_within_lists(size: usize) -> Vec<u8> {
+    let whole = list_fragment(0x999, 0, &[], None);
+    let (start, end) = whole.split_at(16);
+    named_within_one_another(
+        size,
+        |_| start.to_vec(),
+        end,
+        |start, length| node(0x10, 2, start, length, &[]),
+    )
+}
+
 fn many_references(size: usize, apart: usize) -> Vec<u8> {
     many_references_of(FILE_DATA_REFERENCE, size, apart, 60)
 }
@@ -293,6 +346,8 @@ pub fn hostile_sections_on_disk(size: usize) -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("a chain of fragments", chain_of_fragments(size)),
         ("many lists", many_lists(size)),
+        ("files within files", files_within_files(size)),
+        ("lists within lists", lists_within_lists(size)),
         ("many references to one place", many_references(size, 0)),
         ("many references", many_references(size, 60)),
         (

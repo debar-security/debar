@@ -5,6 +5,7 @@ mod nodes;
 mod object_space;
 mod package;
 mod property_sets;
+mod record;
 mod revision_store;
 mod section;
 

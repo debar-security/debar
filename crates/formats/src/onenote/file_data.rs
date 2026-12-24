@@ -34,6 +34,10 @@ impl FileData {
         })
     }
 
+    pub const fn end(&self) -> u64 {
+        self.footer_at.saturating_add(16)
+    }
+
     pub fn whole_in(&self, object: &Object<'_>) -> Read<Option<ObjectWindow>> {
         let mut footer = Cursor::between(object, self.footer_at, u64::MAX);
         if footer.left() < 16 || footer.take()? != FOOTER {

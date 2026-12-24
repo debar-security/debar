@@ -41,6 +41,7 @@ const COUNTS_NODE: u32 = 0x084;
 const FILE_DATA_NODE: u32 = 0x094;
 const FILE_DATA_STARTS_AFTER: usize = 36;
 const PLAIN_NODE: u32 = 0x111;
+const HASHED_CHUNKS_AT: usize = 148;
 const LIST_END_BYTES: usize = 20;
 const MARGIN: usize = 100 * 1024;
 const READ_WHATEVER_THE_LENGTH: usize = 1024 * 1024;
@@ -97,6 +98,38 @@ fn a_page_without_an_answer_is_met_before_a_later_page_whose_cell_is_missing()
             cells.push((id(1), id(MISSING_CELL)));
         }
         series_names(&mut package, cells);
+        assert_read_as(case, &marked_after_the_end(package), read, ATTACHED_FILE)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_page_without_an_answer_is_met_before_a_later_series_that_is_none() -> Result<(), ModuleError> {
+    for (case, half, first, read) in [
+        ("both", true, 0, TheReference::HasNoAnswer),
+        ("the page alone", false, 0, TheReference::SearchesForMarks),
+        (
+            "the other way round",
+            true,
+            1,
+            TheReference::SearchesForMarks,
+        ),
+    ] {
+        let written = if half {
+            units(&[0xd800])
+        } else {
+            text("whole")
+        };
+        let (mut objects, mut named) = attachments(&[ATTACHED_FILE]);
+        objects.extend([
+            rich_text(written, Vec::new()),
+            Made::new(id(STYLE), 0x0012_004d, Vec::new()),
+        ]);
+        named.push(id(RICH_TEXT));
+        let mut package = one_page(objects, named);
+        let cell = cell_of(&package, 0);
+        series_of(&mut package, &[vec![cell]], &[first, 1 - first]);
+        package.section.objects.push(author(SECOND_SERIES));
         assert_read_as(case, &marked_after_the_end(package), read, ATTACHED_FILE)?;
     }
     Ok(())
@@ -312,7 +345,7 @@ fn what_lies_behind_the_last_entry_of_a_list_is_handed_on() -> Result<(), Module
     for (case, tail, handed_on) in [
         ("zeros", vec![0; 24], None),
         ("after zeros", after_zeros, Some(behind.to_vec())),
-        ("after the end", after_the_end.clone(), Some(after_the_end)),
+        ("after the end", after_the_end, Some(behind.to_vec())),
         ("too short for a node", vec![0xdd; 3], Some(vec![0xdd; 3])),
     ] {
         let mut disk = Disk::new();
@@ -360,7 +393,12 @@ struct Stretches {
 
 fn stretches(kinds_of_them: &[(u32, usize, usize)]) -> Stretches {
     let mut disk = Disk::new();
-    let base = disk.holding(&[0xab; 200]).start;
+    let furthest = kinds_of_them
+        .iter()
+        .map(|(_, _, to)| *to)
+        .max()
+        .unwrap_or(0);
+    let base = disk.holding(&vec![0xab; furthest.min(200)]).start;
     let nodes: Vec<u8> = kinds_of_them
         .iter()
         .flat_map(|(kind, from, to)| node(*kind, REFERS_TO_DATA, base + from, to - from, &[0; 16]))
@@ -404,25 +442,25 @@ fn stretches_an_object_names_that_overlap_are_handed_on_without_their_overlap()
         (
             "over one another",
             vec![(counts, 0, 100), (counts, 50, 150)],
-            vec![(0, 100), (100, 150)],
+            vec![(0, 50), (50, 150)],
             true,
         ),
         (
             "one inside another",
             vec![(counts, 0, 100), (counts, 10, 20), (counts, 50, 120)],
-            vec![(0, 100), (100, 120)],
+            vec![(0, 10), (10, 50), (50, 120)],
             true,
         ),
         (
             "the same start twice",
             vec![(counts, 0, 50), (counts, 0, 100)],
             vec![(0, 100)],
-            false,
+            true,
         ),
         (
             "properties over counts",
             vec![(counts, 0, 100), (OBJECT_NODE, 50, 150)],
-            vec![(0, 100), (100, 150)],
+            vec![(0, 50), (50, 150)],
             true,
         ),
     ] {
@@ -433,7 +471,7 @@ fn stretches_an_object_names_that_overlap_are_handed_on_without_their_overlap()
     assert!(opened.names(Limit::DamagedStructure));
     let rest = Window {
         offset: past_the_end.base,
-        length: past_the_end.file.len() - past_the_end.base,
+        length: 200,
     };
     assert_eq!(opened.by_debar_alone(), [&rest]);
     Ok(())
@@ -448,6 +486,11 @@ fn file_data_references_without_a_mark_or_cut_are_handed_on_without_their_overla
         (
             "over one another",
             vec![(data, 0, 100), (data, 50, 150)],
+            vec![(0, 50), (50, 150)],
+        ),
+        (
+            "one within another",
+            vec![(data, 0, 150), (data, 50, 100)],
             vec![(0, 50), (50, 150)],
         ),
         (
@@ -474,24 +517,11 @@ fn file_data_references_without_a_mark_or_cut_are_handed_on_without_their_overla
         .concat(),
     );
     let file = disk.finished();
-    let expected = [
-        Window {
-            offset: data_at,
-            length: 100,
-        },
-        Window {
-            offset: data_at,
-            length: file.len() - data_at,
-        },
-        Window {
-            offset: second,
-            length: 100,
-        },
-    ];
-    assert_eq!(
-        opened(&file)?.by_debar_alone(),
-        expected.iter().collect::<Vec<_>>()
-    );
+    let rest = Window {
+        offset: data_at,
+        length: file.len() - data_at,
+    };
+    assert_eq!(opened(&file)?.by_debar_alone(), [&rest]);
     Ok(())
 }
 
@@ -510,7 +540,6 @@ fn a_section_that_says_it_is_a_package_and_is_none_is_read_by_its_lists() -> Res
     );
 
     assert!(opened(&file)?.names(Limit::DamagedStructure));
-
     let mut of_a_key = Disk::new();
     let chunk = of_a_key.holding(&unreadable);
     of_a_key.root_list(&node(
@@ -520,8 +549,10 @@ fn a_section_that_says_it_is_a_package_and_is_none_is_read_by_its_lists() -> Res
         chunk.length,
         &[],
     ));
-    let of_a_key = opened(&of_a_key.finished())?;
-    assert!(of_a_key.by_debar_alone().is_empty(), "{:?}", of_a_key.parts);
+    let file = of_a_key.finished();
+    let of_a_key = opened(&file)?;
+    assert_eq!(of_a_key.by_debar_alone(), [&window_of(&unreadable, &file)]);
+    assert!(!of_a_key.names(Limit::DamagedStructure));
 
     let mut keyed = Disk::new();
     let chunk = keyed.holding(&unreadable);
@@ -1016,10 +1047,16 @@ fn a_package_that_does_not_say_it_is_one_is_read_by_its_lists_too() -> Result<()
     let chunk = disk.holding(&unreadable);
     let empty = packaged(&[], &[]);
     put(&mut disk.0, 64, empty.get(64..).unwrap_or_default());
+    put(&mut disk.0, HASHED_CHUNKS_AT, &[0; 24]);
     disk.root_list(&object_node(chunk));
     let file = disk.finished();
     let window = window_of(&unreadable, &file);
-    assert!(opened(&file)?.by_debar_alone().contains(&&window));
+    let opened = opened(&file)?;
+    assert!(
+        opened.by_debar_alone().contains(&&window),
+        "{:?} {window:?}",
+        opened.parts
+    );
     Ok(())
 }
 
