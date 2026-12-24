@@ -15,6 +15,8 @@ use crate::object::Object;
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
 const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
+pub const LONGEST_STRETCH_IN_BYTES: u64 = 1024 * 1024;
+const STRETCHES_OVERLAP_IN_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoded {
@@ -33,6 +35,20 @@ pub struct ContentLeft {
     pub to: u64,
     pub decoded: Decoded,
     pub is_a_message: bool,
+    pub mail_in_it: MailInIt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailInIt {
+    IsOpened,
+    WasOpenedAsItIsWritten,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Base64UpToItsPadding {
+    letters_of_a_group: u8,
+    padding: u8,
+    pub ended_at: Option<u64>,
 }
 
 impl ContentLeft {
@@ -42,6 +58,44 @@ impl ContentLeft {
             to: object.length(),
             decoded: Decoded::AsWritten,
             is_a_message: false,
+            mail_in_it: MailInIt::IsOpened,
+        }
+    }
+
+    pub fn in_stretches(self) -> impl Iterator<Item = Self> {
+        let mut next = Some(self.from);
+        std::iter::from_fn(move || {
+            let from = next?;
+            let to = from.saturating_add(LONGEST_STRETCH_IN_BYTES).min(self.to);
+            next = (to < self.to).then(|| to.saturating_sub(STRETCHES_OVERLAP_IN_BYTES));
+            Some(Self { from, to, ..self })
+        })
+    }
+}
+
+impl Base64UpToItsPadding {
+    pub fn goes_on(&mut self, line: &RawLine) {
+        if self.ended_at.is_some() {
+            return;
+        }
+        for (place, byte) in line.text.iter().enumerate() {
+            if *byte == b'=' {
+                self.padding = self.padding.saturating_add(1);
+                if self.letters_of_a_group >= 2
+                    && self.letters_of_a_group.saturating_add(self.padding) >= 4
+                {
+                    let place = u64::try_from(place).unwrap_or(u64::MAX);
+                    self.ended_at = Some(if line.leaves_bytes_out() {
+                        line.ends
+                    } else {
+                        line.start.saturating_add(place).saturating_add(1)
+                    });
+                    return;
+                }
+            } else if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') {
+                self.padding = 0;
+                self.letters_of_a_group = self.letters_of_a_group.wrapping_add(1) % 4;
+            }
         }
     }
 }
@@ -102,10 +156,6 @@ impl Irregular {
         if matches!(self.soft_break, SoftBreak::AtTheLineEnd) {
             self.soft_break = SoftBreak::BeforeTwoLineEnds;
         }
-    }
-
-    pub const fn holds_padding(self) -> bool {
-        !matches!(self.base64, Padding::NotYet)
     }
 
     pub const fn goes_on_after_padding(self) -> bool {
@@ -203,6 +253,16 @@ pub fn decode(
         piece.clear();
     }
     Ok(())
+}
+
+pub fn decoded_in_memory(
+    object: &Object<'_>,
+    content: &ContentLeft,
+) -> Result<Vec<u8>, InputError> {
+    let mut decoding = Decoding::of(object, content);
+    let mut decoded = Vec::new();
+    while decoding.next_line(&mut decoded)? {}
+    Ok(decoded)
 }
 
 struct Decoding<'o> {

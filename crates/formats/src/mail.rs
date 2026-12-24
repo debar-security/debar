@@ -21,6 +21,7 @@ mod output;
 mod similarity;
 mod stated_boundaries;
 mod stored;
+mod stretch_bytes;
 mod text_lines;
 mod typed_bounces;
 mod walk;
@@ -451,7 +452,7 @@ impl<'o> MessageParts<'o> {
                     from: lines.from.position,
                     to: lines.to,
                     decoded: Decoded::QuotedPrintable,
-                    is_a_message: false,
+                    ..ContentLeft::the_whole_of(&self.object)
                 },
                 BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce,
             )?,

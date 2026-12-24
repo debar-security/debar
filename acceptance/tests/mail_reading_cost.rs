@@ -41,6 +41,22 @@ struct Hostile {
     repeated: String,
 }
 
+const NUMBER_OF_THE_TIME: &str = "NUMBER";
+
+impl Hostile {
+    fn repeated_times(&self, count: usize) -> String {
+        if !self.repeated.contains(NUMBER_OF_THE_TIME) {
+            return self.repeated.repeat(count);
+        }
+        (0..count)
+            .map(|time| {
+                self.repeated
+                    .replace(NUMBER_OF_THE_TIME, &format!("{time:06}"))
+            })
+            .collect()
+    }
+}
+
 fn headed(entity: &str) -> String {
     format!("From: a@b.c\nSubject: s\nMIME-Version: 1.0\n{entity}")
 }
@@ -128,6 +144,31 @@ fn messages_of_encoded_blocks() -> Vec<Hostile> {
     ]
 }
 
+fn hostile_undeclared_delimiters() -> [Hostile; 4] {
+    [
+        hostile(
+            "parts between delimiters no header states",
+            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+            "--q\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+        ),
+        hostile(
+            "sections one inside another between delimiters no header states",
+            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+            "--q\nContent-Type: multipart/mixed; boundary=z\nContent-Transfer-Encoding: base64\n\nQUJD\n--y\n",
+        ),
+        hostile(
+            "parts between delimiters that no header states and none repeats",
+            "Content-Transfer-Encoding: base64\n\nQUJD\n",
+            "--NUMBER\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+        ),
+        hostile(
+            "such delimiters and lines of dashes",
+            "Content-Transfer-Encoding: base64\n\nQUJD\n",
+            "--NUMBER\nContent-Transfer-Encoding: base64\n\nQUJD\n--\n-\n--\n-\n",
+        ),
+    ]
+}
+
 fn hostile_messages() -> Vec<Hostile> {
     let long_boundary = "Q".repeat(950);
     let mut many_boundaries = String::new();
@@ -202,16 +243,6 @@ fn hostile_messages() -> Vec<Hostile> {
             "boundaries of one header after another",
             "",
             &format!("Content-Type: multipart/x{many_boundaries}\n"),
-        ),
-        hostile(
-            "parts between delimiters no header states",
-            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
-            "--q\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
-        ),
-        hostile(
-            "sections one inside another between delimiters no header states",
-            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
-            "--q\nContent-Type: multipart/mixed; boundary=z\nContent-Transfer-Encoding: base64\n\nQUJD\n--y\n",
         ),
         hostile("empty lines", TEXT, "\n"),
         hostile(
@@ -325,11 +356,12 @@ fn reading_a_hostile_message_again_is_charged_for_and_costs_twice_as_much_when_i
         .into_iter()
         .chain(messages_of_encoded_blocks())
         .chain(hostile_boundaries())
+        .chain(hostile_undeclared_delimiters())
         .chain(hostile_mailboxes());
     for message in messages {
         let of_length = |bytes: usize| {
             let count = bytes.div_ceil(message.repeated.len());
-            let contents = [message.start.clone(), message.repeated.repeat(count)].concat();
+            let contents = [message.start.clone(), message.repeated_times(count)].concat();
             write_file(&input, contents.as_bytes()).unwrap();
             let spent = |settings: &[&str]| {
                 instructions_to_scan(&compiled.image, &input, &directory, settings)
