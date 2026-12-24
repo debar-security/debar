@@ -526,26 +526,6 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
                 &[DAMAGED],
             ),
             case(
-                "two ZIP64 end records, the last telling of more",
-                told_by_two_zip64_records(false),
-                &[DAMAGED],
-            ),
-            case(
-                "two ZIP64 end records, the one led to telling of more",
-                told_by_two_zip64_records(true),
-                &[DAMAGED],
-            ),
-            case(
-                "a ZIP64 end record only where the locator says",
-                found_beside_a_zip64_record_told_elsewhere(),
-                &[DAMAGED],
-            ),
-            case(
-                "a longer ZIP64 end record, not where the locator says",
-                told_by_a_longer_zip64_record_not_where_the_locator_leads(),
-                &[DAMAGED],
-            ),
-            case(
                 "one directory told to start at two places",
                 one_directory_told_to_start_at_two_places(),
                 &[DAMAGED],
@@ -567,6 +547,55 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
             case(
                 "a start before the directory, bytes behind",
                 a_start_a_few_bytes_before_the_directory(2, b"more"),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_archive_whose_zip64_records_do_not_lead_to_one_directory_is_named() {
+    check_each(
+        "zip-zip64-records-that-lead-astray",
+        &[
+            case(
+                "two ZIP64 end records, the last telling of more",
+                told_by_two_zip64_records(false),
+                &[DAMAGED],
+            ),
+            case(
+                "two ZIP64 end records, the one led to telling of more",
+                told_by_two_zip64_records(true),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record only where the locator says",
+                found_beside_a_zip64_record_told_elsewhere(),
+                &[DAMAGED],
+            ),
+            case(
+                "a longer ZIP64 end record, not where the locator says",
+                told_by_a_longer_zip64_record_not_where_the_locator_leads(),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record whose locator lost its mark",
+                told_by_zip64_records_behind_a_host(|ends| ends[59] = 8, b""),
+                &[DAMAGED],
+            ),
+            case(
+                "the same, before more bytes",
+                told_by_zip64_records_behind_a_host(|ends| ends[59] = 8, b"more bytes"),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record telling of a longer directory, before more bytes",
+                told_by_zip64_records_behind_a_host(|ends| ends[40] += 1, b"more bytes"),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record telling of a shorter directory, before more bytes",
+                told_by_zip64_records_behind_a_host(|ends| ends[40] -= 30, b"more bytes"),
                 &[DAMAGED],
             ),
         ],
@@ -684,6 +713,15 @@ fn told_by_a_longer_zip64_record_not_where_the_locator_leads() -> Vec<u8> {
     let mut record = record.to_vec();
     record[4] += 8;
     hiding.ended_by(&both, &[&record[..], &[0; 8], rest].concat())
+}
+
+fn told_by_zip64_records_behind_a_host(change: impl FnOnce(&mut Vec<u8>), after: &[u8]) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(HOST, &second());
+    let both = hiding.of_both();
+    let members = hiding.bytes.len();
+    let mut ends = zip64_ends(2, both.len(), members - HOST.len(), members + both.len());
+    change(&mut ends);
+    hiding.ended_by(&both, &[&ends[..], after].concat())
 }
 
 fn told_by_a_locator_leading_nowhere() -> Vec<u8> {
@@ -1518,6 +1556,11 @@ fn a_member_off_its_place_is_named_but_where_the_records_of_a_spreadsheet_move_i
             case(
                 "a spreadsheet's record before the directory",
                 many_moved_by_padding_before_the_directory(SPREADSHEET, 4),
+                &[],
+            ),
+            case(
+                "a record of a spreadsheet's theme before the directory",
+                many_moved_by_padding_before_the_directory(SPREADSHEET, 16),
                 &[],
             ),
             case(

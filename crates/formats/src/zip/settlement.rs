@@ -24,7 +24,8 @@ const SIGNATURE_HEADER_LENGTH: u64 = 6;
 const START_OF_EVERY_MAGIC: &[u8] = b"PK";
 const START_OF_A_SPREADSHEET: &[u8] = b"\x09\x08\x10\x00";
 const SPREADSHEET_RECORD_HEADER_LENGTH: u64 = 4;
-const SPREADSHEET_RECORD_AT_MOST: u64 = 8224;
+const BYTES_BEFORE_WHAT_A_SPREADSHEET_RECORD_CONTINUES: u64 = 16;
+const CONTINUED_IN_EACH_SPREADSHEET_RECORD: u64 = 8208;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HowRead {
@@ -84,11 +85,14 @@ impl Directory {
     }
 
     fn is_moved_as_the_records_of_a_spreadsheet_move_one(&self, place: u64, found_at: u64) -> bool {
-        let most_records = (self.said_to_start_at / SPREADSHEET_RECORD_AT_MOST).saturating_add(1);
+        let most_records =
+            (self.said_to_start_at / CONTINUED_IN_EACH_SPREADSHEET_RECORD).saturating_add(1);
         !self.is_where_it_is_said_to_be()
             && place.checked_sub(found_at).is_some_and(|moved| {
                 moved.is_multiple_of(SPREADSHEET_RECORD_HEADER_LENGTH)
-                    && moved / SPREADSHEET_RECORD_HEADER_LENGTH <= most_records
+                    && moved
+                        <= most_records
+                            .saturating_mul(BYTES_BEFORE_WHAT_A_SPREADSHEET_RECORD_CONTINUES)
             })
     }
 
@@ -114,6 +118,9 @@ impl Statement {
         charge_a_structure(archive)?;
         let led_to = wide_end_records_a_locator_leads_to(archive, end_record.at)?;
         let its_locator_leads_nowhere = led_to.as_ref().is_some_and(Vec::is_empty);
+        let tells_of_it_in_zip64_records = led_to.is_some()
+            || end_record.directory_said_to_start_at == SIZE_IN_A_ZIP64_FIELD
+            || end_record.directory_length == SIZE_IN_A_ZIP64_FIELD;
         let wide = led_to.unwrap_or_default();
         let told_in_four_bytes =
             |value: u32| (value != SIZE_IN_A_ZIP64_FIELD || wide.is_empty()).then_some(value);
@@ -166,7 +173,7 @@ impl Statement {
             starts.as_slice(),
             lengths.as_slice(),
         ) {
-            ([], _, _) if !its_locator_leads_nowhere => LeadsTo::NoDirectory,
+            ([], _, _) if !tells_of_it_in_zip64_records => LeadsTo::NoDirectory,
             ([directory], [_], [length])
                 if counts_agree
                     && !its_locator_leads_nowhere
