@@ -68,6 +68,7 @@ impl<'o> Entries<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ArchiveWalk>, ModuleError> {
+        let is_the_first = self.next_archive == NextArchive::AtTheStart;
         let from = match self.next_archive {
             NextArchive::AtTheStart => {
                 if let Some(archive) = Archive::at(&self.object, 0)? {
@@ -91,6 +92,9 @@ impl<'o> Entries<'o> {
         });
         let archive =
             contained_where_found(found_by, archive.map_err(ModuleError::Input), context)?;
+        if is_the_first && archive == Some(None) {
+            name_a_file_without_a_member(context);
+        }
         Ok(archive
             .flatten()
             .map(|archive| ArchiveWalk::new(archive, found_by)))
@@ -311,10 +315,21 @@ impl<'o> PartSource<'o> for Entries<'o> {
                     context.reached_silently_where_found(found_by, Limit::DamagedStructure);
                     self.look_past(walk.looked_up_to(), context)?;
                 }
-                Some(Step::Ended) => self.look_past(walk.looked_up_to(), context)?,
+                Some(Step::Ended) => {
+                    if walk.found_no_member() {
+                        name_a_file_without_a_member(context);
+                    }
+                    self.look_past(walk.looked_up_to(), context)?;
+                }
                 None => {}
             }
         }
+    }
+}
+
+fn name_a_file_without_a_member(context: &mut ModuleContext) {
+    if context.content_the_reference_passes_over_is_scanned() && !context.found_inside_another() {
+        context.reached_beyond_the_reference(Limit::DamagedStructure);
     }
 }
 

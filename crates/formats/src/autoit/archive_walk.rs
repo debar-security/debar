@@ -54,6 +54,10 @@ impl ArchiveWalk {
         self.looked_up_to
     }
 
+    pub const fn found_no_member(&self) -> bool {
+        !self.a_member_was_found
+    }
+
     pub const fn found_by(&self) -> FoundBy {
         self.found_by
     }
@@ -115,7 +119,7 @@ pub fn passed_over_as_too_small(member: &Member) -> bool {
     member.storage == Storage::Packed && (1..LEAST_PACKED_BYTES).contains(&member.data.length)
 }
 
-pub fn each_member_data(
+pub fn each_window_in_use(
     object: &Object<'_>,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
 ) -> Result<(), InputError> {
@@ -125,21 +129,26 @@ pub fn each_member_data(
     let Some(archive) = Archive::at(object, mark)? else {
         return Ok(());
     };
+    let end = object.length();
+    if archive.starts_at > 0 && each(between(0, archive.starts_at)) == AfterTheWindow::Stop {
+        return Ok(());
+    }
     let mut at = archive.first_member_at();
     while let Found::Member(member) = archive.member_at(object, at)? {
-        let present = ObjectWindow {
-            offset: member.data.offset.min(object.length()),
-            length: member
-                .data
-                .length
-                .min(object.length().saturating_sub(member.data.offset)),
-        };
-        if each(present) == AfterTheWindow::Stop {
+        let data = between(member.data.offset.min(end), member.data.end().min(end));
+        if each(data) == AfterTheWindow::Stop {
             return Ok(());
         }
         at = member.data.end();
     }
     Ok(())
+}
+
+const fn between(start: u64, end: u64) -> ObjectWindow {
+    ObjectWindow {
+        offset: start,
+        length: end.saturating_sub(start),
+    }
 }
 
 #[cfg(test)]
@@ -179,11 +188,28 @@ mod tests {
         let (bytes, windows) = archive_of(&[7, 300, 1]);
         let object = Object::held(bytes, WorkMeter::unlimited());
         let mut stated = Vec::new();
-        each_member_data(&object, &mut |window| {
+        each_window_in_use(&object, &mut |window| {
             stated.push((window.offset, window.length));
             AfterTheWindow::GoOn
         })
         .unwrap();
         assert_eq!(stated, windows);
+    }
+
+    #[test]
+    fn bytes_ahead_of_the_mark_are_in_use() {
+        let (archive, windows) = archive_of(&[7]);
+        let behind_words = Object::held(
+            [b"words ".as_slice(), &archive].concat(),
+            WorkMeter::unlimited(),
+        );
+        let mut stated = Vec::new();
+        each_window_in_use(&behind_words, &mut |window| {
+            stated.push((window.offset, window.length));
+            AfterTheWindow::GoOn
+        })
+        .unwrap();
+        let (data_at, length) = *windows.first().unwrap();
+        assert_eq!(stated, [(0, 6), (data_at + 6, length)]);
     }
 }

@@ -223,6 +223,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: No packer in use is known to write another method.
 - **Status**: Never silent.
 
+## Other data behind an LHA archive
+
+- **What**: Data of another kind that follows an LHA archive's last file, such as uuencoded text or a gzip file.
+- **What Debar does instead**: It is matched as the bytes of the file that holds it. Nothing is unpacked from it and nothing names it, so a file with nothing detected can be `clean`. A further LHA archive, and what is left of a damaged LHA header, are found there (`specs/lha-archives.lazyspec.md`).
+- **Why**: What stands behind an archive's last file belongs to no format Debar has recognised there, as with the other archives it opens.
+- **Status**: No.
+
 ## LHA headers damaged in several places behind an end mark
 
 - **What**: A file of an LHA archive that stands behind another archive's end mark, when its header is damaged by more than one byte changed, inserted or deleted, or two bytes side by side changed, so that its method mark is lost, and no readable header follows it. A header of level 2 or 3 that states a wrong length for itself counts as damaged once already.
@@ -275,7 +282,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## What a compiled AutoIt script holds that Debar cannot read
 
 - **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; what follows an `EA05` or `EA06` mark or an archive's last member and does not start as a member does, a last member whose first four bytes and another part of whose header are damaged, or whose first four are off by more than a byte, among it; a member with a kind of 300 characters or more that the members before it do not lead to; an archive whose mark does not end within the first 1,024 bytes of a file that is neither a program nor a script itself; an archive in a file that Debar takes for another kind; an archive in a program that the search for files inside it passes over; the marker member's own checksum.
-- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts where the members before it do not lead names `damaged-structure` too. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened, so a file with nothing detected can be `clean`. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts where the members before it do not lead names `damaged-structure` too, and so does a file, no program, that is taken for a script by its mark and has no member behind it. Bytes ahead of the mark in such a file name `bytes-in-use`. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened, so a file with nothing detected can be `clean`. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
 - **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, bytes after the last member may be anything a program ends with, and the marker member's checksum has not been checked against files AutoIt itself wrote.
 - **Status**: Not yet for older scripts. An archive passed over inside a program is #901. The rest waits for real files.
 

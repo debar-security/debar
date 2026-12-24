@@ -40,6 +40,7 @@ What a scan finds inside a compiled AutoIt script (`EA05` and `EA06`), alone or 
 
 - An archive with nothing detected is `incomplete`, never `clean`, and names `damaged-structure`, when a member is cut short, fails its checksum, does not unpack to its declared size, or does not say truly how it is stored; when a script's tokens cannot be read to their end; and when no script is among its members.
 - So does an archive in which a member starts where the members before it do not lead: after bytes that belong to no member, inside another member's header or data, within the 16 bytes after the mark, or behind a mark of the other version. A member is known by its first four bytes and a kind of at most 299 characters.
+- A file that is no program and is taken for a script by its mark, but has no member behind it, names `damaged-structure` too, and one with other bytes than padding ahead of the mark names `bytes-in-use` with the cause `not-accounted-for`: it is of another kind first of all, and may hold what nothing opened. A program that only holds the mark names nothing.
 - The checksum of a `>>>AUTOIT NO CMDEXECUTE<<<` member is not judged, and neither is a difference between its two sizes.
 - What a damaged member unpacks to before the damage is still scanned.
 - A member packed in a way Debar does not know names `undecoded-compression`.

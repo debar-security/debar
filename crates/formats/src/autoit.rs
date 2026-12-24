@@ -52,7 +52,7 @@ impl StatesBytesInUse for AutoItScripts {
         _accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        archive_walk::each_member_data(object, each)?;
+        archive_walk::each_window_in_use(object, each)?;
         Ok(BytesInUse::Stated)
     }
 }

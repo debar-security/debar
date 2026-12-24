@@ -575,6 +575,45 @@ fn a_compiled_autoit_script_not_read_whole_is_incomplete_naming_what_was_left() 
         .native(&autoit_archive(Version::Ea06, &[member]).bytes, &[])
         .assert_left(DAMAGED, REQUIREMENT);
 
+    for version in Version::ALL {
+        let whole = autoit_archive(version, &[plain_script(version)]).bytes;
+        let mark = &whole[..24];
+        let words = b"words that belong to another kind of file\n".repeat(20);
+        for (case, file) in [
+            ("the mark alone", mark.to_vec()),
+            ("the mark ahead of other bytes", [mark, &words].concat()),
+            (
+                "the mark within other bytes",
+                [&words[..300], mark, &words].concat(),
+            ),
+        ] {
+            let case = format!("{REQUIREMENT} {version:?} {case}");
+            bench.native(&file, &[]).assert_left(DAMAGED, &case);
+            bench
+                .native(&zipped(&file), &[])
+                .assert_left(DAMAGED, &case);
+        }
+        let case = format!("{REQUIREMENT} {version:?} a script behind other bytes");
+        bench
+            .native(&[&words[..300], &whole].concat(), &[])
+            .assert_left("bytes-in-use", &case);
+        for (case, file) in [
+            ("behind padding", [&[0; 300][..], &whole].concat()),
+            ("a program with the mark", carrying(2_000, mark, 600)),
+            (
+                "a program with the mark ahead of words",
+                carrying(2_000, &[mark, &words].concat(), 0),
+            ),
+        ] {
+            let found = bench.native(&file, &[]);
+            assert_eq!(
+                found.verdict, "clean",
+                "{REQUIREMENT} {version:?} {case}: {}",
+                found.findings
+            );
+        }
+    }
+
     let mark = autoit_archive(Version::Ea05, &[]).bytes;
     let without_a_version = [b"a text about ".as_slice(), &mark[..23], b" and no more"].concat();
     assert_eq!(
