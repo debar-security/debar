@@ -59,6 +59,7 @@ mod pdf;
 mod pespin_packed_executables;
 mod petite_packed_executables;
 mod picture_fingerprint;
+mod places_handed_on;
 mod plain_text;
 mod prefix_codes;
 mod program_buffers;
@@ -127,6 +128,7 @@ pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
+pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use udf::{UDF_IMAGES, UdfImages};
 

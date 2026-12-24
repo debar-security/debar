@@ -212,7 +212,7 @@ A module that leaves something out and says nothing would make the file read as 
 | --- | --- |
 | `ByItsPartsAndItsBytesInUse` | everything below. The format has tables that say which bytes are in use (`StatesBytesInUse`) |
 | `ByItsParts` | all but bytes in use: the format has no such tables |
-| `NotYet`, with its name | only content it says it owes, and only that costs anything. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
+| `NotYet`, with its name | only content it says it owes, and only that costs anything. Such a module opens no decoded run: its parts are not checked, so the run would never be accounted for and the file would be named for content it was given. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
 
 **What a module hands back**
 
@@ -236,7 +236,7 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 **Where an object was recognised.** Some formats, such as a disk image, are recognised by a mark that may lie anywhere in the object, and place everything relative to it. The scan core runs such a module once for each mark it acts on, and `Object::recognised_at` tells both `open` and `bytes_in_use` which mark that run is for. It is `None` for an object typed in any other way, and for every part.
 
-**What an object was opened as.** One image can hold two formats that list the same files, and the scan runs a module for each. `Object::was_opened_as` tells a module whether one for another kind has already run on this same object, so that it passes over what that one handed on. It says no when the image was typed so but its module is switched off, and for every part.
+**What an earlier run handed on.** One image can hold two formats that list the same files, and the scan runs a module for each, on the same object. A module that says where a part lies as it hands it on (`ContentOwed::lying_at`) lets later runs on that object pass over it: `Object::was_handed_on` tells both `open` and `bytes_in_use` whether the part they would hand on from one place was already taken. The asking module says how it found the part, because the scan takes parts in two ways: one it scanned spares any other reading of that place, and one that waits as extra content, which a limit may still leave out, spares only a reading that would wait as well. The answer is no for a part a limit refused, one only named, a view, one handed on under a kind the module chose or whose decoding ended early, since another module may read more in it, and one there was no room to note, and it never speaks of the current run's own parts. So a module passes over what was taken and reads everything else itself, whatever the other module found. The part keeps the kind of container it was first found in, and both modules must tell scattered parts apart in the same way, or each reads its own. Saying nothing costs nothing, and the other module then hands the part on again.
 
 **Why "in use" and not "every byte".** Ordinary documents hold old text in free sectors and behind the ends of streams. Asking for every byte calls many of them incomplete.
 
