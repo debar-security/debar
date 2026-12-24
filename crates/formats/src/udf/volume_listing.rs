@@ -21,7 +21,7 @@ use crate::udf::extended_attributes::hold_nothing_but_short_ones;
 use crate::udf::extents::{Content, Extent, Extents, ReadHere, RunsOfExtents};
 use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Form, Place};
 use crate::udf::partition_maps::{KeptBeside, MapsRead, TableWanted, VolumeDigest};
-use crate::udf::partitions::{Partitions, StretchOfBlocks};
+use crate::udf::partitions::{Partitions, Replaced, StretchOfBlocks};
 use crate::udf::readings::{NthReading, Reading};
 use crate::udf::recognition::note_each_mark_from;
 use crate::udf::space_kept::{BitmapBeingRead, FreeSpace, SpaceAround};
@@ -79,6 +79,7 @@ struct VolumeBeingRead {
     space_tables: ChargedList<SpaceTableStated>,
     bitmaps: Vec<BitmapBeingRead>,
     free: Option<FreeSpace>,
+    next_replaced: (usize, usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -280,6 +281,7 @@ impl UdfListing {
             space_tables,
             bitmaps,
             free: None,
+            next_replaced: (0, 0),
         };
         self.left.for_want_of_room |= !read.file_sets.pushed(EntryToRead {
             at: next.described.file_sets,
@@ -377,7 +379,7 @@ impl UdfListing {
                 None => None,
             }
         } else {
-            return Ok(false);
+            return self.read_the_next_replaced_packet(read, object);
         };
         if let Some(FreeSpace::InABitmap(bitmap)) = &next
             && let Some(bits) = bitmap
@@ -387,6 +389,32 @@ impl UdfListing {
             self.list_beside(bits);
         }
         read.free = next;
+        Ok(true)
+    }
+
+    fn read_the_next_replaced_packet(
+        &mut self,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_PARTITION_PASSED)?;
+        let (partition, nth) = read.next_replaced;
+        let packet = match read.partitions.replaced_packet(partition, nth) {
+            Replaced::At(packet) => packet,
+            Replaced::NoMoreInThePartition => {
+                read.next_replaced = (partition.saturating_add(1), 0);
+                return Ok(true);
+            }
+            Replaced::NoSuchPartition => return Ok(false),
+        };
+        read.next_replaced = (partition, nth.saturating_add(1));
+        let mut old = Extents::within(&self.memory);
+        self.left.for_want_of_room |= !old.read_on_in(packet);
+        if let Some(filled) = old.filled_part(&self.volume, object, &self.memory)? {
+            self.list_beside(filled);
+        }
         Ok(true)
     }
 

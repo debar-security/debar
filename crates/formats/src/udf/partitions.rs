@@ -48,6 +48,13 @@ pub struct VirtualTable {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaced {
+    At(Extent),
+    NoMoreInThePartition,
+    NoSuchPartition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StretchOfBlocks {
     pub block: u32,
     pub length: u64,
@@ -117,6 +124,29 @@ impl Partitions {
 
     pub fn count(&self) -> u64 {
         u64::try_from(self.in_order.len()).unwrap_or(u64::MAX)
+    }
+
+    pub fn replaced_packet(&self, partition: usize, nth: usize) -> Replaced {
+        let Some(partition) = self.in_order.as_slice().get(partition) else {
+            return Replaced::NoSuchPartition;
+        };
+        let Mapping::WithSparedPackets(packets) = &partition.mapping else {
+            return Replaced::NoMoreInThePartition;
+        };
+        packets
+            .in_order
+            .as_slice()
+            .get(nth)
+            .map_or(Replaced::NoMoreInThePartition, |packet| {
+                Replaced::At(Extent {
+                    content: Content::StoredAt(
+                        partition
+                            .starts_at
+                            .saturating_add(packet.first_block.saturating_mul(self.block_bytes)),
+                    ),
+                    length: packets.packet_blocks.saturating_mul(self.block_bytes),
+                })
+            })
     }
 
     pub fn nth_that_starts_at(&self, address: u64) -> Option<u16> {

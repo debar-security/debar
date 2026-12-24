@@ -911,6 +911,20 @@ fn shapes_of_what_lies_beside_the_files() -> Vec<Shape> {
             let image = disc.sequenced(numbered(count), vec![plain_map(0)]);
             told_of_space(image, 64, &tables)
         }),
+        Shape::new("replaced packets that hold something", 100, move |count| {
+            let mut disc = Disc::new().files(1);
+            disc.next = disc.next.next_multiple_of(4);
+            let replaced = disc.blocks(8 * count);
+            for nth in 0..4 * count {
+                disc.put(replaced + nth, &old(nth));
+            }
+            let packets: Vec<_> = (0..count)
+                .map(|nth| (replaced + 4 * nth, PARTITION + replaced + 4 * (count + nth)))
+                .collect();
+            let map = disc.sparing(&packets, 4);
+            disc.sequence.volumes = vec![map];
+            disc.stored()
+        }),
         Shape::new("anchors in a row", 400, |count| {
             let mut image = Disc::new().files(1).stored();
             for sector in ANCHOR + 1..=ANCHOR + 40 {

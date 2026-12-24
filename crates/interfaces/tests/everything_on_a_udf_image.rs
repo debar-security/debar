@@ -293,6 +293,13 @@ fn what_is_left_in_the_free_stretches_of_a_table_is_handed_on() {
 }
 
 #[test]
+fn what_is_left_in_a_packet_stored_elsewhere_is_handed_on() {
+    let mut disc = disc_in(PartitionKind::Spared);
+    put(&mut disc, (PARTITION + 3) * SECTOR, &text(HIDDEN));
+    is_handed_on(&disc, "a replaced packet");
+}
+
+#[test]
 fn an_attribute_long_enough_to_hold_content_is_handed_on() {
     let embedded = UdfNode::File(UdfFile {
         form: Form::Embedded,
