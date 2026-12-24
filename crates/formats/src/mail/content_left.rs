@@ -40,6 +40,7 @@ pub struct Irregular {
     not_kept_as_written: bool,
     base64: Padding,
     malformed_escape: bool,
+    blanks_at_a_line_end: bool,
     cut_line: bool,
     soft_break: SoftBreak,
 }
@@ -75,6 +76,7 @@ impl Irregular {
         if text.is_empty() {
             return;
         }
+        self.blanks_at_a_line_end |= text.last().is_some_and(u8::is_ascii_whitespace);
         for run in text.split_inclusive(|byte| *byte == b'=') {
             let more_data = run.iter().any(u8::is_ascii_alphanumeric);
             self.base64 = match self.base64 {
@@ -92,6 +94,10 @@ impl Irregular {
         }
     }
 
+    pub const fn holds_padding(self) -> bool {
+        !matches!(self.base64, Padding::NotYet)
+    }
+
     pub const fn goes_on_after_padding(self) -> bool {
         matches!(self.base64, Padding::BeforeMoreData)
     }
@@ -105,6 +111,7 @@ impl Irregular {
             Reading::QuotedPrintable => {
                 self.not_kept_as_written
                     || self.malformed_escape
+                    || self.blanks_at_a_line_end
                     || self.cut_line
                     || matches!(self.soft_break, SoftBreak::BeforeTwoLineEnds)
             }

@@ -1,6 +1,7 @@
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::mail::output::{Decoding, Output};
+use crate::mail::line_decoding::Decoding;
+use crate::mail::output::Output;
 use crate::mail::stored::LinesGiven;
 
 const POSITION_BITS: u32 = 61;
@@ -34,7 +35,7 @@ impl HandedOn {
     }
 
     pub fn record(&mut self, output: &Output, given: LinesGiven) {
-        let LinesGiven::EveryLineOfText { up_to } = given else {
+        let LinesGiven::EveryLine { up_to } = given else {
             return;
         };
         let stretch = match output {

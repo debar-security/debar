@@ -107,7 +107,8 @@ mod tests {
 
     use super::*;
     use crate::held_bytes::BoundedMemory;
-    use crate::mail::output::{Decoding, Output};
+    use crate::mail::line_decoding::Decoding;
+    use crate::mail::output::Output;
     use crate::mail::stored::{LinesGiven, Mark, Span, Storing};
 
     const ENDS: u64 = 100;
@@ -152,7 +153,7 @@ mod tests {
     fn content_shown_to_be_scanned_is_not_forgotten() {
         let accounts = Accounts::default();
         let found = content(Decoded::Base64);
-        let parts = base64_handed_on(LinesGiven::EveryLineOfText { up_to: ENDS });
+        let parts = base64_handed_on(LinesGiven::EveryLine { up_to: ENDS });
         let scanned = AlreadyScanned::in_a_part_handed_on(&parts, &found, 15).unwrap();
         accounts.found(found).already_scanned(scanned);
         assert!(!accounts.any_was_forgotten());
@@ -163,17 +164,17 @@ mod tests {
         let shown = |parts: &HandedOn, decoded, starts| {
             AlreadyScanned::in_a_part_handed_on(parts, &content(decoded), starts).is_some()
         };
-        let whole = base64_handed_on(LinesGiven::EveryLineOfText { up_to: ENDS });
+        let whole = base64_handed_on(LinesGiven::EveryLine { up_to: ENDS });
         assert!(shown(&whole, Decoded::Base64, 15));
         assert!(!shown(&whole, Decoded::AsWritten, 15));
         assert!(!shown(&whole, Decoded::Base64, 11));
         assert!(!shown(
-            &base64_handed_on(LinesGiven::EveryLineOfText { up_to: ENDS - 1 }),
+            &base64_handed_on(LinesGiven::EveryLine { up_to: ENDS - 1 }),
             Decoded::Base64,
             15
         ));
         assert!(!shown(
-            &base64_handed_on(LinesGiven::NotEveryLineOfText),
+            &base64_handed_on(LinesGiven::NotEveryLine),
             Decoded::Base64,
             15
         ));
@@ -197,7 +198,7 @@ mod tests {
             };
             parts.record(
                 &Output::Lines { lines, decoding },
-                LinesGiven::EveryLineOfText { up_to: to },
+                LinesGiven::EveryLine { up_to: to },
             );
         }
         let parts = parts.sorted().unwrap();

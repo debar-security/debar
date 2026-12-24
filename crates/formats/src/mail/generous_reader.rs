@@ -60,6 +60,13 @@ pub struct GenerousReader<'o> {
     uncertain: Option<(Delimiter, u64)>,
     headers_broken_off: BrokenOff,
     possible_message: Option<PossibleMessage>,
+    the_file_as_one_message: AsOneMessage,
+}
+
+enum AsOneMessage {
+    NoOtherHasBegun,
+    GoesOnToTheEnd(Content),
+    HoldsNothingMore,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -200,6 +207,7 @@ impl<'o> GenerousReader<'o> {
             uncertain: None,
             headers_broken_off: BrokenOff::No,
             possible_message: None,
+            the_file_as_one_message: AsOneMessage::NoOtherHasBegun,
         }
     }
 
@@ -312,6 +320,13 @@ impl<'o> GenerousReader<'o> {
             let closed = self.sections.close_every_one();
             name_the_sections_never_read(&closed, context);
             self.at = At::TheEnd;
+            let as_one_message = std::mem::replace(
+                &mut self.the_file_as_one_message,
+                AsOneMessage::HoldsNothingMore,
+            );
+            if let AsOneMessage::GoesOnToTheEnd(body) = as_one_message {
+                self.content_ended(&body, end, context)?;
+            }
             return Ok(());
         };
         self.read_up_to = self.lines.position();
@@ -335,6 +350,10 @@ impl<'o> GenerousReader<'o> {
         } else {
             LineEnd::LikeTheOneBefore
         };
+        if let AsOneMessage::GoesOnToTheEnd(body) = &mut self.the_file_as_one_message {
+            charge_work_on(&self.object, line.text.len())?;
+            body.irregular.note(&line);
+        }
         let goes_on = std::mem::replace(&mut self.after_a_cut, line.cut);
         if goes_on {
             self.goes_on(&line);
@@ -448,11 +467,41 @@ impl<'o> GenerousReader<'o> {
         message: PossibleMessage,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
+        if matches!(self.the_file_as_one_message, AsOneMessage::NoOtherHasBegun) {
+            self.the_file_as_one_message = self.body_that_goes_on_past(message);
+        }
         self.end_what_is_open(message.starts, message.content_before_it_ends, context)?;
         let closed = self.sections.another_message();
         name_the_sections_never_read(&closed, context);
         self.at = At::Headers(self.headers(HeadersOf::TheFile, 0, message.starts));
         Ok(())
+    }
+
+    fn body_that_goes_on_past(&self, separator: PossibleMessage) -> AsOneMessage {
+        match &self.at {
+            At::Content(body) => {
+                let encodings = Encodings {
+                    as_written: false,
+                    base64: body.encodings.base64 && !body.irregular.holds_padding(),
+                    quoted_printable: body.encodings.quoted_printable,
+                };
+                if !encodings.is_encoded() || self.sections.innermost().is_some() {
+                    return AsOneMessage::HoldsNothingMore;
+                }
+                AsOneMessage::GoesOnToTheEnd(Content {
+                    first_text: body.first_text.or(Some(separator.starts)),
+                    encodings,
+                    ..*body
+                })
+            }
+            At::Start
+            | At::Preface
+            | At::Headers(_)
+            | At::OutsideEveryPart { .. }
+            | At::ScannedAsAnObject { .. }
+            | At::LeftUntilTheNextDelimiter
+            | At::TheEnd => AsOneMessage::HoldsNothingMore,
+        }
     }
 
     fn within_what_is_open(

@@ -5,6 +5,32 @@ const YENC_ESCAPED_SHIFT: u8 = 64;
 const YENC_END: &[u8] = b"=yend ";
 const LONGEST_UUENCODED_LINE: usize = 62;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decoding {
+    AsWritten,
+    QuotedPrintable,
+    Base64,
+    YEnc,
+}
+
+impl Decoding {
+    pub fn of_one_line(self, line: &[u8]) -> Vec<u8> {
+        let line = (!line.is_empty()).then_some(line);
+        let mut decoded = Vec::new();
+        match self {
+            Self::AsWritten => as_written(line, &mut decoded),
+            Self::QuotedPrintable => quoted_printable(line, &mut decoded),
+            Self::Base64 => {
+                let mut carry = Base64Carry::default();
+                base64(line, &mut carry, &mut decoded);
+                base64_flush(&mut carry, &mut decoded);
+            }
+            Self::YEnc => yenc(line, &mut decoded),
+        }
+        decoded
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Base64Carry {
     held: [u8; 3],

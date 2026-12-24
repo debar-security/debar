@@ -10,8 +10,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Completion, FormatModules, Limit, Matching, ScanSettings, Unobserved, Verdict,
-    scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings,
+    Unobserved, Verdict, scan_with_modules,
 };
 use mail_message_from_fuzz_input::{
     MAIL_MARKER, MailShape, STARTS_OF_MAIL, base64, mail_message_with_a_marker_from,
@@ -490,6 +490,49 @@ Content-Transfer-Encoding: base64\n\n{}",
             Named,
         ),
         (
+            "a quoted-printable message that goes on past a separator",
+            format!(
+                "{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}{HEAD}\n{MARKER_IN_QUOTED_PRINTABLE}\n"
+            )
+            .replacen("From: ", &format!("{DATED}From: "), 1),
+            Detected,
+        ),
+        (
+            "a quoted-printable message with a separator right behind its headers",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\n\
+{DATED}{HEAD}\n{MARKER_IN_QUOTED_PRINTABLE}\n\n{DATED}{HEAD}\nwords\n"
+            ),
+            Detected,
+        ),
+        (
+            "a base64 message that goes on past a separator",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\n{FIRST_LINE_IN_BASE64}\n\n\
+{DATED}{HEAD}\n{}",
+                base64_marker_at_every_place_in_a_group()
+            ),
+            Detected,
+        ),
+        (
+            "a mailbox whose first message ends in the padding of its base64",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\nd29yZA==\n\n\
+{DATED}{HEAD}\n{}",
+                base64_marker_at_every_place_in_a_group()
+            ),
+            Clean,
+        ),
+        (
+            "a mailbox whose first message is encoded",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\n\
+{DATED}{HEAD}\nwords\n"
+            ),
+            Clean,
+        ),
+        (
             "a text whose first line starts like a separator",
             "From my experience of mail\nwe went on\n\nand on\n".to_owned(),
             Clean,
@@ -500,6 +543,13 @@ Content-Transfer-Encoding: base64\n\n{}",
             Clean,
         ),
     ]
+}
+
+fn base64_marker_at_every_place_in_a_group() -> String {
+    ["", "A", "AA", "AAA"]
+        .map(|before| format!("{before}{MARKER_IN_BASE64}\n"))
+        .concat()
+        .replace('=', "")
 }
 
 fn encoded_content_readers_disagree_on() -> Vec<(&'static str, String, Found)> {
@@ -1046,6 +1096,130 @@ fn content_in_a_line_the_first_reading_leaves_out_is_found() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn content_across_lines_the_first_reading_drops_or_changes_is_found() {
+    let mut wrong = Vec::new();
+    for (lines, encoding, body, content) in [
+        (
+            "blank lines in a row",
+            "quoted-printable",
+            "=50LANTED\n\n\n=4DARKER",
+            "PLANTED\n\n\nMARKER",
+        ),
+        (
+            "many blank lines in a row",
+            "quoted-printable",
+            "=50LANTED\n\n\n\n\n\n=4DARKER",
+            "PLANTED\n\n\n\n\n\nMARKER",
+        ),
+        (
+            "lines of semicolons in a row",
+            "quoted-printable",
+            "=50LANTED;\n;\n;\n;\n=4DARKER",
+            "PLANTED;\n;\n;\n;\nMARKER",
+        ),
+        (
+            "lines of blanks and semicolons in a row",
+            "quoted-printable",
+            "=50LANTED\n ;\n\t;\n=4DARKER",
+            "PLANTED\n ;\n\t;\nMARKER",
+        ),
+        (
+            "a line of blanks",
+            "quoted-printable",
+            "=50LANTED\n \t \n=4DARKER",
+            "PLANTED\n\nMARKER",
+        ),
+        (
+            "a line of one blank",
+            "quoted-printable",
+            "=50LANTED\n \n=4DARKER",
+            "PLANTED\n\nMARKER",
+        ),
+        (
+            "blanks at the end of a line",
+            "quoted-printable",
+            "=50LANTED \t\n=4DARKER",
+            "PLANTED\nMARKER",
+        ),
+        (
+            "blank lines in a row",
+            "7bit",
+            "PLANTED\n\n\nMARKER",
+            "PLANTED\n\n\nMARKER",
+        ),
+        (
+            "a line of blanks",
+            "7bit",
+            "PLANTED\n \t \nMARKER",
+            "PLANTED\n \t \nMARKER",
+        ),
+    ] {
+        let image = image_with_a_signature_for(content.as_bytes());
+        let image = Image::open(&image).unwrap();
+        for content_type in ["text/plain", "text/html", "application/octet-stream"] {
+            let headers =
+                format!("Content-Type: {content_type}\nContent-Transfer-Encoding: {encoding}\n\n");
+            for (place, message) in [
+                ("a body", format!("{HEAD}{headers}words\n{body}\n")),
+                (
+                    "a part",
+                    section(&format!("--abcd\n{headers}words\n{body}\n--abcd--\n")),
+                ),
+                (
+                    "a mailbox",
+                    format!("{DATED}{HEAD}\nwords\n\n{DATED}{HEAD}{headers}words\n{body}\n"),
+                ),
+            ] {
+                let found = found_in(&image, message.as_bytes());
+                if found != Found::Detected {
+                    wrong.push(format!(
+                        "{lines}, {encoding}, {content_type}, {place}: {found:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[derive(Default)]
+struct ObjectsScanned(usize);
+
+impl ObjectObserver for ObjectsScanned {
+    fn object_finished(&mut self, _: &FinishedObject<'_>) {
+        self.0 = self.0.saturating_add(1);
+    }
+}
+
+fn objects_scanned_in(message: &str) -> usize {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let mut objects = ObjectsScanned::default();
+    scan_with_modules(
+        &image,
+        &message.as_bytes(),
+        &ScanSettings::default(),
+        FormatModules::built_in(),
+        &mut objects,
+    );
+    objects.0
+}
+
+#[test]
+fn a_base64_part_is_scanned_once_whatever_lines_without_data_stand_in_it() {
+    let part = |between: &str| {
+        in_one_part(
+            "base64",
+            &format!("{FIRST_LINE_IN_BASE64}\n{between}{FIRST_LINE_IN_BASE64}\n{between}"),
+        )
+    };
+    assert_eq!(
+        objects_scanned_in(&part("\n\n\n;\n;\n \t \n")),
+        objects_scanned_in(&part(""))
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@ use crate::limits::Limit;
 use crate::mail::boundaries::{delimits, starts_a_part};
 use crate::mail::header_text::contains;
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
+use crate::mail::line_decoding::Decoding;
 use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::marker_lines::{is_a_binhex_notice, names_an_encoding, starts_yenc_data};
 use crate::mail::message::{
@@ -14,7 +15,7 @@ use crate::mail::message::{
     read_inner_message,
 };
 use crate::mail::notable_lines::{Notable, NotableLines};
-use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
+use crate::mail::output::{HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
 };

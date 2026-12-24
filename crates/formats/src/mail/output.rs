@@ -7,7 +7,7 @@ use crate::byte_store::{Production, write_within};
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
-    Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
+    Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading, charge_work_on};
 use crate::mail::stored::{
@@ -18,14 +18,6 @@ use crate::module::ModuleError;
 use crate::object::Object;
 
 pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoding {
-    AsWritten,
-    QuotedPrintable,
-    Base64,
-    YEnc,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YencStart {
@@ -260,7 +252,7 @@ impl<'o> OutputStream<'o> {
             reading,
             pending,
             current: None,
-            given: LinesGiven::NotEveryLineOfText,
+            given: LinesGiven::NotEveryLine,
         }
     }
 
@@ -283,7 +275,8 @@ impl<'o> OutputStream<'o> {
                 }
                 Source::Lines(span, decoding) => {
                     self.current = Some(Running::Lines {
-                        lines: StoredLines::new(&self.object, span, self.reading),
+                        lines: StoredLines::new(&self.object, span, self.reading)
+                            .decoded_as(decoding),
                         decoding,
                         carry: Base64Carry::default(),
                         finished: false,
@@ -327,8 +320,8 @@ impl Running<'_> {
     const fn lines_given(&self) -> LinesGiven {
         match self {
             Running::Lines { lines, .. } => lines.lines_given(),
-            Running::Text { .. } => LinesGiven::NotEveryLineOfText,
-            Running::Uudecoded { reader, .. } => LinesGiven::EveryLineOfText {
+            Running::Text { .. } => LinesGiven::NotEveryLine,
+            Running::Uudecoded { reader, .. } => LinesGiven::EveryLine {
                 up_to: reader.position(),
             },
         }
