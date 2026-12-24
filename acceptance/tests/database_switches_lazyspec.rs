@@ -21,6 +21,7 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
+use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
@@ -584,6 +585,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "OTHER:0x7bbf",
             "pdf-lzw-streams",
             "other-lzw",
+        ),
+        unopened(
+            compressed(NO_LETTER, MARK),
+            "ARCHIVE:0x3fffffef",
+            "szdd-file",
+            "archive-szdd",
         ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];

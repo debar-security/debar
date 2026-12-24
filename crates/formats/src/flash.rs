@@ -8,6 +8,7 @@ mod zlib_body;
 use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::LeftByASwitch;
 use crate::flash::compressed_child::CompressedChild;
@@ -41,6 +42,10 @@ impl FormatModule for FlashFiles {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "Flash" }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

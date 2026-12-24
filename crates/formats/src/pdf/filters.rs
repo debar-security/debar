@@ -39,6 +39,7 @@ pub struct StageReport {
     pub outcome: StageOutcome,
     pub produced: u64,
     pub needed_beyond_the_limit: Option<u64>,
+    pub cut_short_by_damage: bool,
 }
 
 impl StageReport {
@@ -46,6 +47,7 @@ impl StageReport {
         outcome: StageOutcome::Failed,
         produced: 0,
         needed_beyond_the_limit: None,
+        cut_short_by_damage: false,
     };
 }
 
@@ -61,6 +63,10 @@ pub trait Decoder {
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {
         None
+    }
+
+    fn cut_short_by_damage(&self) -> bool {
+        false
     }
 
     fn read_again_from(&mut self) -> Option<u64> {
@@ -317,6 +323,7 @@ impl FilterStage<'_> {
             outcome,
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
+            cut_short_by_damage: self.decoder.cut_short_by_damage(),
         });
         self.pending.clear();
         while !self.upstream_finished {
@@ -496,6 +503,7 @@ mod tests {
 
     use super::{Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
     use crate::decoder_history::DecoderMemory;
+    use crate::pdf::filter_chain::verdict;
 
     const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
 
@@ -675,9 +683,174 @@ mod tests {
                 outcome: StageOutcome::Decoded,
                 produced: u64::try_from(layer.len()).unwrap(),
                 needed_beyond_the_limit: None,
+                cut_short_by_damage: false,
             })
             .collect();
         assert_eq!(reports, produced_once);
+    }
+
+    const RESERVED_BLOCK: &[u8] = &[0b111];
+    const LAST_EMPTY_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+    const CHECKSUM_BYTES: usize = 4;
+
+    fn zlib_of_a_stored_block(contents: &[u8], then: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(contents.len()).unwrap();
+        [
+            &[0x78, 0x01, 0],
+            &length.to_le_bytes()[..],
+            &(!length).to_le_bytes(),
+            contents,
+            then,
+        ]
+        .concat()
+    }
+
+    fn cut_short_by_damage(stream: &[u8], filters: &[Filter]) -> Vec<bool> {
+        let mut decoding = pipeline(
+            held(stream.to_vec()),
+            filters,
+            None,
+            Reading::First,
+            &WorkMeter::unlimited(),
+        );
+        decoded_to_the_end(&mut decoding);
+        reports_of(&decoding)
+            .iter()
+            .map(|report| report.cut_short_by_damage)
+            .collect()
+    }
+
+    #[test]
+    fn a_flate_stream_not_decoded_whole_says_so_whether_or_not_it_made_anything() {
+        let whole = zlib(b"the contents of the stream");
+        let mut flushing = ZlibEncoder::new(Vec::new(), Compression::default());
+        flushing.write_all(b"the contents of the stream").unwrap();
+        flushing.flush().unwrap();
+        let flushed = flushing.get_ref().clone();
+        let on_the_next_line = |first: &[u8], second: &[u8]| [first, b"\n", second].concat();
+        let refused_at_once = [&[0x78, 0x01], RESERVED_BLOCK].concat();
+        for (stream, cut_short, case) in [
+            (whole.clone(), false, "whole"),
+            (zlib(b""), false, "whole and empty"),
+            (
+                whole[..whole.len() - 1].to_vec(),
+                false,
+                "short of the last byte of its checksum",
+            ),
+            (
+                whole[..whole.len() - CHECKSUM_BYTES].to_vec(),
+                false,
+                "short of its checksum",
+            ),
+            (
+                whole[..whole.len() - CHECKSUM_BYTES - 1].to_vec(),
+                true,
+                "short of its last block's end",
+            ),
+            (whole[..1].to_vec(), true, "one byte long"),
+            (flushed.clone(), false, "flushed, with no last block"),
+            (
+                [&flushed[..], b"\r\n"].concat(),
+                false,
+                "flushed, before a line end",
+            ),
+            (
+                flushed[..flushed.len() / 2].to_vec(),
+                true,
+                "flushed, and cut short",
+            ),
+            (b"\n".to_vec(), false, "empty but for a line feed"),
+            (b"\r\n".to_vec(), false, "empty but for a line end"),
+            (b" \r\n\n".to_vec(), false, "empty but for white space"),
+            (b" \nx".to_vec(), true, "white space and one byte"),
+            (
+                [b" \n", &zlib(b"")[..]].concat(),
+                false,
+                "whole and empty, after a blank line",
+            ),
+            (
+                [b"x\n", &zlib(b"")[..]].concat(),
+                true,
+                "whole and empty, after a line that is refused",
+            ),
+            (
+                [b"  x\n", &zlib(b"")[..]].concat(),
+                true,
+                "whole and empty, after a line refused at its blank start",
+            ),
+            (refused_at_once.clone(), true, "refused at its first block"),
+            (
+                zlib_of_a_stored_block(b"before", RESERVED_BLOCK),
+                true,
+                "refused at its second block",
+            ),
+            (
+                on_the_next_line(&refused_at_once, &whole),
+                false,
+                "refused, then whole from its second line",
+            ),
+            (
+                on_the_next_line(&refused_at_once, b"not zlib data"),
+                true,
+                "refused from both its lines",
+            ),
+            (
+                on_the_next_line(&refused_at_once, b"x"),
+                true,
+                "refused, with a second line too short to tell",
+            ),
+            (
+                on_the_next_line(&zlib(b""), b"not zlib data"),
+                false,
+                "whole and empty, before other bytes",
+            ),
+        ] {
+            assert_eq!(
+                cut_short_by_damage(&stream, &[Filter::Flate]),
+                [cut_short],
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn damage_met_by_any_filter_of_a_chain_is_the_chains() {
+        let damaged_then_hex = zlib_of_a_stored_block(b"6162636465>", RESERVED_BLOCK);
+        let hex_then_damaged = hex(&zlib_of_a_stored_block(b"abcde", RESERVED_BLOCK));
+        let whole = zlib_of_a_stored_block(b"6162636465>", LAST_EMPTY_BLOCK);
+        for (stream, filters, cut_short) in [
+            (
+                damaged_then_hex,
+                [Filter::Flate, Filter::AsciiHex],
+                [true, false],
+            ),
+            (
+                hex_then_damaged,
+                [Filter::AsciiHex, Filter::Flate],
+                [false, true],
+            ),
+            (whole, [Filter::Flate, Filter::AsciiHex], [false, false]),
+        ] {
+            let mut decoding = pipeline(
+                held(stream),
+                &filters,
+                None,
+                Reading::First,
+                &WorkMeter::unlimited(),
+            );
+            assert_eq!(decoded_to_the_end(&mut decoding), b"abcde");
+            let reports = reports_of(&decoding);
+
+            let of_each: Vec<bool> = reports
+                .iter()
+                .map(|report| report.cut_short_by_damage)
+                .collect();
+            assert_eq!(of_each, cut_short);
+            assert_eq!(
+                verdict(&reports).first_filter_damaged,
+                cut_short.iter().position(|cut_short| *cut_short)
+            );
+        }
     }
 
     fn stored_blocks_of(length: usize, then_a_line_of: &[u8]) -> Vec<u8> {

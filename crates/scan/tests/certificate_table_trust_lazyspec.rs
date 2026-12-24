@@ -10,16 +10,18 @@
 mod test_container;
 
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, LeftByASwitch, ModuleContext,
-    ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, StoreFault,
-    TrustJudged, TrustJudgement, executable_icons, nothing_left_unopened,
+    AccountsForItself, AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule,
+    LeftByASwitch, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole,
+    PartSource, Stage, StoreFault, TrustJudged, TrustJudgement, executable_icons,
+    nothing_left_unopened,
 };
 use debar_image::{
-    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
-    IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
-    ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    SectionRecord, SignatureProgram, SignatureProgramId, Subsignature, X86InstructionRecord,
+    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, HookRules, IconGroup,
+    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
+    NameClasses, ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, SectionRecord, SignatureProgram, SignatureProgramId, Subsignature,
+    X86InstructionRecord,
 };
 use debar_matching::{EmbeddedCertificate, MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
@@ -81,6 +83,12 @@ impl FormatModule for OpeningExecutablesToNothing {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn open<'o>(
         &self,
         _object: Object<'o>,
@@ -118,6 +126,12 @@ impl FormatModule for ReportingDamageInTheTable {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -164,6 +178,12 @@ impl FormatModule for RefiningTheTable {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -221,6 +241,12 @@ impl FormatModule for LeavingTheTablePartlyUnopened {
         Stage::BeforeOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         Some(FeatureSwitch {
             feature: EngineFeature::UnpackUpx,
@@ -261,6 +287,12 @@ impl FormatModule for NotingTheTableLeftUnopenedByItsSwitch {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -363,6 +395,12 @@ impl FormatModule for ListingCertificatesByMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -554,6 +592,7 @@ const SUBDIRECTORY_BIT: u32 = 0x8000_0000;
 
 fn program_rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

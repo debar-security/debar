@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -56,10 +57,13 @@ pub struct ModuleContext<'s> {
     no_place_beyond_the_reference: Option<Limit>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
+    its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
     opened_as: OpenedAs,
     unpackers_switched_on: UnpackersSwitchedOn,
+    accounts: Option<Accounts>,
+    hook_points: HookPoints,
     content_switches: ContentSwitches,
 }
 
@@ -187,6 +191,13 @@ pub enum ContentBeingScanned {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItsMember {
+    #[default]
+    OnlyHere,
+    ScannedInAPart,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnprovedExtraContent {
     #[default]
     LeftOut,
@@ -270,6 +281,12 @@ pub enum OpenedAs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoints {
+    Passed,
+    Given,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinksInMail {
     Checked,
     NotChecked,
@@ -296,6 +313,7 @@ pub enum PartOutcome {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    StoppedByAProgram,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -344,10 +362,13 @@ impl<'s> ModuleContext<'s> {
             no_place_beyond_the_reference: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
+            its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
             opened_as: OpenedAs::TheKindItIsTypedAs,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            accounts: None,
+            hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
@@ -355,6 +376,12 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn opening_as(mut self, opened_as: OpenedAs) -> Self {
         self.opened_as = opened_as;
+        self
+    }
+
+    #[must_use]
+    pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        self.accounts = accounts;
         self
     }
 
@@ -370,6 +397,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn accounts(&self) -> Option<&Accounts> {
+        self.accounts.as_ref()
+    }
+
+    #[must_use]
     pub const fn links_in_mail(&self) -> LinksInMail {
         self.links_in_mail
     }
@@ -381,9 +413,20 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
+        self.hook_points = hook_points;
+        self
+    }
+
+    #[must_use]
     pub const fn following(mut self, switches: ContentSwitches) -> Self {
         self.content_switches = switches;
         self
+    }
+
+    #[must_use]
+    pub fn gives_its_hook_points(&self) -> bool {
+        self.hook_points == HookPoints::Given
     }
 
     #[must_use]
@@ -456,6 +499,17 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn content_being_scanned(&self) -> ContentBeingScanned {
         self.content_being_scanned
+    }
+
+    #[must_use]
+    pub const fn whose_member_is(mut self, its_member: ItsMember) -> Self {
+        self.its_member = its_member;
+        self
+    }
+
+    #[must_use]
+    pub const fn its_member(&self) -> ItsMember {
+        self.its_member
     }
 
     #[must_use]
@@ -670,6 +724,15 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::DecliningTrust(limit));
     }
 
+    pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
+        self.refusals.iter().any(|reached| match reached {
+            Reached::Alerting(recorded)
+            | Reached::Silently(recorded)
+            | Reached::BeyondTheReference(recorded) => *recorded == limit,
+            Reached::DecliningTrust(_) => false,
+        })
+    }
+
     fn record(&mut self, reached: Reached) {
         if !self.refusals.contains(&reached) {
             self.refusals.push(reached);
@@ -736,6 +799,14 @@ impl<'s> ModuleContext<'s> {
         match self.admit(needed) {
             Ok(()) | Err(_) => {}
         }
+    }
+
+    #[must_use]
+    pub(crate) fn length_past_which_every_length_is_refused_alike(&self) -> u64 {
+        let room = self.room();
+        room.scan_bytes_left
+            .or(room.largest_file)
+            .unwrap_or(u64::MAX)
     }
 
     #[must_use]

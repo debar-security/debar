@@ -16,6 +16,7 @@ mod walk;
 mod what_is_opened;
 mod written_encodings;
 
+use crate::accounts::AccountsForItself;
 use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -68,6 +69,10 @@ impl FormatModule for MailMessages {
                 starts_at,
             }),
         )
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "mail" }
     }
 
     fn open<'o>(

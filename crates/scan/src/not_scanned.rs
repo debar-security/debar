@@ -11,9 +11,11 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SwitchedOff),
+    NotAccountedFor,
     SwitchedOffByTheDatabases(EngineFeature),
 }
 
@@ -63,6 +65,23 @@ pub(crate) enum Structure {
     ArjMainHeader,
     MbrPartitionTable,
 }
+
+pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
+    what: "bytes-in-use",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const CONTENT_NOT_HANDED_ON: LeftUnscanned = LeftUnscanned {
+    what: "content-found-and-not-handed-on",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const PART_NOT_READ_WHOLE: LeftUnscanned = LeftUnscanned {
+    what: "part-not-read-whole",
+    cause: NotScannedCause::NotAccountedFor,
+};
+pub(crate) const ACCOUNT_NOT_CHECKED: LeftUnscanned = LeftUnscanned {
+    what: "account-of-what-was-scanned",
+    cause: NotScannedCause::Limit,
+};
 
 pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnscanned {
     what: "object-found-past-the-recorded-count",
@@ -385,6 +404,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
+        }
+        Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
+            Some(not_built("vba-project-code-page"))
         }
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))

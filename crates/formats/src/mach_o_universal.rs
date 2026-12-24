@@ -1,6 +1,7 @@
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
 use crate::facts::LeftByASwitch;
@@ -38,6 +39,12 @@ impl FormatModule for MachOUniversalBinaries {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "Mach-O universal",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

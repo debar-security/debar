@@ -160,6 +160,7 @@ pub struct PdfObject {
     pub marks: Marks,
     pub stream: Option<StreamBounds>,
     pub filters: Vec<Filter>,
+    filters_of_the_first_key: Option<u8>,
     pub value_as_a_length: Option<u64>,
 }
 
@@ -173,7 +174,33 @@ impl PdfObject {
             marks: Marks::default(),
             stream: None,
             filters: Vec::new(),
+            filters_of_the_first_key: None,
             value_as_a_length: None,
+        }
+    }
+
+    pub fn filter_key_read(&mut self) {
+        if self.filters_of_the_first_key.is_none() && !self.filters.is_empty() {
+            self.filters_of_the_first_key = u8::try_from(self.filters.len()).ok();
+        }
+    }
+
+    pub fn filters_without_repeated_keys(&self) -> &[Filter] {
+        let every_filter = self.filters.as_slice();
+        let Some((first_key, later_keys)) = self
+            .filters_of_the_first_key
+            .and_then(|length| every_filter.split_at_checked(usize::from(length)))
+        else {
+            return every_filter;
+        };
+        let mut left = later_keys;
+        while let Some(rest) = left.strip_prefix(first_key).filter(|_| !left.is_empty()) {
+            left = rest;
+        }
+        if left.is_empty() {
+            first_key
+        } else {
+            every_filter
         }
     }
 }

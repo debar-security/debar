@@ -2,13 +2,15 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
-use debar_image::ObjectKind;
+use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::program_runs::BlocksRead;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -57,6 +59,12 @@ impl Arrival {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    NothingYet,
+    SomethingLeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnBytesPass {
     NotRun,
     Finished,
@@ -69,6 +77,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
+    pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -85,8 +94,11 @@ pub(crate) struct Layer<'o> {
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) found_by_its_beginning: FoundByItsBeginning,
+    pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
+    pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -124,6 +136,7 @@ impl<'o> Layer<'o> {
             arrival,
             kind: None,
             hooks_reached_as: None,
+            programs_waiting_at_its_hook_points: Vec::new(),
             bytes,
             evidence: Evidence::default(),
             trusted: false,
@@ -140,8 +153,11 @@ impl<'o> Layer<'o> {
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             found_by_its_beginning: FoundByItsBeginning::AsNothingElse,
+            account: None,
+            naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,
+            blocks_programs_read: None,
         }
     }
 
@@ -339,6 +355,16 @@ impl<'o> Layers<'o> {
         Chain {
             top_level: &self.top_level,
             nested: &self.nested,
+        }
+    }
+
+    pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
+        if let Some(owner) = self
+            .each_from_the_current_up()
+            .find(|layer| layer.arrival != Arrival::View)
+            && !owner.programs_waiting_at_its_hook_points.contains(&program)
+        {
+            owner.programs_waiting_at_its_hook_points.push(program);
         }
     }
 

@@ -63,9 +63,9 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                         if context.content_switches().lzw_streams == LzwStreams::LeftEncoded {
                             open.leave_lzw_streams_encoded();
                         }
-                        let encrypted = open.encrypted && open.decryption.is_none();
+                        let still_encrypted = open.still_encrypted();
                         *self = Self::Open(Box::new(open));
-                        if encrypted {
+                        if still_encrypted {
                             return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
                                 content: EncryptedContent::Document,
                                 decryptable: false,
@@ -161,6 +161,10 @@ fn open<'o>(
 }
 
 impl<'o> OpenDocument<'o> {
+    const fn still_encrypted(&self) -> bool {
+        self.encrypted && self.decryption.is_none()
+    }
+
     fn leave_lzw_streams_encoded(&mut self) {
         for index in 0..self.table.len() {
             let Some(object) = self.table.get_mut(index) else {
@@ -198,6 +202,7 @@ impl<'o> OpenDocument<'o> {
                 }
             }
         }
+        let still_encrypted = self.still_encrypted();
         while self.next < self.table.len() {
             let index = self.next;
             self.next = self.next.saturating_add(1);
@@ -208,6 +213,7 @@ impl<'o> OpenDocument<'o> {
                 streams: &mut self.streams,
                 signs: &mut self.signs,
                 decryption: self.decryption.as_ref(),
+                still_encrypted,
             }
             .extract(index, context);
             self.name_refused_walk_state(context);
@@ -409,7 +415,9 @@ mod tests {
                     bytes.read_at(0, &mut all).unwrap();
                     all
                 }
-                PartBytes::Kept(bytes) | PartBytes::KeptCopy { kept: bytes, .. } => {
+                PartBytes::Kept(bytes)
+                | PartBytes::KeptCopy { kept: bytes, .. }
+                | PartBytes::Decoded { kept: bytes, .. } => {
                     let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
                     bytes.read_at(0, &mut all).unwrap();
                     all

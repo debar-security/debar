@@ -1,15 +1,17 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, FoundBy, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::signature_program::ExecutableFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -33,6 +35,8 @@ pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_>;
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
@@ -138,6 +142,10 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
+    Settling {
+        owed: ContentOwed,
+        settlement: Settlement<'o>,
+    },
     SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
@@ -150,7 +158,25 @@ pub enum ModuleOutput<'o> {
     MemberHandedOnFrom {
         starts_at: u64,
     },
+    HookPoint {
+        kind: ProgramKind,
+        executable: Rc<ExecutableFacts>,
+    },
     TextWithLinks(Vec<u8>),
+}
+
+impl ModuleOutput<'_> {
+    #[must_use]
+    pub const fn hands_a_part_on(&self) -> bool {
+        matches!(
+            self,
+            Self::Part(_)
+                | Self::Settling {
+                    settlement: Settlement::Part(_),
+                    ..
+                }
+        )
+    }
 }
 
 pub trait TrustJudgement<'o> {
@@ -180,6 +206,11 @@ pub enum PartBytes<'o> {
     },
     Regenerable(Box<dyn Regenerable + 'o>),
     Kept(Rc<dyn ObjectBytes>),
+    Decoded {
+        kept: Rc<dyn ObjectBytes>,
+        from: ReadFrom,
+        ended: DecodingEnd,
+    },
     KeptCopy {
         kept: Rc<dyn ObjectBytes>,
         of: Vec<ObjectWindow>,
@@ -193,7 +224,9 @@ impl PartBytes<'_> {
             Self::Window { length, .. } | Self::HeldElsewhere { length, .. } => *length,
             Self::Produced(bytes) => ObjectBytes::length(bytes.as_slice()),
             Self::Regenerable(producer) => producer.length(),
-            Self::Kept(kept) | Self::KeptCopy { kept, .. } => kept.length(),
+            Self::Kept(kept) | Self::KeptCopy { kept, .. } | Self::Decoded { kept, .. } => {
+                kept.length()
+            }
         }
     }
 
@@ -205,7 +238,23 @@ impl PartBytes<'_> {
             | Self::Produced(_)
             | Self::HeldElsewhere { .. }
             | Self::Kept(_)
-            | Self::KeptCopy { .. } => 0,
+            | Self::KeptCopy { .. }
+            | Self::Decoded { .. } => 0,
+        }
+    }
+
+    #[must_use]
+    pub fn where_they_were_read(&mut self) -> Option<ReadFrom> {
+        match self {
+            Self::Regenerable(producer) => producer.where_it_lies().map(ReadFrom::TheObject),
+            Self::Decoded { from, .. } => {
+                Some(std::mem::replace(from, ReadFrom::BytesOtherPartsHold))
+            }
+            Self::Window { .. }
+            | Self::KeptCopy { .. }
+            | Self::Produced(_)
+            | Self::HeldElsewhere { .. }
+            | Self::Kept(_) => None,
         }
     }
 }
@@ -214,6 +263,13 @@ impl PartBytes<'_> {
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,
+}
+
+impl ObjectWindow {
+    #[must_use]
+    pub const fn end(&self) -> u64 {
+        self.offset.saturating_add(self.length)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

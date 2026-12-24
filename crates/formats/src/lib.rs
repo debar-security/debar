@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod accounts;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -60,6 +62,7 @@ mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
 mod program_buffers;
+mod program_content;
 mod pulled;
 mod rar;
 mod rtf;
@@ -67,6 +70,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod szdd;
 mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -78,14 +82,18 @@ mod xz;
 mod yc_packed_executables;
 mod zip;
 
+pub use accounts::{
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
+    Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
+};
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
-pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
+pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
-    LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext, NormalisedText,
-    OpenedAs, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
+    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
+    NormalisedText, OpenedAs, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -140,15 +148,17 @@ pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
     BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,
 };
+pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramFault, ProgramHost,
-    ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
-    run_program, run_program_charged,
+    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds, ProgramFault,
+    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge,
+    TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
+pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
@@ -163,6 +173,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &GZIP_FILES,
     &BZIP2_FILES,
     &XZ_FILES,
+    &SZDD_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
     &RAR_ARCHIVES,

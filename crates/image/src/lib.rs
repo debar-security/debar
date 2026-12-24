@@ -114,7 +114,7 @@ pub use signature_programs::{
     Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison,
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
     DEFAULT_PROGRAM_PROOF_VALUES, DivisionOverflow, Fact, FactField, FactRegion, FunctionView,
-    GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
+    GlobalSpan, GlobalsView, HandBackAnswers, HookObjects, HookRules, HostCall, IndexedProgram,
     Instruction as ProgramInstruction, InstructionKind, InstructionRecord, LARGEST_SECTION_RECORD,
     MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody,
     ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds,

@@ -7,6 +7,7 @@ mod tokens;
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::limits::Limit;
@@ -37,6 +38,10 @@ impl FormatModule for RtfDocuments {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "RTF" }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

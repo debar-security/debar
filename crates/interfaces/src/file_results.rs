@@ -49,9 +49,11 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SettingId),
+    NotAccountedFor,
     SwitchedOffByTheDatabases(&'static str),
 }
 
@@ -62,8 +64,10 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::ProgramStop => Self::ProgramStop,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
+            debar_scan::NotScannedCause::NotAccountedFor => Self::NotAccountedFor,
             debar_scan::NotScannedCause::SwitchedOff(switch) => {
                 Self::SwitchedOff(setting_switching_off(switch))
             }
@@ -80,9 +84,11 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::ProgramStop => "program-stop",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
+            Self::NotAccountedFor => "not-accounted-for",
             Self::SwitchedOffByTheDatabases(_) => "database-switch",
         }
     }
@@ -94,8 +100,10 @@ impl NotScannedCause {
             | Self::Encrypted
             | Self::Limit
             | Self::ProgramFault
+            | Self::ProgramStop
             | Self::Damage
             | Self::Unsupported
+            | Self::NotAccountedFor
             | Self::SwitchedOffByTheDatabases(_) => None,
         }
     }
@@ -107,6 +115,8 @@ impl NotScannedCause {
             | Self::Encrypted
             | Self::Limit
             | Self::ProgramFault
+            | Self::ProgramStop
+            | Self::NotAccountedFor
             | Self::Damage
             | Self::Unsupported
             | Self::SwitchedOff(_) => None,
@@ -666,6 +676,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
+        Limit::ProgramTime => SettingId::ProgramTime,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,
@@ -1350,6 +1361,7 @@ mod tests {
             Given::Encrypted,
             Given::Limit,
             Given::ProgramFault,
+            Given::ProgramStop,
             Given::Damage,
             Given::Unsupported,
             Given::SwitchedOff(SwitchedOff::PictureHashes),
@@ -1368,6 +1380,7 @@ mod tests {
                 ("encrypted", None),
                 ("limit", None),
                 ("program-fault", None),
+                ("program-stop", None),
                 ("damage", None),
                 ("unsupported", None),
                 ("setting", setting_named(SettingId::PictureHashes)),

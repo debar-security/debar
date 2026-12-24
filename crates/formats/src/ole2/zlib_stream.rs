@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{DecodingEnd, Named};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoded_window::DecodedWindow;
@@ -14,42 +15,47 @@ const DECODED_WINDOW_BYTES: usize = 64 * 1024;
 
 const OUTPUT_BUFFER_BYTES: u64 = 8192;
 
+pub struct InflatedStream {
+    pub inflation: Inflation,
+    pub extent: Extent,
+    pub read: u64,
+}
+
 pub enum Inflation {
     Failed,
     InPart,
     Whole,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldAtTheDamage {
-    HandedOut,
-    LeftOut,
-}
-
 impl Inflation {
-    pub fn left_something_once_its_damage_is_named(
+    pub const fn end(&self) -> DecodingEnd {
+        match self {
+            Self::Whole => DecodingEnd::WhereTheFormatEndsIt,
+            Self::Failed | Self::InPart => DecodingEnd::BeforeIt,
+        }
+    }
+
+    pub fn left_something_or_named_its_damage(
         &self,
         found_by: FoundBy,
         context: &mut ModuleContext,
-    ) -> bool {
-        let (damaged, left_something) = match self {
-            Self::Failed => (true, false),
-            Self::InPart => (true, true),
-            Self::Whole => (false, true),
-        };
-        if damaged {
-            context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+    ) -> Result<(), Named> {
+        match self {
+            Self::Whole => Ok(()),
+            Self::InPart => {
+                context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+                Ok(())
+            }
+            Self::Failed => Err(context.left_out_where_found(found_by, Limit::DamagedStructure)),
         }
-        left_something
     }
 }
 
 pub fn inflate(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
-    held_at_the_damage: HeldAtTheDamage,
     production: &mut dyn Production,
-) -> Result<(Inflation, Extent), ModuleError> {
+) -> Result<InflatedStream, ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -60,7 +66,7 @@ pub fn inflate(
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
     let kept_as_inflated = whole_buffers_allowed.unwrap_or(u64::MAX);
-    let mut stream = Stream::new(compressed.clone(), decoded_at_most, held_at_the_damage);
+    let mut stream = Stream::new(compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_inflated = Vec::new();
     let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
     loop {
@@ -79,7 +85,11 @@ pub fn inflate(
         window.grow_if_filled(produced);
     }
     if stream.failed && stream.produced == 0 {
-        return Ok((Inflation::Failed, Extent::Whole));
+        return Ok(InflatedStream {
+            inflation: Inflation::Failed,
+            extent: Extent::Whole,
+            read: stream.decoder.total_in(),
+        });
     }
     let extent = match largest_file {
         Some(largest) if stream.produced > largest => Extent::Cut {
@@ -95,7 +105,11 @@ pub fn inflate(
     } else {
         Inflation::Whole
     };
-    Ok((inflation, extent))
+    Ok(InflatedStream {
+        inflation,
+        extent,
+        read: stream.decoder.total_in(),
+    })
 }
 
 struct Stream<'o> {
@@ -109,15 +123,10 @@ struct Stream<'o> {
     ended: bool,
     cut_short: bool,
     failed: bool,
-    held_at_the_damage: HeldAtTheDamage,
 }
 
 impl<'o> Stream<'o> {
-    fn new(
-        compressed: Object<'o>,
-        most_produced: u64,
-        held_at_the_damage: HeldAtTheDamage,
-    ) -> Self {
+    fn new(compressed: Object<'o>, most_produced: u64) -> Self {
         Self {
             decoder: Inflater::new(InflatedFormat::Zlib, compressed.work()),
             compressed,
@@ -129,7 +138,6 @@ impl<'o> Stream<'o> {
             ended: false,
             cut_short: false,
             failed: false,
-            held_at_the_damage,
         }
     }
 
@@ -142,20 +150,11 @@ impl<'o> Stream<'o> {
         };
         let mut written = 0usize;
         while !self.ended && written < into.len() {
-            if self.failed {
-                let output = into.get_mut(written..).unwrap_or_default();
-                let made = self.decoder.hand_out_what_came_before_the_damage(output);
-                self.compressed.charge_decoded(made)?;
-                written = written.saturating_add(made);
-                self.ended = !self.decoder.holds_output();
-                continue;
-            }
             if self.input_used >= self.input.len()
                 && !self.refill()?
                 && !self.decoder.holds_output()
             {
-                self.ended = true;
-                self.cut_short = true;
+                self.ran_out();
                 break;
             }
             let (Some(input), Some(output)) =
@@ -178,14 +177,11 @@ impl<'o> Stream<'o> {
             match outcome {
                 Inflated::Progressed => {}
                 Inflated::Ended => self.ended = true,
-                Inflated::Stalled => {
-                    self.ended = true;
-                    self.cut_short = true;
-                }
+                Inflated::Stalled => self.ran_out(),
                 Inflated::WorkSpent => return Err(InputError::WorkSpent),
                 Inflated::Corrupt => {
+                    self.ended = true;
                     self.failed = true;
-                    self.ended = self.held_at_the_damage == HeldAtTheDamage::LeftOut;
                 }
             }
         }
@@ -193,6 +189,11 @@ impl<'o> Stream<'o> {
             .produced
             .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
         Ok(written)
+    }
+
+    fn ran_out(&mut self) {
+        self.ended = true;
+        self.cut_short = !self.decoder.ran_out_with_its_data_whole();
     }
 
     fn refill(&mut self) -> Result<bool, InputError> {
@@ -222,11 +223,13 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::byte_store::ProducedInMemory;
 
     const MOST_CALLS: usize = 4;
     const DECODED_BYTES: usize = 100_000;
     const SMALL_ROOM: usize = 4096;
     const HELD_WHEN_INPUT_RUNS_OUT: usize = 5000;
+    const BLOCK_OF_NO_KIND: u8 = 0b111;
 
     #[test]
     fn a_stream_hands_out_everything_it_inflated_after_its_input_runs_out() {
@@ -236,7 +239,7 @@ mod tests {
             .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
             .unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
+        let mut stream = Stream::new(compressed, u64::MAX);
         let mut room = [0u8; SMALL_ROOM];
 
         while stream.next_bytes(&mut room).unwrap() > 0 {}
@@ -249,26 +252,58 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_hands_out_what_it_held_when_it_met_the_damage_only_when_told_to() {
+    fn a_stream_hands_out_everything_it_inflated_before_the_damage() {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder
             .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
             .unwrap();
-        let mut damaged_at_its_end = encoder.finish().unwrap();
-        *damaged_at_its_end.last_mut().unwrap() ^= 1;
-        for (held_at_the_damage, produced) in [
-            (HeldAtTheDamage::LeftOut, SMALL_ROOM),
-            (HeldAtTheDamage::HandedOut, HELD_WHEN_INPUT_RUNS_OUT),
+        encoder.flush().unwrap();
+        let damaged = [&encoder.get_ref()[..], &[BLOCK_OF_NO_KIND]].concat();
+        let compressed = Object::held(damaged, WorkMeter::unlimited());
+        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut room = [0u8; SMALL_ROOM];
+
+        while stream.next_bytes(&mut room).unwrap() > 0 {}
+
+        assert_eq!(
+            stream.produced,
+            u64::try_from(HELD_WHEN_INPUT_RUNS_OUT).unwrap()
+        );
+        assert!(stream.failed);
+    }
+
+    #[test]
+    fn a_stream_is_whole_unless_some_of_its_data_is_missing_or_refused() {
+        const CHECKSUM_BYTES: usize = 4;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(b"what the stream holds").unwrap();
+        encoder.flush().unwrap();
+        let flushed = encoder.get_ref().clone();
+        let finished = encoder.finish().unwrap();
+        let mut wrong_checksum = finished.clone();
+        *wrong_checksum.last_mut().unwrap() ^= 1;
+        for (stream, whole, case) in [
+            (&finished[..], true, "finished"),
+            (&wrong_checksum, false, "failing its checksum"),
+            (
+                &finished[..finished.len() - CHECKSUM_BYTES],
+                true,
+                "lacking its checksum",
+            ),
+            (&flushed, true, "flushed, with no last block"),
+            (&flushed[..flushed.len() / 2], false, "cut inside its data"),
+            (
+                &[&flushed[..], &[BLOCK_OF_NO_KIND]].concat(),
+                false,
+                "refused after its data",
+            ),
         ] {
-            let compressed = Object::held(damaged_at_its_end.clone(), WorkMeter::unlimited());
-            let mut stream = Stream::new(compressed, u64::MAX, held_at_the_damage);
-            let mut room = [0u8; SMALL_ROOM];
-
-            while stream.next_bytes(&mut room).unwrap() > 0 {}
-
-            assert_eq!(stream.produced, u64::try_from(produced).unwrap());
-            assert!(stream.failed);
+            let compressed = Object::held(stream.to_vec(), WorkMeter::unlimited());
+            let InflatedStream { inflation, .. } =
+                inflate(&compressed, None, &mut ProducedInMemory::default()).unwrap();
+            assert_eq!(matches!(inflation, Inflation::Whole), whole, "{case}");
         }
     }
 
@@ -278,7 +313,7 @@ mod tests {
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let mut stream = Stream::new(compressed, u64::MAX, HeldAtTheDamage::LeftOut);
+        let mut stream = Stream::new(compressed, u64::MAX);
 
         let made: Vec<usize> = (0..MOST_CALLS)
             .map(|_| stream.next_bytes(&mut []).unwrap())

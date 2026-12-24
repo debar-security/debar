@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lzma_symbols::LzmaSymbols;
 
@@ -72,7 +72,7 @@ pub struct Coded {
 pub fn coded(data: &[u8], properties: (u32, u32, u32), end_mark: bool) -> Coded {
     let (literal_context, literal_position, position) = properties;
     let mut symbols = LzmaSymbols::with_properties(literal_context, literal_position, position);
-    let mut seen: HashMap<&[u8], Vec<usize>> = HashMap::new();
+    let mut seen: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
     let mut remembered = 0;
     let mut at = 0;
     let mut kinds = BTreeSet::new();
@@ -145,7 +145,7 @@ fn longest_repeat(symbols: &LzmaSymbols, data: &[u8], at: usize, longest: usize)
 }
 
 fn longest_match(
-    seen: &HashMap<&[u8], Vec<usize>>,
+    seen: &BTreeMap<&[u8], Vec<usize>>,
     data: &[u8],
     at: usize,
     longest: usize,

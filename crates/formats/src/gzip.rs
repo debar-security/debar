@@ -3,6 +3,7 @@ mod member_header;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
 use crate::gzip::decompressed::Decompressed;
@@ -22,6 +23,10 @@ impl FormatModule for GzipFiles {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "gzip" }
     }
 
     fn open<'o>(
