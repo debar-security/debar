@@ -851,14 +851,14 @@ fn every_byte_searched_and_every_block_unpacked_is_charged_for() {
             sectors * SECTOR,
             only_debar_opens(),
         )])
-        .with(INNER, &vec![0x21; 6 * SECTOR])
+        .with(INNER, &vec![0x21; (sectors + 1) * SECTOR])
         .with(INNER, &listing(INNER, &[]))
         .changed(INNER, 2 * 34, 0x21)
         .scanned()
         .report
         .work_spent
     };
-    let for_a_byte = (searched(5) - searched(1)) / u64::try_from(4 * SECTOR).unwrap();
+    let for_a_byte = (searched(4) - searched(1)) / u64::try_from(3 * SECTOR).unwrap();
     assert!(
         for_a_byte >= LEAST_UNITS_FOR_A_BYTE_SEARCHED,
         "{for_a_byte}"
