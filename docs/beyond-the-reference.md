@@ -243,6 +243,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`). ARJ archive scanning, on by default, matters only for an archive inside another file: with it off, such an archive is named and not opened, while one at the start of a file is opened all the same.
 - **Proved by**: `specs/arj-archives.lazyspec.md`, "What An ARJ Holds Beside Its Files' Own Bytes Is Scanned".
 - **Never a false positive because**: each such file is one an ARJ extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own.
+- **Admitted by**: the comparison harness's verified cause `arj-part` (its pull request 121): an extractor independent of Debar reads the archive's headers itself and has 7-Zip decode each file, or `lhasa` where 7-Zip refuses one of methods 1 to 3, keeping it only when its size and CRC-32 equal those its header lists, and finds the comments and extended headers where the header's own check holds; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. A file of method 4 that 7-Zip refuses is not proved, so a detection only in it needs a person to look at it.
 
 ## A RAR marker in the last bytes of the first 2 MiB is found
 

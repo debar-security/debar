@@ -198,6 +198,35 @@ mod tests {
     }
 
     #[test]
+    fn a_header_of_the_largest_size_is_found_wherever_it_lies_in_what_is_read_at_once() {
+        let largest = header(30, b"a\0", usize::from(LARGEST_BASIC_HEADER));
+        let border = usize::try_from(STARTS_JUDGED_AT_ONCE).unwrap();
+        for starts_at in [
+            border - largest.len(),
+            border - 2,
+            border - 1,
+            border,
+            border + 1,
+            2 * border - 1,
+        ] {
+            let bytes = [vec![b' '; starts_at], largest.clone()].concat();
+            assert!(found_in(bytes), "at {starts_at}");
+        }
+    }
+
+    #[test]
+    fn every_byte_searched_is_charged_where_no_mark_stands() {
+        let spent_on = |length: usize| {
+            let object = Object::held(vec![b' '; length], WorkMeter::unlimited());
+            units_spent(&object, || found_from(&object, 0, object.length()))
+        };
+        let searched = WorkMeter::unlimited();
+        searched.charge_bytes(ByteWork::Searched, 1 << 20);
+        let more = spent_on(3 << 20).abs_diff(spent_on(2 << 20));
+        assert!(more >= searched.spent(), "{more}");
+    }
+
+    #[test]
     fn every_header_is_shown_with_its_end_until_one_is_the_one_sought() {
         let one = header(30, b"a\0\0", 33);
         let length = u64::try_from(one.len()).unwrap();
