@@ -23,6 +23,7 @@ const FIRST: &[u8] = b"firstone";
 const SECOND: &[u8] = b"second";
 const PDF: &[u8] = b"%PDF-1";
 const LONGEST_SHOWN: usize = 24;
+const MARK_OF_A_PACKAGE: &str = "<xdp:xdp";
 
 type Case = (&'static str, Language, Vec<u8>, &'static str);
 
@@ -1305,5 +1306,72 @@ fn a_reference_is_read_alike_wherever_it_lies() {
             })
         })
         .collect();
+    check(cases);
+}
+
+#[test]
+fn what_only_looks_like_content_or_damage_is_told_apart() {
+    let digits = |many: usize| "QUJD".repeat(many.div_euclid(4));
+    let titled = |many: usize| format!("<v:shape title='{}'/>", digits(many));
+    let of_another = |root: &str, body: &str| {
+        (
+            Language::Package,
+            format!("{DECLARATION}<{root}><!--{MARK_OF_A_PACKAGE}-->{body}").into_bytes(),
+        )
+    };
+    let far_into_the_tag = |attributes: &str| {
+        binary(
+            &format!("a='{}' {attributes}", "a".repeat(16 * 1024 - 60)),
+            FIRST,
+        )
+    };
+    let mut cases = vec![
+        word("60 digits in an attribute", &titled(60), ""),
+        word("64 digits in an attribute", &titled(64), "+48-bytes"),
+        hangul(
+            "an encoding with the prefix of the language",
+            &binary("xml:Encoding='Base64'", FIRST),
+            "firstone",
+        ),
+        hangul(
+            "an encoding with the prefix of declarations",
+            &binary("xmlns:Encoding='Base64'", FIRST),
+            "firstone",
+        ),
+        hangul(
+            "an encoding past what is held at once",
+            &far_into_the_tag("b='                    ' Encoding='Base64'"),
+            "firstone",
+        ),
+        hangul(
+            "an encoding named in another setting",
+            &binary("Coding='base64'", FIRST),
+            "13-bytes +firstone DamagedStructure",
+        ),
+    ];
+    let coded = base64(&[b'x'; 96]);
+    for (named, root, body, expected) in [
+        (
+            "a picture in a file of another kind",
+            "a>",
+            format!("<image contentType='image/png'>{coded}</image></a"),
+            "+96-bytes",
+        ),
+        (
+            "words said to be a picture in a file of another kind",
+            "a>",
+            "<image contentType='image/png'>words, of a page.</image></a".to_owned(),
+            "",
+        ),
+        (
+            "a page that is not well-formed",
+            "html>",
+            "<br><image contentType='image/png'>words, of a page.</image></html".to_owned(),
+            "",
+        ),
+    ] {
+        let (language, document) = of_another(root, &format!("{body}>"));
+        cases.push((named, language, document, expected));
+    }
     check(cases);
 }
