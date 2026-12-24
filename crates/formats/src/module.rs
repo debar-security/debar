@@ -38,6 +38,10 @@ pub trait FormatModule: Sync {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_>;
 
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        false
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
     }
@@ -87,6 +91,10 @@ pub trait FormatModule: Sync {
         let _ = (object, typed_as, entries);
         Ok(None)
     }
+}
+
+pub trait OpenedByAMarkAlone: FormatModule {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
 }
 
 pub trait PartSource<'o> {
