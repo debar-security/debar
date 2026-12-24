@@ -171,7 +171,7 @@ fn a_file_taken_for_a_directory_because_it_begins_like_one_is_named() {
         )
         .with(INNER, &[contents, text_of("the rest", 900)].concat());
     let found = scanned(&disc.0);
-    assert!(!found.left().is_empty());
+    assert_ne!(found.left(), Vec::<String>::new());
 }
 
 #[test]

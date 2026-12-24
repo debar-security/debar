@@ -188,7 +188,9 @@ impl RecordsInASector {
 
 fn first_byte_set(bytes: &[u8]) -> Option<usize> {
     let blank = bytes
-        .chunks_exact(BYTES_COMPARED_AT_ONCE)
+        .as_chunks::<BYTES_COMPARED_AT_ONCE>()
+        .0
+        .iter()
         .take_while(|chunk| chunk.iter().fold(0, |all, byte| all | byte) == 0)
         .count()
         .saturating_mul(BYTES_COMPARED_AT_ONCE);

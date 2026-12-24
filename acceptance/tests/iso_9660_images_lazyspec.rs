@@ -380,7 +380,11 @@ fn what_an_iso_9660_image_states_twice_in_two_ways_is_read_both_ways_or_named() 
     const NAME: &[u8] = b"FIRST.TXT;1";
     const NAME_AT: usize = 33;
     let first = text_holding(b"FIRSTBODY", "a file", 9);
-    let second = text_holding(b"SECONDBODY", "bytes no record leads to otherwise", 90);
+    let second = [
+        b"SECONDBODY".to_vec(),
+        text_holding(b"nothing", "bytes no record leads to otherwise", 90),
+    ]
+    .concat();
     let mut disc = iso_9660_image(&Contents {
         primary: vec![Node::file("FIRST.TXT;1", &first)],
         ..Contents::default()
@@ -391,7 +395,7 @@ fn what_an_iso_9660_image_states_twice_in_two_ways_is_read_both_ways_or_named() 
         .unwrap()
         - NAME_AT;
     let second_block = u32::try_from(disc.len() / SECTOR_BYTES).unwrap();
-    disc.extend(&second);
+    disc.extend(&second[..first.len()]);
     disc.resize(disc.len().next_multiple_of(SECTOR_BYTES), 0);
     let (directory, compiled) = databases("iso-9660-stated-twice", "");
     disc[record + 6..record + 10].copy_from_slice(&second_block.to_be_bytes());
@@ -402,6 +406,9 @@ fn what_an_iso_9660_image_states_twice_in_two_ways_is_read_both_ways_or_named() 
     assert_eq!(names, both, "{REQUIREMENT}");
     assert_eq!(findings, serde_json::json!([]), "{REQUIREMENT}");
 
+    disc.truncate(usize::try_from(second_block).unwrap() * SECTOR_BYTES);
+    disc.extend(&second);
+    disc.resize(disc.len().next_multiple_of(SECTOR_BYTES), 0);
     let second_length = u32::try_from(second.len()).unwrap();
     disc[record + 14..record + 18].copy_from_slice(&second_length.to_be_bytes());
 
