@@ -1,7 +1,10 @@
+use debar_matching::{SetupWork, WorkMeter};
+use debar_platform::input::InputError;
+
 pub const LONGEST_CODE_BITS: u32 = 16;
 const CODE_LENGTHS: usize = 17;
 const TABLE_BITS: u32 = 10;
-pub const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
+const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
 const NO_ENTRY: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +22,15 @@ pub struct LzxCode {
 }
 
 impl LzxCode {
-    pub fn complete(lengths: &[u8]) -> Option<Self> {
+    pub fn complete(lengths: &[u8], work: &WorkMeter) -> Result<Option<Self>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::CodeLookupTable {
+            lengths: lengths.len(),
+            entries: TABLE_ENTRIES,
+        })?;
+        Ok(Self::built(lengths))
+    }
+
+    fn built(lengths: &[u8]) -> Option<Self> {
         let mut counts = [0u32; CODE_LENGTHS];
         for length in lengths {
             if let Some(slot) = counts.get_mut(usize::from(*length)) {

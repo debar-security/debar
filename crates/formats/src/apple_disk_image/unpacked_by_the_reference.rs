@@ -14,7 +14,6 @@ use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 
 const PIECE_BYTES: usize = 8192;
-const UNITS_FOR_A_RUN_LOOKED_AT: u64 = 2;
 const MOST_SECTORS: u64 = u64::MAX / SECTOR_BYTES;
 
 pub enum Unpacked {
@@ -85,10 +84,7 @@ fn sectors_counted(
     list_starts_at: u64,
     table: &BlockTable,
 ) -> Result<Option<u64>, InputError> {
-    let runs = u64::try_from(table.runs.len()).unwrap_or(u64::MAX);
-    image
-        .work()
-        .charge_within_the_budget(runs.saturating_mul(UNITS_FOR_A_RUN_LOOKED_AT))?;
+    table.charge_a_look_at_each_run(image)?;
     let mut sectors = 0u64;
     for run in table.runs.as_slice() {
         let lies_before_the_list = run

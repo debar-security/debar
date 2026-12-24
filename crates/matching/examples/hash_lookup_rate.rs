@@ -57,7 +57,7 @@ fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>>
     let stopwatch = Stopwatch::start();
     for index in 0..LOOKUPS {
         let size = SECTION_ALIGNMENT.saturating_mul(u64::from(index % 4_000).saturating_add(1));
-        let need = executable_section_digest_need(&image, size, settings)?;
+        let need = executable_section_digest_need(&image, size, settings);
         let digests = pseudo_random_digests(index, need);
         digested = digested.saturating_add(usize::from(!need.is_empty()));
         found = found
@@ -67,7 +67,7 @@ fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>>
     let stopwatch = Stopwatch::start();
     for index in 0..LOOKUPS {
         let size = u64::from(index % 200_000).saturating_add(6);
-        let need = whole_object_digest_need(&image, size, settings)?;
+        let need = whole_object_digest_need(&image, size, settings);
         let digests = pseudo_random_digests(index, need);
         found =
             found.saturating_add(whole_object_detections(&image, size, &digests, settings)?.len());

@@ -163,9 +163,7 @@ impl ShortAnchorSearch {
         before: impl FnMut(&ShortAnchorEntry) -> bool,
     ) -> usize {
         let halvings = usize::BITS.saturating_sub(entries.len().leading_zeros());
-        self.steps = self
-            .steps
-            .saturating_add(u64::from(halvings).saturating_add(1));
+        self.steps = self.steps.wrapping_add(u64::from(halvings).wrapping_add(1));
         entries.partition_point(before)
     }
 }
@@ -231,6 +229,8 @@ impl PlacedByAnchorEntry {
     }
 }
 
+const LONGEST_ANCHOR_BYTES: u64 = 4;
+const _: () = assert!(LONG_ANCHOR_LENGTH == 4);
 const ANCHOR_CASE_EXACT: u8 = 0;
 const ANCHOR_CASE_FOLDED: u8 = 1;
 
@@ -347,10 +347,11 @@ pub struct BuiltGroup {
 
 #[must_use]
 pub fn four_gram_hash(window: u32, bits: u32) -> u32 {
-    window
-        .wrapping_mul(FOUR_GRAM_SPREAD)
-        .checked_shr(u32::BITS.saturating_sub(bits))
-        .unwrap_or(0)
+    let spread = u64::from(window.wrapping_mul(FOUR_GRAM_SPREAD));
+    let [first, second, third, fourth, ..] = spread
+        .wrapping_shr(u32::BITS.saturating_sub(bits))
+        .to_le_bytes();
+    u32::from_le_bytes([first, second, third, fourth])
 }
 
 #[derive(Default)]
@@ -1187,24 +1188,44 @@ impl<'m> AnchorTables<'m> {
         }
     }
 
-    pub fn each_short_anchored_in(
+    #[must_use]
+    pub fn short_entries(&self, bucket: ShortAnchorBucket) -> ShortAnchorEntriesView<'m> {
+        ShortAnchorEntriesView {
+            unchecked: self
+                .short_anchors
+                .get(bucket.first..bucket.first_checked)
+                .unwrap_or_default(),
+            checked: self
+                .short_anchors
+                .get(bucket.first_checked..bucket.end)
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn everywhere(&self) -> impl Iterator<Item = ProgramId> + 'm {
+        self.everywhere
+            .iter()
+            .map(|program| ProgramId(program.get()))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ShortAnchorEntriesView<'e> {
+    unchecked: &'e [ShortAnchorEntry],
+    checked: &'e [ShortAnchorEntry],
+}
+
+impl ShortAnchorEntriesView<'_> {
+    pub fn each_anchored(
         &self,
-        bucket: ShortAnchorBucket,
         byte_at: impl Fn(i8) -> Option<u8>,
         search: &mut ShortAnchorSearch,
         mut found: impl FnMut(AnchoredProgram),
     ) {
-        let always = self
-            .short_anchors
-            .get(bucket.first..bucket.first_checked)
-            .unwrap_or_default();
-        for entry in always {
+        for entry in self.unchecked {
             found(entry.anchored());
         }
-        let mut checked = self
-            .short_anchors
-            .get(bucket.first_checked..bucket.end)
-            .unwrap_or_default();
+        let mut checked = self.checked;
         while let Some(offset) = checked.first().map(|entry| entry.check_offset) {
             let group_length = search.partition(checked, |entry| entry.check_offset <= offset);
             let (group, rest) = checked.split_at(group_length);
@@ -1224,10 +1245,44 @@ impl<'m> AnchorTables<'m> {
         }
     }
 
-    pub fn everywhere(&self) -> impl Iterator<Item = ProgramId> + 'm {
-        self.everywhere
-            .iter()
-            .map(|program| ProgramId(program.get()))
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.unchecked.len().saturating_add(self.checked.len())
+    }
+
+    #[must_use]
+    pub fn only(&self, kept: impl Fn(ProgramId) -> bool) -> ShortAnchorEntries {
+        let of = |entries: &[ShortAnchorEntry]| {
+            entries
+                .iter()
+                .filter(|entry| kept(ProgramId(entry.program.get())))
+                .copied()
+                .collect()
+        };
+        ShortAnchorEntries {
+            unchecked: of(self.unchecked),
+            checked: of(self.checked),
+        }
+    }
+}
+
+pub struct ShortAnchorEntries {
+    unchecked: Vec<ShortAnchorEntry>,
+    checked: Vec<ShortAnchorEntry>,
+}
+
+impl ShortAnchorEntries {
+    #[must_use]
+    pub fn view(&self) -> ShortAnchorEntriesView<'_> {
+        ShortAnchorEntriesView {
+            unchecked: &self.unchecked,
+            checked: &self.checked,
+        }
+    }
+
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.view().count()
     }
 }
 
@@ -1343,9 +1398,20 @@ impl<'m> PatternGroup<'m> {
 
     #[must_use]
     pub fn placed_anchors_end(&self) -> u64 {
-        self.placed_by_anchor.last().map_or(0, |last| {
-            u64::from(last.anchor_position.get()).saturating_add(u64::from(last.anchor_length))
-        })
+        let mut up_to_a_position = self.placed_by_anchor;
+        let mut furthest_end = 0;
+        while let Some(longest_there) = up_to_a_position.last() {
+            let position = longest_there.anchor_position.get();
+            if u64::from(position).saturating_add(LONGEST_ANCHOR_BYTES) <= furthest_end {
+                break;
+            }
+            furthest_end = furthest_end
+                .max(u64::from(position).saturating_add(u64::from(longest_there.anchor_length)));
+            let before_it =
+                up_to_a_position.partition_point(|entry| entry.anchor_position.get() < position);
+            up_to_a_position = up_to_a_position.get(..before_it).unwrap_or_default();
+        }
+        furthest_end
     }
 
     pub fn placed_by_anchor_that_may_match(

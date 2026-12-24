@@ -1,4 +1,4 @@
-use debar_matching::SetupWork;
+use debar_matching::{LzfseWork, SetupWork};
 
 use crate::decoder_history::{DecoderHistory, DecoderMemory, HistoryCharged};
 use crate::limits::Limit;
@@ -125,9 +125,9 @@ impl CodedMatches {
         let states = if header.matches.count == 0 {
             None
         } else {
-            feed.pay(SetupWork::LzfseStates {
+            feed.pay(SetupWork::Lzfse(LzfseWork::States {
                 states: LENGTH_STATES + LENGTH_STATES + DISTANCE_STATES,
-            })?;
+            }))?;
             Some(Box::new(MatchStates::of(header).ok_or(Stop::Failed)?))
         };
         let bits = bytes.read_payload(&header.matches, feed)?;
@@ -183,10 +183,10 @@ fn decode_literals(
     let table = if literals == 0 {
         None
     } else {
-        feed.pay(SetupWork::LzfseLiterals { literals })?;
-        feed.pay(SetupWork::LzfseStates {
+        feed.pay(SetupWork::Lzfse(LzfseWork::Literals { literals }))?;
+        feed.pay(SetupWork::Lzfse(LzfseWork::States {
             states: LITERAL_STATES,
-        })?;
+        }))?;
         LiteralStates::<LITERAL_STATES>::of(header.literal_weights())
     };
     let mut bits = bytes.read_payload(&header.literals, feed)?;

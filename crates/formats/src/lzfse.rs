@@ -7,7 +7,7 @@ mod lzvn;
 mod output;
 mod stored_bytes;
 
-use debar_matching::SetupWork;
+use debar_matching::{LzfseWork, SetupWork};
 use debar_platform::input::InputError;
 
 use crate::decoder_history::DecoderMemory;
@@ -85,7 +85,9 @@ impl<'o> Lzfse<'o> {
         earlier_output_bytes: usize,
         state: impl FnOnce(&DecoderMemory) -> Result<State, Limit>,
     ) -> Result<Self, Limit> {
-        compressed.work().charge_setup(SetupWork::LzfseStream);
+        compressed
+            .work()
+            .charge_setup(SetupWork::Lzfse(LzfseWork::Stream));
         Ok(Self {
             feed: Feed::new(compressed),
             earlier: EarlierOutput::kept_in(memory.history(earlier_output_bytes)?),
@@ -94,7 +96,7 @@ impl<'o> Lzfse<'o> {
     }
 
     pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
-        self.feed.pay(SetupWork::LzfseFill)?;
+        self.feed.pay(SetupWork::Lzfse(LzfseWork::Fill))?;
         let mut output = Output::new(into, &self.earlier);
         let decoding = loop {
             let state = std::mem::replace(&mut self.state, State::Ended(Decoding::Failed));
@@ -148,7 +150,7 @@ fn step(state: State, feed: &mut Feed<'_>, output: &mut Output<'_, '_>) -> Resul
 }
 
 fn next_block(bytes: Box<BlockBytes>, feed: &mut Feed<'_>) -> Result<State, Stop> {
-    feed.pay(SetupWork::LzfseBlockHeader)?;
+    feed.pay(SetupWork::Lzfse(LzfseWork::BlockHeader))?;
     Ok(match feed.array()? {
         END_OF_STREAM => State::Ended(Decoding::Ended),
         STORED_BLOCK => {
@@ -167,12 +169,12 @@ fn next_block(bytes: Box<BlockBytes>, feed: &mut Feed<'_>) -> Result<State, Stop
             )
         }
         PLAIN_BLOCK => {
-            feed.pay(SetupWork::LzfseWeights { weights: SYMBOLS })?;
+            feed.pay(SetupWork::Lzfse(LzfseWork::Weights { weights: SYMBOLS }))?;
             let header = BlockHeader::read_plain(&feed.array()?).ok_or(Stop::Failed)?;
             matches_after(&header, bytes, feed)?
         }
         PACKED_BLOCK => {
-            feed.pay(SetupWork::LzfseWeights { weights: SYMBOLS })?;
+            feed.pay(SetupWork::Lzfse(LzfseWork::Weights { weights: SYMBOLS }))?;
             let packed = PackedHeader::read(&feed.array()?).ok_or(Stop::Failed)?;
             let mut weights = [0u8; MOST_PACKED_WEIGHT_BYTES];
             let weights = packed
@@ -180,7 +182,9 @@ fn next_block(bytes: Box<BlockBytes>, feed: &mut Feed<'_>) -> Result<State, Stop
                 .and_then(|bytes| weights.get_mut(..bytes))
                 .ok_or(Stop::Failed)?;
             if !weights.is_empty() {
-                feed.pay(SetupWork::LzfseWeightsUnpacked { weights: SYMBOLS })?;
+                feed.pay(SetupWork::Lzfse(LzfseWork::WeightsUnpacked {
+                    weights: SYMBOLS,
+                }))?;
             }
             feed.read_whole(weights)?;
             let header = packed.with_weights(weights).ok_or(Stop::Failed)?;

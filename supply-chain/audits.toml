@@ -1,0 +1,1116 @@
+
+# cargo-vet audits file
+
+[[audits.aead]]
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = """
+All Rust source files were read, including the optional dev helpers.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+It defines traits for authenticated encryption.
+Input shorter than a tag is rejected by checked subtraction and returns an error.
+The allocating methods create a buffer proportional to the message length plus the tag.
+Errors are opaque and carry no cause.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.aes]]
+criteria = "safe-to-deploy"
+version = "0.9.4"
+notes = """
+The library source was read for x86_64, aarch64 and the portable software backend; near-identical sibling files (AES-192, the 512-bit VAES rounds, the aarch64 backend) were compared line by line with their counterparts.
+Tests, benches and documentation files were not reviewed.
+Unsafe code reads a union holding either hardware round keys or the software key schedule, calls target-feature functions after a runtime check, and performs unaligned vector loads and stores on arrays whose sizes are fixed by type.
+No key byte, data byte or length moves a pointer, and the software backend is bitsliced without lookup tables and denies unsafe code.
+Discretion was used on one point: the VAES paths are chosen on the vaes check alone, while the union is filled according to the separate aes check.
+With cpufeatures 0.3.1, a processor or hypervisor that reports VAES but not AES makes the crate read the software schedule as hardware round keys, giving wrong output and, on decryption, a read of uninitialised bytes inside the union.
+This was reproduced by altering CPUID results; it does not occur with cpufeatures 0.3.2, whose vaes check also requires AES.
+No known processor reports that combination, input data cannot trigger it, and no memory outside the union is accessed.
+Keys of the wrong length are refused, and it allocates nothing.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.aes-gcm]]
+criteria = "safe-to-deploy"
+version = "0.11.1"
+notes = """
+The single Rust source file was read in full.
+Tests, benches and documentation files were not reviewed.
+The crate has no unsafe blocks.
+Message and associated-data lengths are checked against the GCM limits before processing, so the 32-bit counter cannot wrap and the keystream call that would panic on exhaustion is unreachable.
+On decryption the tag is computed and compared in constant time before any data is decrypted, so a failed check leaves the buffer unchanged.
+The core allocates nothing.
+Unusually short tags are available only through the hazmat feature.
+Nonce uniqueness is the caller's duty; reuse under one key breaks confidentiality and authenticity.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.aho-corasick]]
+criteria = "safe-to-deploy"
+version = "1.1.5"
+notes = """
+Every non-test line under src was read, with documentation comments and blank lines stripped; tests, benches and examples were not read. There is no build script, no macro crate and no embedded data beyond a byte frequency table. The unsafe code is almost all in the packed searcher (Teddy): vector loads over the haystack, and pointer comparisons when a candidate is verified. The safe entry point asserts that the haystack from the start offset is at least the searcher's minimum length, every load lies between the start and end pointers, and verification checks the pattern length against the end before it compares. Bucket numbers and pattern numbers come from the same immutable pattern set that was given at construction. SSSE3 and AVX2 searchers are built only after run-time detection, and NEON only when it is enabled at compile time. The Automaton trait is unsafe and sealed; the automata themselves use bounds-checked indexing, so no memory safety rests on a state number. Powers used: none; the stream functions read and write only through objects the caller passes in. Construction cost and memory grow with the patterns: a full DFA is large, and copying match lists can be quadratic in the number of patterns, so untrusted pattern sets need a limit. The haystack cannot make a search allocate, except the stream buffer, whose size depends on the longest pattern. The infallible search methods panic on a configuration that does not support the requested search. A differential program of 400000 random cases, covering slim and fat Teddy at 128 and 256 bits, both NFAs, the DFA, overlapping and stream search, found no wrong answer on x86_64.
+"""
+
+[[audits.autocfg]]
+criteria = "safe-to-deploy"
+delta = "1.4.0 -> 1.5.0"
+notes = """
+The whole difference between the two published packages was read, apart from the README and the lock file.
+The library, a helper for build scripts, can now pass an edition to the Rust compiler, and after a successful probe it removes the file that probe wrote.
+The removed path is the output folder joined with the crate name the library generated for that probe, with the extension ll, so it cannot be steered to another file; a failure to remove it is ignored.
+No unsafe code or dependency is added. The one new power is that removal, at build time.
+"""
+
+[[audits.autocfg]]
+criteria = "safe-to-deploy"
+delta = "1.5.0 -> 1.5.1"
+notes = """
+The whole difference between the two published packages was read. src/ is unchanged. The change is the version number, the README, explicit test tables in Cargo.toml, and a test that now acts as its own stand-in compiler wrapper in place of a shell script, which was removed.
+The test is not built for dependents. The library itself is a build-script helper that runs the Rust compiler and writes probe files to the build's output folder; that behaviour is unchanged and was not read again.
+This audit relies on the published audits up to 1.5.0. The change adds no unsafe code and no new power.
+"""
+
+[[audits.base64]]
+criteria = "safe-to-deploy"
+delta = "0.21.3 -> 0.21.7"
+notes = """
+The whole difference in src and Cargo.toml was read, apart from the changed decoder_tests.rs; benchmarks, the example, tests and release notes were not reviewed.
+No decoding logic changes. The std feature now switches on alloc, and the conditions on the code follow from that; encoded_len becomes a const function with the same results, its checked arithmetic kept; the alphabet can be read back as text; GeneralPurpose can be cloned and printed; most other lines are documentation.
+as_str cannot fail, because every way to build an alphabet admits only printable ASCII.
+The crate still forbids unsafe code. It has no build script and no dependency, and uses no files, network, environment or processes.
+"""
+
+[[audits.base64ct]]
+criteria = "safe-to-deploy"
+version = "1.8.3"
+notes = """
+Every non-test source file was read in full; tests, benches and test vectors were left out. There is no build script, no macro and no binary data. It uses no files, network, environment, processes, threads or clock; the std feature only adds io::Read, io::Write and an error conversion.
+There are four unsafe blocks, all in encoding.rs. decode_in_place reads 4-byte and writes 3-byte windows for chunk < len / 4, so both stay inside the buffer; the tail is at most 2 bytes and is copied from a 3-byte array, and the decoded length never exceeds the input length. The two from_utf8_unchecked calls cover buffers that were completely written by the encoder, whose output is ASCII for all 64 values of every alphabet. The Alphabet trait is not exported, so no outside implementation can break that.
+decode_in_place was run under Miri with stacked and tree borrows for input lengths 0 to 12, padded and unpadded, without a finding.
+Encoding and decoding use arithmetic without lookup tables or branches on the data; length, padding validity and the final accept or reject are not hidden.
+Hostile input gives errors. Allocation is proportional to the input. encode_string panics when the input is longer than usize::MAX / 4. decode_in_place does not check that padding or trailing bits are canonical, as documented; decode does.
+"""
+
+[[audits.bitflags]]
+criteria = "safe-to-deploy"
+delta = "2.11.1 -> 2.13.2"
+notes = """
+The whole difference in src was read, apart from new and changed tests; documentation files and the lock file were not reviewed.
+The changes add a flag_name attribute for renaming flags, the all_named and iter_equal_names methods, and compute some values at compile time.
+No unsafe code is added. The only unsafe code is two macro-generated bytemuck implementations in external.rs, used with the optional bytemuck feature and unchanged from the baseline.
+There is no build script and no use of files, network, environment or processes.
+The macro output gains constants and a private module of names, with no new powers.
+The support for external crates is unchanged from the baseline.
+"""
+
+[[audits.block-buffer]]
+criteria = "safe-to-deploy"
+version = "0.12.1"
+notes = """
+All of src/ was read (lib, read, sealed); tests, benches and README were not. There is no build script, and it uses no files, network, environment or processes.
+The unsafe code keeps a partly filled MaybeUninit block and a cursor. It relies on the cursor staying below the block size (eager kind) or at most equal to it (lazy kind), and on block sizes of 1 to 255, which a sealed trait enforces; the eager kind stores the cursor in the last byte of the block. Every path that moves the cursor was followed and keeps this, and only the initialised prefix is ever viewed as bytes.
+A guard resets the cursor if the caller's compression closure panics, so the buffer stays valid. This, block sizes 1, 8 and 255, and all 256 possible serialised cursor bytes for a block of 8 were run under Miri with strict provenance without an error; invalid cursors are rejected.
+Clone copies the value bitwise although the type has a Drop implementation. That is sound, because the implementation is empty without the zeroize feature and only wipes the value's own bytes with it.
+Safe panics, all from caller mistakes and not from hashed data: building a buffer from data of the wrong length, setting a position out of range, a padding suffix longer than the block, and a read_len of at least the block size in write_block. It never allocates.
+"""
+
+[[audits.cap]]
+criteria = "safe-to-run"
+version = "0.1.2"
+notes = """
+Criteria: safe-to-run, not safe-to-deploy. The crate is used only in tests and fuzzing, as a counting global allocator.
+Read src/lib.rs in full, including the implementation behind the nightly feature, which is not compiled here.
+The allocator forwards the caller's own pointer and layout to the wrapped allocator or returns null, which the GlobalAlloc contract allows; it makes no pointers itself.
+There is no build script. Powers used: none beyond memory allocation. The package's .cargo/config.toml only sets the number of test threads and has no effect on dependents.
+The reason for the lower criteria: with several threads allocating close to the limit, the limit and the counts cannot be relied on. That is a matter of measurement, not of memory safety.
+"""
+
+[[audits.cbc]]
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = """
+All Rust source files were read.
+Tests, benches and documentation files were not reviewed.
+The crate has no unsafe code.
+It chains a block cipher in CBC mode; the number of blocks processed together is a type-level constant.
+Its control flow does not depend on key or data bytes.
+The mode gives no authentication, and without the block-padding feature it checks no padding, so callers must treat decrypted output as untrusted.
+Hostile ciphertext cannot make it allocate or panic; a key or IV of the wrong length is refused by the slice constructors.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.cc]]
+criteria = "safe-to-deploy"
+delta = "1.2.5 -> 1.2.10"
+notes = """
+The whole diff of src/ was read, with the manifest. The Windows bindings in src/windows/windows_sys.rs were only looked over, as they are not built for
+Linux; changelog and lock file were left out. There is no build script and no new dependency, and no unsafe code that is built for Linux was added or changed.
+The larger part of the change replaces a string by an enum for the target architecture in the search for Visual Studio tools, and moves code without changing it.
+Flags taken over from CARGO_ENCODED_RUSTFLAGS are now tested against the compiler that will be used, and profile-guided-optimisation flags are passed on only to Clang.
+The compiler family probe may run the same compiler a second time, with `--` before the probe file, when its first output has a certain Clang warning;
+a compiler whose file name contains `zig` is now taken for zig. The meaning of CC_FORCE_DISABLE, which was the wrong way round, is corrected.
+Five target triples were added to the generated table (two for Windows 7, one m68k, two MIPS), and the LLVM names of the 32-bit ARM musl targets were corrected.
+Powers used are those the crate had: it reads the environment, runs the compiler, and writes probe files and objects. No network access was added.
+Its input is the build script, the environment and compiler output, which are trusted; it does not run in the finished program.
+"""
+
+[[audits.cc]]
+criteria = "safe-to-deploy"
+delta = "1.4.5 -> 1.11.1"
+notes = """
+The whole diff of src/ was read, except src/parallel/reactor/windows.rs, which is built only for Windows, and documentation comments;
+the new files and src/parallel were read whole. Changelog, lock file and other text files were left out. cc has no build script of its own.
+New unsafe code on Linux is in the parallel job runner: a `pidfd_open` system call on a child that has not been waited for, `poll` over a vector of
+descriptors, `pipe` and `fcntl` for a wake-up pipe, and `from_raw_fd` on descriptors these calls have just returned. A descriptor is removed from the
+poll set before it is closed, because registrations are dropped before what they refer to. One descriptor is borrowed by the number that the
+`jobserver` crate has just opened from Cargo's own environment variables, and is duplicated at once. The crate's own `OnceLock` gained `Clone`, `get`
+and a `Drop` that drops the value only when its `Once` has completed.
+The crate does what a compiler driver must: it reads the environment (now as one snapshot, handed on to the tools it runs), runs the compiler,
+archiver and similar tools named by the environment or found on PATH, and writes objects, archives and probe files under OUT_DIR, or probe files in the
+system's temporary folder when there is no OUT_DIR. Commands are run with argument lists, never through a shell on Linux. No network access.
+New behaviour: Clang C++ builds run one more probe with a four-line source file kept in the crate, to tell libc++ from libstdc++; selected x86
+target features, the address sanitizer and `-march=x86-64` are passed on to the C compiler; PGO flags no longer are.
+Its input is the build script, the environment and compiler output, which are trusted; it does not run in the finished program.
+"""
+
+[[audits.cfg-if]]
+criteria = "safe-to-deploy"
+delta = "1.0.4 -> 1.0.5"
+notes = """
+The whole difference between the two published packages was read. It changes the version number, CI workflow versions, the changelog, the README and the crate documentation, which now point to the standard library's cfg_select! macro.
+No code changed: src/lib.rs gains only documentation comments. There is no unsafe code and no build script, and the change adds no use of files, network, environment or processes.
+The earlier version was not read again; this audit relies on the published audits up to 1.0.4.
+"""
+
+[[audits.cipher]]
+criteria = "safe-to-deploy"
+version = "0.5.2"
+notes = """
+All Rust source files were read, including the optional dev helpers.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+It defines traits for block and stream ciphers and a buffering wrapper that turns a block-based keystream into a byte stream.
+apply_keystream and seek panic when the keystream is exhausted or input and output lengths differ, and the try_ forms return an error instead.
+Memory is allocated only by the optional padded-vector methods, in proportion to the input length.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.cmov]]
+criteria = "safe-to-deploy"
+version = "0.5.4"
+notes = """
+All Rust source files were read, including the software backend used on other targets.
+Tests, benches and documentation files were not reviewed.
+Unsafe code consists of inline assembly for conditional moves and comparisons on x86_64 and aarch64, which works on registers only and masks narrow inputs, and of slice casts between integer types whose equal size and alignment are asserted at compile time.
+NonZero and Ordering values are rebuilt only from values that were already valid.
+Chunk splitting uses the quotient of the slice length, so it stays in bounds.
+Conditional moves between slices of unequal length panic; slice comparison returns early on unequal length, so lengths are not kept secret.
+It allocates nothing.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.cms]]
+criteria = "safe-to-deploy"
+version = "0.2.3"
+notes = """
+Every source file was read in full, including the optional builder; tests were left out, and the optional cryptography dependencies of the builder were not reviewed here. The crate forbids unsafe code and has no build script or embedded data. It uses no files, network, environment, processes or threads; only the builder reads the clock and takes a random number generator from the caller.
+It decodes and encodes CMS structures and does not verify signatures. The types are not recursive and nested content is kept as undecoded bytes, so hostile DER cannot cause unbounded recursion, and no panic was found on the decoding path.
+Through der 0.7.10, the memory and time that decoding takes are not proportional to the message, so callers must limit the size of a message before decoding it.
+Discretion: these are denial-of-service costs in the der crate that a size limit contains, so the crate passes. The builder panics on duplicate set elements and for OtherRecipientInfo; its inputs come from the caller.
+"""
+
+[[audits.const-oid]]
+criteria = "safe-to-deploy"
+version = "0.9.6"
+notes = """
+All hand-written non-test source was read in full. The generated table db/gen.rs (4248 lines) was not read line by line: every line was matched against the few line shapes it uses, which showed only OID constants, modules and one lookup table, and 36 constants, among them those x509-cert and cms name, were compared with their known values. The crate forbids unsafe code, has no build script or macro, and uses no files, network, environment, processes, threads or clock. It does not allocate.
+from_bytes, used for DER input, accepts at most 39 bytes and checks every arc before returning, so later iteration does not panic; 200,000 random encodings agreed. It accepts arcs padded with leading 0x80 bytes, rejects some valid arcs of 2^28 and above, and drops high bits of others.
+Building an OID from text or from arcs has faults. Some arcs are encoded as a different OID or panic, and the text parser recurses with the length of its input.
+Discretion: these faults are outside the DER path and do not break memory safety, so the crate passes, but ObjectIdentifier::new, FromStr, from_arcs and push_arc should not be given untrusted input.
+"""
+
+[[audits.cpubits]]
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = """
+The whole of src/lib.rs was read; README, tests and CI files were not. The crate is one macro that picks code by the processor's word size at compile time, a constant with that size, and a private copy of the cfg_if macro. It has no unsafe code and no build script.
+It uses no files, network, environment or processes, and has no run-time code that could panic or allocate.
+One fault was found and reproduced: calling the macro with a single arm for 16 bits does not compile, because it expands to a form that no rule accepts. The result is a build error, not wrong code. The other forms tried (a single 64-bit arm, and a 16 or 32 arm followed by a 64 arm) build and pick the right arm.
+"""
+
+[[audits.crc32fast]]
+criteria = "safe-to-deploy"
+version = "1.5.5"
+notes = """
+A full audit: build.rs, lib.rs, baseline.rs, combine.rs and the x86 and aarch64 vector code were read in full. The constant table in table.rs was not read value by value but checked through its results against a bit-by-bit CRC. Benches and tests were skipped.
+Unsafe code is denied outside the two vector modules. There, each unsafe function is unsafe only because of the CPU instructions it needs; State::new (and has_pmull on aarch64) checks exactly those before they are called, and the choice cannot be changed from outside.
+Every load first takes a bounds-checked slice of 16, 32 or 64 bytes, so a wrong length count would panic, not read out of bounds; the loop conditions make that unreachable. Loads are unaligned ones.
+The result was compared with the bit-by-bit model for all lengths up to 5000 bytes and some up to 65535, at several alignments, on x86_64 with PCLMULQDQ, VPCLMULQDQ and AVX-512, and for selected shorter lengths on aarch64.
+build.rs runs the compiler named in RUSTC with --version and prints cfg flags; it reads nothing else and writes no files.
+At run time it uses no files, network, environment, processes, threads or clock, and it does not allocate. The byte counter is a u64 that only overflows if a caller sets a huge start length. CRC-32 is not cryptographic.
+"""
+
+[[audits.crunchy]]
+criteria = "safe-to-deploy"
+delta = "0.2.3 -> 0.2.4"
+notes = """
+The whole difference between the two published packages was read, apart from the added lock file.
+The build script now passes the host's path separator to the library through one compiler variable, and the library includes its generated file by it in place of two lines chosen by the target system. What is generated is unchanged.
+No unsafe code, dependency or new power is added. The build script still writes only to the build's output folder.
+"""
+
+[[audits.crypto-common]]
+criteria = "safe-to-deploy"
+version = "0.2.2"
+notes = """
+All of src/ was read (lib, generate, hazmat); README and CI files were not. The crate forbids unsafe code and has no build script. It contains traits for block, key and output sizes, key generation, and state serialisation.
+Its only power is the operating system's random generator, behind the optional getrandom feature; otherwise none. It uses no files, network, environment or processes.
+One functional fault was found and reproduced: SerializableState for arrays of u128 takes 8 bytes per item instead of 16, so both serialize and deserialize always panic. The panic is safe, and md-5 0.11.0, sha1 0.11.0 and sha2 0.11.1 do not use that implementation.
+Input has no other way to make it panic, and it does not allocate.
+"""
+
+[[audits.ctr]]
+criteria = "safe-to-deploy"
+version = "0.10.1"
+notes = """
+All Rust source files were read; the 64-bit and 128-bit backends were compared line by line with the 32-bit one.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+Counters use wrapping arithmetic, and the remaining-block count lets the caller detect the end of the keystream.
+The expect calls concern sizes fixed by type and cannot fail on input.
+It allocates nothing.
+Nonce uniqueness is the caller's duty, and the mode gives no authentication.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.ctutils]]
+criteria = "safe-to-deploy"
+version = "0.4.8"
+notes = """
+All non-test Rust source was read; the unit-test modules of the trait files and of primitives.rs were skipped.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+It provides constant-time choice, option, comparison, selection and lookup types on top of the cmov crate.
+Unwrapping an empty option and assigning between slices of unequal length panic.
+Table lookup with an index type too small for the table length can overflow its counter, which panics in builds with overflow checks and otherwise wraps; this is a caller error.
+Converting to a plain bool or Option is not constant time, as its documentation says.
+It allocates nothing.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.der_derive]]
+criteria = "safe-to-deploy"
+version = "0.7.3"
+notes = """
+This is a procedural macro crate with four derives: Choice, Enumerated, Sequence and ValueOrd. All non-test source was read in full, and its output for x509-cert 0.2.5 and cms 0.2.3 was expanded and searched for unsafe code and system access. It forbids unsafe code, has no build script, and reads nothing but the tokens and attributes it is given: no files, network, environment, processes or clock.
+The emitted code contains no unsafe code and no system access. It calls der's reader and writer for each field in order, propagates errors, and emits no loop or recursion of its own. Recursion occurs only if the deriving type is itself recursive.
+The ValueOrd derive on an enum emits unreachable!() for two different variants. der_cmp compares the tags first, so sorting a decoded SET OF does not reach it, because variants that can be told apart when decoding have different tags; calling value_cmp directly on two different variants panics.
+Context-specific fields with a lower tag number than the expected one are skipped without an error whether or not the field is marked extensible, and an explicitly encoded default value is accepted and dropped. A decoded value may therefore encode to different bytes than it was read from.
+"""
+
+[[audits.digest]]
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = """
+All of src/ was read, including the buffer and MAC macros, the block API, the variable-output wrapper and the dev helpers; tests, README and CI files were not. The crate forbids unsafe code, its macros expand to safe code only, and it has no build script.
+It uses no files, network, environment or processes. With the optional getrandom feature it passes on the operating system's random generator from crypto-common.
+MAC tags are compared in constant time through ctutils when the optional mac feature is on.
+Input data only passes through to the block buffer. The boxed output functions allocate a size the caller chooses, and the truncating output wrapper panics if a hash rejects its own default output size; neither depends on hashed data.
+Behind the dev feature, src/dev/variable.rs is not part of the module tree, and one test macro names a trait that no longer exists. Neither is built.
+"""
+
+[[audits.equivalent]]
+criteria = "safe-to-deploy"
+delta = "1.0.2 -> 1.0.3"
+notes = """
+The whole difference between the two published packages was read. The only change in src/ is documentation that states the contract of the Equivalent and Comparable traits more exactly; the rest is the version number and package metadata.
+No code changed. There is no unsafe code and no build script, and the change adds no use of files, network, environment or processes.
+The earlier version was not read again; this audit relies on the published audits up to 1.0.2.
+"""
+
+[[audits.fax]]
+criteria = "safe-to-deploy"
+version = "0.2.6"
+notes = """
+All of src was read, and the lookup tables generated by fax_derive were expanded and their code lengths checked against the lookup widths; tests and examples were skipped.
+The crate contains no unsafe code (it does not forbid it), has no build script, and uses no files, network, environment or processes. Two public debug helpers print to standard output.
+Table lookups are masked to the table size, and the pels iterator always yields exactly the requested width.
+Several integer operations are unchecked. In builds with overflow checks, hostile Group 4 data can panic. In builds without overflow checks the values wrap and give wrong pixels.
+Memory for one line grows by a small amount per input bit, and decode_g4 produces at most 65535 lines when no height is given, so callers should cap height and output.
+The Group 3 decoder does not work in this version: it never consumes the start-of-line code and returns an error before the first line.
+The overflow panics were accepted because they cannot cause a memory error.
+"""
+
+[[audits.fax_derive]]
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = """
+The whole of src/lib.rs was read.
+The crate is one function-like procedural macro, bitmaps!, that turns a list of bit patterns into static lookup tables plus decode and encode functions.
+It works only on the tokens it is given: no files, network, environment or processes, and no build script.
+There is no unsafe code in the macro. The output for the fax crate was expanded and contains no unsafe code from the macro.
+Malformed macro input makes it panic, which is a compile error and cannot be triggered by data at run time.
+Its dependencies are syn, quote and proc-macro2.
+"""
+
+[[audits.find-msvc-tools]]
+criteria = "safe-to-deploy"
+version = "0.1.15"
+notes = """
+Audited for Linux build hosts only. Read lib.rs, tool.rs and the parts of find_tools.rs compiled there: the public functions and the implementation for systems other than Windows.
+The Windows part was not reviewed: registry.rs, com.rs, winapi.rs, setup_config.rs, vs_instances.rs, the bindings and the Windows implementation in find_tools.rs are all behind cfg(windows), so this audit says nothing about a build on Windows.
+The code compiled on Linux has no unsafe blocks, and there is no build script.
+The crate runs inside build scripts, as a dependency of cc. For a target name that does not contain msvc, the search functions return nothing at once.
+Powers used on Linux, and only for an msvc target or a bare architecture name: it reads the environment variables VCINSTALLDIR, VSINSTALLDIR and PATH and tests whether the named tool exists in those folders; find_vs_version reads VisualStudioVersion. It returns a Command but never runs it. No network access.
+It is not linked into deployed programs and does not see untrusted input.
+"""
+
+[[audits.flagset]]
+criteria = "safe-to-deploy"
+version = "0.4.7"
+notes = """
+The whole crate is one file, src/lib.rs, and it was read in full, including the optional serde support, so this is a full audit and not a delta. There is no build script and no procedural macro. It uses no files, network, environment, processes, threads or clock, and does not allocate.
+FlagSet::new_unchecked is an unsafe function that only stores an integer; no code in the crate relies on the bits being valid for memory safety. The one unsafe block is in the code the flags! macro emits, which calls new_unchecked with the value declared for each flag.
+new rejects unknown bits and new_truncated drops them; both loop over the declared flags only. The complement operator and serde deserialisation keep unknown bits, so callers must not treat bits() as checked after those.
+Expressions given to flags! as flag values are evaluated inside the emitted unsafe block, so a caller could write an unsafe operation there without the keyword; the values come from the developer, not from input.
+"""
+
+[[audits.flate2]]
+criteria = "safe-to-deploy"
+delta = "1.1.4 -> 1.1.5"
+notes = """
+The whole difference between the two published packages was read: the version number and one match arm.
+A partial flush now asks the miniz_oxide compressor for a sync flush. This is compression only; decompression, which is what reads hostile bytes, is unchanged.
+No unsafe code, build script, dependency or new power is added.
+"""
+
+[[audits.flate2]]
+criteria = "safe-to-deploy"
+delta = "1.1.5 -> 1.1.11"
+notes = """
+The diff was read for everything built with the feature rust_backend (miniz_oxide), plus mem.rs, zio.rs, crc.rs, bufreader.rs, ffi/mod.rs, ffi/miniz_oxide.rs and the gzip header parser in full as they now stand. This is a partial audit: the C backends (ffi/c.rs and the any_c_zlib parts of mem.rs) and the zlib-rs backend (ffi/zlib_rs.rs) were left out, as were tests and examples, so it does not cover the features zlib*, cloudflare_zlib and zlib-rs.
+With rust_backend the unsafe code is: zeroing an uninitialised output slice before it is used as bytes, and setting a Vec's length after the backend wrote to its spare capacity. The whole spare capacity is zeroed first and the new length is capped at the capacity, so both hold whatever the input or the byte counts.
+The other changes are core/alloc paths, reset for the gzip readers, more flush handling, and errors in place of silent success: readers and write decoders now report UnexpectedEof on a truncated stream, after handing out all bytes decoded so far.
+No build script; uses no files, network, environment, processes or threads. SystemTime appears only as a conversion of the gzip time stamp.
+Gzip name and comment are limited to 65535 bytes each and the extra field to 65535. Decompressed output is not limited; the caller must bound it. GzBuilder::extra panics above 65535 bytes, which only a caller can cause.
+A caller must not go on reading after an error. File content alone cannot make a read loop without end, and the baseline has the same reader loop.
+"""
+
+[[audits.getrandom]]
+criteria = "safe-to-deploy"
+version = "0.2.17"
+notes = """
+Read the files that Linux compiles: lib.rs from its platform selection on, linux_android_with_fallback.rs, linux_android.rs, use_file.rs, util_libc.rs, util.rs, lazy.rs, error.rs and error_impls.rs; also custom.rs and rdrand.rs. The backends for other systems, the tests, the benchmark and the opening documentation of lib.rs were left out.
+On x86_64 and aarch64 Linux the buffer is filled by the getrandom system call with flags 0. A loop advances by the returned count with a checked slice, retries on EINTR, and treats zero or any other failure as an error, so the buffer is reported as filled only when it is.
+Unsafe code consists of casts between byte slices and maybe-uninitialised slices, calls into libc with the slice's own pointer and length, and a static pthread mutex.
+Discretion: when the kernel reports ENOSYS or EPERM for getrandom, the crate waits until /dev/random is ready and then reads /dev/urandom; the file is opened by path without a check that it is a device, and the descriptor is kept open for the life of the process. The linux_disable_fallback feature removes this path.
+There is no build script and no cryptography. Powers used: the getrandom system call and, only in the fallback, those two device files; no network, environment or processes.
+Hostile input does not reach the crate. The call can block early in boot until the kernel's generator is ready.
+"""
+
+[[audits.ghash]]
+criteria = "safe-to-deploy"
+version = "0.6.0"
+notes = """
+The single Rust source file was read in full.
+Tests, benches and documentation files were not reviewed.
+The crate has no unsafe code of its own.
+It computes GHASH by reversing the bytes of the key and blocks and calling the polyval crate.
+It allocates nothing, input cannot make it panic, and it has no branch or table index that depends on secret data.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.gif]]
+criteria = "safe-to-deploy"
+version = "0.14.1"
+notes = """
+All of src was read (decoder, reader, converter, encoder); benches, tests and examples were skipped.
+The crate is #![forbid(unsafe_code)], has no build script, and depends on weezl and optionally color_quant.
+Its only powers are the Read and Write objects given by the caller: no files, network, environment or processes.
+The LZW minimum code size is checked to be 1 to 11 before the LZW decoder is built.
+Frame buffers are checked against a memory limit, 50 MB by default, and XMP and ICC data count against the same kind of limit; a tiny file can still cause one zeroed allocation up to that limit.
+With skip_frame_decoding enabled, which Debar does not use, the memory limit does not cover every reservation.
+The low-level StreamingDecoder with a Vec output does not apply the limit either.
+current_frame and current_frame_mut panic when no frame has been read, and encoder helpers panic on documented length mismatches.
+"""
+
+[[audits.half]]
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.7.1"
+notes = """
+The whole difference in src and the manifest was read, plus the architecture modules arch.rs, x86.rs and aarch64.rs of 2.7.1 in full; the changelog, readme and lock file were not reviewed.
+Raw-pointer casts and slice reinterpretation were replaced by zerocopy transmute macros, which check sizes and types at compile time.
+zerocopy is therefore now a mandatory dependency and needs its own audit.
+The remaining unsafe code calls F16C and FP16 instructions; these functions run only when the feature is enabled at compile time or detected at run time.
+The one remaining pointer copy reviewed there copies four f64 values from a four-element array into two two-lane vectors, and the inline assembly uses registers only.
+The LoongArch module is compiled only for that target with the nightly feature and was not audited.
+There is no build script and no use of files, network, environment or processes.
+Unsafe code left unchanged elsewhere in the crate, such as vec.rs, relies on the audit of the baseline.
+"""
+
+[[audits.hybrid-array]]
+criteria = "safe-to-deploy"
+version = "0.4.15"
+notes = """
+All of src/ was read (lib, traits, sizes, flatten, from_fn, iter, serde); tests, README and CI files were not. There is no build script and no macro that does more than declare the size table. It uses no files, network, environment or processes.
+The unsafe code casts slices to arrays after an exact length check, views arrays as slices, splits and joins arrays, flattens nested arrays, and fills arrays through MaybeUninit with a guard that drops the finished items if a closure panics. Every cast relies on each ArraySize implementation naming a real array of the stated length.
+ArraySize is an unsafe trait and its supertrait Unsigned is sealed in typenum, so safe code cannot add a size. The 820 entries of the size table and the 267 bit patterns for the optional extra sizes were compared by script with the numbers in their names; all match.
+Split points are bounded by a type-level subtraction that does not exist for a larger right-hand side. Lengths of flattened views use checked multiplication.
+Splitting, joining, flattening, chunking, iterator collection and a panic inside from_fn were run under Miri with strict provenance without an error.
+Safe panics: collecting an iterator with the wrong number of items, chunking by a size of zero, the deprecated from_slice, and an index out of range. The crate allocates only through its optional alloc feature.
+"""
+
+[[audits.indexmap]]
+criteria = "safe-to-deploy"
+delta = "2.14.0 -> 2.14.2"
+notes = """
+The whole non-test source difference was read, with map/disjoint.rs and inner/extract.rs in full and the first part of inner.rs. Tests, benches and documentation were left out. Unchanged code, including the slice wrapper casts and the parallel iterators, relies on the audit of 2.14.0.
+The unsafe code that hands out several mutable entries at once was moved to its own file. Both functions check that every index is in bounds and that no index repeats before they make any mutable reference from the base pointer, and the results borrow from the slice, so no two references overlap.
+The draining code in inner/extract.rs did not change: it shortens the vector first and restores it on drop, so a leaked iterator only leaks memory.
+Bounds checks were gathered into two helper functions that panic on an index out of range, as before. Key comparison uses plain equality where the key type allows it. The construction macros gained const and empty forms.
+There is no build script. Powers used: none. Memory use is linear in the number of entries.
+"""
+
+[[audits.inout]]
+criteria = "safe-to-deploy"
+version = "0.2.6"
+notes = """
+All Rust source files were read.
+Tests, benches and documentation files were not reviewed.
+The unsafe code dereferences and offsets pairs of raw input and output pointers that may refer to the same buffer.
+Every safe constructor takes both pointers from one mutable slice, or from a shared and a mutable slice whose lengths it checks, and every offset is bounded before use: get asserts the index, split_at asserts the midpoint, chunking uses the quotient and remainder of the length, and iteration stops at the length.
+The shared view borrows self and the mutable view borrows it mutably, so the two cannot coexist for the same memory.
+Three public unsafe from_raw constructors leave their contract to the caller.
+The crate's tests ran under Miri with no undefined behaviour reported.
+It allocates nothing.
+It panics on an index or midpoint out of range and on unequal lengths in the xor helpers, which are caller errors.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.itoa]]
+criteria = "safe-to-deploy"
+version = "1.0.19"
+notes = """
+Read in full: src/lib.rs and src/u128_ext.rs. Tests and the benchmark were left out.
+Digits are written from the end of a buffer whose size is computed from the type's largest value; each step lowers the offset by the number of digits written, so the offset cannot pass the start of the buffer.
+Lookups in the 200-byte digit table are unchecked. Their indexes come from a division by 100 of a number below 10000, done by multiplication and shift, which was checked for every value in that range.
+For 128-bit integers the remainder of a division by 10^16 must be below 10^16; the multiplier and shift used were checked against the exactness condition of the Granlund and Montgomery method and satisfy it for every 128-bit input.
+The text is converted without a UTF-8 check, which holds because only ASCII digits and a minus sign are written, and only from the first written byte on.
+There is no build script. Powers used: none. The crate does not allocate and hostile integers cannot make it panic or loop.
+A test over limits, powers of ten and random values of all integer types ran under Miri without a report and matched the standard library.
+"""
+
+[[audits.libc]]
+criteria = "safe-to-deploy"
+version = "0.2.191"
+notes = """
+Covers only x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu with the features "default" and "std"; every other target (musl included) and the feature "extra_traits" were not reviewed. 65 source files (about 19,000 lines) are compiled for each target; the list was taken from the compiler's dependency output.
+Read by eye: build.rs, lib.rs, macros.rs, types.rs, primitives.rs, the files compiled from src/new (without their plain numeric constants), and every function with a body in the compiled set. The rest, about 13,000 lines of constants, structures and extern declarations under src/unix, was not read line by line but compared by program with C headers: glibc 2.41 and Linux 6.12 for both targets, Linux 7.3 for both, and glibc 2.44 for aarch64.
+Constants: of 5606 (x86_64) and 5531 (aarch64) integer constants all that the headers define have the headers' value, except PIDFD_GET_INFO, which encodes an older and smaller pidfd_info, and MS_NOUSER on x86_64, which differs only in sign extension; for about 20 more only the sign of the C type differs. 32 and 35 constants (kernel-internal PF_* and PIDTYPE_*, three PR_SME_* names on aarch64) are in no exported header and were not checked. Whether each constant has the same integer type as in C was not compared.
+Structures: size, alignment and the offset and size of every public field were compared for all 323 and 318 structures and unions. The differences are opaque types (FILE, DIR, timezone), fields that C names through a macro or an anonymous member, ipc_perm.mode as 16 bits plus padding on x86_64, and structures that newer kernels extended and that are passed with their size (sched_attr, tcp_info, pidfd_info, xsk_tx_metadata). Four xdp_*_v1 structures are in no exported header and were not checked.
+Functions: the parameter and return types of all 841 and 839 extern functions were compared with the prototypes; no difference changes the calling convention. sysctl and, on x86_64, pthread_gettid_np had no prototype in the headers used; basename and res_init are declared there under other names and were not compared. For x86_64 the linked symbol names were also looked up in glibc 2.41.
+Unsafe code with a body is a small set of ports of C macros (CMSG_*, NLMSG_*, CPU_*, FD_*, siginfo_t accessors), zeroed defaults and one u8 to c_char slice cast. The ports are unsafe functions whose pointers the caller must keep valid. They were run against the C macros on x86_64 with random input; the aarch64 build uses the same source.
+Accepted differences from C: FD_* and CPU_* abort the process on an index past the set; CMSG_NXTHDR does not check every length, so a caller must first check that the header's length ends inside its buffer; ELF32_R_INFO, ELF64_R_INFO, SCTP_PR_INDEX and the SCTP_PR_*_ENABLED functions return wrong values, and CPU_ALLOC_SIZE returns a size that is never too small but can be larger than C's. None of these reaches memory by itself.
+build.rs reads environment variables, runs "rustc --version" (through RUSTC_WRAPPER if set) and prints cfg lines; for these targets the only cfg it sets is linux_time_bits64. The library itself uses no files, network, environment or processes; it declares the functions that do. It allocates nothing.
+"""
+
+[[audits.lzma-rust2]]
+criteria = "safe-to-deploy"
+version = "0.25.0"
+notes = """
+Read all non-test Rust built with the features std and encoder and default features off: the LZMA and LZMA2 decoders, range decoder, dictionary window, branch, delta and BCJ2 filters, match finders, encoder, and the threaded LZMA2 reader and writer with their work pool.
+The xz and lzip modules (features xz and lzip) and no_std.rs were not read, because these features do not build them; tests, benches and examples were not read either. An audit of those features needs a further reading.
+All unsafe code is behind the feature optimization, which is off here; the crate root is then forbid(unsafe_code), so the compiler refuses any unsafe block in this build. The crate's default features turn optimization on: those blocks were read, but this audit is not a claim about that configuration.
+There is no build script, procedural macro or binary blob. It opens no files, uses no network or environment and starts no processes; the threaded LZMA2 reader and writer start up to 256 threads.
+The dictionary window is not allocated from the declared size: it grows with decoded output, up to that size (4 GiB at most), and reports a failed reservation as an error. Output size is bounded only by the caller, except that the threaded reader holds whole decoded work units in memory.
+Callers of the readers must stop at the first error and pass a dictionary size of at least 4096, the format's minimum. Debar uses only the crate's filters, not its readers.
+LzmaReader (by default), Lzma2Reader and BcjReader return only the error when a read fails, so bytes already decoded in that call are not counted to the caller.
+"""
+
+[[audits.md-5]]
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+All code built for x86_64 and aarch64 was read (lib, block_api, compress, consts and the software backend). The LoongArch assembly backend, which holds the crate's only unsafe block, the tests, benches and README were not read. There is no build script, and it uses no files, network, environment or processes.
+On these targets the crate has no unsafe code. Length counting wraps, as MD5 specifies, so neither long input nor a crafted serialised state makes it panic. It does not allocate, and it has no table or branch that depends on the data.
+Output matched a separate implementation for every length from 0 to 700 bytes, fed in pieces of several sizes and with the state serialised and restored on the way. A smaller set of lengths ran under Miri without an error.
+MD5 is broken against collisions. That is a property of the algorithm: a matching MD5 does not prove two files are the same when an attacker could choose both.
+"""
+
+[[audits.memchr]]
+criteria = "safe-to-deploy"
+version = "2.8.3"
+notes = """
+Every non-test line under src that is built for x86_64 or aarch64 was read, with documentation comments and blank lines stripped; tests, benches and the wasm32 modules were not read. There is no build script, no macro crate and no embedded or generated data beyond a 256-entry byte rank table. The unsafe code is raw pointer walks and SSE2, AVX2 and NEON loads over the haystack and the needle. The safe wrappers fall back to a byte loop when the haystack is shorter than one vector, and the packed-pair searchers assert a minimum haystack length, so every load stays between the start and the end pointer. AVX2 code is reached only after run-time detection of the feature; SSE2 and NEON are part of the baseline of their targets, and the function pointer cached after detection always has the matching type. The unions in the substring searcher are paired with the function that reads them when they are constructed. Powers used: none, apart from the standard library's CPU feature detection. Search time is linear in the haystack; the quadratic Rabin-Karp path is limited to short haystacks. The only allocations are an owned copy of the needle and a small table in the shift-or searcher. Three harmless defects were noted: a mask on aarch64 that leaves some already checked candidates to be checked again, a u32 product in the prefilter statistics that wraps on searches of several gigabytes, and a debug-only panic when a packed-pair finder is given a needle shorter than the one it was built with. None of them reads out of bounds. A differential program of 400000 random cases against naive searches found no wrong answer on x86_64.
+"""
+
+[[audits.memmap2]]
+criteria = "safe-to-deploy"
+version = "0.9.12"
+notes = """
+Read src/unix.rs, src/advice.rs and the code of src/lib.rs; windows.rs, stub.rs, tests, the example and most prose documentation were left out.
+A mapping is made at an address the kernel chooses, its length is limited to isize::MAX, the offset is rounded down to a page, and the slice given out is exactly the requested length; dropping it unmaps the same range.
+Mapping a file into a slice is an unsafe function, because the caller must ensure that nobody changes or truncates the file; the safe map_if_safe accepts only a memfd sealed against writing and shrinking or a file with fs-verity, and checks the length against the file size.
+Discretion: the safe function advise_range does not refuse every range that its documentation says must be in bounds, so callers must bound the range themselves, as Debar's platform crate does. The safe advice values do not change memory contents.
+There is no build script. Powers used: memory mapping system calls, and metadata of the file descriptor passed in; it opens no files and uses no network, environment or processes.
+Hostile file contents are never interpreted. A file that is truncated while mapped raises SIGBUS on access, and unmapping errors are ignored.
+"""
+
+[[audits.miniz_oxide]]
+criteria = "safe-to-deploy"
+delta = "0.8.9 -> 0.9.1"
+notes = """
+The whole diff was read, and in addition the 0.9.1 decompression core, output buffer and inflate stream wrapper as they now stand. The rest of the unchanged compressor was not re-read.
+The crate still has forbid(unsafe_code), no build script, and uses no files, network, environment, processes, threads or clock.
+Decompression changes: a new decompress_with_limit stops after a given number of output bytes (the position is checked against the buffer first, so the new limit cannot underflow), and Huffman tables are now refused when over-subscribed at any length, or incomplete with a code longer than one bit, as zlib does.
+Compression changes: more flush modes, window size parameters, a smaller table for distance extra bits (indexed in bounds), and an empty block is no longer written when there is no data. Two assertions became debug assertions; both concern the compressor's own state and neither guards memory.
+Output goes only to the caller's buffer or a fixed 32 KiB window, so hostile input cannot make the decompressor allocate. The *_to_vec helpers without a limit do grow with the output, up to about 1000 times the input; the *_with_limit forms bound it.
+Wrong table indexes would panic, not read out of bounds; no hostile input was found that does so.
+"""
+
+[[audits.num-bigint]]
+criteria = "safe-to-deploy"
+delta = "0.4.4 -> 0.4.5"
+notes = """
+Read the whole diff: source, manifest, documentation, tests and benchmarks, and in full the callers of the new unsafe code. The 32-bit code paths were read but not run.
+There is one new use of unsafe: on x86 and x86_64, dividing two digits by one now uses the div instruction through inline assembly. It touches no memory or stack, and its registers and flags are declared correctly. It needs a divisor that is not zero and a high digit below the divisor, or the processor raises a fault, which is a crash and not memory corruption.
+All three callers meet this in release builds too. Two panic on a zero divisor, start with remainder zero and then pass on the previous remainder, which is always below the divisor. The third, the long division, tests the condition just before the call and its divisor has the top bit set.
+The other unsafe code is not new: the carry and borrow intrinsics are now chosen by target architecture instead of by a build-time probe, and the block that fills random digits (only with the rand feature) is only indented differently.
+The build script and its autocfg dependency are gone; the tables for text conversion are now computed by a const function, with bounds-checked access. Powers used: none.
+The remaining changes are safe code: a split for multiplying numbers of very different length, a modular inverse, a ZERO constant and macros that pick the digit size.
+Panics on hostile input: division by zero and a zero modulus. The new convenience methods have small faults in edge cases, which can give a wrong result or a panic but not memory unsafety. The modular inverse is not constant-time and does not suit secret values.
+Division, multiplication, addition, subtraction, text conversion, modular exponentiation and modular inverse were tested with debug assertions on random and patterned numbers, with operands up to 600 digits of 64 bits, by arithmetic identities and, for all but the inverse, on part of the rounds against 0.4.4, on x86_64 and emulated aarch64, without a difference. The crate's own tests pass on x86_64.
+"""
+
+[[audits.num-bigint]]
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.4.8"
+notes = """
+Read the whole diff of the source, manifest and documentation, and in full the new big_digit.rs, most of division.rs, the Montgomery code and the radix conversion; the diffs of tests and benchmarks were left out.
+The digits now live in an enum that holds one digit inline or a Vec, written in safe code. Division gained the recursive Burnikel-Ziegler method for a dividend over 128 digits and a divisor over 64, and conversion to text gained a divide-and-conquer method; both are safe code.
+The diff adds no new kind of unsafe code. What remains compiled is the x86 div instruction, the add-with-carry and subtract-with-borrow intrinsics, which have no precondition, and two conversions of ASCII digits to a string without a UTF-8 check.
+The div instruction faults if the high digit is not below the divisor; each caller starts from remainder zero or tests the condition first, and zero divisors panic before it. Such a fault would be a crash, not memory corruption.
+There is no build script. Powers used: none.
+Panics: division by zero, subtraction below zero, a zero modulus and a radix out of range. Allocation and running time grow with the operands, and shifts, set_bit and pow allocate by the size of their argument, so callers must limit untrusted sizes. Modular exponentiation is not constant-time and does not suit secret exponents.
+Division, text conversion and modular exponentiation were tested with debug assertions on random and patterned numbers up to 600 digits of 64 bits, against the identity of division and against 0.4.5, without a difference, on x86_64 and on emulated aarch64.
+"""
+
+[[audits.num-integer]]
+criteria = "safe-to-deploy"
+delta = "0.1.46 -> 0.1.47"
+notes = """
+Read the whole diff. It changes the square root for 128-bit integers, one documentation line, unit tests and package metadata.
+The new function is Zimmermann's Karatsuba square root. Its input is first shifted so that one of the top two bits is set, which keeps the inner divisor at 2^32 or more, so there is no division by zero, and all intermediate products fit in 128 bits.
+The crate has no unsafe code in this version and no build script. Powers used: none.
+The new code has no loop and does not allocate; the square root of a negative signed number still panics, as before.
+Results were compared with the standard library's integer square root on random 128-bit values, on perfect squares and the numbers just below them, and at the limits, with overflow checks on, and all agreed.
+"""
+
+[[audits.once_cell]]
+criteria = "safe-to-deploy"
+version = "1.21.4"
+notes = """
+Read all code of lib.rs, imp_std.rs, imp_pl.rs, imp_cs.rs and race.rs, including the parking_lot and critical-section variants; tests, examples and most prose documentation in lib.rs were left out.
+The std variant is a copy of the standard library's Once without poisoning: one thread moves the state from incomplete to running, writes the value, and publishes completion with a releasing swap; readers use an acquiring load before they touch the value.
+Waiting threads are linked through nodes on their own stacks, and each waits until its node is signalled; the waker takes the next pointer and the thread handle before it signals, so a node is not used after its owner returns.
+An initialiser that fails or panics resets the cell and wakes the waiters.
+The race module publishes a non-zero integer, a reference or a box with compare_exchange; the losing box is freed by its own thread, and Sync for OnceBox requires T to be Send and Sync.
+There is no build script. Powers used: thread parking only; no files, network, environment or processes.
+Re-entrant initialisation of a sync cell deadlocks and of an unsync cell panics, both documented; wait() blocks for as long as no thread initialises the cell.
+A threaded test of OnceCell (with failing initialisers and wait), Lazy and OnceBox ran under Miri without a report; the parking_lot and critical-section variants were read, not run.
+"""
+
+[[audits.png]]
+criteria = "safe-to-deploy"
+delta = "0.18.0-rc -> 0.18.0"
+notes = """
+The whole source diff was read (decoder, unfiltering buffer, zlib wrapper, Adam7, filters, encoder), and adam7.rs, decoder/zlib.rs and unfiltering_buffer.rs in full as they now stand. Tests, benches and examples were skipped.
+The crate has forbid(unsafe_code), no build script, and outside tests uses no files, network, environment, processes, threads or clock beyond the reader or writer it is given.
+Image data is now decompressed in place in steps of 8 KiB as rows are asked for, and is skipped without decompression when a frame is dropped; chunks are parsed after their CRC is checked, and their buffer grows by doubling within the byte limit.
+output_buffer_size comes from the image header and can be close to isize::MAX, so a caller must cap it before allocating.
+A hostile animated picture can make the decoder panic after its first frame, without memory unsafety; the baseline does so as well.
+These panics are accepted here because the criteria concern memory safety and powers; a program that must not stop on hostile images has to contain them.
+"""
+
+[[audits.polyval]]
+criteria = "safe-to-deploy"
+version = "0.7.3"
+notes = """
+All Rust source files were read, including the 32-bit software multiplication.
+Tests, benches and documentation files were not reviewed.
+Unsafe code calls carry-less multiplication functions on x86_64 (AVX and PCLMULQDQ) and aarch64 (PMULL).
+They are entered only when the runtime check stored at construction found the features. On aarch64 a part of them satisfies that check; on a processor with that part alone an instruction would fault, which is a crash and not a memory error.
+All vector loads and stores are of 16-byte arrays, so no input value or length moves a pointer.
+The optional wiping on drop writes zeros over byte arrays and a zero-sized token, for which zero is valid.
+The software fallback multiplies with integer arithmetic and has no secret-dependent branch or table.
+It allocates nothing and input cannot make it panic.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.ppmd-rust]]
+criteria = "safe-to-deploy"
+version = "1.5.2"
+notes = """
+All 17 files under src were read, in full, with their inline test modules; the tests directory was not read. The crate has
+#![forbid(unsafe_code)], no dependency, no build script, no procedural macro and no embedded data, so there is no unsafe code to reason
+about. It uses no powerful import: no file, network, environment, process, thread or clock; it reads and writes only through the caller's
+Read and Write. The model memory of PPMd7, PPMd7a and PPMd8 is one Vec<u8> of the size the caller gives (reserved with
+try_reserve_exact, so a failure is an error), and every link in the model is a u32 offset used through bounds-checked slice access. A
+hostile stream that corrupted the model could therefore cause wrong output or a panic, never an access outside that Vec.
+Memory size and order are checked in the constructors; PPMd8's recursive cut_off is no deeper than the order, at most 16. Decoded output
+is not bounded by the crate: the caller must bound it, and must bound the memory size a file declares.
+The three decoders were run on about 217,000 random, valid, bit-flipped and truncated streams (about 2.5 GB of output), 34,000 of them
+with overflow checks and debug assertions on, and none panicked or hung.
+Recalled advisory, from the change log: GHSA-rqc2-j9v2-j22v, an out-of-bounds heap access in PPMd8's model restoration, fixed in 1.4.1.
+"""
+
+[[audits.proc-macro2]]
+criteria = "safe-to-deploy"
+delta = "1.0.106 -> 1.0.107"
+notes = """
+The whole diff of src/, tests/, build.rs and Cargo.toml was read; changes to the CI workflow, README and lock file were not.
+build.rs is unchanged. The code changes are two: `map_or(false, ..)` became `is_some_and(..)` in the numeric literal parser of src/parse.rs,
+and an `else` after a panicking branch was removed in `invalidate_current_thread_spans` in src/wrapper.rs; neither changes behaviour.
+The rest is documentation links, the version number, and the minimum Rust version, raised from 1.68 to 1.71.
+No unsafe code was added or changed, and no file, network, environment or process access was added.
+"""
+
+[[audits.quick-error]]
+criteria = "safe-to-deploy"
+version = "2.0.1"
+notes = """
+The library part of src/lib.rs was read, which is the quick_error! macro and the Context and ResultExt types; the leading documentation was only partly read and the test module was skipped.
+There is no unsafe code, no build script, no dependency, and no use of files, network, environment or processes.
+The macro is an ordinary macro_rules macro that expands to an error type and its Display, Error and From implementations, and adds no unsafe code.
+Its recursion happens only at compile time.
+Code supplied by the caller in display or from clauses is placed in the output as written.
+"""
+
+[[audits.rc4]]
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = """
+The single Rust source file was read in full.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+The key may be 1 to 256 bytes and any other length returns an error.
+The 256-byte state is indexed only by u8 values and arithmetic wraps, so no input can cause an out-of-bounds access or overflow panic.
+It allocates nothing.
+Table lookups use secret indices, which is inherent in RC4, so it is not constant time.
+RC4 is a broken cipher; the audit covers the implementation and accepts its use only for reading legacy formats.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.regex-automata]]
+criteria = "safe-to-deploy"
+version = "0.4.18"
+notes = """
+Read: all code outside comments and tests that is built with the features std, syntax, dfa-build, dfa-search, nfa-thompson, nfa-pikevm, nfa-backtrack, hybrid, meta, perf-inline and perf-literal, about 27,200 lines, every unsafe block first. Not read: src/dfa/onepass.rs and src/util/unicode_data/perl_word.rs, which these features do not build, and the tests and documentation; the audit does not cover the features dfa-onepass, unicode-* and logging. The unsafe code is the unchecked indexing in the dense and lazy DFA search loops, the casts of serialised DFAs to integer slices, and the Lazy and Pool synchronisation types. The search loops check each haystack position against the span, and a transition is indexed by a byte class below the stride and a state identifier that is valid by construction or was checked by from_bytes, which validates alignment, lengths, byte classes, transitions, start states, match states and accelerators of a dense DFA. Discretion: a lazy DFA is sound only with the Cache made for it. The documentation asks the caller to keep the pair together, the engines of the crate do so, and searched data cannot change it. Discretion: in this version meta::Regex can give a wrong answer, or none, for some small patterns. It is not a memory fault, version 0.4.19 corrects it, and meta::Config::dfa(false) avoids it. Whoever runs hostile input through meta::Regex should take 0.4.19 or later; Debar gives it only expressions too large for the engine concerned. Two further errors of logic: overlapping reverse searches of a fully compiled DFA over part of a haystack can report matches outside that part or panic, and a deserialised DFA loses the high half of its set of quit bytes (corrected in 0.4.19). There is no build script and no procedural macro. The only power used is std::thread::available_parallelism, called when the meta engine sizes its pool, which reads the processor affinity and, on Linux, the control group files; there is no other use of files, and none of the network, the environment or processes. The infallible search methods panic where the try_ methods return an error. Compiling a pattern allocates up to the configured size limits, which the meta engine sets by default and the separate NFA and dense DFA builders do not; recursion follows the nesting depth of the parsed pattern, and iterating over matches can take time quadratic in the length of the haystack.
+"""
+
+[[audits.regex-syntax]]
+criteria = "safe-to-deploy"
+delta = "0.8.5 -> 0.8.11"
+notes = '''
+The whole difference between the two published crates was read. The baseline 0.8.5 has a published safe-to-deploy audit by Google, and its archive matched the checksum in the crates.io index. Both versions forbid unsafe code at the crate root, and there is no build script in either. Most of the difference is spelling in comments, inlined format arguments, test changes and package metadata; the Unicode tables did not change. There are two changes of behaviour. IntervalSet::push now inserts a range in place with a binary search instead of appending and sorting again; the surrounding file was read as well, and the new code keeps the set sorted, without overlap and without adjacent ranges. The translator now takes the != operator into account when it negates a Unicode property class, so \P{gc!=X} now means the same as \p{gc=X}. Powers used: none. The nesting limit of the parser is unchanged; a hostile pattern can still ask for large character classes and repetitions, which the caller limits with the size limit of the compiler that consumes the result.
+'''
+
+[[audits.rustls]]
+criteria = "safe-to-deploy"
+version = "0.23.46"
+notes = """
+All Rust built for Linux with the features std, ring and tls12 was read, client side first and then server side, including the QUIC, unbuffered and encrypted-client-hello code. Not read: crypto/aws_lc_rs, bs_debug.rs (logging feature), the manual, and all tests, benchmarks and examples. Documentation comments were skipped.
+The crate forbids unsafe code. The build script does nothing with these features, and the macros are local macro_rules. There are no embedded files outside tests; the five finite-field primes were recomputed from the formula in RFC 7919 and match.
+Powers used: random numbers through ring; the clock, only through the default time provider and the ticket code; and one file, only if the caller installs KeyLogFile, which appends session secrets to the path in SSLKEYLOGFILE. By default nothing is logged and no socket is opened: the caller supplies the transport. No processes or threads are started.
+Certificate checks go to rustls-webpki and cryptography to ring. The handshake states require a marker value from the certificate, signature and Finished checks before traffic starts. Finished values, PSK binders and ticket key names are compared in constant time.
+What a peer can make the client hold is bounded: a handshake message or certificate list stays under 64 KiB, records at 18 KiB and their header, unread plaintext stops further reading, and warnings, key updates, empty records and renegotiation requests are counted and limited. Session caches have a fixed size.
+Received lengths are checked by a bounds-checked reader. Most unwrap, assert and unreachable calls are guarded by earlier checks or concern the caller's own configuration.
+Discretion: this audit is for reading and writing through Stream or StreamOwned without encrypted client hello, as Debar does. In that use no way was found for a peer to cause a panic. Other uses and feature sets need a reading of their own.
+"""
+
+[[audits.rustls-pki-types]]
+criteria = "safe-to-deploy"
+version = "1.16.0"
+notes = """
+All non-test code was read: lib.rs, server_name.rs, pem.rs, base64.rs and alg_id.rs. The 19 embedded DER files (1 KB in total) were decoded and each holds
+the algorithm identifier its name says. Tests were left out. There is no build script.
+There are two unsafe sites, both in server_name.rs: `from_utf8_unchecked` on a string less its final '.', which stays valid UTF-8 because that byte is ASCII;
+and a transmute of [u16; 8] to [u8; 16], types of equal size where every bit pattern is valid.
+Powers: `from_pem_file` and `pem_file_iter` open the file the caller names, and `UnixTime::now` reads the clock. No network, environment or processes.
+The crate mostly wraps bytes without parsing them; a type name such as CertificateDer is no promise that its content is valid.
+Host names are limited to 253 bytes and IP addresses are parsed with bounded digits. No panic from hostile bytes was found.
+A PEM section is refused above 256 MB, but a line is read whole before that check, so memory can grow to
+the size of the input. `UnixTime::now` panics when the system clock is before 1970.
+Base64 of private keys is decoded without tables or branches on the secret characters; public items use a table. Private keys are not wiped on drop;
+the caller must call `zeroize`, and the PEM buffers used while decoding are not wiped. PartialEq on private keys is not constant-time.
+"""
+
+[[audits.rustls-webpki]]
+criteria = "safe-to-deploy"
+version = "0.103.17"
+notes = """
+All Rust outside test modules was read, except src/aws_lc_rs_algs.rs, which is built only with an aws-lc-rs feature that was off in the configuration audited (ring, std, alloc). Test modules were not read.
+There is no unsafe code, no build script and no procedural macro. It uses no files, network, environment, processes, threads or clock: the caller passes the time, the trust anchors and the signature algorithms.
+Eleven data files are embedded. Three are the DER identifiers of RSA PKCS#1 with SHA-256, SHA-384 and SHA-512 and an absent parameter. Eight are P-384 public keys, each a valid point, whose certificates are refused anywhere in a path; the file names say they belong to one certificate authority.
+All input is parsed through the untrusted crate's bounds-checked reader. The DER reader refuses non-minimal lengths and high tag numbers, and certificates are limited to values under 64 KiB; revocation lists may hold values up to 4 GiB, still limited by the input given.
+Path building recurses at most through six intermediates, and one verification is limited to 100 signature checks, 200,000 path steps and 250,000 name-constraint comparisons, after which it returns an error.
+The unwrap, assert and unreachable calls that remain follow length or range checks made just before them; none was found that a certificate can reach. The assert in the revocation check compares two names that the path builder has already matched.
+Error values copy names and identifiers from the certificate, so their size grows with the certificate, which is already in memory.
+Cryptography is delegated to ring; the comparisons made here are of public values.
+OidDecoder shifts by 8 instead of 7 bits per byte, so components above 127 of an object identifier are shown wrongly. It is used for display and error values only, never to decide whether a certificate is accepted.
+"""
+
+[[audits.self_cell]]
+criteria = "safe-to-deploy"
+version = "1.3.0"
+notes = """
+Read all code of src/unsafe_self_cell.rs and src/lib.rs (the macros), not the prose documentation.
+The macro puts owner and dependent in one heap allocation, writes the owner first, and builds the dependent from a borrow of the owner in its final place; the owner is not moved again until the dependent is dropped, so the borrow stays valid when the cell moves.
+The dependent is dropped before the owner, and drop guards free the owner and the allocation when a builder fails or panics or when a destructor panics.
+Borrows cannot escape: builders and accessors take closures valid for every lifetime, and a direct reference to the dependent is offered only for types that pass a compile-time covariance check.
+Send and Sync require both owner and dependent to have them, judged on the dependent with a 'static lifetime.
+MutBorrow hands out its mutable reference once, enforced by an atomic flag, and panics on a second attempt.
+There is no build script and no procedural macro. Powers used: none (no files, network, environment or processes).
+Allocation is one block of the size of the two types; a failed allocation panics, as does a pair of zero-sized types.
+A test of construction, moves between threads, failed and panicking builders, panicking destructors, into_owner and MutBorrow ran under Miri without a report.
+Discretion: the old_rust feature, off by default, contains a documented reference cast that is formally undefined for compilers before 1.51.
+"""
+
+[[audits.serde_json]]
+criteria = "safe-to-deploy"
+version = "1.0.154"
+notes = """
+All non-test source was read, including the build script and the optional features. Documentation comments, tests and benches were left out. The number-parsing tables were compared with exact powers of five and ten by calculation and all are correct.
+The writer's unsafe code treats its output as UTF-8 without checking. This holds because it writes only whole string pieces and ASCII, and splits strings only at ASCII bytes that need escaping; the unreachable branch covers escape codes the table does not contain.
+The reader's unsafe code measures distances inside one slice, skips a second UTF-8 check on text that came from a str, and writes surrogate code points after reserving four bytes; each bound was checked. The raw-value code converts between str and a transparent wrapper around it.
+The build script reads the target architecture and pointer width and sets one compiler flag; it runs nothing. Powers used: none beyond readers and writers the caller supplies.
+Parsing stops at 128 levels of nesting unless the unbounded_depth feature is used. Strings and long numbers are buffered in proportion to the input. Objects are ordered trees by default.
+Assigning through an index on a Value of the wrong type or past the end panics, and the json! macro unwraps. Serialising a sequence reserves the length its type reports.
+"""
+
+[[audits.serde_spanned]]
+criteria = "safe-to-deploy"
+delta = "1.1.1 -> 1.1.3"
+notes = """
+The whole source difference was read, together with the full deserialiser file it changes. The only code change is a size_hint method on the map access type, which counts the start, end and value fields still to be handed out; the count is correct.
+The other differences are release metadata, the licence file, the README and the lock file, which were only skimmed.
+Unsafe code is forbidden in the crate. There is no build script and no macro. Powers used: none.
+Hostile input gains no new way to panic or allocate. As before, asking the map access type for a value before a key panics, which only a faulty caller can do.
+Code that did not change relies on the audit of 1.1.1.
+"""
+
+[[audits.sha1]]
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+All code built for x86_64 and aarch64 was read (lib, block_api, compress, consts, the software backend, and the x86 SHA and AArch64 backends). The LoongArch assembly backend, tests, benches and README were not read. There is no build script, and it uses no files, network, environment or processes itself; cpufeatures asks the processor or the kernel which instructions exist.
+The unsafe code is the choice of backend and the two hardware backends. Each is entered only after a check for the instructions it needs. On aarch64 the check is for SHA-256 support, which is taken to imply the SHA-1 instructions. All loads and stores stay inside a 64-byte block or the five-word state.
+Output matched a separate implementation for every length from 0 to 700 bytes, in pieces of several sizes, with the x86 SHA backend and with the software backend. The software backend also ran under Miri without an error. The AArch64 backend was read but not run.
+The message length is counted in 64 bits with plain arithmetic. After 2^61 bytes, or from a serialised state with an invented block count, it panics when overflow checks are on and wraps when they are off. Hashing a file cannot reach this. The crate does not allocate.
+SHA-1 is broken against collisions. That is a property of the algorithm: a matching SHA-1 does not prove two files are the same when an attacker could choose both.
+"""
+
+[[audits.sha2]]
+criteria = "safe-to-deploy"
+version = "0.11.1"
+notes = """
+All code built for x86_64 and aarch64 was read (lib, consts, block_api, both dispatch files, the software backends in both forms, x86 SHA, AVX2 and the two AArch64 backends). The LoongArch, RISC-V and WebAssembly backends, tests, benches and README were not read, apart from the README's backend section. There is no build script, and it uses no files, network, environment or processes itself; cpufeatures asks the processor or the kernel which instructions exist.
+The unsafe code is the choice of backend, vector loads and stores inside fixed blocks and arrays, casts between word and vector arrays of equal size, and reads of the round constants at indices the macros fix below 64 or 80. Hardware backends are entered only after a feature check.
+On aarch64 Linux the check for the SHA-512 backend accepts either the SHA3 or the SHA512 capability bit, although the backend needs both. This was accepted on the understanding, from memory, that the architecture requires the two together.
+SHA-224, SHA-256, SHA-384 and SHA-512 matched a separate implementation for every length from 0 to 700 bytes, in pieces of several sizes, with the x86 SHA and AVX2 backends and with both software forms. The unrolled software form also ran under Miri with strict provenance without an error. The AArch64 backends were read but not run.
+The block count uses plain arithmetic, 64 bits for SHA-256 and 128 for SHA-512. After 2^61 bytes of SHA-256 input, or from a serialised state with an invented count, it panics when overflow checks are on and wraps when they are off. Hashing a file cannot reach this. The crate does not allocate.
+Some build options are faulty but safe, among them: sha2_512_backend="soft" is ignored, and sha2_512_backend="x86-avx2" does not compile. The default selection and sha2_backend="soft" work.
+"""
+
+[[audits.simd-adler32]]
+criteria = "safe-to-deploy"
+version = "0.3.10"
+notes = """
+A full audit: lib.rs, hash.rs, imp/mod.rs and the scalar, SSE2, SSSE3, AVX2 and NEON code were read in full. The bodies of the AVX-512 code (only built with the crate feature nightly) and the WebAssembly code were not read; their selection code was, and it returns nothing in a normal x86_64 or aarch64 Linux build.
+The unsafe code is vector intrinsics. It relies on two things: the CPU has the instructions, which the runtime check (or, without the std feature, the compile-time target) ensures before the function is handed out; and every load is inside the slice, which holds because each 32-byte load comes from chunks_exact(32).
+Loads are unaligned ones. Sums are reduced at least every 5552 bytes, so the 16 and 32-bit accumulators cannot overflow, even from the largest unreduced starting value that from_checksum accepts.
+The results were compared with a simple model for lengths up to 70000 bytes, all-0xFF data and extreme starting values, on x86_64 for every kernel, and for shorter lengths on aarch64.
+No build script, no dependencies; uses no files, network, environment, processes, threads or clock. read::adler32 reads the reader it is given.
+No input can make it allocate, recurse or loop beyond its length. Adler-32 is not cryptographic.
+"""
+
+[[audits.spki]]
+criteria = "safe-to-deploy"
+version = "0.7.3"
+notes = """
+All six source files were read in full, including the optional features; tests were left out. The crate forbids unsafe code and has no build script or macro.
+It decodes AlgorithmIdentifier and SubjectPublicKeyInfo through the der crate. The types are not recursive and algorithm parameters are kept as undecoded bytes, so hostile input cannot cause unbounded recursion, and no panic was found.
+With the std feature, the DecodePublicKey and EncodePublicKey traits read and write a key file at a path the caller names, as documented; without it there is no file access. It uses no network, environment, processes, threads or clock. The fingerprint feature hashes the public encoding with SHA-256.
+Decoding into the owned types copies fields through der 0.7.10, so the memory it takes is not bounded by the size of the input; whoever decodes hostile bytes must bound it.
+"""
+
+[[audits.syn]]
+criteria = "safe-to-deploy"
+version = "2.0.119"
+notes = """
+Every hand-written file in src/ was read in full, apart from documentation comments and unit tests (about 20,300 lines). The seven generated Rust files in src/gen/ (22,300 lines: clone, debug, eq, fold, hash, visit, visit_mut) were not read in full: a script reduced each line to its shape by replacing names and numbers, and the resulting list of shapes (19 to 83 per file) was read, together with about 1,000 lines of samples. They contain no unsafe code, no non-ASCII characters, no paths into std and no macros beyond unreachable! and their own full! and skip!; the bodies only clone, compare, hash, print or walk syntax tree nodes. Tests, benches and the documentation style sheet src/gen/token.css were left out, and nothing was built or run for this audit.
+There is no build script, and syn is an ordinary library: it turns tokens into a syntax tree and back. It uses no files, network, environment, processes or clock; the only call into the operating environment is reading the current thread's id.
+The unsafe code is in five files. buffer.rs walks a flat boxed array of tokens by raw pointer: the array always ends in an End entry, each group stores the distance to its own End entry, and the cursor stops at the end of its scope, so every step stays inside the array.
+parse.rs and discouraged.rs change only the lifetime of a cursor: marker types tie the parser to the buffer, and moving a parser to a fork first checks that both share a scope, and panics otherwise.
+token.rs casts a punctuation token to a struct with one span, both repr(transparent) over the same span type. thread.rs lets an error be shared between threads, but gives access to the span only on the thread that made it and requires a Copy type to be sent.
+Input is source code given to a macro during compilation. The parser has no depth limit, so very deeply nested source can exhaust the compiler's stack, and very long integer literals take quadratic time to convert. Panics by design come from misuse by macro authors, such as parse_quote! on invalid syntax or an invalid lifetime name.
+Discretion used: denial of service at build time by one's own source code was not counted as a fault, and the generated files were accepted on their shape.
+"""
+
+[[audits.tiff]]
+criteria = "safe-to-deploy"
+version = "0.10.3"
+notes = """
+All files under src were read, decoder and encoder; the tests and benches directories were not, and the dependencies (flate2, weezl,
+fax, half, quick-error, zune-jpeg) are not part of this audit; no advisory for this version is recalled. The crate has no build script, no procedural macro and no embedded data,
+and uses no powerful import: it reads and writes only through the caller's Read, Seek and Write.
+Its only unsafe code is two slice casts in bytecast.rs, which view a slice of integers or floats as bytes, shared or mutable, with
+from_raw_parts of size_of_val bytes. They hold for any input: the element types have no padding, every bit pattern is valid for them, u8
+needs no alignment, and the borrow of the original slice is kept.
+Hostile files can cause panics, and not every allocation is checked against Limits. The decoded size of a JPEG chunk is
+bounded by zune-jpeg's 16384 by 16384 limit, not by Limits, and Decoder::new reads the directory under the default limits (256 MiB).
+Callers with untrusted input must contain panics and check the tile width and memory first.
+About 188,000 generated and mutated TIFF files decoded under AddressSanitizer, over all enabled compressions, gave no memory error.
+Discretion used: those panics and allocations are denial of service only, never memory unsafety, and are recorded here instead of failing the crate.
+"""
+
+[[audits.toml]]
+criteria = "safe-to-deploy"
+version = "1.2.1+spec-1.1.0"
+notes = """
+All source was read for the features parse, serde, std and display. The behaviour of the optional map and hasher used by preserve_order and fast_hash is not certified here; the debug feature, tests, examples, benches and most documentation comments were left out.
+Unsafe code is forbidden in the crate. There is no build script. Powers used: none; the crate works on strings and does not open files. The toml! macro expands to table inserts and unwraps on literals.
+By default tables are ordered trees, so chosen keys cannot cause hash collisions.
+Its nesting limits do not bound the depth of every document, so an untrusted one can exhaust the stack and abort the process. This is a denial of service and not a memory-safety fault; untrusted documents need a size limit and isolation.
+Memory use is otherwise about linear in the input, but writing out tables that are given out of order inserts into the middle of a string and can take quadratic time. Displaying a table or value panics if serialisation fails.
+"""
+
+[[audits.toml_datetime]]
+criteria = "safe-to-deploy"
+delta = "1.1.1+spec-1.1.0 -> 1.1.3+spec-1.1.0"
+notes = """
+The whole source difference was read, together with the full deserialiser file it changes. The only code change is a size_hint method on the date-time map access type, which reports one entry while the date is still to be handed out and none after that.
+The other differences are lint settings, licence text and the README.
+Unsafe code is forbidden in the crate. There is no build script and no macro. Powers used: none.
+The change adds no new way for hostile input to panic or allocate. The date-time parser did not change and relies on the audit of 1.1.1+spec-1.1.0.
+"""
+
+[[audits.toml_parser]]
+criteria = "safe-to-deploy"
+version = "1.1.5+spec-1.1.0"
+notes = """
+All non-test source was read: the lexer, the event parser, the scalar and string decoders, and the error and source types. Tests, benches and examples were left out.
+This audit covers builds without the optional "unsafe" feature, which is off by default. In such builds unsafe code is forbidden. With the feature on, the crate uses unchecked slicing; that code was seen but is not certified here.
+There is no build script. Powers used: none, except that the optional "debug" feature prints to standard error.
+Slices are taken at ASCII boundaries and every decoding loop moves forward. The remaining panics need a caller that passes spans from another document.
+Memory use is linear in the input, with at most one event per token.
+The parser calls itself for nested arrays and inline tables. The optional recursion guard is not a full bound, so untrusted input also needs a size limit. This is a denial of service and not a memory-safety fault.
+"""
+
+[[audits.toml_writer]]
+criteria = "safe-to-deploy"
+delta = "1.1.1+spec-1.1.0 -> 1.2.0+spec-1.1.0"
+notes = """
+The whole source difference was read (string.rs, value.rs and write.rs), with the surrounding string-encoding code of the new version. Tests, benches and unchanged code were left out; unchanged code relies on the audit of 1.1.1+spec-1.1.0.
+Formatting macros were replaced by direct string writes. A new fast path skips the encoding analysis for strings made only of ASCII letters, digits and the characters underscore, hyphen, full stop, slash, space and colon; none of these needs escaping in any TOML string form, and keys do not take this path.
+The counters for runs of quote characters now saturate. In 1.1.1 they were plain 8-bit integers, so a run of 256 or more quotes could overflow, which panics in a debug build and wraps in a release build.
+Unsafe code is forbidden in the crate. There is no build script. Powers used: none; output goes to a writer the caller supplies.
+Output size is linear in the input. No new panic was found.
+"""
+
+[[audits.typenum]]
+criteria = "safe-to-deploy"
+version = "1.20.1"
+notes = """
+All hand-written files in src/ were read except their tests. The crate holds numbers as types; it forbids unsafe code and has no build script. The generated files are part of the package. It uses no files, network, environment or processes.
+The two large generated tables (11,325 lines) were checked by script instead of line by line. All 3,438 constants have the value in their name, all 1,148 mappings from a constant to a type match, and nothing else is in those files beyond imports, five short aliases or re-exports and the few definitions that go with the mappings.
+In the generated op! macro, 182 repetitive rules were checked by script for the right operator name, and the remaining rules were read.
+The traits for bits and numbers are sealed, so other crates cannot add false numbers. Type-level recursion happens only in the compiler.
+At run time the crate only returns constants, does small arithmetic and compares numbers. Values too large for a chosen integer type lose their high bits silently, and integer powers can overflow, which panics when overflow checks are on. Both depend on the calling code's types and base value. The optional scale-info support was read as attributes only. It does not allocate.
+"""
+
+[[audits.unicode-ident]]
+criteria = "safe-to-deploy"
+delta = "1.0.18 -> 1.0.27"
+notes = """
+The diff of src/lib.rs and Cargo.toml was read, and the declarations and constants of the generated src/tables.rs; its data rows were checked
+by a program, not by eye. Tests, benches and test data were left out. There is no build script.
+The two `get_unchecked` reads of the LEAF table remain. Their index now is a base (0 for XID_Start, 3072 for XID_Continue) plus a trie byte times 32
+plus an offset below 64, and it is not checked at run time: it relies on the generated tables. The index was computed for every non-ASCII char:
+the largest is 5215 for XID_Start and 8063 for XID_Continue, and LEAF has 8064 bytes, so every read is in bounds.
+The fallback for characters past the end of a trie indexes the trie with a constant (17) inside its length.
+The answers of both functions were compared with Unicode 15.1 for every character assigned there, with no difference; the tables are for Unicode 18.
+ASCII is now answered from a u128 bitmap, with a shift below 128. The crate uses no files, network, environment or processes, and cannot panic or allocate.
+"""
+
+[[audits.unicode-segmentation]]
+criteria = "safe-to-deploy"
+version = "1.12.0"
+notes = """
+All of src/ was read except the bodies of the generated range tables, which were checked by program. Tests, benchmarks and the generator scripts were left out.
+The crate denies unsafe code, is no_std, has no dependencies, no build script and no macros. Powers used: none.
+The tables are for Unicode 16.0.0. Every table is sorted and its ranges do not overlap; for every character the short lookup gives the same category as the
+whole table, never leaves the table, and returns a range that has one category throughout, on which the cursor's cache relies.
+The number, alphabetic, word, sentence and emoji tables, and the grapheme table apart from its 240 Indic consonants, are equal to those of regex-syntax 0.8.11, which were generated separately.
+All grapheme, word and sentence cases of the Unicode test data in the package pass, forwards and (graphemes and words) backwards; that data was not compared with the files Unicode publishes.
+In 400000 short random strings no iterator panicked and the pieces always joined to the input. On rare strings the backward grapheme and word iterators
+split differently from the forward ones, and GraphemeCursor can split a flag emoji that lies across two chunks: wrong boundaries, not memory faults.
+Hostile text can make sentence splitting and splitting from the back quadratic. Forward word and grapheme splitting of a whole string was linear on the runs tried.
+GraphemeCursor panics when its caller gives chunks or context against its documentation.
+There is no recursion and no allocation.
+"""
+
+[[audits.universal-hash]]
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = """
+The single Rust source file was read in full.
+Tests, benches and documentation files were not reviewed.
+The crate forbids unsafe code.
+It defines traits for universal hash functions and pads a short final block with zeros.
+Tag verification uses a constant-time comparison.
+It allocates nothing and input cannot make it panic.
+It uses no files, network, environment variables, processes, threads or clock, and has no build script or procedural macro.
+"""
+
+[[audits.weezl]]
+criteria = "safe-to-deploy"
+version = "0.1.10"
+notes = """
+All of src was read, including the optional async wrappers and the small lzw command-line binary; tests, benches and examples were skipped.
+The library is #![forbid(unsafe_code)], has no build script or macro crate, and has no mandatory dependencies.
+The library uses no files, network, environment or processes; only the separate lzw binary, which a dependent crate does not link, opens files and standard input.
+Decoding works on a fixed code table, and the caller supplies the output buffer.
+The into_vec and into_stream helpers have no output limit (into_stream allocates a 16 MiB buffer by default), so callers must cap output themselves.
+Callers should limit the code size of the decoder to 11, as the gif crate does; TIFF uses 8. Past that a decoder can panic.
+In builds with debug assertions, a debug_assert in the decoder also fails on size 0 and on some valid streams in TIFF mode.
+To encode a whole stream into a vector, callers should use encode_all.
+These are panics or hangs in safe code, not memory errors, and were accepted on that ground.
+"""
+
+[[audits.winnow]]
+criteria = "safe-to-deploy"
+version = "1.0.5"
+notes = """
+All non-test source was read, for every feature. Documentation comments, the topic and tutorial pages, tests and examples were left out.
+There are two kinds of unsafe code, both in the stream module. Two casts turn a byte slice into a transparent wrapper around a byte slice, which has the same layout. The other kind is a family of unsafe methods that slice without a bounds check, on the caller's promise that the offset is in range and on a character boundary; nothing inside the crate calls them except their own forwarding wrappers, and all of its parsers use the checked methods.
+There is no build script. The parsing macros expand to ordinary parser calls. Powers used: none by default; the optional debug feature writes a trace to standard error, reads the COLUMNS variable and asks for the terminal width.
+Initial allocation for repeated items is capped, and growth then follows the input. Repeating a parser that consumes nothing gives an error, which is a panic in debug builds. Running a complete parse on input marked as partial can panic.
+The expression parser sets no limit on nesting, so a grammar built on it for hostile input must set one.
+"""
+
+[[audits.x509-cert]]
+criteria = "safe-to-deploy"
+version = "0.2.5"
+notes = """
+Every non-test source file was read in full, including the optional builder and SCT modules; tests were left out, and the optional dependencies of those modules were not reviewed here. The crate forbids unsafe code; the only unsafe blocks in it come from flagset's flags! macro and only store integer constants. There is no build script and no embedded data.
+It uses no files, network, environment, processes or threads. With the std feature Validity::from_now reads the clock. It only decodes and encodes: it does not verify signatures, validity periods, constraints or duplicate extensions, which callers must do.
+The certificate types are not recursive, and extension values and attribute values are kept as undecoded bytes, so hostile DER cannot cause unbounded recursion.
+Through der 0.7.10, the memory and time that decoding takes are not proportional to the input, so callers must limit its size.
+load_pem_chain should be given only text known to hold a certificate. Name::from_str passes text to const-oid's recursive parser and should not be given untrusted text. A decoded certificate can encode to different bytes than it was read from, because sets are sorted, unknown lower-numbered context-specific fields are skipped and explicit defaults are dropped.
+"""
+
+[[audits.zerocopy]]
+criteria = "safe-to-deploy"
+version = "0.8.63"
+notes = """
+The build script and all non-test code under src/ were read in full (about 15,000 lines without documentation comments); test modules, Kani proofs, tests/, benches/, ci/ and rustdoc/ were left out, and nothing was built or run for this audit.
+The build script reads the crate's own Cargo.toml, runs `$RUSTC --version`, and prints cfg lines; it does nothing else.
+Casts from bytes go through PtrInner::try_cast_into, which checks the address against the target's alignment and the length against its size with checked arithmetic before a typed pointer is made. Casts between two types rest on size, alignment and trailing-slice layouts that are compared at compile time.
+The remaining unsafe code relies on the marker traits (KnownLayout, FromBytes, IntoBytes, Immutable, Unaligned, TryFromBytes), which are unsafe to implement and are implemented here only for types whose layout is documented, or by the derive macros.
+Powers used: none at run time (no files, network, processes, environment or threads); the optional std feature adds helpers that read from or write to a reader or writer the caller passes. Boxes and vectors are allocated through the global allocator.
+Input bytes of the wrong length or alignment give an error, not a panic. Panics come only from caller mistakes: casting to a slice of zero-sized elements, an out-of-range position in insert_vec_zeroed, or arithmetic overflow or division by zero on the byte-order integer types, as for the native integers. The *_with_elems and new_vec_zeroed functions allocate the amount the caller asks for and return AllocError when that fails, so a count from untrusted input must be limited by the caller.
+Discretion used: a few unsafe blocks (Box::from_raw after allocation) have no written justification upstream; they were checked and hold. The optional simd feature relies on vector types having no padding, which the language does not promise in writing but which holds for the types listed.
+"""
+
+[[audits.zerocopy-derive]]
+criteria = "safe-to-deploy"
+version = "0.8.63"
+notes = """
+All non-test generator code was read in full (about 3,500 lines without documentation comments). Of the recorded expansions under src/output_tests, samples were read: structs with and without a trailing slice, KnownLayout for a repr(C) struct, field projection, a union, and the first and last parts of one large enum. The other recorded expansions, unit tests and tests/ were left out, and nothing was built or run for this audit.
+There is no build script. The macros only read the tokens of the annotated type and return tokens: no files, environment, network, processes or threads.
+The generated code is `unsafe impl` blocks for the zerocopy traits. Each impl carries bounds that every relevant field type implements the trait, so an unsuitable field is a compile error. IntoBytes also asks for proof that there is no padding, from a compile-time size comparison, or by requiring all fields of a generic repr(C) type to be Unaligned or of one and the same parameter type.
+Unaligned, IntoBytes, SplitAt and the enum derives check the repr attributes and reject representations whose layout is not guaranteed; Unaligned also rejects align above 1. FromBytes on an enum requires every value of its 8- or 16-bit tag to be a variant.
+Validity checks for enums read the tag as an integer first and then check only the fields of that variant, through generated repr(C) structs that mirror the layout given in the Rust reference.
+The only unsafe operation executed inside the macro itself is a call to a marker function with no memory effect.
+Discretion used: as with any derive, soundness relies on the macro seeing the final form of the type, so a different attribute macro that changes fields or repr afterwards is outside what was considered.
+"""
+
+[[audits.zmij]]
+criteria = "safe-to-deploy"
+version = "1.0.23"
+notes = """
+Read in full: build.rs, src/lib.rs, src/stdarch_x86.rs and src/traits.rs, including the SSE2, SSE4.1, NEON and portable paths. Tests and the benchmark were left out.
+The crate writes a float's shortest decimal text through raw pointers into a 24-byte buffer; the longest text of an f64 is exactly 24 bytes.
+Unchecked table lookups (powers of ten, shifts, exponent strings, shuffle masks) and the buffer bound rest on the range of the binary exponent and on the number of digits produced, not on run-time checks. The ranges were worked out by hand for every exponent, including those of NaN and infinity, which the safe format_finite accepts.
+This was also tested on a copy with checked lookups and guard bytes around the buffer: every f32 bit pattern on x86_64 with SSE2, and samples of f32 and of f64 at every exponent on SSE2, SSE4.1, the split and the size-optimised table layouts, and NEON under emulation. No lookup or write left its bounds, and every finite result parsed back to the same value.
+The final conversion to text without a UTF-8 check holds because only digits, '.', '-', '+' and 'e' are written.
+The asm! blocks contain only a comment and serve as optimisation barriers.
+The build script runs the compiler named in RUSTC with --version, reads OPT_LEVEL, and prints cfg settings for cargo; it writes no files and uses no network.
+Powers used at run time: none. The crate does not allocate.
+Discretion: for f64 the bounds rest on the reasoning and samples above, not on an exhaustive test.
+"""
+
+[[audits.zune-core]]
+criteria = "safe-to-deploy"
+version = "0.4.12"
+notes = """
+All of src was read; tests were skipped.
+There is no unsafe code (it is not forbidden), no build script, and no use of files, network, environment or processes apart from CPU feature detection. Logging and serde are optional.
+The crate holds shared types for the zune decoders: options, colour spaces, bit depths and a byte reader and writer.
+The set_use_unsafe(false) option does not switch SIMD off, although its documentation says it does, because the flags are combined with OR; dependents must not rely on it as a safety switch.
+On aarch64 the use_neon option is true without a run-time check.
+ZByteReader::read panics if the position was moved past the end of the data, and other position arithmetic is unchecked; without overflow checks it wraps and lookups return nothing.
+BitDepth::Unknown panics when asked for its size. The decoders that use this crate must be reviewed for how they set positions and use these flags.
+"""
+
+[[audits.zune-core]]
+criteria = "safe-to-deploy"
+version = "0.5.0"
+notes = """
+All of src was covered: lib.rs and the whole bytestream module were read in full, the other files as differences against 0.4.12, which was read in full. Tests were skipped.
+There is no unsafe code (it is not forbidden), no build script, and no use of files, network, environment or processes apart from CPU feature detection and the caller's own reader or writer objects.
+The byte reader and writer were redesigned around traits and an in-memory cursor.
+The default decoder options are now tolerant of errors where 0.4.12 was strict, so checksums are not confirmed unless asked for.
+The set_use_unsafe(false) option still does not switch SIMD off, although its documentation says it does, because the flags are combined with OR.
+peek_at refuses more than 20 MiB, while read_remaining and read_to_end are unbounded by design.
+The in-memory cursor can panic if its position is set close to the largest integer, and it advances past the end of the data.
+"""
+
+[[audits.zune-jpeg]]
+criteria = "safe-to-deploy"
+version = "0.4.21"
+notes = """
+Every file under src was covered: each was compared with version 0.5.8, whose source had been read, and all code that differs was read here;
+of the dependency zune-core only the option defaults were looked at; there is no build script, procedural macro,
+embedded data or powerful import: the crate decodes from a byte buffer and touches no file, network, environment, process, thread or clock.
+All unsafe code is SIMD: the AVX2 and NEON inverse transforms, transposes and colour converters; the upsamplers are scalar and safe, AVX2
+functions are chosen only after a run-time check, and NEON is part of the aarch64 baseline. The transforms load inside a [i32; 64] and store
+through checked 8-element slices. Some of
+the colour converters check no length themselves and rely on their caller within the crate.
+Discretion used: callers must not change the output options after the headers are decoded; a picture cannot change them. The tiff crate's use was read and keeps to it where it matters.
+Hostile pictures can cause many panics, so callers must contain them, and strict mode, which is on by default, must stay on, since
+decoding may not end without it. Memory follows the declared size, by default up to
+16384 by 16384, and baseline files have no limit on scans.
+About 779,000 generated and mutated pictures, and 188,000 TIFF files, decoded under AddressSanitizer on x86_64 gave no memory error; the NEON code was read, not run.
+"""
+
+[[audits.zune-jpeg]]
+criteria = "safe-to-deploy"
+version = "0.5.8"
+notes = """
+Every file under src was read except upsampler/portable_simd.rs, which needs the portable_simd feature (off by default, nightly only); of
+the dependency zune-core only its CPU feature checks and option defaults were looked at. There is no build script,
+procedural macro, embedded data or powerful import: the crate reads through the caller's reader and touches no file, network, environment,
+process, thread or clock.
+All unsafe code is SIMD: the AVX2 and NEON inverse transforms, transposes, upsamplers and colour converters; AVX2 functions are chosen only
+after is_x86_feature_detected; NEON is part of the aarch64 baseline. The transforms load inside a [i32; 64] and store through checked
+8-element slices; the upsamplers load and store fixed-size arrays made by checked conversions, behind length assertions. Some of the
+colour converters check no length themselves and rely on their caller within the crate.
+Discretion used: callers must set the output options before the headers are decoded and not change them after; a picture cannot change them.
+Hostile pictures can cause many panics, so callers must contain them; memory
+follows the declared size, by default up to 16384 by 16384, and baseline files have no limit on scans.
+About 994,000 generated and mutated pictures decoded under AddressSanitizer on x86_64 gave no memory error and every one ended, about two thirds of them with strict mode off, as Debar decodes; the NEON code was read, and little of it was run.
+"""
