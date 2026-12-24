@@ -1,11 +1,9 @@
 use super::{
-    BLOCK_SAMPLES, BitReader, LAST_COEFFICIENT, NonzeroPlaces, SIXTEEN_ZEROS, ZERO_RUN_OF_SIXTEEN,
-    natural_index,
+    BLOCK_SAMPLES, BitReader, LAST_COEFFICIENT, NonzeroPlaces,
+    PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL, SIXTEEN_ZEROS, ZERO_RUN_OF_SIXTEEN, natural_index,
 };
 use crate::jpeg_huffman_tables::HuffmanTable;
 use crate::jpeg_segments::{ByteCursor, Corrupt, Scan};
-
-const PLACES_WALKED_IN_THE_TIME_OF_SYMBOLS: u64 = 16;
 
 pub(crate) type CoefficientBlock = [i16; BLOCK_SAMPLES];
 
@@ -39,6 +37,12 @@ impl Band {
 
     pub(crate) const fn over_the_first(self) -> Self {
         Self { start: 0, ..self }
+    }
+
+    pub(crate) fn places(self) -> usize {
+        usize::from(self.end)
+            .saturating_add(1)
+            .saturating_sub(usize::from(self.start))
     }
 
     pub(crate) const fn holds_the_first(self) -> bool {
@@ -101,12 +105,13 @@ impl BitReader {
     ) -> Result<(), Corrupt> {
         let run_so_far = self.eob_run;
         if let Some(stretch) = self.clear_past_a_block(cursor) {
-            let run = if band.refining {
+            let read = if band.refining {
                 stretch.refine_block(table, block, nonzero, band, run_so_far)?
             } else {
                 stretch.first_block(table, block, nonzero, band)?
             };
-            self.eob_run = run;
+            self.eob_run = read.run_left;
+            self.count_places_walked(read.places_walked);
             return Ok(());
         }
         if band.refining {
@@ -145,7 +150,7 @@ impl BitReader {
         let mut position = usize::from(band.start);
         loop {
             self.refill(cursor)?;
-            self.count_symbols_read(1);
+            self.count_places_walked_singly(PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL);
             let step = self.step(table)?;
             if step.size() == 0 {
                 self.take_code(step)?;
@@ -177,12 +182,12 @@ impl BitReader {
         nonzero: &mut NonzeroPlaces,
         band: Band,
     ) -> Result<(), Corrupt> {
-        self.count_symbols_read(PLACES_WALKED_IN_THE_TIME_OF_SYMBOLS);
+        self.count_places_walked_singly(band.places());
         let mut position = band.start;
         if self.eob_run == 0 {
             loop {
                 self.refill(cursor)?;
-                self.count_symbols_read(1);
+                self.count_places_walked_singly(PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL);
                 let step = self.step(table)?;
                 self.take_code(step)?;
                 let mut zeros_to_skip = step.run();

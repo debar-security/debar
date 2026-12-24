@@ -247,7 +247,7 @@ impl JpegFrame {
     pub(crate) fn decode<Unpaid>(
         self,
         object: &[u8],
-        pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+        pay_for_places: impl FnMut(u64) -> Result<(), Unpaid>,
         emit: impl FnMut(&[u8]),
     ) -> Result<(), Stopped<Unpaid>> {
         let Self {
@@ -257,12 +257,12 @@ impl JpegFrame {
         } = self;
         if state.progressive {
             let mut scans = ProgressiveScans::at(state, &layout.grid, object, entropy_start);
-            scans.read(pay_for_symbols)?;
+            scans.read(pay_for_places)?;
             let (coded, kept) = scans.into_coded_units_and_kept_blocks();
             Ok(Decoding::start(layout, coded, emit).every_row_of(&kept)?)
         } else {
             let coded = CodedUnits::at(state, object, entropy_start);
-            Decoding::start(layout, coded, emit).every_mcu_row(pay_for_symbols)
+            Decoding::start(layout, coded, emit).every_mcu_row(pay_for_places)
         }
     }
 }
@@ -375,7 +375,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
 
     fn every_mcu_row<Unpaid>(
         &mut self,
-        mut pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+        mut pay_for_places: impl FnMut(u64) -> Result<(), Unpaid>,
     ) -> Result<(), Stopped<Unpaid>> {
         let last = self.frame.grid.mcu_rows.saturating_sub(1);
         for mcu_row in 0..self.frame.grid.mcu_rows {
@@ -384,8 +384,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 return Ok(());
             }
             let end = self.decode_mcu_row();
-            pay_for_symbols(self.coded.reader.take_symbols_read_singly())
-                .map_err(Stopped::Unpaid)?;
+            pay_for_places(self.coded.reader.take_places_walked()).map_err(Stopped::Unpaid)?;
             let end = end?;
             self.emit_the_unit_row(mcu_row, mcu_row == last)?;
             match end {

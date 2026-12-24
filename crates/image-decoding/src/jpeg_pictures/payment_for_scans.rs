@@ -8,8 +8,7 @@ use super::written_jpegs::{
     START_OF_IMAGE, START_OF_SCAN, frame_header, huffman_table, scan_header, segment,
 };
 use super::{
-    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, MarksCounted,
-    PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK, largest_frame_declared,
+    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, MarksCounted, largest_frame_declared,
 };
 use crate::{NoFingerprint, PictureFormat, PictureWork, picture_fingerprint};
 
@@ -19,8 +18,12 @@ const SCANS_WITHOUT_DATA: u64 = 98;
 const BYTES_WITHOUT_A_SYMBOL_LEFT: [u8; 4] = [0; 4];
 const SYMBOLS_OF_A_BLOCK: u64 = 63;
 const FIRST_PLACE_IN_A_SCAN_OF_ONE_COMPONENT: usize = 7;
-const PLACES_WALKED_PAID_AS_SYMBOLS: u64 = 16;
-const SYMBOLS_PAID_AS_ONE_BLOCK: u64 = 3;
+const SIXTEEN_ZEROS: u8 = 0xf0;
+const SIXTEEN_ZEROS_IN_A_BLOCK: u64 = 4;
+const PLACES_OF_A_BLOCK: u64 = 63;
+const PLACES_PAID_AS_A_SYMBOL: u64 = 4;
+const PLACES_PAID_AS_ONE_BLOCK: u64 = 24;
+const TIMES_THE_WORK_READ_SINGLY: u64 = 2;
 const READERS_OF_A_PICTURE_DECODED_WHOLE: u64 = 2;
 
 #[derive(Clone, Copy)]
@@ -130,10 +133,14 @@ fn assert_refusing_midway_stops(object: &[u8], refused_past: u64) {
     assert_eq!(fingerprint, Err(NoFingerprint::Unpaid(())));
 }
 
+fn paid_for_symbols_read_singly(symbols: u64) -> u64 {
+    TIMES_THE_WORK_READ_SINGLY * PLACES_PAID_AS_A_SYMBOL * symbols / PLACES_PAID_AS_ONE_BLOCK
+}
+
 #[test]
 fn progressive_scans_without_data_are_paid_for_by_the_symbols_they_are_read_as() {
     let object = scans_without_data(QuantisationAfterTheFirstScan::Absent, Scans::First);
-    let least = SCANS_WITHOUT_DATA * BLOCKS * SYMBOLS_OF_A_BLOCK / SYMBOLS_PAID_AS_ONE_BLOCK;
+    let least = paid_for_symbols_read_singly(SCANS_WITHOUT_DATA * BLOCKS * SYMBOLS_OF_A_BLOCK);
     let (in_all, for_symbols) = blocks_paid(&object);
     assert!(for_symbols >= least, "{for_symbols} of {least}");
     assert_refusing_midway_stops(&object, in_all / 2);
@@ -143,7 +150,7 @@ fn progressive_scans_without_data_are_paid_for_by_the_symbols_they_are_read_as()
 fn progressive_scans_without_data_read_by_the_held_decoder_are_paid_for_by_both_readings() {
     let object = scans_without_data(QuantisationAfterTheFirstScan::Present, Scans::First);
     let symbols = SCANS_WITHOUT_DATA * BLOCKS * SYMBOLS_OF_A_BLOCK;
-    let least = READERS_OF_A_PICTURE_DECODED_WHOLE * symbols / SYMBOLS_PAID_AS_ONE_BLOCK;
+    let least = READERS_OF_A_PICTURE_DECODED_WHOLE * paid_for_symbols_read_singly(symbols);
     let (in_all, for_symbols) = blocks_paid(&object);
     assert!(for_symbols >= least, "{for_symbols} of {least}");
     assert_refusing_midway_stops(&object, in_all / 2);
@@ -152,8 +159,8 @@ fn progressive_scans_without_data_read_by_the_held_decoder_are_paid_for_by_both_
 #[test]
 fn refining_scans_without_data_are_paid_for_by_the_places_they_walk() {
     let object = scans_without_data(QuantisationAfterTheFirstScan::Absent, Scans::Refining);
-    let of_a_block = PLACES_WALKED_PAID_AS_SYMBOLS + 1;
-    let least = SCANS_WITHOUT_DATA * BLOCKS * of_a_block / SYMBOLS_PAID_AS_ONE_BLOCK;
+    let of_a_block = TIMES_THE_WORK_READ_SINGLY * (PLACES_OF_A_BLOCK + PLACES_PAID_AS_A_SYMBOL);
+    let least = SCANS_WITHOUT_DATA * BLOCKS * of_a_block / PLACES_PAID_AS_ONE_BLOCK;
     let (_, for_symbols) = blocks_paid(&object);
     assert!(for_symbols >= least, "{for_symbols} of {least}");
 }
@@ -162,18 +169,19 @@ fn refining_scans_without_data_are_paid_for_by_the_places_they_walk() {
 fn an_ordinary_picture_is_paid_for_by_its_blocks_and_scans() {
     let baseline = jpegs::colour(256, 256, (2, 2));
     let progressive = baseline.clone().progressive(0);
-    for (name, picture) in [
-        ("baseline", baseline.clone()),
-        ("baseline restarting", baseline.restarting_every(16)),
-        ("progressive", progressive.clone()),
+    for (name, picture, most_in_ten) in [
+        ("baseline", baseline.clone(), 2),
+        ("baseline restarting", baseline.restarting_every(16), 2),
+        ("progressive", progressive.clone(), 6),
         (
             "progressive restarting",
             progressive.clone().restarting_every(16),
+            6,
         ),
     ] {
         let (in_all, for_symbols) = blocks_paid(&picture.encoded());
         assert!(
-            for_symbols * 5 <= in_all,
+            for_symbols * 10 <= in_all * most_in_ten,
             "{name}: {for_symbols} of {in_all}"
         );
     }
@@ -212,26 +220,20 @@ fn an_ordinary_progressive_picture_read_by_the_held_decoder_is_paid_for_twice_ov
 }
 
 #[test]
-fn from_a_scan_that_cannot_be_followed_on_every_symbol_is_paid_for_as_made_up() {
+fn a_picture_whose_scan_fails_is_neither_decoded_nor_paid_for_past_it() {
     let picture = left_to_the_held_decoder(&jpegs::grey(256, 256).progressive(0).encoded());
     let scans = scans_of(&picture);
-    let (followed, _) = blocks_paid(&picture);
-    let made_up_scan = BLOCKS * BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE;
+    let (whole, _) = blocks_paid(&picture);
     for (position, scan) in scans.iter().enumerate().skip(1) {
-        let mut picture = picture.clone();
-        if let Some(first_place) = picture.get_mut(scan + FIRST_PLACE_IN_A_SCAN_OF_ONE_COMPONENT) {
+        let mut failing = picture.clone();
+        if let Some(first_place) = failing.get_mut(scan + FIRST_PLACE_IN_A_SCAN_OF_ONE_COMPONENT) {
             *first_place = 0;
         }
-        let in_all = blocks_attempted(&picture);
-        let not_followed = u64::try_from(scans.len() - position).unwrap_or(0);
-        assert!(
-            in_all >= followed + not_followed * made_up_scan,
-            "{position}: {in_all}"
-        );
-        assert!(
-            in_all <= followed + (not_followed + 1) * made_up_scan * 3 / 2,
-            "{position}: {in_all}"
-        );
+        let ends_there = scans.get(position + 1).copied().unwrap_or(failing.len());
+        let cut = [failing.get(..ends_there).unwrap_or_default(), &END_OF_IMAGE].concat();
+        let free = |_: PictureWork| Ok(());
+        assert_eq!(paid_for(&failing, free), paid_for(&cut, free), "{position}");
+        assert!(blocks_attempted(&failing) <= whole, "{position}");
     }
 }
 
@@ -256,7 +258,7 @@ fn a_baseline_scan_without_data_is_paid_for_by_the_symbols_it_is_read_as() {
     scan_header(&mut out, &[(1, 0)], (0, 63), (0, 0));
     out.extend(BYTES_WITHOUT_A_SYMBOL_LEFT);
     out.extend(END_OF_IMAGE);
-    let least = BLOCKS * SYMBOLS_OF_A_BLOCK / SYMBOLS_PAID_AS_ONE_BLOCK;
+    let least = paid_for_symbols_read_singly(BLOCKS * SYMBOLS_OF_A_BLOCK);
     let (_, for_symbols) = blocks_paid(&out);
     assert!(for_symbols >= least, "{for_symbols} of {least}");
 }
@@ -273,16 +275,49 @@ fn a_progressive_frame_in_a_tiff_is_paid_for_as_if_every_symbol_were_made_up() {
     assert!(blocks_of(&progressive) >= blocks_of(&sequential) + made_up);
 }
 
-#[test]
-fn the_coded_bytes_of_a_progressive_picture_are_paid_for_by_each_reading() {
-    const LONGER_BY: usize = 90_000;
-    let by_rows = jpegs::grey(256, 256).progressive(0).encoded();
-    let held = left_to_the_held_decoder(&by_rows);
-    let paid_for_longer = |object: &[u8]| {
-        let longer = [object, &vec![0; LONGER_BY]].concat();
-        blocks_paid(&longer).0 - blocks_paid(object).0
+fn refining_scans_skipping_zeros(scans: u64) -> Vec<u8> {
+    let quantisation = [[0].as_slice(), &[1; 64]].concat();
+    let mut out = START_OF_IMAGE.to_vec();
+    segment(&mut out, QUANTISATION_TABLES, &quantisation);
+    let entry = FrameEntry {
+        id: 1,
+        sampling: (1, 1),
+        quantisation_table: 0,
     };
-    let of_one_reading = LONGER_BY as u64 / PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK;
-    assert!(paid_for_longer(&by_rows) >= of_one_reading);
-    assert!(paid_for_longer(&held) >= READERS_OF_A_PICTURE_DECODED_WHOLE * of_one_reading);
+    frame_header(&mut out, PROGRESSIVE_FRAME, (SIDE, SIDE), &[entry]);
+    let mut counts = [0; 16];
+    counts[0] = 1;
+    huffman_table(&mut out, 0x00, counts, &[0]);
+    huffman_table(&mut out, 0x10, counts, &[SIXTEEN_ZEROS]);
+    let zeros = |bits: u64| vec![0; usize::try_from(bits / 8).unwrap_or(0)];
+    scan_header(&mut out, &[(1, 0)], (0, 0), (0, 0));
+    out.extend(zeros(BLOCKS));
+    for _ in 0..scans {
+        scan_header(&mut out, &[(1, 0)], (1, 63), (1, 0));
+        out.extend(zeros(BLOCKS * SIXTEEN_ZEROS_IN_A_BLOCK));
+    }
+    out.extend(END_OF_IMAGE);
+    out
+}
+
+#[test]
+fn every_symbol_and_every_place_a_refining_scan_walks_is_paid_for_at_each_reading() {
+    const SCANS: u64 = 20;
+    let by_rows = refining_scans_skipping_zeros(SCANS);
+    let of_a_block = PLACES_OF_A_BLOCK + SIXTEEN_ZEROS_IN_A_BLOCK * PLACES_PAID_AS_A_SYMBOL;
+    let least = SCANS * BLOCKS * of_a_block / PLACES_PAID_AS_ONE_BLOCK;
+    for (name, object, readers) in [
+        ("by rows", by_rows.clone(), 1),
+        (
+            "whole",
+            left_to_the_held_decoder(&by_rows),
+            READERS_OF_A_PICTURE_DECODED_WHOLE,
+        ),
+    ] {
+        let (_, for_symbols) = blocks_paid(&object);
+        assert!(
+            for_symbols >= readers * least,
+            "{name}: {for_symbols} of {least}"
+        );
+    }
 }

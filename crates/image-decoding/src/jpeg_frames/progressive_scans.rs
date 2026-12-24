@@ -35,29 +35,27 @@ pub(super) struct ProgressiveScans<'grid, 'object> {
     grid: &'grid BlockGrid,
     coded: CodedUnits<'object>,
     kept: Vec<KeptBlocks>,
-    scans_begun: u64,
 }
 
 pub(crate) enum ScansFollowed {
-    All,
-    UntilOneOfThem { begun: u64 },
+    AllThatAreDecoded,
+    None,
 }
 
 pub(crate) fn follow_the_scans<Unpaid>(
     state: DecoderState,
     object: &[u8],
     entropy_start: usize,
-    pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+    pay_for_places: impl FnMut(u64) -> Result<(), Unpaid>,
 ) -> Result<ScansFollowed, Unpaid> {
     let Some(grid) = BlockGrid::of(&state) else {
-        return Ok(ScansFollowed::UntilOneOfThem { begun: 0 });
+        return Ok(ScansFollowed::None);
     };
     let mut scans = ProgressiveScans::at(state, &grid, object, entropy_start);
-    match scans.read(pay_for_symbols) {
-        Ok(ScanEnd::Whole) => Ok(ScansFollowed::All),
-        Ok(ScanEnd::Damaged) | Err(Stopped::Corrupt) => Ok(ScansFollowed::UntilOneOfThem {
-            begun: scans.scans_begun,
-        }),
+    match scans.read(pay_for_places) {
+        Ok(ScanEnd::Whole | ScanEnd::Damaged) | Err(Stopped::Corrupt) => {
+            Ok(ScansFollowed::AllThatAreDecoded)
+        }
         Err(Stopped::Unpaid(unpaid)) => Err(unpaid),
     }
 }
@@ -127,7 +125,6 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
                 .iter()
                 .map(|component| KeptBlocks::all_zero(grid.blocks_of(component)))
                 .collect(),
-            scans_begun: 0,
         }
     }
 
@@ -137,10 +134,10 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
 
     pub(super) fn read<Unpaid>(
         &mut self,
-        mut pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+        mut pay_for_places: impl FnMut(u64) -> Result<(), Unpaid>,
     ) -> Result<ScanEnd, Stopped<Unpaid>> {
         if self
-            .read_a_scan(&mut pay_for_symbols)
+            .read_a_scan(&mut pay_for_places)
             .map_err(Stopped::Unpaid)?
             == ScanEnd::Damaged
         {
@@ -155,7 +152,7 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
                         .state
                         .read_segment(marker, &mut self.coded.cursor)?;
                     if self
-                        .read_a_scan(&mut pay_for_symbols)
+                        .read_a_scan(&mut pay_for_places)
                         .map_err(Stopped::Unpaid)?
                         == ScanEnd::Damaged
                     {
@@ -198,9 +195,8 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
 
     fn read_a_scan<Unpaid>(
         &mut self,
-        pay_for_symbols: &mut impl FnMut(u64) -> Result<(), Unpaid>,
+        pay_for_places: &mut impl FnMut(u64) -> Result<(), Unpaid>,
     ) -> Result<ScanEnd, Unpaid> {
-        self.scans_begun = self.scans_begun.saturating_add(1);
         self.coded.reader.restart();
         self.coded.dc_predictions = [0; MOST_COMPONENTS];
         let state = &mut self.coded.state;
@@ -214,7 +210,7 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
         };
         for row in 0..scan.rows {
             let read = self.read_a_row_of(&scan, row);
-            pay_for_symbols(self.coded.reader.take_symbols_read_singly())?;
+            pay_for_places(self.coded.reader.take_places_walked())?;
             if read.is_err() {
                 return Ok(ScanEnd::Damaged);
             }

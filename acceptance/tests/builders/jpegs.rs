@@ -1051,6 +1051,45 @@ pub fn jpeg_of_scans_of_symbols(scans: usize, symbols: ScanSymbols) -> Vec<u8> {
     out
 }
 
+pub fn jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder(
+    scans: usize,
+) -> Vec<u8> {
+    const SIDE: u16 = 1024;
+    const BLOCKS: usize = 128 * 128;
+    const SIXTEEN_ZEROS: u8 = 0xf0;
+    const ONE_CODE_OF_ONE_BIT: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let flat_table = [[0_u8].as_slice(), &[1; 64]].concat();
+    let side = SIDE.to_be_bytes();
+    let mut out = vec![0xff, SOI];
+    segment(&mut out, DQT, &flat_table);
+    segment(
+        &mut out,
+        SOF_PROGRESSIVE,
+        &[&[8], side.as_slice(), &side, &[1, 1, 0x11, 0]].concat(),
+    );
+    for (class_and_place, only_symbol) in [(0x00, 0), (0x10, SIXTEEN_ZEROS)] {
+        segment(
+            &mut out,
+            DHT,
+            &[
+                &[class_and_place],
+                ONE_CODE_OF_ONE_BIT.as_slice(),
+                &[only_symbol],
+            ]
+            .concat(),
+        );
+    }
+    segment(&mut out, SOS, &[1, 1, 0x00, 0, 0, 0]);
+    out.extend([0; BLOCKS / 8]);
+    segment(&mut out, DQT, &flat_table);
+    for _ in 1..scans {
+        segment(&mut out, SOS, &[1, 1, 0x00, 1, 63, 0x10]);
+        out.extend([0; BLOCKS / 2]);
+    }
+    out.extend([0xff, EOI]);
+    out
+}
+
 pub fn with_a_progressive_mark_only_the_header_walk_reads(jpeg: &[u8]) -> Vec<u8> {
     let short_application_segment = [0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xff, 0xc2];
     [&jpeg[..2], &short_application_segment[..], &jpeg[2..]].concat()

@@ -1,7 +1,8 @@
 use crate::jpeg_entropy::NonzeroPlaces;
 use crate::jpeg_entropy::{
     BLOCK_SAMPLES, Band, Block, BlockTables, CoefficientBlock, CoefficientsRead, LAST_COEFFICIENT,
-    SIXTEEN_ZEROS, ZERO_RUN_OF_SIXTEEN, low_half, natural_index, refine, set,
+    PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL, SIXTEEN_ZEROS, ZERO_RUN_OF_SIXTEEN, low_half,
+    natural_index, refine, set,
 };
 use crate::jpeg_huffman_tables::{HuffmanTable, LOOKAHEAD_BITS};
 use crate::jpeg_segments::{Corrupt, bytes_before_a_mark};
@@ -20,6 +21,30 @@ pub(crate) struct HandedOver {
     pub(crate) unread: u64,
     pub(crate) left: u8,
     pub(crate) position: usize,
+}
+
+pub(crate) struct BandRead {
+    pub(crate) run_left: i32,
+    pub(crate) places_walked: usize,
+}
+
+impl BandRead {
+    #[inline]
+    fn first(run_left: i32, symbols: usize) -> Self {
+        Self {
+            run_left,
+            places_walked: symbols.wrapping_mul(PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL),
+        }
+    }
+
+    #[inline]
+    fn refining(run_left: i32, symbols: usize, band: Band) -> Self {
+        let read = Self::first(run_left, symbols);
+        Self {
+            places_walked: read.places_walked.wrapping_add(band.places()),
+            ..read
+        }
+    }
 }
 
 #[derive(Default)]
@@ -306,19 +331,21 @@ impl ClearStretch {
         block: &mut CoefficientBlock,
         nonzero: &mut NonzeroPlaces,
         band: Band,
-    ) -> Result<i32, Corrupt> {
+    ) -> Result<BandRead, Corrupt> {
         let mut unread = self.unread;
         let window = self.window.as_slice();
         let mut position = usize::from(band.start);
+        let mut symbols = 0_usize;
         loop {
             unread.refill(window);
             let step = unread.step(table)?;
+            symbols = symbols.wrapping_add(1);
             if step.size() == 0 {
                 unread.drop(step.total());
                 if step.run() != ZERO_RUN_OF_SIXTEEN {
                     let run = unread.end_of_band_run(step.run());
                     self.unread = unread;
-                    return Ok(run.wrapping_sub(1));
+                    return Ok(BandRead::first(run.wrapping_sub(1), symbols));
                 }
                 position = position.wrapping_add(SIXTEEN_ZEROS);
             } else {
@@ -335,7 +362,7 @@ impl ClearStretch {
             }
             if position > usize::from(band.end) {
                 self.unread = unread;
-                return Ok(0);
+                return Ok(BandRead::first(0, symbols));
             }
         }
     }
@@ -347,15 +374,17 @@ impl ClearStretch {
         nonzero: &mut NonzeroPlaces,
         band: Band,
         run_so_far: i32,
-    ) -> Result<i32, Corrupt> {
+    ) -> Result<BandRead, Corrupt> {
         let mut unread = self.unread;
         let window = self.window.as_slice();
         let end = usize::from(band.end);
         let mut position = usize::from(band.start);
         let mut run = run_so_far;
+        let mut symbols = 0_usize;
         while run == 0 {
             unread.refill(window);
             let step = unread.step(table)?;
+            symbols = symbols.wrapping_add(1);
             unread.drop(step.code());
             let newly_nonzero = match step.size() {
                 0 if step.run() != ZERO_RUN_OF_SIXTEEN => {
@@ -390,7 +419,7 @@ impl ClearStretch {
             run = run.wrapping_sub(1);
         }
         self.unread = unread;
-        Ok(run)
+        Ok(BandRead::refining(run, symbols, band))
     }
 
     pub(crate) fn decode_block(

@@ -40,10 +40,9 @@ const MOST_PROGRESSIVE_SCANS_DECODED: u64 = 101;
 const MOST_BLOCK_ROWS_IN_A_UNIT: u64 = 4;
 const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
-const SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK: u64 = 3;
+const PLACES_WALKED_IN_THE_TIME_OF_A_BLOCK: u64 = 24;
 const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 24;
 const READERS_OF_A_PICTURE_DECODED_WHOLE: u64 = 2;
-const PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK: u64 = 3;
 const PROGRESSIVE_FRAME_MARKER: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
 const READINGS_OF_THE_HEADERS: u64 = 2;
@@ -116,7 +115,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     let blocks_scanned = header.frame.blocks_scanned(&marks, object_length);
     paid(&mut pay, header.work(blocks_scanned, &plan))?;
     if matches!(coding, Coding::Progressive) {
-        pay_for_the_symbols_of_every_scan(&object, &marks, &header.frame, first_scan, &mut pay)?;
+        pay_for_the_places_of_every_scan(&object, &marks, &header.frame, first_scan, &mut pay)?;
     }
 
     let mut picture = vec![0_u8; usize_of(picture_bytes)];
@@ -153,14 +152,13 @@ fn fingerprint_by_mcu_rows<E>(
 
     if frame.is_progressive() {
         paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
-        paid(&mut pay, work_of_progressive_bytes(object))?;
     }
 
     let mut shrinking = plan.start();
     frame
         .decode(
             object,
-            |symbols| pay(work_of_symbols_read_singly(symbols)),
+            |places| pay(work_of_places_walked(places)),
             |grey| shrinking.take_row(grey),
         )
         .map_err(|stopped| match stopped {
@@ -170,49 +168,38 @@ fn fingerprint_by_mcu_rows<E>(
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
-fn pay_for_the_symbols_of_every_scan<E>(
+fn pay_for_the_places_of_every_scan<E>(
     object: &[u8],
     marks: &MarksCounted,
     frame: &Frame,
     first_scan: Option<(DecoderState, usize)>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<(), NoFingerprint<E>> {
-    for _reader in 0..READERS_OF_A_PICTURE_DECODED_WHOLE {
-        paid(&mut pay, work_of_progressive_bytes(object))?;
-    }
     let followed = match first_scan {
         Some((state, entropy_start)) => {
             paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
             let blocks_followed = frame.blocks_scanned(marks, object_length_of(object));
             paid(&mut pay, work_of_blocks(blocks_followed))?;
-            follow_the_scans(state, object, entropy_start, |symbols| {
-                pay(work_of_symbols_read_singly(
-                    symbols.saturating_mul(READERS_OF_A_PICTURE_DECODED_WHOLE),
+            follow_the_scans(state, object, entropy_start, |places| {
+                pay(work_of_places_walked(
+                    places.saturating_mul(READERS_OF_A_PICTURE_DECODED_WHOLE),
                 ))
             })
             .map_err(NoFingerprint::Unpaid)?
         }
-        None => ScansFollowed::UntilOneOfThem { begun: 0 },
+        None => ScansFollowed::None,
     };
     match followed {
-        ScansFollowed::All => Ok(()),
-        ScansFollowed::UntilOneOfThem { begun } => {
-            let not_followed = marks.scans.saturating_sub(begun).saturating_add(1);
-            paid(
-                &mut pay,
-                work_of_blocks(frame.blocks_scanned_where_every_symbol_is_made_up(not_followed)),
-            )
-        }
+        ScansFollowed::AllThatAreDecoded => Ok(()),
+        ScansFollowed::None => paid(
+            &mut pay,
+            work_of_blocks(frame.blocks_scanned_where_every_symbol_is_made_up(marks.scans)),
+        ),
     }
 }
 
-const fn work_of_symbols_read_singly(symbols: u64) -> PictureWork {
-    work_of_blocks(symbols.div_ceil(SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK))
-}
-
-fn work_of_progressive_bytes(object: &[u8]) -> PictureWork {
-    let bytes = object_length_of(object);
-    work_of_blocks(bytes.div_ceil(PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK))
+const fn work_of_places_walked(places: u64) -> PictureWork {
+    work_of_blocks(places.div_ceil(PLACES_WALKED_IN_THE_TIME_OF_A_BLOCK))
 }
 
 const fn work_of_blocks(blocks_scanned: u64) -> PictureWork {

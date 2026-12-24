@@ -35,7 +35,8 @@ use bmps::{
 use jpegs::{
     Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, ScanSymbols, SegmentsPlace,
     colour, grey, jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures,
-    jpeg_of_empty_scans, jpeg_of_progressive_scans, jpeg_of_restarted_scans,
+    jpeg_of_empty_scans, jpeg_of_progressive_scans,
+    jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder, jpeg_of_restarted_scans,
     jpeg_of_scans_of_symbols, jpeg_restarting_after_every_block, repeated_to,
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
@@ -1097,6 +1098,10 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "jpeg of progressive scans full of two-bit values, left to the whole-picture decoder",
             jpeg_of_scans_of_symbols(20, ScanSymbols::EveryOneWrittenForTheWholePictureDecoder),
+        ),
+        (
+            "jpeg of refining scans skipping zeros, left to the whole-picture decoder",
+            jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder(98),
         ),
         (
             "jpeg of progressive scans restarting after every three blocks",

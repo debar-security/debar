@@ -17,6 +17,8 @@ const END_OF_IMAGE_BYTE: u8 = 0xd9;
 pub(crate) const LAST_COEFFICIENT: usize = 63;
 pub(crate) const ZERO_RUN_OF_SIXTEEN: usize = 15;
 pub(crate) const SIXTEEN_ZEROS: usize = 16;
+pub(crate) const PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL: usize = 4;
+const TIMES_THE_WORK_READ_SINGLY: usize = 2;
 const LONGEST_PEEK_BITS: u8 = 16;
 
 pub(crate) type Block = [i32; BLOCK_SAMPLES];
@@ -29,7 +31,7 @@ pub(crate) struct BitReader {
     pub(crate) overread: bool,
     pub(crate) seen_the_end_of_image: bool,
     pub(crate) eob_run: i32,
-    symbols_read_singly: u64,
+    places_walked: u64,
     clear: Clear,
 }
 
@@ -49,7 +51,7 @@ impl BitReader {
             overread: false,
             seen_the_end_of_image: false,
             eob_run: 0,
-            symbols_read_singly: 0,
+            places_walked: 0,
             clear: Clear::NotLookedFor,
         }
     }
@@ -58,13 +60,19 @@ impl BitReader {
         self.bits_left == 0
     }
 
-    pub(crate) fn take_symbols_read_singly(&mut self) -> u64 {
-        std::mem::take(&mut self.symbols_read_singly)
+    pub(crate) fn take_places_walked(&mut self) -> u64 {
+        std::mem::take(&mut self.places_walked)
     }
 
     #[inline]
-    fn count_symbols_read(&mut self, symbols: u64) {
-        self.symbols_read_singly = self.symbols_read_singly.saturating_add(symbols);
+    fn count_places_walked(&mut self, places: usize) {
+        let places = u64::try_from(places).unwrap_or(u64::MAX);
+        self.places_walked = self.places_walked.saturating_add(places);
+    }
+
+    #[inline]
+    fn count_places_walked_singly(&mut self, places: usize) {
+        self.count_places_walked(places.saturating_mul(TIMES_THE_WORK_READ_SINGLY));
     }
 
     pub(crate) fn restart(&mut self) {
@@ -307,7 +315,7 @@ impl BitReader {
         let mut position = 1_usize;
         while position <= LAST_COEFFICIENT {
             self.refill(cursor)?;
-            self.count_symbols_read(1);
+            self.count_places_walked_singly(PLACES_WALKED_IN_THE_TIME_OF_A_SYMBOL);
             let step = self.step(tables.ac)?;
             if step.size() == 0 {
                 self.take_code(step)?;
@@ -527,8 +535,9 @@ mod tests {
             .into_iter()
             .flat_map(|length| (1..30).map(move |seed| (length, seed)))
         {
-            let mut decoded = [false, true].map(|careful| {
+            let decoded = [false, true].map(|careful| {
                 let mut blocks = vec![([0; BLOCK_SAMPLES], NonzeroPlaces::NONE); 40];
+                let mut places_walked = 0;
                 for (number, band) in [first, part, last, part, last].into_iter().enumerate() {
                     let object = entropy_coded(length, seed * 31 + number as u64);
                     let (mut reader, mut cursor) = (BitReader::new(), ByteCursor::at(&object, 0));
@@ -545,16 +554,19 @@ mod tests {
                         {
                             break;
                         }
+                        places_walked += reader.take_places_walked();
                     }
                 }
-                blocks
+                (blocks, places_walked)
             });
-            for (block, nonzero) in &decoded[0] {
+            for (block, nonzero) in &decoded[0].0 {
                 assert_eq!(*nonzero, NonzeroPlaces::of(block));
                 nonzero_blocks += usize::from(!nonzero.are_only_the_first());
             }
-            let [clear, careful] = &mut decoded;
+            let [(clear, walked), (careful, walked_singly)] = decoded;
             assert!(clear == careful, "{length} {seed}");
+            assert!(walked > 0 && walked <= walked_singly);
+            assert!(walked_singly <= walked * 2);
         }
         assert!(nonzero_blocks > 1_000, "{nonzero_blocks}");
     }
