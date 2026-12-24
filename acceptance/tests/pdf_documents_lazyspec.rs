@@ -1820,14 +1820,12 @@ fn filters_that_may_be_none_are_read_or_named(requirement: &str) {
     let attached =
         |keys: &str, data: &[u8]| numbered(5, &attachment(keys, "", ON_ITS_OWN_LINE, data));
     let runs = run_length(&file);
-    let mut followed_by_another_object = attached(
-        &format!("{APPLICATION_TYPE} /Filter /RL"),
-        &runs[..runs.len() - 1],
-    );
+    let mut followed_by_another_object =
+        attached("/Type /EmbeddedFile /Filter /RL", &runs[..runs.len() - 1]);
     followed_by_another_object.truncate(followed_by_another_object.len() - b"\nendobj\n".len());
     followed_by_another_object.extend_from_slice(b"\n21 0 obj\n296\nendobj\n");
     let with_its_length_elsewhere = [
-        format!("@5 0 obj\n<< {APPLICATION_TYPE} /Filter /RL /Length 21 0 R >>stream\n").as_bytes(),
+        &b"@5 0 obj\n<< /Type /EmbeddedFile /Filter /RL /Length 21 0 R >>stream\n"[..],
         &runs[..runs.len() - 1],
         format!("\nendstream\n21 0 obj\n{}\nendobj\n", runs.len() - 1).as_bytes(),
     ]
@@ -1911,6 +1909,18 @@ fn objects_only_a_table_or_a_member_gives_are_read(requirement: &str) {
             &zlib(format!("{places}{FILE_SPECIFICATION} null").as_bytes()),
         ),
     );
+    let named_by_a_reference = numbered(4, b"<< /Type /Filespec /F (file) /EF 7 0 R >>");
+    let names_of_files = b"7 0 8 15 << /F 5 0 R >> null";
+    let holder_of_names = numbered(
+        9,
+        &attachment(
+            &format!("/Type /ObjStm /N 2 /First 9 {FLATE}"),
+            "",
+            ON_ITS_OWN_LINE,
+            &zlib(names_of_files),
+        ),
+    );
+    let names_under_another_head = b"@7 0 named << /F 5 0 R >> endnamed\n";
     let by_reference = numbered(
         5,
         &attachment("/Filter 6 0 R", "", ON_ITS_OWN_LINE, &zlib(&file)),
@@ -1929,6 +1939,26 @@ fn objects_only_a_table_or_a_member_gives_are_read(requirement: &str) {
                 with_a_table(&[(1, &catalog), (4, &behind_other_bytes), (5, &image)]),
                 Expected::Found,
                 "a row of a table that points before the head",
+            ),
+            (
+                with_a_table(&[
+                    (1, &catalog),
+                    (4, &named_by_a_reference),
+                    (5, &image),
+                    (7, names_under_another_head),
+                ]),
+                Expected::Found,
+                "the names of files a table alone gives",
+            ),
+            (
+                with_a_table(&[
+                    (1, &catalog),
+                    (4, &named_by_a_reference),
+                    (5, &image),
+                    (9, &holder_of_names),
+                ]),
+                Expected::Found,
+                "the names of files in an object stream",
             ),
             (
                 with_a_table(&[(1, &catalog), (5, &image), (9, &holder)]),
