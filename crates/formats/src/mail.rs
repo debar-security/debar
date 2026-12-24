@@ -24,6 +24,7 @@ mod text_lines;
 mod typed_bounces;
 mod walk;
 
+use crate::accounts::AccountsForItself;
 use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -61,6 +62,10 @@ impl FormatModule for MailMessages {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "mail" }
     }
 
     fn open<'o>(

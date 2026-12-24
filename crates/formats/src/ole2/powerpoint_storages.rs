@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{DecodingEnd, ReadFrom};
 use crate::byte_store::released_unfinished;
 use crate::charged_list::ChargedList;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
@@ -8,6 +9,7 @@ use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
+use crate::ole2::stream_bytes::InsideAStream;
 
 const RECORD_HEADER_BYTES: u64 = 8;
 const STORAGE: u16 = 0x1011;
@@ -177,7 +179,9 @@ impl<'o> StoragesLeftOut<'o> {
                 self.to_inflate = Some(record);
             }
             if let Some(stored) = stored {
-                return Ok(Some(PartBytes::Regenerable(Box::new(stored))));
+                return Ok(Some(PartBytes::Regenerable(Box::new(
+                    InsideAStream::of_a_stream_handed_on(stored, context.accounts()),
+                ))));
             }
         }
     }
@@ -288,7 +292,11 @@ fn storage_inflated<'o>(
         return Ok(nothing(Some(inflated)));
     }
     Ok(ReadStorage {
-        bytes: Some(PartBytes::Kept(production.finished())),
+        bytes: Some(PartBytes::Decoded {
+            kept: production.finished(),
+            from: ReadFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        }),
         inflated: Some(inflated),
     })
 }
