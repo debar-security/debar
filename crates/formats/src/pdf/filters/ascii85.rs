@@ -25,7 +25,7 @@ impl Ascii85 {
             digits: 0,
             is_white_space,
             ends_with_its_input: false,
-            ends: EndOfTheData::Marked,
+            ends: EndOfTheData::WhereTheInputEnds,
             finished: None,
         }
     }
@@ -86,6 +86,7 @@ impl Ascii85 {
             if byte == b'~' {
                 match input.get(at.saturating_add(1)) {
                     Some(b'>') => {
+                        self.ends = EndOfTheData::Marked;
                         self.end_of_data(output);
                         return input.len();
                     }
@@ -107,9 +108,6 @@ impl Ascii85 {
                     return input.len();
                 }
             }
-        }
-        if last {
-            self.ends = EndOfTheData::WhereTheInputEnds;
         }
         if last && self.ends_with_its_input {
             self.end_of_data(output);

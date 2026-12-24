@@ -67,7 +67,7 @@ impl StageReport {
         produced: 0,
         needed_beyond_the_limit: None,
         cut_short_by_damage: false,
-        ends: EndOfTheData::Marked,
+        ends: EndOfTheData::WhereTheInputEnds,
         decoded_from: 0,
     };
 }
@@ -90,9 +90,7 @@ pub trait Decoder {
         false
     }
 
-    fn ends(&self) -> EndOfTheData {
-        EndOfTheData::Marked
-    }
+    fn ends(&self) -> EndOfTheData;
 
     fn decoded_from(&self) -> u64 {
         0
@@ -520,6 +518,9 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
                 ascii85::Ascii85::passing_over(is_structure_space).ending_with_its_input(),
             );
         }
+        Decoding::AsTheFormatDefines(Filter::Flate) => {
+            return Box::new(flate::flate(limit, work).taking_empty_data());
+        }
         Decoding::AsTheFormatDefines(Filter::Lzw) => {
             return Box::new(lzw::lzw_of_the_format(limit));
         }
@@ -555,6 +556,10 @@ impl Decoder for Settled {
 
     fn finished(&self) -> Option<StageOutcome> {
         Some(self.0)
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        EndOfTheData::WhereTheInputEnds
     }
 }
 

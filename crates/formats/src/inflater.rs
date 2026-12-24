@@ -41,6 +41,13 @@ pub struct Inflater {
     work: WorkMeter,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataWhenItRanOut {
+    Cut,
+    WholeAfterABlock,
+    WholeButForItsChecksum,
+}
+
 impl Inflater {
     #[must_use]
     pub fn new(format: InflatedFormat, work: WorkMeter) -> Self {
@@ -98,21 +105,32 @@ impl Inflater {
 
     #[must_use]
     pub fn ran_out_with_its_data_whole(&mut self) -> bool {
-        if self.last_status == TINFLStatus::HasMoreOutput && self.window_held == 0 {
-            let _ = self.inflate(&[], &mut []);
-            if self.window_held != 0 {
-                return false;
-            }
-        }
-        self.last_status == TINFLStatus::NeedsMoreInput
-            && (self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum()
-                || self
-                    .since_the_last_block
-                    .is_some_and(SinceTheLastBlock::holds_no_data))
+        self.data_when_it_ran_out() != DataWhenItRanOut::Cut
     }
 
     #[must_use]
-    pub fn lacks_only_its_checksum(&self) -> bool {
+    pub fn data_when_it_ran_out(&mut self) -> DataWhenItRanOut {
+        if self.last_status == TINFLStatus::HasMoreOutput && self.window_held == 0 {
+            let _ = self.inflate(&[], &mut []);
+            if self.window_held != 0 {
+                return DataWhenItRanOut::Cut;
+            }
+        }
+        if self.last_status != TINFLStatus::NeedsMoreInput {
+            DataWhenItRanOut::Cut
+        } else if self.format == InflatedFormat::Zlib && self.lacks_only_its_checksum() {
+            DataWhenItRanOut::WholeButForItsChecksum
+        } else if self
+            .since_the_last_block
+            .is_some_and(SinceTheLastBlock::holds_no_data)
+        {
+            DataWhenItRanOut::WholeAfterABlock
+        } else {
+            DataWhenItRanOut::Cut
+        }
+    }
+
+    fn lacks_only_its_checksum(&self) -> bool {
         const BYTES_OF_ANY_CHECKSUM: [u8; 4] = [0; 4];
         let mut given_a_checksum = self.decompressor.clone();
         let (status, _, _) = decompress(

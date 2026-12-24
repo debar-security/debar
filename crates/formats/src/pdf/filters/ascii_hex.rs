@@ -1,17 +1,21 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Decoder, EndOfTheData, StageOutcome, step_full};
 use crate::pdf::tokens::{hex_pair, hex_value, is_structure_space};
 
 const TAIL_FORGIVEN: usize = 4;
 
 pub struct AsciiHex {
+    ends: EndOfTheData,
     finished: Option<StageOutcome>,
 }
 
 impl AsciiHex {
     pub const fn new() -> Self {
-        Self { finished: None }
+        Self {
+            ends: EndOfTheData::WhereTheInputEnds,
+            finished: None,
+        }
     }
 }
 
@@ -36,6 +40,7 @@ impl AsciiHex {
                 continue;
             }
             if byte == b'>' {
+                self.ends = EndOfTheData::Marked;
                 self.finished = Some(StageOutcome::Decoded);
                 return input.len();
             }
@@ -66,10 +71,15 @@ impl Decoder for AsciiHex {
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
     }
+
+    fn ends(&self) -> EndOfTheData {
+        self.ends
+    }
 }
 
 pub struct AsciiHexOfTheFormat {
     high: Option<u8>,
+    ends: EndOfTheData,
     finished: Option<StageOutcome>,
 }
 
@@ -77,6 +87,7 @@ impl AsciiHexOfTheFormat {
     pub const fn new() -> Self {
         Self {
             high: None,
+            ends: EndOfTheData::WhereTheInputEnds,
             finished: None,
         }
     }
@@ -108,6 +119,7 @@ impl Decoder for AsciiHexOfTheFormat {
                 (Some(low), Some(high)) => output.push(high.wrapping_shl(4) | low),
                 (None, high) if byte == b'>' => {
                     self.high = high;
+                    self.ends = EndOfTheData::Marked;
                     self.end_of_data(output);
                     return Ok(input.len());
                 }
@@ -125,5 +137,9 @@ impl Decoder for AsciiHexOfTheFormat {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        self.ends
     }
 }

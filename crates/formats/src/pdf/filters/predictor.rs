@@ -1,7 +1,7 @@
 use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Decoder, EndOfTheData, StageOutcome, step_full};
 
 const ROW_HELD_TO_UNDO_THE_NEXT: u64 = 64 * 1024;
 const NO_PREDICTION: u64 = 1;
@@ -199,6 +199,10 @@ impl Decoder for Predictor {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        EndOfTheData::WhereTheInputEnds
     }
 }
 

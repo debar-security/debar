@@ -10,10 +10,9 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::filter_chain::{StreamWindow, decoded_beyond_the_reference};
-use crate::pdf::filters::Decoding;
+use crate::pdf::filter_chain::{BytesRead, StreamWindow, read_as_the_format_defines};
 use crate::pdf::objects::object_id;
-use crate::pdf::reading_by_the_format::{decoding_of, window_deciphered};
+use crate::pdf::reading_by_the_format::window_deciphered;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
     Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader, Ration,
@@ -103,7 +102,7 @@ enum Holding {
 
 struct Holder<'o> {
     window: StreamWindow<'o>,
-    decoding: Vec<Decoding>,
+    read: StreamRead,
     holding: Holding,
 }
 
@@ -229,7 +228,6 @@ impl<'o> ObjectMembers<'o> {
             if !holds_members_or_rows(read) {
                 continue;
             }
-            self.one_is_unknown |= dictionary.unsettled.is_some();
             let window =
                 StreamWindow::new(searched.document.object().clone(), read.start, read.length);
             let held = if dictionary.gives_the_first_member {
@@ -248,7 +246,7 @@ impl<'o> ObjectMembers<'o> {
             {
                 self.holders.push(Holder {
                     window,
-                    decoding: decoding_of(&dictionary.filters),
+                    read: read.clone(),
                     holding,
                 });
             } else {
@@ -446,21 +444,22 @@ impl<'o> ObjectMembers<'o> {
         if !searched.ration.covers(window.length) {
             return;
         }
-        let text = if held.decoding.is_empty() && !window.is_deciphered() {
-            window.document.window(window.offset, window.length)
-        } else {
-            match decoded_beyond_the_reference(window, &held.decoding, surroundings.context) {
-                Ok(read) => read.decoded.and_then(|decoded| {
-                    let copied = ByteWork::PassedBetweenPdfFilters;
-                    work.charge_bytes_within_the_budget(copied, decoded.length())
-                        .is_ok()
-                        .then(|| Object::kept(decoded, work))
-                }),
-                Err(failure) => {
-                    self.failure.get_or_insert(failure);
-                    None
-                }
+        let read = match read_as_the_format_defines(window, &held.read, surroundings.context) {
+            Ok(read) => read,
+            Err(failure) => {
+                self.failure.get_or_insert(failure);
+                return;
             }
+        };
+        let (bytes, doubt) = read.bytes.taken_with_its_doubt();
+        self.one_is_unknown |= doubt.is_some();
+        let text = match bytes {
+            BytesRead::AsStored { offset, length } => window.document.window(offset, length),
+            BytesRead::Decoded(decoded) => work
+                .charge_bytes_within_the_budget(ByteWork::PassedBetweenPdfFilters, decoded.length())
+                .is_ok()
+                .then(|| Object::kept(decoded, work)),
+            BytesRead::Nothing => None,
         };
         self.last_read = text.map(|text| (holder, DocumentBytes::new(text)));
     }

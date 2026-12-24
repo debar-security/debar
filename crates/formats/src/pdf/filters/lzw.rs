@@ -1,4 +1,4 @@
-use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn};
+use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn, RanOut};
 use crate::pdf::filters::step_full;
 
 const CLEAR: u16 = 256;
@@ -17,7 +17,9 @@ pub fn lzw(limit: Option<u64>) -> Lzw {
 
 pub fn lzw_of_the_format(limit: Option<u64>) -> Lzw {
     let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::Damaged);
-    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit).decoding_a_first_return()
+    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit)
+        .decoding_a_first_return()
+        .taking_empty_data()
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -241,11 +243,7 @@ impl Inflater for LzwInflater {
         }
     }
 
-    fn ran_out_inside_its_data(&mut self) -> bool {
-        false
-    }
-
-    fn ran_out_after_its_last_data(&mut self) -> bool {
-        false
+    fn ran_out(&mut self) -> RanOut {
+        RanOut::WhereMoreDataMayFollow
     }
 }

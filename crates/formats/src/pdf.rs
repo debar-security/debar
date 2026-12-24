@@ -21,6 +21,7 @@ mod reading_by_the_format;
 mod script_walk;
 mod searchable;
 mod security_handler;
+mod settled_reading;
 mod stream_length;
 mod string_values;
 mod syntax;

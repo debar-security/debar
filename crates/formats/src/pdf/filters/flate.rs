@@ -1,8 +1,8 @@
 use debar_matching::WorkMeter;
 
-use crate::inflater::{self, Inflated, InflatedFormat};
+use crate::inflater::{self, DataWhenItRanOut, Inflated, InflatedFormat};
 
-use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn};
+use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn, RanOut};
 
 const OUTPUT_STEP_BYTES: usize = 32 * 1024;
 
@@ -54,11 +54,11 @@ impl Inflater for ZlibInflater {
         (consumed, inflation)
     }
 
-    fn ran_out_inside_its_data(&mut self) -> bool {
-        !self.decompress.ran_out_with_its_data_whole()
-    }
-
-    fn ran_out_after_its_last_data(&mut self) -> bool {
-        self.decompress.ran_out_with_its_data_whole() && self.decompress.lacks_only_its_checksum()
+    fn ran_out(&mut self) -> RanOut {
+        match self.decompress.data_when_it_ran_out() {
+            DataWhenItRanOut::Cut => RanOut::InsideItsData,
+            DataWhenItRanOut::WholeAfterABlock => RanOut::WhereMoreDataMayFollow,
+            DataWhenItRanOut::WholeButForItsChecksum => RanOut::AfterItsLastData,
+        }
     }
 }

@@ -14,6 +14,8 @@ use crate::pdf::filters::{
     as_the_reference_does, pipeline,
 };
 use crate::pdf::objects::Filter;
+use crate::pdf::settled_reading::{Decoded, DoubtfulReading, Undone};
+use crate::pdf::syntax::{FilterRead, StreamRead};
 use crate::pulled::{Pull, Reading, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +43,7 @@ fn end_of_the_data(reports: &[StageReport]) -> EndOfTheData {
     } else {
         reports
             .first()
-            .map_or(EndOfTheData::Marked, |report| report.ends)
+            .map_or(EndOfTheData::WhereTheInputEnds, |report| report.ends)
     }
 }
 
@@ -231,16 +233,77 @@ pub fn measure(
     })
 }
 
-pub struct DecodedBeyondTheReference {
-    pub verdict: ChainVerdict,
-    pub decoded: Option<Rc<dyn ObjectBytes>>,
+pub enum BytesRead {
+    AsStored { offset: u64, length: u64 },
+    Decoded(Rc<dyn ObjectBytes>),
+    Nothing,
 }
 
-pub fn decoded_beyond_the_reference(
+pub struct ReadByTheFormat {
+    pub bytes: DoubtfulReading<BytesRead>,
+    pub verdict: ChainVerdict,
+}
+
+fn decodable(filters: impl Iterator<Item = Filter>) -> usize {
+    filters
+        .take_while(|filter| {
+            !matches!(
+                filter,
+                Filter::Dct | Filter::Fax | Filter::Jpx | Filter::Crypt
+            )
+        })
+        .count()
+}
+
+fn decoding_of(filters: &[FilterRead]) -> Vec<Decoding> {
+    let decoded = decodable(filters.iter().map(|read| read.filter));
+    filters
+        .iter()
+        .take(decoded)
+        .flat_map(|read| {
+            [
+                Some(Decoding::AsTheFormatDefines(read.filter)),
+                read.prediction.map(Decoding::Prediction),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+pub fn read_as_the_format_defines(
+    stream: &StreamWindow<'_>,
+    read: &StreamRead,
+    context: &ModuleContext,
+) -> Result<ReadByTheFormat, ModuleError> {
+    let decodings = decoding_of(&read.dictionary.filters);
+    let (bytes, verdict) = if decodings.is_empty() && !stream.is_deciphered() {
+        let as_stored = BytesRead::AsStored {
+            offset: stream.offset,
+            length: stream.length,
+        };
+        (as_stored, verdict(&[]))
+    } else {
+        decoded_beyond_the_reference(stream, &decodings, context)?
+    };
+    let decoded = Decoded {
+        filters: if verdict.refused_by.is_some() || verdict.first_filter_damaged.is_some() {
+            Undone::NotEveryFilter
+        } else {
+            Undone::EveryFilter
+        },
+        ends: verdict.ends,
+    };
+    Ok(ReadByTheFormat {
+        bytes: DoubtfulReading::of(bytes).settled_by(read, decoded),
+        verdict,
+    })
+}
+
+fn decoded_beyond_the_reference(
     stream: &StreamWindow<'_>,
     decodings: &[Decoding],
     context: &ModuleContext,
-) -> Result<DecodedBeyondTheReference, ModuleError> {
+) -> Result<(BytesRead, ChainVerdict), ModuleError> {
     let mut decoding = pipeline(
         stream.source(),
         decodings,
@@ -256,24 +319,24 @@ pub fn decoded_beyond_the_reference(
         kept_beyond_the_reference(decoding.output.as_mut(), &stream.document.work(), context)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
-    let decoded = match verdict.scanned {
+    let bytes = match verdict.scanned {
         Content::Decoded { through, .. } if through == decodings.len() => {
-            Some(decoded_by_every_filter)
+            BytesRead::Decoded(decoded_by_every_filter)
         }
         Content::Decoded { through, .. } => {
             drop(decoded_by_every_filter);
             let mut again =
                 stream.decoded_by(decodings.get(..through).unwrap_or_default(), Reading::Again);
-            Some(kept_beyond_the_reference(
+            BytesRead::Decoded(kept_beyond_the_reference(
                 again.as_mut(),
                 &stream.document.work(),
                 context,
             )?)
         }
-        Content::Raw if decodings.is_empty() => Some(decoded_by_every_filter),
-        Content::Raw | Content::Nothing => None,
+        Content::Raw if decodings.is_empty() => BytesRead::Decoded(decoded_by_every_filter),
+        Content::Raw | Content::Nothing => BytesRead::Nothing,
     };
-    Ok(DecodedBeyondTheReference { verdict, decoded })
+    Ok((bytes, verdict))
 }
 
 fn kept_beyond_the_reference(

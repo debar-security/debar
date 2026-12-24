@@ -14,6 +14,13 @@ pub enum Inflation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RanOut {
+    InsideItsData,
+    WhereMoreDataMayFollow,
+    AfterItsLastData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
     Whole,
     Broken,
@@ -25,9 +32,7 @@ pub trait Inflater {
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 
-    fn ran_out_inside_its_data(&mut self) -> bool;
-
-    fn ran_out_after_its_last_data(&mut self) -> bool;
+    fn ran_out(&mut self) -> RanOut;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +45,12 @@ pub enum FirstReturn {
 pub enum LoneReturn {
     KeptAsDecoded,
     LeftUntouched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndWithoutOutput {
+    ReadAgainFromTheNextLine,
+    TakenAsEmptyData,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +84,7 @@ pub struct FirstAttempt<I> {
     inflater: I,
     lone_return: LoneReturn,
     first_return: FirstReturn,
+    end_without_output: EndWithoutOutput,
     phase: Phase,
     consumed: u64,
     second_line: SecondLine,
@@ -98,6 +110,7 @@ impl<I: Inflater> FirstAttempt<I> {
             inflater,
             lone_return,
             first_return: FirstReturn::PassedOver,
+            end_without_output: EndWithoutOutput::ReadAgainFromTheNextLine,
             phase: Phase::Start,
             consumed: 0,
             second_line: SecondLine::NoLineEndYet,
@@ -107,7 +120,7 @@ impl<I: Inflater> FirstAttempt<I> {
             capacity: Capacity::new(limit),
             finished: None,
             cut_short_by_damage: false,
-            ends: EndOfTheData::Marked,
+            ends: EndOfTheData::WhereTheInputEnds,
             given_only_white_space: true,
             first_line_blank: true,
             second_attempt_from: None,
@@ -116,6 +129,11 @@ impl<I: Inflater> FirstAttempt<I> {
 
     pub const fn decoding_a_first_return(mut self) -> Self {
         self.first_return = FirstReturn::Decoded;
+        self
+    }
+
+    pub const fn taking_empty_data(mut self) -> Self {
+        self.end_without_output = EndWithoutOutput::TakenAsEmptyData;
         self
     }
 
@@ -168,7 +186,9 @@ impl<I: Inflater> FirstAttempt<I> {
     }
 
     fn ended(&mut self, attempt: Attempt, ending: Ending) {
-        if self.produced == 0 && attempt == Attempt::First {
+        let is_empty_data = ending == Ending::Whole
+            && self.end_without_output == EndWithoutOutput::TakenAsEmptyData;
+        if self.produced == 0 && attempt == Attempt::First && !is_empty_data {
             self.earlier_attempt = match ending {
                 Ending::Whole | Ending::Broken => FirstAttemptWithoutOutput::NotDamaged,
                 Ending::Damaged => FirstAttemptWithoutOutput::Damaged,
@@ -196,6 +216,7 @@ impl<I: Inflater> FirstAttempt<I> {
     }
 
     fn retry(&mut self) {
+        self.ends = EndOfTheData::WhereTheInputEnds;
         self.inflater.restart();
         match self.second_line {
             SecondLine::StartsAt(offset) => {
@@ -347,8 +368,14 @@ impl<I: Inflater> FirstAttempt<I> {
                         return Ok(input.len());
                     }
                     match inflation {
-                        Inflation::Ended => self.ended(attempt, Ending::Whole),
-                        Inflation::Broken => self.ended(attempt, Ending::Broken),
+                        Inflation::Ended => {
+                            self.ends = EndOfTheData::Marked;
+                            self.ended(attempt, Ending::Whole);
+                        }
+                        Inflation::Broken => {
+                            self.ends = EndOfTheData::Marked;
+                            self.ended(attempt, Ending::Broken);
+                        }
                         Inflation::AtAnUnknownCode => {
                             self.ends = EndOfTheData::BeforeDataLeftUndecoded;
                             self.ended(attempt, Ending::Broken);
@@ -358,10 +385,13 @@ impl<I: Inflater> FirstAttempt<I> {
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
-                                if !self.inflater.ran_out_after_its_last_data() {
-                                    self.ends = EndOfTheData::WhereTheInputEnds;
-                                }
-                                let cut_short = self.inflater.ran_out_inside_its_data();
+                                let ran_out = self.inflater.ran_out();
+                                self.ends = if ran_out == RanOut::AfterItsLastData {
+                                    EndOfTheData::Marked
+                                } else {
+                                    EndOfTheData::WhereTheInputEnds
+                                };
+                                let cut_short = ran_out == RanOut::InsideItsData;
                                 self.finish(StageOutcome::Decoded, cut_short);
                                 return Ok(input.len());
                             }

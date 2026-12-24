@@ -7,14 +7,17 @@ use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::object::Object;
 use crate::pdf::ciphers::{Deciphering, Decryption};
 use crate::pdf::extraction::Extraction;
-use crate::pdf::filter_chain::{ChainVerdict, Content, StreamWindow, decoded_beyond_the_reference};
-use crate::pdf::filters::{Decoding, EndOfTheData};
+use crate::pdf::filter_chain::{
+    BytesRead, ChainVerdict, Content, StreamWindow, read_as_the_format_defines,
+};
+use crate::pdf::filters::EndOfTheData;
 use crate::pdf::object_members::Surroundings;
 use crate::pdf::objects::{Filter, Mark, PdfObject};
 use crate::pdf::objects_by_the_format::{Candidate, ObjectsByTheFormat, RememberedReadings};
 use crate::pdf::searchable::Searchable;
+use crate::pdf::settled_reading::{Decoded, DoubtfulReading, Undone};
 use crate::pdf::syntax::{
-    EndsWhere, FilterRead, Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
+    Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
 };
 
 const START_OF_A_DOCUMENT: &[u8] = b"%PDF-";
@@ -57,32 +60,22 @@ impl ReadByTheReference {
             damaged,
             ends: verdict.ends,
             decoded_whole: matches!(verdict.scanned, Content::Decoded { .. })
-                && verdict.ends != EndOfTheData::BeforeDataLeftUndecoded
+                && verdict.ends == EndOfTheData::Marked
                 && verdict.refused_by.is_none()
                 && !damaged,
         }
     }
-}
 
-fn refused_as_text(verdict: &ChainVerdict, decoding: &[Decoding]) -> bool {
-    let refused = verdict.refused_by.and_then(|by| decoding.get(by));
-    refused.is_some_and(|decoding| {
-        !matches!(
-            decoding,
-            Decoding::AsTheFormatDefines(Filter::Flate | Filter::Lzw)
-        )
-    })
-}
-
-fn decodable(filters: impl Iterator<Item = Filter>) -> usize {
-    filters
-        .take_while(|filter| {
-            !matches!(
-                filter,
-                Filter::Dct | Filter::Fax | Filter::Jpx | Filter::Crypt
-            )
-        })
-        .count()
+    const fn how_it_was_decoded(&self) -> Decoded {
+        Decoded {
+            filters: if self.refused_by_a_filter || self.damaged {
+                Undone::NotEveryFilter
+            } else {
+                Undone::EveryFilter
+            },
+            ends: self.ends,
+        }
+    }
 }
 
 pub fn is_read_by_the_format_too(context: &ModuleContext) -> bool {
@@ -104,7 +97,7 @@ enum Attached {
 }
 
 enum ReadAgain<'o> {
-    TheSame,
+    TheSame(DoubtfulReading<()>),
     OnlyIfAttached,
     Otherwise(Box<StreamByTheFormat<'o>>),
     Unreadable,
@@ -125,7 +118,7 @@ enum ObjectsFound<'o> {
 #[derive(Default)]
 struct Alternatives<'o> {
     waiting: Vec<StreamByTheFormat<'o>>,
-    one_was_decoded_whole: bool,
+    one_was_inflated_whole: bool,
     one_was_refused_outright: bool,
     the_reference_met_damage: bool,
 }
@@ -204,7 +197,7 @@ impl<'o> Extraction<'_, 'o> {
                     continue;
                 }
                 let alternatives = std::mem::take(&mut self.by_the_format.alternatives);
-                if alternatives.one_was_refused_outright && !alternatives.one_was_decoded_whole {
+                if alternatives.one_was_refused_outright && !alternatives.one_was_inflated_whole {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 if !self.next_object_is_read(until, context)? {
@@ -315,23 +308,31 @@ impl<'o> Extraction<'_, 'o> {
         }
         let by_the_reference = candidate.by_the_reference;
         let damage_by_the_reference = by_the_reference.is_some_and(|read| read.damaged);
-        let mut the_reference_s_stands = read.as_ref().is_none_or(Vec::is_empty);
+        if damage_by_the_reference && read.as_ref().is_none_or(Vec::is_empty) {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let mut alternatives = Alternatives {
-            one_was_decoded_whole: by_the_reference.is_some_and(|read| read.decoded_whole),
+            one_was_inflated_whole: by_the_reference.is_some_and(|read| read.decoded_whole)
+                && candidate.object.filters.contains(&Filter::Flate),
             the_reference_met_damage: damage_by_the_reference,
             ..Alternatives::default()
         };
         for read in read.into_iter().flatten() {
             match read {
                 ReadAgain::Otherwise(stream) => alternatives.waiting.push(*stream),
-                ReadAgain::TheSame | ReadAgain::OnlyIfAttached => the_reference_s_stands = true,
+                ReadAgain::TheSame(reading) => {
+                    let ((), doubt) = reading.taken_with_its_doubt();
+                    name_a_doubt(doubt, context);
+                }
+                ReadAgain::OnlyIfAttached => {
+                    if damage_by_the_reference {
+                        context.reached_silently(Limit::DamagedStructure);
+                    }
+                }
                 ReadAgain::Unreadable => {
                     context.reached_silently(Limit::DamagedStructure);
                 }
             }
-        }
-        if damage_by_the_reference && the_reference_s_stands {
-            context.reached_silently(Limit::DamagedStructure);
         }
         if let Some(limit) = context.no_place_beyond_the_reference()
             && !alternatives.waiting.is_empty()
@@ -363,8 +364,8 @@ impl<'o> Extraction<'_, 'o> {
             self.name_damage_met_by_the_reference(context);
             return Ok(None);
         }
-        name_what_is_left(stream, context);
         if stream.read.dictionary.unsettled == Some(Unsettled::NotBuilt) {
+            context.reached_beyond_the_reference(Limit::NotBuilt);
             return Ok(None);
         }
         let ObjectsFound::Found(objects) = &self.by_the_format.found else {
@@ -392,38 +393,32 @@ impl<'o> Extraction<'_, 'o> {
         stream: &StreamByTheFormat<'o>,
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        let StreamByTheFormat { read, window, .. } = stream;
-        let decoding = decoding_of(&read.dictionary.filters);
-        if decoding.is_empty() && !window.is_deciphered() {
-            return Ok(Some(PartBytes::Window {
-                offset: self.header.saturating_add(window.offset),
-                length: window.length,
-            }));
-        }
-        let decoded = decoded_beyond_the_reference(window, &decoding, context);
-        let Some(decoded) = contained_beyond_the_reference(FoundBy::DebarAlone, decoded, context)?
-        else {
+        let read = read_as_the_format_defines(&stream.window, &stream.read, context);
+        let Some(read) = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? else {
             self.name_damage_met_by_the_reference(context);
             return Ok(None);
         };
-        let verdict = decoded.verdict;
+        let (bytes, doubt) = read.bytes.taken_with_its_doubt();
         let alternatives = &mut self.by_the_format.alternatives;
-        if verdict.needed_beyond_the_limit.is_some() {
+        if read.verdict.needed_beyond_the_limit.is_some() {
             context.reached_beyond_the_reference(Limit::LargestFile);
-        } else if verdict.first_filter_damaged.is_some() || refused_as_text(&verdict, &decoding) {
-            if verdict.refused_by == Some(0) && decoded.decoded.is_none() {
-                alternatives.one_was_refused_outright = true;
-            } else {
-                context.reached_silently(Limit::DamagedStructure);
-            }
+        } else if read.verdict.refused_by == Some(0) {
+            alternatives.one_was_refused_outright = true;
         } else {
-            if data_may_be_left(verdict.ends, read) {
-                context.reached_silently(Limit::DamagedStructure);
-            }
-            alternatives.one_was_decoded_whole |=
-                verdict.refused_by.is_none() && is_checked_as_it_decodes(&decoding);
+            name_a_doubt(doubt, context);
+            alternatives.one_was_inflated_whole |= doubt.is_none() && is_inflated(&stream.read);
         }
-        Ok(decoded.decoded.map(PartBytes::Kept))
+        if stream.holds_more_than_its_data && !matches!(bytes, BytesRead::Nothing) {
+            context.reached_beyond_the_reference(Limit::NotBuilt);
+        }
+        Ok(match bytes {
+            BytesRead::AsStored { offset, length } => Some(PartBytes::Window {
+                offset: self.header.saturating_add(offset),
+                length,
+            }),
+            BytesRead::Decoded(decoded) => Some(PartBytes::Kept(decoded)),
+            BytesRead::Nothing => None,
+        })
     }
 
     fn streams_read_otherwise(
@@ -467,15 +462,15 @@ impl<'o> Extraction<'_, 'o> {
         let document = objects.text().object();
         let readings: Vec<ReadAgain<'o>> = readings
             .into_iter()
-            .map(|read| {
+            .filter_map(|read| {
                 let stream = |attached| {
                     read_otherwise(document, read.clone(), candidate, attached, self.decryption)
                 };
-                match (stream(Attached::NotShown), attached) {
+                Some(match (stream(Attached::NotShown), attached) {
                     (ReadAgain::OnlyIfAttached, Attached::Shown) => stream(Attached::Shown),
-                    (_, Attached::Shown) => ReadAgain::TheSame,
+                    (_, Attached::Shown) => return None,
                     (read, Attached::NotShown) => read,
-                }
+                })
             })
             .collect();
         if readings
@@ -496,12 +491,22 @@ fn read_otherwise<'o>(
     decryption: Option<&Decryption>,
 ) -> ReadAgain<'o> {
     let object = &candidate.object;
-    if read.length == 0 {
-        return ReadAgain::TheSame;
-    }
+    let as_the_reference_read_it = |read: &StreamRead| {
+        let decoded = candidate.by_the_reference.map_or(
+            Decoded {
+                filters: Undone::EveryFilter,
+                ends: EndOfTheData::WhereTheInputEnds,
+            },
+            |reference| reference.how_it_was_decoded(),
+        );
+        ReadAgain::TheSame(DoubtfulReading::of(()).settled_by(read, decoded))
+    };
     let attached = attached == Attached::Shown;
     if !attached && !is_scanned_as_an_object(&read.dictionary, object) {
         return ReadAgain::OnlyIfAttached;
+    }
+    if read.length == 0 {
+        return as_the_reference_read_it(&read);
     }
     let window = StreamWindow::new(document.clone(), read.start, read.length);
     let deciphering = deciphering(decryption, &read.dictionary, object.id);
@@ -526,7 +531,7 @@ fn read_otherwise<'o>(
         return if left_as_stored {
             ReadAgain::OnlyIfAttached
         } else {
-            ReadAgain::TheSame
+            as_the_reference_read_it(&read)
         };
     }
     let window = match deciphering {
@@ -568,52 +573,32 @@ fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) ->
         || object.marks.has(Mark::Contents)
 }
 
-fn data_may_be_left(ends: EndOfTheData, read: &StreamRead) -> bool {
-    match ends {
-        EndOfTheData::Marked => false,
-        EndOfTheData::WhereTheInputEnds => read.ends_where != EndsWhere::ItsLengthSays,
-        EndOfTheData::BeforeDataLeftUndecoded => true,
-    }
-}
-
 fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) -> bool {
     let filters = &read.dictionary.filters;
-    let decoded_whole = !reference.refused_by_a_filter && !reference.damaged;
     let the_same_filters = read.dictionary.unsettled.is_none()
         && filters.iter().all(|read| read.prediction.is_none())
         && filters
             .iter()
             .map(|read| read.filter)
             .eq(object.filters_without_repeated_keys().iter().copied());
-    let ends_itself = filters
-        .first()
-        .is_some_and(|read| read.filter == Filter::Flate);
-    let the_same_length = if filters.is_empty() {
-        reference.length == read.length
-    } else {
-        let reference_ends = end_of(reference.start, reference.length);
-        let ends = end_of(read.start, read.length);
-        reference_ends.saturating_add(LINE_END_BYTES) >= ends
-            && (decoded_whole
-                || reference_ends == ends
-                || ends_itself && reference_ends <= ends.saturating_add(LINE_END_BYTES))
+    let reference_ends = end_of(reference.start, reference.length);
+    let ends = end_of(read.start, read.length);
+    let the_same_end = match reference.ends {
+        EndOfTheData::Marked => reference_ends.saturating_add(LINE_END_BYTES) >= ends,
+        EndOfTheData::WhereTheInputEnds => reference_ends == ends,
+        EndOfTheData::BeforeDataLeftUndecoded => false,
     };
-    let decoders_differ = filters
-        .iter()
-        .any(|read| matches!(read.filter, Filter::AsciiHex | Filter::Ascii85));
     let skips_a_line_end = filters
         .first()
         .is_some_and(|read| matches!(read.filter, Filter::Flate | Filter::Lzw));
     let the_same_start = reference.start == read.start
-        || decoded_whole && reference.first_tried_at == read.start
-        || decoded_whole
-            && skips_a_line_end
+        || reference.first_tried_at == read.start
+        || skips_a_line_end
             && (1..=LINE_END_BYTES).contains(&read.start.saturating_sub(reference.start));
-    !data_may_be_left(reference.ends, read)
+    reference.how_it_was_decoded().filters == Undone::EveryFilter
         && the_same_start
         && the_same_filters
-        && the_same_length
-        && (decoded_whole || !decoders_differ)
+        && the_same_end
 }
 
 fn holds_all_but_a_line_end_of(
@@ -666,36 +651,18 @@ pub fn window_deciphered<'o>(
     }
 }
 
-pub fn decoding_of(filters: &[FilterRead]) -> Vec<Decoding> {
-    let decoded = decodable(filters.iter().map(|read| read.filter));
-    filters
+fn is_inflated(read: &StreamRead) -> bool {
+    read.dictionary
+        .filters
         .iter()
-        .take(decoded)
-        .flat_map(|read| {
-            [
-                Some(Decoding::AsTheFormatDefines(read.filter)),
-                read.prediction.map(Decoding::Prediction),
-            ]
-        })
-        .flatten()
-        .collect()
+        .any(|read| read.filter == Filter::Flate)
 }
 
-fn is_checked_as_it_decodes(decoding: &[Decoding]) -> bool {
-    decoding.contains(&Decoding::AsTheFormatDefines(Filter::Flate))
-}
-
-fn name_what_is_left(found: &StreamByTheFormat<'_>, context: &mut ModuleContext) {
-    let dictionary = &found.read.dictionary;
-    let ends_unsurely = found.read.ends_where == EndsWhere::MoreDataMayFollow;
-    if dictionary.unsettled == Some(Unsettled::Damaged) || ends_unsurely {
-        context.reached_silently(Limit::DamagedStructure);
-    }
-    if dictionary.unsettled == Some(Unsettled::NotBuilt) {
-        context.reached_beyond_the_reference(Limit::NotBuilt);
-    }
-    if found.holds_more_than_its_data {
-        context.reached_beyond_the_reference(Limit::NotBuilt);
+fn name_a_doubt(doubt: Option<Unsettled>, context: &mut ModuleContext) {
+    match doubt {
+        None => {}
+        Some(Unsettled::Damaged) => context.reached_silently(Limit::DamagedStructure),
+        Some(Unsettled::NotBuilt) => context.reached_beyond_the_reference(Limit::NotBuilt),
     }
 }
 

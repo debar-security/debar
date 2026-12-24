@@ -165,6 +165,7 @@ pub struct Entries {
     lays_out_rows: bool,
     filters: Vec<FiltersGiven>,
     parameters: Vec<ParametersGiven>,
+    parameters_under_the_short_key: Vec<ParametersGiven>,
     file_named_as_a_filter: Option<FiltersGiven>,
     holds: Holds,
     keys_beyond_those_told_apart: bool,
@@ -213,10 +214,14 @@ fn entry<T: Searchable + ?Sized>(
     } else if key.is(b"Filter") {
         let filters = filters_named(lexer)?;
         entries.keys_beyond_those_told_apart |= told_apart(&mut entries.filters, filters).is_err();
-    } else if key.is(b"DecodeParms") || key.is(b"DP") {
+    } else if key.is(b"DecodeParms") {
         let parameters = every_parameters(lexer)?;
         entries.keys_beyond_those_told_apart |=
             told_apart(&mut entries.parameters, parameters).is_err();
+    } else if key.is(b"DP") {
+        let parameters = every_parameters(lexer)?;
+        entries.keys_beyond_those_told_apart |=
+            told_apart(&mut entries.parameters_under_the_short_key, parameters).is_err();
     } else if key.is(b"F") {
         let filters = filters_named(lexer)?;
         if filters
@@ -615,10 +620,12 @@ impl Resolving<'_> {
         are_a_list: bool,
         entries: &Entries,
     ) -> Vec<Parameters> {
-        let given = self
-            .choices
-            .one_of(entries.parameters.clone())
-            .unwrap_or_default();
+        let mut every_one_given = entries.parameters.clone();
+        if every_one_given.is_empty() {
+            every_one_given.push(ParametersGiven::default());
+        }
+        every_one_given.extend_from_slice(&entries.parameters_under_the_short_key);
+        let given = self.choices.one_of(every_one_given).unwrap_or_default();
         if given.in_order.is_empty() || given.is_a_list == are_a_list {
             return given.in_order;
         }
@@ -644,10 +651,13 @@ impl Resolving<'_> {
         let named = self
             .choices
             .one_of(entries.filters.clone())
-            .filter(|filters| !filters.in_order.is_empty())
-            .or_else(|| entries.file_named_as_a_filter.clone())
             .unwrap_or_default();
-        let (filters, are_a_list) = self.filters(named);
+        let (mut filters, mut are_a_list) = self.filters(named);
+        if let Some(named) = &entries.file_named_as_a_filter
+            && filters.iter().all(Option::is_none)
+        {
+            (filters, are_a_list) = self.filters(named.clone());
+        }
         let names_its_own_cipher = filters.contains(&Some(Filter::Crypt));
         let given = if filters.is_empty() {
             Vec::new()
