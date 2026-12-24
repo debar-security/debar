@@ -344,7 +344,7 @@ impl Settling<'_, '_> {
             return self.contradicted(&last);
         }
         if let Some(at) = lists_bytes_twice {
-            return Ok(Settled::Contradicted { at });
+            return Ok(Settled::BytesAreListedTwice { at });
         }
         Ok(match told_in_compressed_data {
             Some(at) if !last.is_read_alike_from_either_end(self.archive) => {

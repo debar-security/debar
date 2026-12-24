@@ -508,24 +508,27 @@ fn what_a_zip_tells_of_in_two_ways_is_scanned_only_for_a_report_that_asks() {
     archive[18..26].fill(0);
     let listed_in_all_at = archive.len() - 12;
     archive[listed_in_all_at] += 1;
-    let archive = [b"bytes before the archive", &archive[..]].concat();
-
-    let scanned = debar_scan(&directory, &compiled.image, &archive, &[]);
-    assert!(scanned.detections.is_empty(), "{REQUIREMENT}");
-    assert_eq!(scanned.limits_named, ["damaged-structure"], "{REQUIREMENT}");
-    let input = directory.join("told-in-two-ways");
-    write_file(&input, &archive).unwrap();
-    for (options, reported) in [
-        (vec!["--every-match"], false),
-        (vec!["--every-match", "--unproved-extra-content"], true),
-    ] {
-        let found =
-            comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
-        assert_eq!(
-            found.iter().any(|object| object["sha256"] == sha256(&held)),
-            reported,
-            "{REQUIREMENT} {options:?}"
-        );
+    let told_in_two_ways = archive.clone();
+    archive[listed_in_all_at - 2] += 1;
+    for archive in [told_in_two_ways, archive] {
+        let archive = [b"bytes before the archive", &archive[..]].concat();
+        let scanned = debar_scan(&directory, &compiled.image, &archive, &[]);
+        assert!(scanned.detections.is_empty(), "{REQUIREMENT}");
+        assert_eq!(scanned.limits_named, ["damaged-structure"], "{REQUIREMENT}");
+        let input = directory.join("told-in-two-ways");
+        write_file(&input, &archive).unwrap();
+        for (options, reported) in [
+            (vec!["--every-match"], false),
+            (vec!["--every-match", "--unproved-extra-content"], true),
+        ] {
+            let found =
+                comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
+            assert_eq!(
+                found.iter().any(|object| object["sha256"] == sha256(&held)),
+                reported,
+                "{REQUIREMENT} {options:?}"
+            );
+        }
     }
 }
 

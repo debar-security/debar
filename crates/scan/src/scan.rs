@@ -1234,9 +1234,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             },
         );
+        let is_settled = matches!(
+            settled,
+            Ok(Settled::EveryListedMemberIsAccountedFor | Settled::BytesAreListedTwice { .. })
+        );
+        if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
+            not_read.clear();
+            more_were_not_read = false;
+        }
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
-            Ok(Settled::Contradicted { .. })
+            Ok(Settled::Contradicted { .. } | Settled::BytesAreListedTwice { .. })
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
                 self.damage_named_where_it_matters();
             }

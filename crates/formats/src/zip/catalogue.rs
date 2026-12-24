@@ -428,6 +428,7 @@ impl Catalogue {
             MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
         let most_files = context.most_files().unwrap_or(u64::MAX);
         let mut not_read = 0u64;
+        let pending_before = self.pending.len();
         let settled = settled(object, &read, told_in_several_ways, &mut |member| {
             if !member.holds_nothing() {
                 not_read = not_read.saturating_add(1);
@@ -436,6 +437,11 @@ impl Catalogue {
                 }
             }
         })?;
+        let is_contradicted = matches!(settled, Settled::Contradicted { .. });
+        if is_contradicted && told_in_several_ways == ToldInSeveralWays::LeftOut {
+            self.pending.truncate(pending_before);
+            not_read = 0;
+        }
         if unread_is_scanned && not_read > most_files {
             context.reached_beyond_the_reference(Limit::ExtraFiles);
         }
@@ -443,10 +449,14 @@ impl Catalogue {
             context.reached_silently(Limit::DamagedStructure);
         }
         match settled {
-            Settled::Contradicted { .. } if context.records_wanted() => {
+            Settled::Contradicted { .. } | Settled::BytesAreListedTwice { .. }
+                if context.records_wanted() =>
+            {
                 context.reached_silently(Limit::DamagedStructure);
             }
-            Settled::Contradicted { .. } | Settled::EveryListedMemberIsAccountedFor => {}
+            Settled::Contradicted { .. }
+            | Settled::BytesAreListedTwice { .. }
+            | Settled::EveryListedMemberIsAccountedFor => {}
         }
         Ok(())
     }

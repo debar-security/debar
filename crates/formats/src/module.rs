@@ -129,6 +129,7 @@ pub enum HeaderCheck {
 #[must_use]
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
+    BytesAreListedTwice { at: u64 },
     Contradicted { at: u64 },
 }
 
