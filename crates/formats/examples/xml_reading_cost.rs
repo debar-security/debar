@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "../tests/modules/module_opened_alone.rs"]
+#[allow(dead_code)]
+mod module_opened_alone;
 #[path = "../../../acceptance/src/xml_document.rs"]
 #[allow(dead_code)]
 mod xml_document;
@@ -12,8 +15,9 @@ use std::process::ExitCode;
 
 use debar_platform::command_line::arguments;
 use debar_platform::filesystem::read_file;
+use module_opened_alone::Meters;
 use xml_document::{LANGUAGES, Language};
-use xml_document_opened_alone::{Meters, opened};
+use xml_document_opened_alone::opened;
 
 fn main() -> ExitCode {
     let given: Vec<String> = arguments()

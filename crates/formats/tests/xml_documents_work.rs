@@ -2,6 +2,9 @@
 
 #[path = "../../../acceptance/src/hostile_xml_documents.rs"]
 mod hostile_xml_documents;
+#[path = "modules/module_opened_alone.rs"]
+#[allow(dead_code)]
+mod module_opened_alone;
 #[path = "../../../acceptance/src/xml_document.rs"]
 #[allow(dead_code)]
 mod xml_document;
@@ -15,8 +18,9 @@ use cap::Cap;
 use debar_formats::{Limit, ModuleError, Reached};
 use debar_platform::input::InputError;
 use hostile_xml_documents::hostile_documents;
+use module_opened_alone::{Meters, reserve_the_buffers};
 use xml_document::LANGUAGES;
-use xml_document_opened_alone::{Meters, opened};
+use xml_document_opened_alone::opened;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -80,6 +84,7 @@ fn reading_an_xml_document_costs_work_in_step_with_its_length_whatever_it_repeat
 fn reading_an_xml_document_holds_no_more_than_it_was_given_room_for_and_names_the_room_it_lacked()
 -> Result<(), Box<dyn std::error::Error>> {
     let _alone = alone();
+    reserve_the_buffers();
     let mut refused = 0usize;
     for doubling in 0..DOUBLINGS {
         for (language, case, file) in hostile_documents(SMALLEST << doubling) {

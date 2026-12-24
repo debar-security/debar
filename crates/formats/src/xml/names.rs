@@ -47,8 +47,6 @@ pub struct ShortText<const MOST: usize> {
 }
 
 impl<const MOST: usize> ShortText<MOST> {
-    pub const LONGEST: usize = MOST;
-
     pub const EMPTY: Self = Self {
         held: [0; MOST],
         length: 0,

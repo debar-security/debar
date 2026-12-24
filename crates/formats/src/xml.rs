@@ -5,3 +5,4 @@ pub mod pushes;
 pub mod strict;
 pub mod text;
 pub mod tolerant;
+pub mod transcoded;

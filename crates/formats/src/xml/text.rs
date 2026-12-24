@@ -5,6 +5,7 @@ use crate::object::Object;
 use crate::xml::bytes::XmlBytes;
 use crate::xml::strict::{NumbersOfReferences, Reference};
 
+const UNITS_FOR_A_STOP: u64 = 5;
 const LONGEST_REFERENCE: usize = 64;
 const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const ESCAPED_CARRIAGE_RETURN: &[u8] = b"&#13;";
@@ -165,6 +166,7 @@ pub fn pass_an_aside(bytes: &mut XmlBytes<'_>, asides: Asides) -> Result<(), Inp
 
 fn pass_until(bytes: &mut XmlBytes<'_>, ends: &[u8], asides: Asides) -> Result<(), InputError> {
     loop {
+        bytes.charge(UNITS_FOR_A_STOP)?;
         if bytes.pass_if_next(ends)? {
             return Ok(());
         }

@@ -1,0 +1,1242 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::too_many_lines)]
+
+#[path = "modules/module_opened_alone.rs"]
+#[allow(dead_code)]
+mod module_opened_alone;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
+#[path = "modules/xml_document_opened_alone.rs"]
+#[allow(dead_code)]
+mod xml_document_opened_alone;
+
+use std::fmt::Write as _;
+
+use debar_formats::{ModuleError, ModuleOutput, PartBytes, PartRole, Reached, Settlement};
+use debar_image::FoundBy;
+use module_opened_alone::{Meters, each_output_of};
+use xml_document::{DECLARATION, Language, base64, base64_lines, stored_deflate};
+use xml_document_opened_alone::module_of;
+
+const FIRST: &[u8] = b"firstone";
+const SECOND: &[u8] = b"second";
+const PDF: &[u8] = b"%PDF-1";
+const LONGEST_SHOWN: usize = 24;
+
+type Case = (&'static str, Language, Vec<u8>, &'static str);
+
+fn read(language: Language, document: Vec<u8>) -> String {
+    let (module, kind) = module_of(language);
+    let mut found = String::new();
+    let opened = each_output_of(
+        module,
+        kind,
+        document,
+        &Meters::allowing(None, None),
+        &mut |output| {
+            let (ModuleOutput::Part(part)
+            | ModuleOutput::Settling {
+                settlement: Settlement::Part(part),
+                ..
+            }) = output
+            else {
+                return Ok(());
+            };
+            let PartBytes::Decoded { kept, .. } = part.bytes else {
+                return Ok(());
+            };
+            let mut bytes = vec![0; usize::try_from(kept.length()).unwrap_or(0)];
+            kept.read_at(0, &mut bytes).map_err(ModuleError::from)?;
+            let by = match part.role {
+                PartRole::Child {
+                    found_by: FoundBy::TheReference,
+                    ..
+                } => "",
+                _ => "+",
+            };
+            let is_plain = bytes.len() <= LONGEST_SHOWN && bytes.iter().all(u8::is_ascii_graphic);
+            let _ = if is_plain {
+                write!(found, "{by}{} ", String::from_utf8_lossy(&bytes))
+            } else {
+                write!(found, "{by}{}-bytes ", bytes.len())
+            };
+            Ok(())
+        },
+    );
+    match opened {
+        Ok(opened) => {
+            let mut named: Vec<String> = opened.refusals.into_iter().map(limit_of).collect();
+            named.dedup();
+            found.extend(named);
+            found.trim_end().to_owned()
+        }
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+fn limit_of(reached: Reached) -> String {
+    let (Reached::Alerting(limit)
+    | Reached::DecliningTrust(limit)
+    | Reached::Silently(limit)
+    | Reached::BeyondTheReference(limit)) = reached;
+    format!("{limit:?} ")
+}
+
+fn check(cases: Vec<Case>) {
+    let mut unlike = Vec::new();
+    for (named, language, document, expected) in cases {
+        let seen = read(language, document);
+        if seen != expected {
+            unlike.push(format!(
+                "{named}\n     wanted {expected}\n       seen {seen}"
+            ));
+        }
+    }
+    assert!(unlike.is_empty(), "\n{}", unlike.join("\n"));
+}
+
+fn office(coded: &str) -> String {
+    format!("<w:binData>{coded}</w:binData>")
+}
+
+fn holding(bytes: &[u8]) -> String {
+    office(&base64_lines(bytes))
+}
+
+fn word(named: &'static str, body: &str, expected: &'static str) -> Case {
+    (
+        named,
+        Language::Word,
+        Language::Word.document(body),
+        expected,
+    )
+}
+
+fn hangul(named: &'static str, body: &str, expected: &'static str) -> Case {
+    (
+        named,
+        Language::Hangul,
+        Language::Hangul.document(body),
+        expected,
+    )
+}
+
+fn package(named: &'static str, body: &str, expected: &'static str) -> Case {
+    (
+        named,
+        Language::Package,
+        Language::Package.document(body),
+        expected,
+    )
+}
+
+fn binary(attributes: &str, bytes: &[u8]) -> String {
+    format!("<BINDATA {attributes}>{}</BINDATA>", base64_lines(bytes))
+}
+
+fn chunk(bytes: &[u8]) -> String {
+    format!("<chunk>{}</chunk>", base64_lines(bytes))
+}
+
+fn below(times: usize, inside: &str) -> String {
+    format!("{}{inside}{}", "<p>".repeat(times), "</p>".repeat(times))
+}
+
+#[test]
+fn a_document_type_is_read_as_the_reference_reads_it_and_never_hides_what_follows() {
+    let subsets = [
+        ("a document type", "<!DOCTYPE a>", "firstone"),
+        (
+            "a system identifier",
+            "<!DOCTYPE a SYSTEM '<!--\">[>'>",
+            "firstone DamagedStructure",
+        ),
+        ("an empty subset", "<!DOCTYPE a []>", "firstone"),
+        ("spaces after the subset", "<!DOCTYPE a [ ] >", "firstone"),
+        (
+            "a comment that holds a quote",
+            "<!DOCTYPE a [<!-- ' -->]>",
+            "firstone",
+        ),
+        (
+            "a comment that holds the end",
+            "<!DOCTYPE a [<!-- ]> -->]>",
+            "firstone",
+        ),
+        (
+            "an instruction that holds a quote",
+            "<!DOCTYPE a [<?b ' ?>]>",
+            "+firstone",
+        ),
+        (
+            "an instruction that holds two quotes",
+            "<!DOCTYPE a [<?b '' ?>]>",
+            "firstone",
+        ),
+        (
+            "an instruction that opens a comment",
+            "<!DOCTYPE a [<?b <!-- ?>]>",
+            "+firstone",
+        ),
+        (
+            "an entity that holds the end",
+            "<!DOCTYPE a [<!ENTITY b ']>'>]>",
+            "firstone",
+        ),
+        (
+            "an entity that opens a comment",
+            "<!DOCTYPE a [<!ENTITY b '<!--'>]>",
+            "firstone DamagedStructure",
+        ),
+        (
+            "an entity that holds an element",
+            "<!DOCTYPE a [<!ENTITY b '<a>'>]>",
+            "firstone DamagedStructure",
+        ),
+        (
+            "an entity in the other quotes",
+            "<!DOCTYPE a [<!ENTITY b \"'\">]>",
+            "firstone",
+        ),
+        ("a parameter entity", "<!DOCTYPE a [%b;]>", "+firstone"),
+        (
+            "a parameter entity nothing ends",
+            "<!DOCTYPE a [%b]>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "letters in the subset",
+            "<!DOCTYPE a [ b ]>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a quote in the subset",
+            "<!DOCTYPE a [']>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a quote in a declaration",
+            "<!DOCTYPE a [<!ELEMENT b ' >]>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "an element in the subset",
+            "<!DOCTYPE a [<b>]>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "an element in a declaration",
+            "<!DOCTYPE a [<!ELEMENT b <b> >]>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a comment outside the subset",
+            "<!DOCTYPE a <!-- ' -->>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "letters after the subset",
+            "<!DOCTYPE a [] b>",
+            "+firstone DamagedStructure",
+        ),
+        ("no name", "<!DOCTYPE>", "+firstone DamagedStructure"),
+        (
+            "small letters",
+            "<!doctype a>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "two document types",
+            "<!DOCTYPE a><!DOCTYPE a>",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a comment nothing ends",
+            "<!DOCTYPE a [<!-- ",
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a literal nothing ends",
+            "<!DOCTYPE a '>",
+            "+firstone DamagedStructure",
+        ),
+    ];
+    check(
+        subsets
+            .into_iter()
+            .map(|(named, prolog, expected)| {
+                (
+                    named,
+                    Language::Word,
+                    Language::Word.document_after(prolog, &holding(FIRST)),
+                    expected,
+                )
+            })
+            .collect(),
+    );
+}
+
+#[test]
+fn a_document_is_read_in_the_encoding_it_declares_or_named() {
+    let declared = |encoding: &str, body: &str| {
+        String::from_utf8(Language::Word.document(body))
+            .unwrap_or_default()
+            .replacen("UTF-8", encoding, 1)
+            .into_bytes()
+    };
+    let plain = |encoding: &str| declared(encoding, &holding(FIRST));
+    let in_utf_7 = |body: &str| declared("UTF-7", body);
+    let raw = |encoding: &str, script: &[u8]| {
+        let document =
+            String::from_utf8(Language::Hangul.document("<SCRIPTSOURCE>~</SCRIPTSOURCE>"))
+                .unwrap_or_default()
+                .replacen("UTF-8", encoding, 1);
+        let (before, after) = document.split_once('~').unwrap_or_default();
+        [before.as_bytes(), script, after.as_bytes()].concat()
+    };
+    let past_ascii = |encoding: &str| {
+        let document =
+            String::from_utf8_lossy(&declared(encoding, &format!("<t>~</t>{}", holding(FIRST))))
+                .into_owned();
+        let (before, after) = document.split_once('~').unwrap_or_default();
+        [before.as_bytes(), b"\xe9\xff", after.as_bytes()].concat()
+    };
+    let word = Language::Word;
+    check(vec![
+        ("UTF-8", word, plain("utf-8"), "firstone"),
+        ("US-ASCII", word, plain("US-ASCII"), "firstone"),
+        (
+            "Shift JIS by its Windows name",
+            word,
+            plain("windows-31j"),
+            "firstone",
+        ),
+        ("a Mac encoding", word, plain("macintosh"), "firstone"),
+        (
+            "Shift JIS by a name the reference does not know",
+            word,
+            plain("x-sjis"),
+            "+firstone",
+        ),
+        (
+            "an encoding nothing knows",
+            word,
+            plain("nothing-knows-it"),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "ISO 8859-1 by its registered name",
+            word,
+            plain("ISO_8859-1:1987"),
+            "+firstone",
+        ),
+        (
+            "UTF-16 behind a declaration in ASCII",
+            word,
+            [
+                plain("UTF-16BE").get(..60).unwrap_or_default(),
+                b"\0<\0a\0>",
+            ]
+            .concat(),
+            "DamagedStructure",
+        ),
+        (
+            "an empty name",
+            word,
+            plain(""),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "wide letters in windows-1252",
+            word,
+            past_ascii("windows-1252"),
+            "firstone",
+        ),
+        (
+            "bytes that are no UTF-8",
+            word,
+            past_ascii("UTF-8"),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "bytes that are no ASCII",
+            word,
+            past_ascii("US-ASCII"),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-7 without a shift",
+            word,
+            in_utf_7(&holding(FIRST)),
+            "firstone",
+        ),
+        (
+            "tags in UTF-7",
+            word,
+            in_utf_7(&holding(FIRST).replace('<', "+ADw-").replace('>', "+AD4-")),
+            "firstone",
+        ),
+        (
+            "tags in UTF-7 that end their shifts by the next byte",
+            word,
+            in_utf_7(
+                &holding(FIRST)
+                    .replace("<w:", "+ADw w:")
+                    .replace("+ADw w:", "+ADwAdwA6-"),
+            ),
+            "firstone",
+        ),
+        (
+            "plus signs in UTF-7",
+            word,
+            in_utf_7(&office("Zmlyc3RvbmU+-\n")),
+            "firstone>",
+        ),
+        (
+            "two units in UTF-7",
+            word,
+            in_utf_7(&format!("<t>+2D3cAA-</t>{}", holding(FIRST))),
+            "firstone",
+        ),
+        (
+            "half of two units in UTF-7",
+            word,
+            in_utf_7(&format!("<t>+2D0-</t>{}", holding(FIRST))),
+            "firstone DamagedStructure",
+        ),
+        (
+            "a shift of nothing in UTF-7",
+            word,
+            in_utf_7(&format!("<t>+ </t>{}", holding(FIRST))),
+            "firstone DamagedStructure",
+        ),
+        (
+            "bits left over in UTF-7",
+            word,
+            in_utf_7(&format!("<t>+ADz-</t>{}", holding(FIRST))),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "opening marks among the Kanji of ISO-2022-JP",
+            word,
+            declared(
+                "ISO-2022-JP",
+                &format!("<t>\u{1b}$B<!0!\u{1b}(B</t>{}", holding(FIRST)),
+            ),
+            "firstone",
+        ),
+        (
+            "opening marks in ISO-2022-KR",
+            word,
+            declared(
+                "ISO-2022-KR",
+                &format!("\u{1b}$)C<t>\u{e}<!0!\u{f}</t>{}", holding(FIRST)),
+            ),
+            "firstone",
+        ),
+        (
+            "a script in ISO-8859-1",
+            Language::Hangul,
+            raw("ISO-8859-1", b"caf\xe9"),
+            "5-bytes",
+        ),
+        (
+            "a script in EUC-KR",
+            Language::Hangul,
+            raw("EUC-KR", b"\xb0\xa1"),
+            "+2-bytes",
+        ),
+        (
+            "a script in UTF-8",
+            Language::Hangul,
+            raw("UTF-8", b"caf\xc3\xa9"),
+            "5-bytes",
+        ),
+        (
+            "a plain script in EUC-KR",
+            Language::Hangul,
+            raw("EUC-KR", b"plain"),
+            "plain",
+        ),
+    ]);
+}
+
+#[test]
+fn the_contents_of_office_documents_are_read_as_the_reference_reads_them() {
+    let wide = |attributes: &str| format!("<v:shape {attributes}/>");
+    let long = [b'x'; 96];
+    check(vec![
+        word("below 18 elements", &below(18, &holding(FIRST)), "firstone"),
+        word(
+            "below 19 elements",
+            &below(19, &holding(FIRST)),
+            "+firstone",
+        ),
+        word(
+            "an element inside",
+            &office(&format!(
+                "{}<w:t/>{}",
+                base64_lines(FIRST),
+                base64_lines(SECOND)
+            )),
+            "firstone second DamagedStructure",
+        ),
+        word(
+            "two drawings on one element",
+            &wide(&format!(
+                "o:gfxdata='{}' v:gfxdata='{}'",
+                base64(FIRST),
+                base64(SECOND)
+            )),
+            "+firstone +second",
+        ),
+        word(
+            "a drawing that is no base64",
+            &wide("o:gfxdata='*'"),
+            "DamagedStructure",
+        ),
+        word(
+            "a drawing that is a placeholder",
+            &wide("o:gfxdata='${drawing}'"),
+            "+5-bytes",
+        ),
+        word(
+            "a drawing of references",
+            &wide(&format!(
+                "o:gfxdata='{}'",
+                base64(FIRST).replace('m', "&#109;")
+            )),
+            "+firstone",
+        ),
+        word(
+            "base64 in any long attribute",
+            &wide(&format!("title='{}'", base64(&long))),
+            "+96-bytes",
+        ),
+        word(
+            "base64 in any short attribute",
+            &wide(&format!("title='{}'", base64(FIRST))),
+            "",
+        ),
+        word(
+            "words in a long attribute",
+            &wide(&format!("title='{}'", "words ".repeat(30))),
+            "",
+        ),
+        word("a placeholder", &office("${image}\n"), "+3-bytes"),
+        word(
+            "a placeholder in double braces",
+            &office("{{ image }}\n"),
+            "+3-bytes",
+        ),
+        word(
+            "odd characters",
+            &office("*image*\n"),
+            "+3-bytes DamagedStructure",
+        ),
+        word(
+            "padding of two",
+            &office("Zmlyc3RvbmUxMg==\n"),
+            "firstone12",
+        ),
+        word(
+            "padding of two for one",
+            &office("Zmlyc3RvbmU=\n"),
+            "firstone",
+        ),
+        word(
+            "padding of three",
+            &office("Zmlyc3RvZ===\n"),
+            "+firsto DamagedStructure",
+        ),
+        word("padding alone", &office("====\n"), "DamagedStructure"),
+        word(
+            "padding in the middle",
+            &office("Zg==\nZmlyc3Rv\n"),
+            "+ffirsto DamagedStructure",
+        ),
+        word(
+            "padding after a whole group",
+            &office("Zmlyc3Rv=\n"),
+            "+firsto DamagedStructure",
+        ),
+        word(
+            "a line that starts with a dash",
+            &office("-mlyc3Rv\nc2Vjb25k\n"),
+            "second +11-bytes DamagedStructure",
+        ),
+        word(
+            "a dash in a line",
+            &office("Zmly-3Rvc2Vjb25k\n"),
+            "fir +11-bytes DamagedStructure",
+        ),
+        word("no last line break", &office("Zmlyc3Rv\nbmU="), "firstone"),
+        word("carriage returns", &office("Zmlyc3Rv\rbmU=\r"), "firstone"),
+        word(
+            "carriage returns and line feeds",
+            &office("Zmlyc3Rv\r\nbmU=\r\n"),
+            "firstone",
+        ),
+        word(
+            "an unusual word in a CDATA section",
+            &office("<![CDATA[Zmlyc3Rv]]>\n"),
+            "+firsto",
+        ),
+        word(
+            "content below fonts",
+            &format!("<w:fonts>{}</w:fonts>{}", holding(FIRST), holding(SECOND)),
+            "+firstone second",
+        ),
+        word(
+            "the content of a template",
+            &holding(FIRST).replace("Zm", "@@Zm"),
+            "+firstone DamagedStructure",
+        ),
+    ]);
+}
+
+#[test]
+fn a_fault_names_the_document_and_leaves_what_follows_to_debar() {
+    let after = |fault: &str| format!("{fault}{}", holding(FIRST));
+    let attributes = |prefix: &str, many: usize| {
+        (0..many).fold(String::new(), |mut all, at| {
+            let _ = write!(all, " {prefix}a{at}='u'");
+            all
+        })
+    };
+    let nested = |many: usize| {
+        format!(
+            "{}{}{}",
+            "<a>".repeat(many),
+            "</a>".repeat(many),
+            holding(FIRST)
+        )
+    };
+    check(vec![
+        word("no fault", &after("<a/>"), "firstone"),
+        word(
+            "a tag nothing opened",
+            &after("</a>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an attribute twice",
+            &after("<a b='' b=''/>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an attribute twice with prefixes",
+            &after("<a xmlns:c='u' b='' c:b=''/>"),
+            "firstone",
+        ),
+        word(
+            "an attribute without a value",
+            &after("<a b/>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an attribute without quotes",
+            &after("<a b=c/>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an opening mark in a value",
+            &after("<a b='<'/>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "no space between attributes",
+            &after("<a b=''c=''/>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "two dashes in a comment",
+            &after("<!-- -- -->"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "the end of character data in a text",
+            &after("<t>]]></t>"),
+            "+firstone DamagedStructure",
+        ),
+        word("brackets in a text", &after("<t>]] ></t>"), "firstone"),
+        word(
+            "no character",
+            &after("<t>\u{fffe}</t>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a control character",
+            &after("<t>\u{1}</t>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a reference to nothing",
+            &after("<t>&nothing;</t>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a lone ampersand",
+            &after("<t>a & b</t>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a number without its semicolon",
+            &after("<t>&#65 </t>"),
+            "firstone",
+        ),
+        word(
+            "a reference to no character",
+            &after("<t>&#0;</t>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an instruction of the declaration",
+            &after("<?xml version='1.0'?>"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "an instruction without a name",
+            &after("<? a?>"),
+            "+firstone DamagedStructure",
+        ),
+        word("256 elements in each other", &nested(256), "firstone"),
+        word(
+            "257 elements in each other",
+            &nested(257),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "4,096 attributes",
+            &after(&format!("<a{}/>", attributes("", 4_096))),
+            "firstone",
+        ),
+        word(
+            "4,097 attributes",
+            &after(&format!("<a{}/>", attributes("", 4_097))),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "1,000 prefixes",
+            &after(&format!("<a{}/>", attributes("xmlns:", 1_000))),
+            "firstone",
+        ),
+        word(
+            "1,100 prefixes",
+            &after(&format!("<a{}/>", attributes("xmlns:", 1_100))),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a name of 50,000 letters",
+            &after(&format!("<{}/>", "n".repeat(50_000))),
+            "firstone",
+        ),
+        word(
+            "a name of 50,001 letters",
+            &after(&format!("<{}/>", "n".repeat(50_001))),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "a tag nothing closes",
+            &after("<a b='"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "two quotes nothing closes",
+            &format!("<a b='>{0}<a b='>{0}", holding(FIRST)),
+            "+firstone +firstone DamagedStructure",
+        ),
+        word(
+            "a comment nothing closes",
+            &after("<!--"),
+            "+firstone DamagedStructure",
+        ),
+        word(
+            "character data nothing closes",
+            &after("<t><![CDATA["),
+            "+firstone DamagedStructure",
+        ),
+        package(
+            "a number without its semicolon in a package",
+            &format!("<t>&#65 </t>{}", chunk(PDF)),
+            "+%PDF-1 DamagedStructure",
+        ),
+        (
+            "a second document",
+            Language::Word,
+            [
+                Language::Word.document(&holding(FIRST)),
+                Language::Word.document(&holding(SECOND)),
+            ]
+            .concat(),
+            "+firstone +second DamagedStructure",
+        ),
+        (
+            "words after the document",
+            Language::Word,
+            [
+                Language::Word.document(&holding(FIRST)).as_slice(),
+                b" words",
+            ]
+            .concat(),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a text of over ten million bytes",
+            Language::Word,
+            Language::Word.document(&format!(
+                "<t>{}</t>{}",
+                "a".repeat(10_000_001),
+                holding(FIRST)
+            )),
+            "+firstone",
+        ),
+        (
+            "a text of ten million bytes",
+            Language::Word,
+            Language::Word.document(&format!(
+                "<t>{}</t>{}",
+                "a".repeat(10_000_000),
+                holding(FIRST)
+            )),
+            "firstone",
+        ),
+    ]);
+}
+
+#[test]
+fn a_text_that_only_speaks_of_such_a_document_names_nothing() {
+    let broken = "Zmlyc3Qx*\n";
+    check(vec![
+        (
+            "words around a chunk",
+            Language::Package,
+            format!("An <xdp:xdp> holds a <chunk>of text</chunk> & more, a <chunk>{broken}</chunk> too.").into_bytes(),
+            "+4-bytes +first1",
+        ),
+        (
+            "a program that writes a chunk",
+            Language::Package,
+            format!("var a = '<xdp:xdp>'; b(\"<chunk>\" + c + \"</chunk>{}\");", chunk(PDF)).into_bytes(),
+            "+2-bytes +%PDF-1",
+        ),
+        (
+            "a style sheet that makes a document",
+            Language::Word,
+            format!(
+                "{DECLARATION}<?mso-application progid=\"Word.Document\"?><xsl:stylesheet xmlns:xsl='u'>\
+                 <w:wordDocument><w:binData><xsl:value-of select='.'/></w:binData>{}</w:wordDocument></xsl:stylesheet>",
+                holding(FIRST)
+            )
+            .into_bytes(),
+            "+firstone",
+        ),
+        (
+            "a package without its declaration",
+            Language::Package,
+            format!("<xdp:xdp><chunk>{broken}</chunk></xdp:xdp>").into_bytes(),
+            "+first1 DamagedStructure",
+        ),
+    ]);
+}
+
+#[test]
+fn the_contents_of_hangul_documents_are_read_as_the_reference_reads_them() {
+    const BASE64: &str = "Encoding='Base64'";
+    let packed = stored_deflate(SECOND);
+    let with = |after: &[u8]| [packed.as_slice(), after].concat();
+    let said = "Encoding='Base64' Compress='true'";
+    let prefixed = |attributes: &str| binary(&format!("xmlns:x='u' {attributes}"), FIRST);
+    let after_others = |many: usize| {
+        let others = (0..many).fold(String::new(), |mut all, at| {
+            let _ = write!(all, "a{at}='' ");
+            all
+        });
+        binary(&format!("{others}{BASE64}"), FIRST)
+    };
+    let raw = |text: &str| format!("<BINDATA>{text}</BINDATA>");
+    check(vec![
+        hangul(
+            "an encoding of references",
+            &binary("Encoding='Base&#54;4'", FIRST),
+            "firstone",
+        ),
+        hangul(
+            "an encoding with a prefix",
+            &prefixed("x:Encoding='Base64'"),
+            "firstone",
+        ),
+        hangul(
+            "an encoding with a prefix nothing declares",
+            &binary("z:Encoding='Base64'", FIRST),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        hangul(
+            "the last of two encodings",
+            &prefixed("x:Encoding='z' Encoding='Base64'"),
+            "firstone DamagedStructure",
+        ),
+        hangul(
+            "the last of two encodings is another",
+            &prefixed("Encoding='Base64' x:Encoding='z'"),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        hangul(
+            "an encoding in small letters",
+            &binary("Encoding='base64'", FIRST),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        hangul(
+            "an encoding under another name",
+            &binary("Coding='Base64'", FIRST),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        hangul(
+            "compression said oddly",
+            &binary("Encoding='Base64' Compress='yes'", FIRST),
+            "+firstone DamagedStructure",
+        ),
+        hangul(
+            "compression denied",
+            &binary("Encoding='Base64' Compress='false'", FIRST),
+            "firstone",
+        ),
+        hangul(
+            "an encoding after 19 attributes",
+            &after_others(19),
+            "firstone",
+        ),
+        hangul(
+            "an encoding after 20 attributes",
+            &after_others(20),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        hangul("deflated and said to be", &binary(said, &packed), "second"),
+        hangul(
+            "deflated, said to be, and more",
+            &binary(said, &with(b"0123456789")),
+            "second",
+        ),
+        hangul(
+            "deflated and cut short",
+            &binary(said, packed.get(..8).unwrap_or_default()),
+            "sec +sec DamagedStructure",
+        ),
+        hangul(
+            "deflated and cut before its first byte",
+            &format!(
+                "{}{}",
+                binary(said, packed.get(..3).unwrap_or_default()),
+                binary(BASE64, FIRST)
+            ),
+            "+3-bytes firstone DamagedStructure",
+        ),
+        hangul(
+            "said to be deflated and damaged",
+            &format!("{}{}", binary(said, &[7; 9]), binary(BASE64, FIRST)),
+            "+9-bytes +firstone DamagedStructure",
+        ),
+        hangul(
+            "deflated and not said to be",
+            &binary(BASE64, &packed),
+            "11-bytes +second",
+        ),
+        hangul(
+            "deflated, not said to be, and 5 bytes",
+            &binary(BASE64, &with(b"01234")),
+            "16-bytes +second",
+        ),
+        hangul(
+            "deflated, not said to be, and 6 bytes",
+            &binary(BASE64, &with(b"012345")),
+            "17-bytes",
+        ),
+        hangul(
+            "base64 nothing speaks of",
+            &raw(&base64_lines(&[b'x'; 60])),
+            "82-bytes +60-bytes",
+        ),
+        hangul(
+            "a little base64 nothing speaks of",
+            &raw(&base64_lines(FIRST)),
+            "13-bytes",
+        ),
+        hangul(
+            "base64 nothing speaks of with a stray character",
+            &raw(&format!("*{}", base64_lines(&[b'x'; 60]))),
+            "83-bytes +60-bytes",
+        ),
+        hangul(
+            "words",
+            &raw(
+                "words, and more words; and so on for as long as it takes to be more than 64 letters of them",
+            ),
+            "91-bytes +51-bytes",
+        ),
+        hangul("an empty element", "<BINDATA Encoding='Base64'/>", ""),
+    ]);
+}
+
+#[test]
+fn the_contents_of_packages_are_read_as_the_reference_reads_them() {
+    let small = b"%pdf-1".as_slice();
+    let image = |attributes: &str, coded: &str| format!("<image {attributes}>{coded}</image>");
+    check(vec![
+        package("a chunk", &chunk(PDF), "%PDF-1"),
+        package("a chunk in small letters", &chunk(small), "%pdf-1"),
+        package(
+            "a chunk named in capitals",
+            &chunk(PDF).replace("chunk", "CHUNK"),
+            "+%PDF-1",
+        ),
+        package(
+            "one chunk in a document",
+            &format!("<document>{}</document>", chunk(PDF)),
+            "%PDF-1",
+        ),
+        package(
+            "a chunk without a PDF before one",
+            &format!("{}{}", chunk(FIRST), chunk(PDF)),
+            "+firstone +%PDF-1",
+        ),
+        package(
+            "a blank chunk before one",
+            &format!("<chunk> \n</chunk>{}", chunk(PDF)),
+            "+%PDF-1",
+        ),
+        package(
+            "an element in a chunk",
+            &format!("<chunk>{}<a/></chunk>{}", base64_lines(PDF), chunk(PDF)),
+            "+%PDF-1 +%PDF-1 DamagedStructure",
+        ),
+        package(
+            "a transfer encoding of references",
+            "<a transferEncoding='base6&#52;'>Zmlyc3Rv</a>",
+            "+firsto",
+        ),
+        package(
+            "a transfer encoding in capitals",
+            "<a transferEncoding='BASE64'>Zmlyc3Rv</a>",
+            "+firsto",
+        ),
+        package(
+            "a transfer encoding of none",
+            "<image transferEncoding='none'>Zmlyc3Rv</image>",
+            "",
+        ),
+        package(
+            "a transfer encoding nothing knows",
+            "<image transferEncoding='zip'>Zm*y</image>",
+            "+fl DamagedStructure",
+        ),
+        package(
+            "a picture",
+            &image("contentType='image/png'", "Zmlyc3RvbmU="),
+            "+firstone",
+        ),
+        package(
+            "a picture with a stray character",
+            &image("contentType='image/png'", "Zmly*c3RvbmU="),
+            "+firstone DamagedStructure",
+        ),
+        package("a picture's name", &image("", "picture.png"), ""),
+        package(
+            "a picture that is a placeholder",
+            &image("", "${picture}"),
+            "",
+        ),
+        package(
+            "a picture of no said type",
+            &image("", "Zmlyc3RvbmU="),
+            "+firstone",
+        ),
+        package(
+            "a long picture of no said type with a stray character",
+            &image("", &format!("*{}", base64_lines(&[b'x'; 60]))),
+            "+60-bytes DamagedStructure",
+        ),
+        package(
+            "words about a picture",
+            &image("", &"photo of the house ".repeat(9)),
+            "",
+        ),
+        package("words in another element", "<a>Zmlyc3RvbmU=</a>", ""),
+    ]);
+}
+
+fn changes(language: Language, document: impl Fn(usize) -> Vec<u8>) -> Vec<(usize, String)> {
+    let mut changes: Vec<(usize, String)> = Vec::new();
+    for padding in 0..1_100 {
+        let seen = read(language, document(padding));
+        if changes.last().is_none_or(|(_, before)| *before != seen) {
+            changes.push((padding, seen));
+        }
+    }
+    changes
+}
+
+fn cut_after(language: Language, body: &str) -> Vec<u8> {
+    let mut document =
+        String::from_utf8(language.document(&format!("{body}~"))).unwrap_or_default();
+    document.truncate(document.find('~').unwrap_or(0));
+    document.into_bytes()
+}
+
+#[test]
+fn a_fault_hides_from_the_reference_what_it_was_given_together_with_the_fault() {
+    let words = |padding: usize| "a".repeat(padding);
+    let whole = Language::Word;
+    for (named, seen, expected) in [
+        (
+            "a damaged tag",
+            changes(whole, |padding| {
+                whole.document(&format!("{}<t>{}</t><a b>", holding(FIRST), words(padding)))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (291, "firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "a text cut short",
+            changes(whole, |padding| {
+                cut_after(whole, &format!("{}<t>{}", holding(FIRST), words(padding)))
+            }),
+            vec![(0, "firstone DamagedStructure")],
+        ),
+        (
+            "character data cut short",
+            changes(whole, |padding| {
+                cut_after(
+                    whole,
+                    &format!("{}<t><![CDATA[{}", holding(FIRST), words(padding)),
+                )
+            }),
+            vec![(0, "firstone DamagedStructure")],
+        ),
+        (
+            "a content of two texts, the second damaged",
+            changes(whole, |padding| {
+                whole.document(&office(&format!(
+                    "{}<!--{}-->{}<a b>",
+                    base64_lines(FIRST),
+                    words(padding),
+                    base64_lines(FIRST)
+                )))
+            }),
+            vec![
+                (0, "+firstonefirstone DamagedStructure"),
+                (290, "firstone +firstone +firstonefirstone DamagedStructure"),
+                (308, "+firstonefirstone DamagedStructure"),
+                (802, "firstone +firstone +firstonefirstone DamagedStructure"),
+                (820, "+firstonefirstone DamagedStructure"),
+            ],
+        ),
+        (
+            "an empty element after a content",
+            changes(whole, |padding| {
+                whole.document(&format!(
+                    "<t>{}</t>{}<a/><a b>",
+                    words(padding),
+                    holding(FIRST)
+                ))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (287, "firstone DamagedStructure"),
+                (292, "+firstone DamagedStructure"),
+                (799, "firstone DamagedStructure"),
+                (804, "+firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "a damaged reference in a text",
+            changes(whole, |padding| {
+                whole.document(&format!(
+                    "{}<t>{}&nothing;</t>",
+                    holding(FIRST),
+                    words(padding)
+                ))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (290, "firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "a control character in character data",
+            changes(whole, |padding| {
+                whole.document(&format!(
+                    "{}<t><![CDATA[{}\u{1}]]></t>",
+                    holding(FIRST),
+                    words(padding)
+                ))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (290, "firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "text right after a content",
+            changes(whole, |padding| {
+                whole.document(&format!("{}{}<a b>", holding(FIRST), words(padding)))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (298, "firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "a control character in a text right after a content",
+            changes(whole, |padding| {
+                whole.document(&format!("{}{}\u{1}", holding(FIRST), words(padding)))
+            }),
+            vec![
+                (0, "+firstone DamagedStructure"),
+                (302, "firstone DamagedStructure"),
+            ],
+        ),
+        (
+            "a comment that holds two dashes",
+            changes(whole, |padding| {
+                whole.document(&format!("{}<!--{} -- -->", holding(FIRST), words(padding)))
+            }),
+            vec![(0, "+firstone DamagedStructure")],
+        ),
+        (
+            "a damaged instruction",
+            changes(whole, |padding| {
+                whole.document(&format!("{}<?a {}\u{1}?>", holding(FIRST), words(padding)))
+            }),
+            vec![(0, "+firstone DamagedStructure")],
+        ),
+        (
+            "a package cut short",
+            changes(Language::Package, |padding| {
+                cut_after(
+                    Language::Package,
+                    &format!("{}<t>{}", chunk(PDF), words(padding)),
+                )
+            }),
+            vec![(0, "%PDF-1 DamagedStructure")],
+        ),
+        (
+            "a damaged package",
+            changes(Language::Package, |padding| {
+                Language::Package.document(&format!("{}<t>{}</t><a b>", chunk(PDF), words(padding)))
+            }),
+            vec![
+                (0, "+%PDF-1 DamagedStructure"),
+                (379, "%PDF-1 DamagedStructure"),
+            ],
+        ),
+    ] {
+        let expected: Vec<(usize, String)> = expected
+            .into_iter()
+            .map(|(padding, seen): (usize, &str)| (padding, seen.to_owned()))
+            .collect();
+        assert_eq!(seen, expected, "{named}");
+    }
+}

@@ -1,4 +1,4 @@
-mod prolog;
+pub mod prolog;
 mod tags;
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -15,11 +15,11 @@ use crate::xml::pushes::{
     SeenIn, aside_seen_in, push_of, reference_seen_in, tag_seen_in, text_seen_in,
 };
 
-const DEEPEST_ELEMENTS: usize = 256;
+const DEEPEST_ELEMENTS: usize = 257;
 const LONGEST_PIECE_OF_TEXT: u64 = 10_000_000;
 const LONGEST_REFERENCE: u64 = 64;
-const UNITS_FOR_A_CONSTRUCT: u64 = 12;
-const UNITS_FOR_A_STOP: u64 = 3;
+const UNITS_FOR_A_CONSTRUCT: u64 = 16;
+const UNITS_FOR_A_STOP: u64 = 5;
 const UNITS_FOR_A_REFERENCE: u64 = 6;
 const COMMENT_OPENS: &[u8] = b"<!--";
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
@@ -35,7 +35,7 @@ pub enum NumbersOfReferences {
 pub struct Fault {
     pub construct_at: u64,
     pub seen_in: SeenIn,
-    pub is_in_character_data: bool,
+    pub construct: Construct,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +52,28 @@ pub struct Attribute {
 }
 
 pub type ShortValue = ShortText<24>;
+
+pub const LONGEST_SHORT_VALUE_AS_WRITTEN: usize = 512;
+
+impl ShortValue {
+    pub fn as_written(written: &[u8], numbers: NumbersOfReferences) -> Self {
+        let mut short = Self::EMPTY;
+        let mut rest = written;
+        while let Some(first) = rest.first() {
+            if let Some(reference) = Reference::at_the_start_of(rest, numbers) {
+                let mut encoded = [0u8; 4];
+                for byte in reference.stands_for.encode_utf8(&mut encoded).bytes() {
+                    short.push(byte);
+                }
+                rest = rest.get(reference.length..).unwrap_or_default();
+            } else {
+                short.push(if is_space(*first) { b' ' } else { *first });
+                rest = rest.get(1..).unwrap_or_default();
+            }
+        }
+        short
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
@@ -77,7 +99,7 @@ struct OpenElement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Construct {
+pub enum Construct {
     Tag,
     Comment,
     Instruction,
@@ -86,11 +108,24 @@ enum Construct {
     Reference,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entities {
+    NoneDeclared,
+    MayBeDeclared,
+    MayHoldElements,
+}
+
+impl Fault {
+    pub const fn is_in_a_text(&self) -> bool {
+        matches!(self.construct, Construct::Text | Construct::Reference)
+    }
+}
+
 pub struct StrictReader<'o> {
     bytes: XmlBytes<'o>,
     encoding: Encoding,
     numbers: NumbersOfReferences,
-    entities_may_be_declared: bool,
+    entities: Entities,
     place: Place,
     started: bool,
     open: Vec<OpenElement>,
@@ -100,16 +135,30 @@ pub struct StrictReader<'o> {
     construct: Construct,
     text_from: u64,
     an_empty_element_is_open: bool,
+    is_read_by_the_reference: bool,
+    outgrown: Option<Fault>,
 }
 
 impl<'o> StrictReader<'o> {
+    pub fn after_the_declaration(
+        object: Object<'o>,
+        encoding: Encoding,
+        numbers: NumbersOfReferences,
+    ) -> Self {
+        Self {
+            started: true,
+            encoding,
+            ..Self::new(object, numbers)
+        }
+    }
+
     pub fn new(object: Object<'o>, numbers: NumbersOfReferences) -> Self {
         let length = object.length();
         Self {
             bytes: XmlBytes::new(object, 0, length),
             encoding: Encoding::Utf8,
             numbers,
-            entities_may_be_declared: false,
+            entities: Entities::NoneDeclared,
             place: Place::Before {
                 a_document_type_was_read: false,
             },
@@ -121,11 +170,25 @@ impl<'o> StrictReader<'o> {
             construct: Construct::Text,
             text_from: 0,
             an_empty_element_is_open: false,
+            is_read_by_the_reference: true,
+            outgrown: None,
         }
     }
 
     pub const fn encoding(&self) -> Encoding {
         self.encoding
+    }
+
+    pub const fn is_read_by_the_reference(&self) -> bool {
+        self.is_read_by_the_reference
+    }
+
+    pub const fn an_entity_may_hold_elements(&self) -> bool {
+        matches!(self.entities, Entities::MayHoldElements)
+    }
+
+    pub const fn outgrew_the_reference(&mut self) -> Option<Fault> {
+        self.outgrown.take()
     }
 
     pub fn position(&self) -> u64 {
@@ -146,7 +209,7 @@ impl<'o> StrictReader<'o> {
                 return Ok(Event::Broken(Fault {
                     construct_at: 0,
                     seen_in: SeenIn::Push(0),
-                    is_in_character_data: false,
+                    construct: Construct::Instruction,
                 }));
             }
         }
@@ -163,15 +226,16 @@ impl<'o> StrictReader<'o> {
         match self.next_construct(each_attribute) {
             Ok(event) => Ok(event),
             Err(Broken::Input(error)) => Err(error),
-            Err(Broken::Malformed) => {
-                let seen_in = self.fault_seen_in()?;
-                Ok(Event::Broken(Fault {
-                    construct_at: self.construct_at,
-                    seen_in,
-                    is_in_character_data: self.construct == Construct::CharacterData,
-                }))
-            }
+            Err(Broken::Malformed) => self.fault().map(Event::Broken),
         }
+    }
+
+    fn fault(&mut self) -> Result<Fault, InputError> {
+        Ok(Fault {
+            construct_at: self.construct_at,
+            seen_in: self.fault_seen_in()?,
+            construct: self.construct,
+        })
     }
 
     fn fault_seen_in(&mut self) -> Result<SeenIn, InputError> {
@@ -257,10 +321,12 @@ impl<'o> StrictReader<'o> {
         Ok(())
     }
 
-    fn window_from(&self, from: u64) -> Result<ObjectWindow, Broken> {
-        let length = self.bytes.position().saturating_sub(from);
-        if length > LONGEST_PIECE_OF_TEXT {
-            return Err(Broken::Malformed);
+    fn window_from(&mut self, from: u64) -> Result<ObjectWindow, Broken> {
+        let ends_at = self.bytes.position();
+        let length = ends_at.saturating_sub(from);
+        if length > LONGEST_PIECE_OF_TEXT && std::mem::take(&mut self.is_read_by_the_reference) {
+            self.outgrown = Some(self.fault()?);
+            self.bytes.go_to(ends_at);
         }
         Ok(ObjectWindow {
             offset: from,
@@ -350,7 +416,7 @@ impl<'o> StrictReader<'o> {
         let read = Reference::at_the_start_of(ahead, self.numbers);
         let length = match read {
             Some(reference) => reference.length,
-            None if self.entities_may_be_declared => {
+            None if (self.entities != Entities::NoneDeclared) => {
                 self.bytes.pass(1);
                 pass_a_name(&mut self.bytes, self.encoding)?;
                 1
