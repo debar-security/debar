@@ -76,7 +76,12 @@ fn compiled_image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, OLE2_SIGNATURE, ObjectKind::Ole2);
-        builder.add_type_magic(MagicTable::Files, 0, HANGUL_3_SIGNATURE, ObjectKind::Hangul3);
+        builder.add_type_magic(
+            MagicTable::Files,
+            0,
+            HANGUL_3_SIGNATURE,
+            ObjectKind::Hangul3,
+        );
         for kind in [
             ObjectKind::Text,
             ObjectKind::BinaryData,
